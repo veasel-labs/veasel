@@ -790,8 +790,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p backend-bin
-          tar -xzf backend-archive/veasel-Linux.tar.gz -C backend-bin veasel
+          tar -xzf backend-archive/veasel-Linux.tar.gz -C backend-bin veasel bundled
           chmod +x backend-bin/veasel
+          test -f backend-bin/bundled/catalog.json
           test "$(backend-bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -815,6 +816,8 @@ jobs:
           ./node_modules/.bin/electron-builder --linux AppImage deb \
             -c.extraMetadata.version="${{ needs.release-plan.outputs.version }}"
           test "$(release/linux-unpacked/resources/bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
+          test -f release/linux-unpacked/resources/bin/bundled/catalog.json
+          test -f release/linux-unpacked/resources/bin/bundled/veasel-essentials/plugin.json
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -849,8 +852,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p backend-bin
-          tar -xzf backend-archive/veasel-macOS.tar.gz -C backend-bin veasel
+          tar -xzf backend-archive/veasel-macOS.tar.gz -C backend-bin veasel bundled
           chmod +x backend-bin/veasel
+          test -f backend-bin/bundled/catalog.json
           test "$(backend-bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -874,6 +878,8 @@ jobs:
           ./node_modules/.bin/electron-builder --mac dmg \
             -c.extraMetadata.version="${{ needs.release-plan.outputs.version }}"
           test "$(release/mac-arm64/Veasel.app/Contents/Resources/bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
+          test -f release/mac-arm64/Veasel.app/Contents/Resources/bin/bundled/catalog.json
+          test -f release/mac-arm64/Veasel.app/Contents/Resources/bin/bundled/veasel-essentials/plugin.json
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -907,6 +913,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force backend-bin | Out-Null
           Expand-Archive backend-archive/veasel-Windows.zip -DestinationPath backend-bin -Force
+          if (-not (Test-Path -PathType Leaf backend-bin/bundled/catalog.json)) { throw "bundled catalog missing from Windows backend archive" }
           $version = & backend-bin/veasel.exe --version
           if ($version -ne "Veasel Code ${{ needs.release-plan.outputs.version }}") { throw "backend version mismatch: $version" }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -928,8 +935,11 @@ jobs:
           pnpm build:all
         working-directory: desktop
       - name: Package Windows NSIS at the release version (unsigned)
-        # Single line: the default pwsh shell has no bash `\` continuation.
-        run: ./node_modules/.bin/electron-builder --win nsis '-c.extraMetadata.version=${{ needs.release-plan.outputs.version }}'
+        shell: pwsh
+        run: |
+          ./node_modules/.bin/electron-builder --win nsis "-c.extraMetadata.version=${{ needs.release-plan.outputs.version }}"
+          if (-not (Test-Path -PathType Leaf release/win-unpacked/resources/bin/bundled/catalog.json)) { throw "bundled catalog missing from Windows package" }
+          if (-not (Test-Path -PathType Leaf release/win-unpacked/resources/bin/bundled/veasel-essentials/plugin.json)) { throw "bundled veasel-essentials missing from Windows package" }
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

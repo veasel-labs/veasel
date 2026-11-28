@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppearance } from '../../design/theme';
 import type { TerrainCell } from './model/terrain';
 import { resolveDecor, resolveInterior, type ThemeAsset, type WorldThemePack } from './theme/types';
@@ -74,9 +74,30 @@ export interface TerrainCanvasProps {
   tileSize: number;
 }
 
+function usePrefersReducedMotion(): boolean {
+  const [prefersReduced, setPrefersReduced] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setPrefersReduced(query.matches);
+    const onChange = (event: MediaQueryListEvent) => setPrefersReduced(event.matches);
+    query.addEventListener?.('change', onChange);
+    return () => query.removeEventListener?.('change', onChange);
+  }, []);
+
+  return prefersReduced;
+}
+
 export function TerrainCanvas({ theme, cells, cols, rows, mode, animate, tileSize }: TerrainCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { motion } = useAppearance();
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const reducedMotion = motion === 'reduced' || prefersReducedMotion;
   const ts = theme.sourceTile;
 
   const plan = useMemo(() => {
@@ -111,11 +132,12 @@ export function TerrainCanvas({ theme, cells, cols, rows, mode, animate, tileSiz
       cells.push({ x, y, tile });
       sourceCells.set(tile.src, cells);
     }
-    const interval = terrainAnimationInterval(plan.values(), animate, motion === 'reduced');
+    const shouldAnimate = animate && !reducedMotion;
+    const interval = terrainAnimationInterval(plan.values(), animate, reducedMotion);
 
     const drawSource = (src: string, sprite: SpriteInfo, now: number) => {
       for (const { x, y, tile } of sourceCells.get(src) ?? []) {
-        const frame = animate && tile.frames > 1 ? Math.floor(now / frameMs(tile.name)) % tile.frames : 0;
+        const frame = shouldAnimate && tile.frames > 1 ? Math.floor(now / frameMs(tile.name)) % tile.frames : 0;
         ctx.drawImage(
           sprite.image,
           frame * sprite.frameW,
@@ -160,7 +182,7 @@ export function TerrainCanvas({ theme, cells, cols, rows, mode, animate, tileSiz
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [plan, animate, motion, ts, cols, rows]);
+  }, [plan, animate, reducedMotion, ts, cols, rows]);
 
   return (
     <canvas

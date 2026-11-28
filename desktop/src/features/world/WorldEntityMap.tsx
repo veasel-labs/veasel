@@ -15,7 +15,7 @@ import { paintInterior, paintTerrain, type DecorSprite, type LaidOutEntity } fro
 import spriteManifest from './manifest.json';
 import { TerrainCanvas } from './TerrainRenderer';
 import { nearestWorldNeighbor, type WorldDirection } from './spatialNavigation';
-import { worldLabelPosition } from './worldLabelPosition';
+import { layoutWorldLabels } from './worldLabelPosition';
 import {
   findWorldSpawn,
   nearbyWorldTarget,
@@ -701,31 +701,43 @@ export function WorldEntityMap({
           .map((d) => (
             <DecorSpriteView key={d.id} decor={d} theme={theme} scale={scale} />
           ))}
-        {entities
-          .filter(
+        {(() => {
+          const visibleLabelEntities = entities.filter(
             (entity) =>
               entity.kind !== 'character' &&
               ((entity.kind === 'place' && isSignpostedPlace(entity)) ||
                 entity.id === selectedId ||
                 entity.id === hoveredId ||
                 entity.id === nearbyId),
-          )
-          .map((entity) => {
+          );
+          const viewport = {
+            width: regionRef.current?.clientWidth ?? 0,
+            height: regionRef.current?.clientHeight ?? 0,
+          };
+          const labelLayout = layoutWorldLabels({
+            items: visibleLabelEntities.map((entity) => {
+              const isNearby = entity.id === nearbyId;
+              const isSelected = entity.id === selectedId;
+              const isHovered = entity.id === hoveredId;
+              const isActive = isSelected || isHovered || isNearby;
+              return {
+                entity,
+                detail: isNearby ? entity.state : '',
+                emphasized: isActive,
+                isSign: isSignpostedPlace(entity) && !isActive,
+                priority: isHovered ? 3 : isSelected ? 2 : isNearby ? 1 : 0,
+              };
+            }),
+            zoom,
+            pan,
+            viewport,
+          });
+          return visibleLabelEntities.map((entity) => {
             const isNearby = entity.id === nearbyId;
             const isActive = entity.id === selectedId || entity.id === hoveredId || isNearby;
             const labelDetail = isNearby ? entity.state : '';
-            const viewport = {
-              width: regionRef.current?.clientWidth ?? 0,
-              height: regionRef.current?.clientHeight ?? 0,
-            };
-            const labelPosition = worldLabelPosition({
-              entity,
-              zoom,
-              pan,
-              viewport,
-              detail: labelDetail,
-              emphasized: isActive,
-            });
+            const labelPosition = labelLayout.get(entity.id);
+            if (!labelPosition) return null;
             return (
               <span
                 key={`label:${entity.id}`}
@@ -736,6 +748,7 @@ export function WorldEntityMap({
                 data-sign={isSignpostedPlace(entity) && !isActive ? 'true' : undefined}
                 data-nearby={isNearby ? 'true' : undefined}
                 data-selected={isActive ? 'true' : undefined}
+                data-staggered={labelPosition.staggered ? 'true' : undefined}
                 style={{
                   left: labelPosition.left,
                   top: labelPosition.top,
@@ -747,7 +760,8 @@ export function WorldEntityMap({
                 {labelDetail ? <small className={styles.worldLabelDetail}>{labelDetail}</small> : null}
               </span>
             );
-          })}
+          });
+        })()}
       </div>
       <div className={styles.cameraHud} role="group" aria-label="Map view controls">
         <button

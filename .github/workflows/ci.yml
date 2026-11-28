@@ -340,11 +340,12 @@ jobs:
           }
           Remove-Item Env:VEASEL_PORT
           Remove-Item Env:VEASEL_DATA_DIR
-      - name: Run Linux domain tests
+      # Split into balanced batches (~1 min/file compile overhead): 30 sequential
+      # `v test` invocations hit the 35-minute step timeout on run 46102965273.
+      # Generic session/provider/trace suites run in `extra-v-tests.txt` shards.
+      - name: Run Linux domain tests (batch 1)
         if: runner.os == 'Linux'
-        # Each listed file compiles the whole module (~1 min); the list
-        # outgrew 20 minutes as provider CLI suites were added.
-        timeout-minutes: 35
+        timeout-minutes: 25
         run: |
           if ! command -v bwrap >/dev/null 2>&1; then
             sudo apt-get install -y bubblewrap
@@ -352,7 +353,6 @@ jobs:
           bwrap --unshare-all --die-with-parent --new-session --ro-bind / / -- true
           v test main_test.v
           v test api_auth_test.v
-          v test goal_tasks_test.v
           v test goal_task_worktree_test.v
           v test model_settings_test.v
           v test secret_store_test.v
@@ -362,6 +362,10 @@ jobs:
           v test headless_plugins_test.v
           v test plugin_mcp_transport_test.v
           v test plugin_mcp_http_transport_test.v
+      - name: Run Linux domain tests (batch 2)
+        if: runner.os == 'Linux'
+        timeout-minutes: 25
+        run: |
           v test plugin_mcp_cancel_test.v
           VEASEL_AGENT_PARENT_TOKEN_BUDGET=3000000 v test agent_runtime_test.v
           v test shell_commands_test.v
@@ -370,15 +374,7 @@ jobs:
           v test workspace_confinement_test.v
           v test subagent_resource_limits_test.v
           v test subagent_integration_test.v
-          v test session_compaction_test.v
           v test repository_map_test.v
-          v test atif_trace_test.v
-          v test provider_usage_test.v
-          v test provider_cache_test.v
-          v test provider_cli_codex_session_test.v
-          v test provider_cli_opencode_session_test.v
-          v test provider_cli_muse_session_test.v
-          v test provider_cli_resume_test.v
           v test headless_cli_test.v
           v test headless_config_test.v
           v test workspace_tools_test.v

@@ -116,6 +116,7 @@ import { SessionTabs } from "./component/session-tabs"
 import { solidMcpServersFromCatalog } from "./mcp-inventory"
 import { createLiveMcpWorkflows, openLiveMcpDialog } from "./live-mcp-dialog"
 import { createLivePluginWorkflows } from "./live-plugin-workflows"
+import { createLiveLibraryWorkflows } from "./live-library-workflows"
 import { openDialogExportOptions } from "./ui/dialog-export-options"
 import { openDialogExportResult } from "./ui/dialog-export-result"
 import { openDialogPrompt } from "./ui/dialog-prompt"
@@ -1180,6 +1181,8 @@ function LiveAppShell(props: LiveAppProps) {
     onCleanup(() => cliApprovalPoller.stop())
   })
   const [pluginLinkArguments, setPluginLinkArguments] = createSignal<SlashArgument[]>([])
+  const [libraryEntryArguments, setLibraryEntryArguments] = createSignal<SlashArgument[]>([])
+  const [installedLibraryArguments, setInstalledLibraryArguments] = createSignal<SlashArgument[]>([])
   const wantsSkillSuggestions = createMemo(() => {
     const draft = composerDraft()
     return /(^|\s)\$/.test(draft) || /^\/skill\s+(?:on|off|run)\s+/.test(draft)
@@ -1203,6 +1206,9 @@ function LiveAppShell(props: LiveAppProps) {
   })
   const wantsPluginRemovalSuggestions = createMemo(() =>
     /^\/plugin\s+remove\s+/i.test(composerDraft()),
+  )
+  const wantsLibrarySuggestions = createMemo(() =>
+    /^\/library\s+(?:install|remove)\s+/i.test(composerDraft()),
   )
   const skillDirectory = createMemo(() =>
     sessions().find((session) => session.id === activeSessionId())?.directory ?? directory(),
@@ -1306,6 +1312,37 @@ function LiveAppShell(props: LiveAppProps) {
       if (current) setPluginLinkArguments([])
     })
   })
+  createEffect(() => {
+    const wanted = wantsLibrarySuggestions()
+    setLibraryEntryArguments([])
+    setInstalledLibraryArguments([])
+    if (!wanted) return
+    let current = true
+    onCleanup(() => { current = false })
+    void props.api.listLibraryPlugins().then((catalog) => {
+      if (!current) return
+      setLibraryEntryArguments(
+        catalog.entries
+          .filter((entry) => entry.installable)
+          .map((entry) => ({
+            value: entry.id,
+            description: `${entry.trust} · ${entry.review_provenance_valid ? "provenance valid" : "provenance invalid"}${entry.installed ? " · installed" : ""}`,
+          })),
+      )
+      setInstalledLibraryArguments(
+        catalog.entries
+          .filter((entry) => entry.installed)
+          .map((entry) => ({
+            value: entry.id,
+            description: `v${entry.version} · ${entry.trust}`,
+          })),
+      )
+    }).catch(() => {
+      if (!current) return
+      setLibraryEntryArguments([])
+      setInstalledLibraryArguments([])
+    })
+  })
 
   const openLiveSkills = async (filter = "") => {
     setComposerFocused(false)
@@ -1363,6 +1400,12 @@ function LiveAppShell(props: LiveAppProps) {
     setComposerFocused,
   })
   const pluginWorkflows = createLivePluginWorkflows({
+    api: props.api,
+    dialog,
+    toast,
+    setComposerFocused,
+  })
+  const libraryWorkflows = createLiveLibraryWorkflows({
     api: props.api,
     dialog,
     toast,
@@ -1967,6 +2010,22 @@ function LiveAppShell(props: LiveAppProps) {
       case "plugin-remove":
         dismissHomeComposer()
         void pluginWorkflows.remove(action.name)
+        return
+      case "library":
+        dismissHomeComposer()
+        void libraryWorkflows.openLibrary(action.filter)
+        return
+      case "library-install":
+        dismissHomeComposer()
+        void libraryWorkflows.install(action.id, {
+          allow_community: action.allowCommunity,
+          accept_dangerous: action.acceptDangerous,
+          update: action.update,
+        })
+        return
+      case "library-remove":
+        dismissHomeComposer()
+        libraryWorkflows.remove(action.id)
         return
       case "map":
         dismissHomeComposer()
@@ -2833,6 +2892,9 @@ function LiveAppShell(props: LiveAppProps) {
         showPlugins: () => {
           void pluginWorkflows.openPlugins()
         },
+        showLibrary: () => {
+          void libraryWorkflows.openLibrary()
+        },
         showSkills: () => {
           void openLiveSkills()
         },
@@ -3211,6 +3273,8 @@ function LiveAppShell(props: LiveAppProps) {
               .filter((item) => item.kind === "mcp")
               .map((item) => ({ value: item.id, description: reviewSummaryLine(item) })),
             pluginLinks: pluginLinkArguments(),
+            libraryEntries: libraryEntryArguments(),
+            installedLibraryEntries: installedLibraryArguments(),
           }}
           attachments={inSession() ? attachments() : []}
           onRemoveAttachment={(id) => setAttachments((current) => removeComposerAttachment(current, id))}

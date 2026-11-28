@@ -254,6 +254,31 @@ export type ApiPluginLink = {
   mcp_server_count?: number
 }
 
+export type ApiLibraryEntry = {
+  id: string
+  version: string
+  license: string
+  trust: string
+  review: string
+  installable: boolean
+  installable_reason: string
+  opt_in_required: boolean
+  permissions_summary: string
+  installed: boolean
+  review_provenance_valid: boolean
+}
+
+export type ApiLibraryCatalog = {
+  name: string
+  entries: ApiLibraryEntry[]
+}
+
+export type LibraryInstallOptions = {
+  allow_community?: boolean
+  accept_dangerous?: boolean
+  update?: boolean
+}
+
 export type ApiWorkspaceEditSummary = {
   id: string
   path: string
@@ -794,6 +819,45 @@ export class VeaselApiClient {
       signal: this.signal,
     })
     if (!response.ok) throw await httpError(response)
+  }
+
+  async listLibraryPlugins(): Promise<ApiLibraryCatalog> {
+    const response = await fetch(`${this.base}/v1/plugins/library`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiLibraryCatalog
+  }
+
+  async installLibraryPlugin(
+    id: string,
+    options: LibraryInstallOptions = {},
+  ): Promise<ApiPluginLink> {
+    const response = await fetch(
+      `${this.base}/v1/plugins/library/${encodeURIComponent(id)}/install`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          allow_community: Boolean(options.allow_community),
+          accept_dangerous: Boolean(options.accept_dangerous),
+          update: Boolean(options.update),
+        }),
+        signal: this.signal,
+      },
+    )
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiPluginLink
+  }
+
+  async removeLibraryPlugin(id: string): Promise<{ removed: string }> {
+    const response = await fetch(`${this.base}/v1/plugins/library/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    if (response.status === 204) return { removed: id }
+    const text = (await response.text()).trim()
+    if (!text) return { removed: id }
+    return JSON.parse(text) as { removed: string }
   }
 
   async getWorkspaceMap(sessionId: string, hint = ""): Promise<WorkspaceRepositoryMap> {

@@ -64,6 +64,8 @@ export type PaletteActionHandlers = {
   showMcp: () => void
   /** Open Agent Plugin links dialog. */
   showPlugins: () => void
+  /** Open official Plugin Library catalog dialog. */
+  showLibrary: () => void
   /** Open skill selector dialog. */
   showSkills: () => void
   /** Open session export options dialog. */
@@ -298,6 +300,14 @@ export function buildPaletteCommands(handlers: PaletteActionHandlers): PaletteCo
       run: () => handlers.showPlugins(),
     },
     {
+      id: "veasel.library.list",
+      title: "Plugin library",
+      description: "Browse official Library catalog, provenance, and install plugins (/library)",
+      group: "setup",
+      keywords: ["library", "catalog", "plugin", "plugins", "install", "provenance"],
+      run: () => handlers.showLibrary(),
+    },
+    {
       id: "veasel.skills.list",
       title: "Skills",
       description: "Pick a skill from the discovered catalog",
@@ -443,6 +453,7 @@ export type LivePaletteHandlers = {
   showExport: () => void
   showMcp: () => void
   showPlugins: () => void
+  showLibrary: () => void
   showSkills: () => void
   showErrorDetails: () => void
   previousUserMessage: () => void
@@ -765,6 +776,14 @@ export function buildLivePaletteCommands(handlers: LivePaletteHandlers): Palette
       group: "setup",
       keywords: ["plugin", "plugins", "agent plugin", "package", "link"],
       run: () => handlers.showPlugins(),
+    },
+    {
+      id: "veasel.library.list",
+      title: "Plugin library",
+      description: "Browse official Library catalog, provenance, and install plugins (/library)",
+      group: "setup",
+      keywords: ["library", "catalog", "plugin", "plugins", "install", "provenance"],
+      run: () => handlers.showLibrary(),
     },
     {
       id: "veasel.skills.list",

@@ -29,6 +29,15 @@ export type LiveSlashAction =
   | { kind: "plugins"; filter: string }
   | { kind: "plugin-add"; path?: string; replace: boolean }
   | { kind: "plugin-remove"; name: string }
+  | { kind: "library"; filter: string }
+  | {
+      kind: "library-install"
+      id?: string
+      allowCommunity: boolean
+      acceptDangerous: boolean
+      update: boolean
+    }
+  | { kind: "library-remove"; id?: string }
   | { kind: "map"; hint: string }
   | { kind: "history-older" }
   | { kind: "history-hint" }
@@ -48,6 +57,34 @@ export function splitMcpArgs(raw: string): string[] {
     args.push((match[1] ?? match[2] ?? match[3] ?? "").replace(/\\(["'\\])/g, "$1"))
   }
   return args
+}
+
+function parseLibraryInstallArgs(raw: string):
+  | { ok: true; id?: string; allowCommunity: boolean; acceptDangerous: boolean; update: boolean }
+  | { ok: false } {
+  const tokens = splitMcpArgs(raw)
+  let id: string | undefined
+  let allowCommunity = false
+  let acceptDangerous = false
+  let update = false
+  for (const token of tokens) {
+    if (token === "--allow-community") {
+      allowCommunity = true
+      continue
+    }
+    if (token === "--accept-dangerous") {
+      acceptDangerous = true
+      continue
+    }
+    if (token === "--update") {
+      update = true
+      continue
+    }
+    if (token.startsWith("-")) return { ok: false }
+    if (id !== undefined) return { ok: false }
+    id = token
+  }
+  return { ok: true, id, allowCommunity, acceptDangerous, update }
 }
 
 function knownSlashName(name: string): boolean {
@@ -116,6 +153,36 @@ export function resolveLiveSlash(input: string): LiveSlashAction {
   if (content === "/plugin" || content.startsWith("/plugin ")) {
     // Bare /plugin opens the managed links dialog; add and removal are explicit.
     return { kind: "plugins", filter: "" }
+  }
+
+  if (content === "/library" || content.startsWith("/library ")) {
+    const rest = content === "/library" ? "" : content.slice("/library ".length).trim()
+    if (!rest) return { kind: "library", filter: "" }
+    const listMatch = /^list(?:\s+([\s\S]*))?$/i.exec(rest)
+    if (listMatch) return { kind: "library", filter: listMatch[1]?.trim() ?? "" }
+    const installMatch = /^install(?:\s+([\s\S]*))?$/i.exec(rest)
+    if (installMatch) {
+      const parsed = parseLibraryInstallArgs(installMatch[1]?.trim() ?? "")
+      if (!parsed.ok) return { kind: "unsupported", command: content }
+      return {
+        kind: "library-install",
+        id: parsed.id,
+        allowCommunity: parsed.allowCommunity,
+        acceptDangerous: parsed.acceptDangerous,
+        update: parsed.update,
+      }
+    }
+    const removeMatch = /^remove(?:\s+([\s\S]*))?$/i.exec(rest)
+    if (removeMatch) {
+      const arg = removeMatch[1]?.trim() ?? ""
+      if (!arg) return { kind: "library-remove", id: undefined }
+      const tokens = splitMcpArgs(arg)
+      if (tokens.length !== 1 || tokens[0]!.startsWith("-")) {
+        return { kind: "unsupported", command: content }
+      }
+      return { kind: "library-remove", id: tokens[0] }
+    }
+    return { kind: "library", filter: rest }
   }
 
   // Approvals: MCP tool calls, patches, shell commands → unified review panel.

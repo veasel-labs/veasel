@@ -24,6 +24,7 @@ describe("slashSuggestions", () => {
     expect(slashCategoryLabel(slashCommands.find((command) => command.name === "/patches")!)).toBe("review")
     expect(slashCategoryLabel(slashCommands.find((command) => command.name === "/mcp")!)).toBe("mcp")
     expect(slashCategoryLabel(slashCommands.find((command) => command.name === "/skills")!)).toBe("skills")
+    expect(slashCategoryLabel(slashCommands.find((command) => command.name === "/library")!)).toBe("plugins")
   })
 
   test("filters by prefix and ranks an exact match first", () => {
@@ -120,6 +121,13 @@ describe("slashSuggestions", () => {
     expect(slashSuggestions("/plugin remove ", slashCommands, {
       pluginLinks: [{ value: "review-tools", description: "/tmp/review-tools" }],
     }).map((item) => item.insert)).toEqual(["/plugin remove review-tools"])
+    expect(names("/library")).toEqual(["/library", "/library list", "/library install", "/library remove"])
+    expect(slashSuggestions("/library install ", slashCommands, {
+      libraryEntries: [{ value: "review-tools", description: "first-party · provenance valid" }],
+    }).map((item) => item.insert)).toEqual(["/library install review-tools"])
+    expect(slashSuggestions("/library remove ", slashCommands, {
+      installedLibraryEntries: [{ value: "review-tools", description: "v1.2.0 · first-party" }],
+    }).map((item) => item.insert)).toEqual(["/library remove review-tools"])
     expect(names("/mcp add")).toEqual(["/mcp add"])
     expect(names("/mcp add ")).toEqual(["/mcp add stdio", "/mcp add http", "/mcp add project", "/mcp add user"])
     expect(slashSuggestions("/mcp remove project ", slashCommands, {

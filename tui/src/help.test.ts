@@ -70,6 +70,7 @@ describe("TUI quick help", () => {
     expect(help).toContain("VEASEL_TUI_REDUCED_MOTION")
     expect(help).toContain("you / assistant / system / tool")
     expect(help).toContain("/plugins · /plugin add · /plugin remove")
+    expect(help).toContain("/library · /library list · /library install <id> · /library remove <id>")
     expect(help).toContain("/mcp add")
     expect(help).toContain("/mcp remove · /mcp enable · /mcp disable")
     expect(help).toContain("/mcp credentials · /mcp credential set|remove")
@@ -99,6 +100,7 @@ describe("TUI quick help", () => {
     const help = renderHelp(true)
 
     expect(help).toContain("/help advanced")
+    expect(help).toContain("/library")
     expect(help).toContain("/mcp credentials · /mcp oauth")
     expect(help).toContain("Named HTTP auth")
     expect(help).toContain("Files go to your provider.")

@@ -560,4 +560,60 @@ describe('WorldEntityMap activation', () => {
     );
     expect(region.getAttribute('data-zoom')).toBe(before);
   });
+
+  it('staggers or tightens dense adjacent project signs and keeps the selected plaque full-width on top', async () => {
+    const denseProjects = [
+      { name: 'ULISESJCF', target: '/r/ulisesjcf', status: 'ok' as const },
+      { name: 'VEASEL-553-MAIN', target: '/r/veasel-553', status: 'ok' as const },
+      { name: 'WORKSPACE · VEASEL-MET', target: '/r/veasel-met', status: 'ok' as const },
+      { name: 'WORKSPACE · VEASEL-REDACT-PII', target: '/r/veasel-redact', status: 'ok' as const },
+    ];
+    const model = buildWorldModel(baseInput({ projects: denseProjects }));
+    const layout = layoutWorld(model);
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <WorldEntityMap
+          entities={layout.entities}
+          selectedId={null}
+          theme={cozyValleyTheme}
+          cols={layout.cols}
+          rows={layout.rows}
+          ariaLabel="dense world"
+          mode="grounds"
+          onSelect={vi.fn()}
+          onActivate={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const labels = denseProjects.map((p) =>
+      document.querySelector<HTMLElement>(`[data-entity-label-for="place:project:${p.name}"]`)!,
+    );
+    expect(labels.every(Boolean)).toBe(true);
+    // At default 16px overview zoom in jsdom, adjacent dense columns avoid colliding on the same row.
+    expect(labels.some((el) => el.getAttribute('data-staggered') === 'true')).toBe(true);
+
+    rerender(
+      <MemoryRouter>
+        <WorldEntityMap
+          entities={layout.entities}
+          selectedId="place:project:VEASEL-553-MAIN"
+          theme={cozyValleyTheme}
+          cols={layout.cols}
+          rows={layout.rows}
+          ariaLabel="dense world"
+          mode="grounds"
+          onSelect={vi.fn()}
+          onActivate={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const selectedPlaque = document.querySelector<HTMLElement>(
+      '[data-entity-label-for="place:project:VEASEL-553-MAIN"]',
+    )!;
+    expect(selectedPlaque.getAttribute('data-selected')).toBe('true');
+    expect(selectedPlaque.getAttribute('data-staggered')).toBeNull();
+  });
 });

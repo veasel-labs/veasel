@@ -150,7 +150,7 @@
   z-index: 20;
   top: var(--space-3);
   left: var(--space-3);
-  max-width: min(28rem, calc(100vw - 2rem));
+  max-width: min(28rem, calc(100% - var(--space-3) * 2));
   margin: 0;
   padding: var(--space-2) var(--space-3);
   border: 2px solid var(--border-chrome);
@@ -526,7 +526,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  max-width: min(34rem, calc(100vw - 8rem));
+  max-width: min(34rem, calc(100% - var(--space-3) * 2));
   padding: 0.45rem 0.65rem;
   color: var(--text-on-chrome);
   border: 2px solid var(--border-chrome);
@@ -663,7 +663,12 @@
   filter: drop-shadow(1px 1px 0 rgb(13 16 27 / 42%));
 }
 
+.worldLabel[data-nearby='true'] {
+  z-index: 11;
+}
+
 .worldLabel[data-selected='true'] {
+  z-index: 12;
   background: var(--accent-gold);
   color: #241d2e;
   border-color: var(--accent-gold);
@@ -678,7 +683,7 @@
 .worldLabel[data-sign='true'] {
   opacity: 0.92;
   border-bottom-width: 3px;
-  font-size: clamp(6px, calc(var(--world-tile-size, 16px) * 0.3), 10px);
+  font-size: clamp(7px, calc(var(--world-tile-size, 16px) * 0.3), 10px);
 }
 
 .worldLabelDetail {

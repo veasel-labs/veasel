@@ -2102,19 +2102,46 @@ function cyberAsphalt(seed) {
 }
 function cyberCanal(seed) {
   const img = new Img(16, 16).rect(0, 0, 15, 15, 'cw');
-  img.rect(0, 0, 15, 4, 'cwl');
-  img.hline(2 + seed, 5 + seed, 3, 'cy').hline(9 - seed, 13 - seed, 8, 'ctl');
-  img.hline(4 + seed, 6 + seed, 12, 'cwl');
-  img.set(12 - seed, 5, 'nm').set(3 + seed, 13, 'cy');
+  // Broken, drifting reflections kept inside y=1..14 so adjacent vertical and
+  // horizontal canal tiles connect seamlessly without border or stripe seams.
+  const shiftY = seed * 2;
+  const shiftX = seed;
+  const innerY = (y) => 1 + ((y + shiftY) % 14);
+  const streaks = [
+    { x: 2 + shiftX, y: innerY(1), len: 3, k: 'cwl' },
+    { x: 10 - shiftX, y: innerY(4), len: 4, k: 'cwl' },
+    { x: 4 + shiftX, y: innerY(8), len: 3, k: 'ctl' },
+    { x: 9 - shiftX, y: innerY(12), len: 3, k: 'cwl' },
+  ];
+  for (const streak of streaks) {
+    img.hline(streak.x, Math.min(14, streak.x + streak.len - 1), streak.y, streak.k);
+  }
+  img.set(6 + shiftX, innerY(3), 'cy').set(12 - shiftX, innerY(10), 'nm');
+  img.set(3 + shiftX, innerY(13), 'cwl');
   return img;
 }
 function cyberShore(dir) {
-  const img = cyberCanal(0);
-  // Neon rim light on the bank side, dark metal lip behind it.
-  if (dir === 'n') { img.rect(0, 0, 15, 2, 'asd'); img.hline(0, 15, 3, 'cy'); }
-  if (dir === 's') { img.rect(0, 13, 15, 15, 'asd'); img.hline(0, 15, 12, 'cy'); }
-  if (dir === 'w') { img.rect(0, 0, 2, 15, 'asd'); img.vline(3, 0, 15, 'cy'); }
-  if (dir === 'e') { img.rect(13, 0, 15, 15, 'asd'); img.vline(12, 0, 15, 'cy'); }
+  // Match terrain.ts shoreline semantics: `dir` points toward the canal water
+  // (e.g. `e` sits west of water with asphalt on x=0..6 and canal on x=10..15).
+  const img = new Img(16, 16).rect(0, 0, 15, 15, 'as');
+  for (let i = 0; i < 6; i++) img.set((i * 7 + 3) % 16, (i * 5 + 2) % 16, 'asl');
+  if (dir === 'e') {
+    img.rect(10, 0, 15, 15, 'cw');
+    img.vline(9, 0, 15, 'cwl').vline(8, 0, 15, 'cy').vline(7, 0, 15, 'asd');
+    img.set(13, 3, 'cwl').set(12, 10, 'ctl').set(14, 13, 'cy');
+  } else if (dir === 'w') {
+    img.rect(0, 0, 5, 15, 'cw');
+    img.vline(6, 0, 15, 'cwl').vline(7, 0, 15, 'cy').vline(8, 0, 15, 'asd');
+    img.set(2, 4, 'cwl').set(3, 11, 'ctl').set(1, 14, 'cy');
+  } else if (dir === 'n') {
+    img.rect(0, 0, 15, 5, 'cw');
+    img.hline(0, 15, 6, 'cwl').hline(0, 15, 7, 'cy').hline(0, 15, 8, 'asd');
+    img.set(4, 2, 'cwl').set(11, 3, 'ctl').set(13, 1, 'cy');
+  } else if (dir === 's') {
+    img.rect(0, 10, 15, 15, 'cw');
+    img.hline(0, 15, 9, 'cwl').hline(0, 15, 8, 'cy').hline(0, 15, 7, 'asd');
+    img.set(3, 13, 'cwl').set(10, 12, 'ctl').set(12, 14, 'cy');
+  }
   return img;
 }
 function cyberBridge() {

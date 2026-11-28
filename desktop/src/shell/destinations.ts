@@ -8,7 +8,7 @@ export interface Destination {
   component: LazyExoticComponent<ComponentType>;
 }
 
-export type DestinationPath = '/focus' | '/world' | '/providers' | '/terminal';
+export type DestinationPath = '/focus' | '/world' | '/providers' | '/library' | '/terminal';
 
 export const DESTINATIONS: readonly Destination[] = [
   {
@@ -28,6 +28,12 @@ export const DESTINATIONS: readonly Destination[] = [
     label: 'Providers',
     question: 'Which installed tools and workspace capabilities can Veasel use?',
     component: lazy(() => import('../features/providers/ProvidersView')),
+  },
+  {
+    path: '/library',
+    label: 'Library',
+    question: 'Which curated Veasel plugins and linked packages are available?',
+    component: lazy(() => import('../features/library/LibraryView')),
   },
   {
     path: '/terminal',

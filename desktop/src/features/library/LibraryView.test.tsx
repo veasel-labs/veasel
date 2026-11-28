@@ -1,0 +1,257 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  VeaselLibraryBridge,
+  VeaselLibraryCatalog,
+  VeaselPluginCatalog,
+  VeaselPluginLinkCatalog,
+} from '../../data/veasel-bridge';
+import { ReceiptsProvider } from '../../ui';
+import LibraryView from './LibraryView';
+
+function makeBridge(overrides: Partial<VeaselLibraryBridge> = {}): VeaselLibraryBridge {
+  const catalog: VeaselLibraryCatalog = {
+    name: 'veasel-curated',
+    entries: [
+      {
+        id: 'veasel-essentials',
+        version: '0.1.0',
+        license: 'MIT',
+        trust: 'first-party',
+        review: 'approved',
+        installable: true,
+        installable_reason: '',
+        opt_in_required: false,
+        permissions_summary: 'shell=false network=false mcp=none hooks=none dangerous_permissions=none',
+        installed: true,
+        review_provenance_valid: true,
+      },
+      {
+        id: 'approved-external',
+        version: '1.2.0',
+        license: 'Apache-2.0',
+        trust: 'verified',
+        review: 'approved',
+        installable: true,
+        installable_reason: '',
+        opt_in_required: false,
+        permissions_summary: 'shell=false network=true mcp=none hooks=none dangerous_permissions=none',
+        installed: false,
+        review_provenance_valid: true,
+      },
+      {
+        id: 'community-power',
+        version: '0.4.0',
+        license: 'MIT',
+        trust: 'community',
+        review: 'approved',
+        installable: true,
+        installable_reason: '',
+        opt_in_required: true,
+        permissions_summary: 'shell=true network=false mcp=none hooks=none dangerous_permissions=exec-host',
+        installed: false,
+        review_provenance_valid: true,
+      },
+      {
+        id: 'pending-review-plugin',
+        version: '0.9.0',
+        license: 'MIT',
+        trust: 'community',
+        review: 'pending-initial-review',
+        installable: false,
+        installable_reason: 'review is not approved (pending-initial-review)',
+        opt_in_required: true,
+        permissions_summary: 'shell=false network=false mcp=none hooks=none dangerous_permissions=none',
+        installed: false,
+        review_provenance_valid: false,
+      },
+    ],
+  };
+
+  const links: VeaselPluginLinkCatalog = {
+    links: [
+      {
+        name: 'veasel-essentials',
+        path: '/opt/veasel/bundled/veasel-essentials',
+        version: '0.1.0',
+        description: 'Core workspace skills for Veasel sessions.',
+        display_name: 'Veasel Essentials',
+        skill_count: 3,
+        mcp_server_count: 1,
+      },
+    ],
+    diagnostics: [],
+  };
+
+  const plugins: VeaselPluginCatalog = {
+    plugins: [
+      {
+        name: 'veasel-essentials',
+        version: '0.1.0',
+        description: 'Core workspace skills for Veasel sessions.',
+        origin: 'link',
+        veasel_extension: { display_name: 'Veasel Essentials' },
+        skills: [{ name: 'triage', description: 'Inspect workspace health.' }],
+        mcp_servers: [{ name: 'docs-mcp', transport: 'stdio' }],
+        diagnostics: [],
+      },
+    ],
+    diagnostics: [],
+  };
+
+  return {
+    listLibrary: vi.fn().mockResolvedValue(catalog),
+    listPluginLinks: vi.fn().mockResolvedValue(links),
+    listPlugins: vi.fn().mockResolvedValue(plugins),
+    installLibraryEntry: vi.fn().mockResolvedValue({
+      name: 'approved-external',
+      path: '/cache/approved-external',
+      skill_count: 2,
+      mcp_server_count: 0,
+    }),
+    removeLibraryEntry: vi.fn().mockResolvedValue({ removed: 'veasel-essentials' }),
+    addPluginLink: vi.fn().mockResolvedValue({
+      name: 'local-plugin',
+      path: '/tmp/local-plugin',
+      skill_count: 1,
+      mcp_server_count: 0,
+    }),
+    removePluginLink: vi.fn().mockResolvedValue({ removed: 'veasel-essentials' }),
+    ...overrides,
+  };
+}
+
+function renderLibrary(bridge: VeaselLibraryBridge) {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/library']}>
+        <ReceiptsProvider>
+          <LibraryView bridge={bridge} />
+        </ReceiptsProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe('LibraryView', () => {
+  it('renders approved provenance-valid plugins alongside pending/unverified entries and honest status', async () => {
+    const bridge = makeBridge();
+    renderLibrary(bridge);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Plugin Library' })).toBeInTheDocument();
+    const essentialsHeading = await screen.findByRole('heading', { level: 3, name: 'Veasel Essentials' });
+    const essentialsCard = essentialsHeading.closest('article')!;
+    expect(within(essentialsCard).getByText('Core workspace skills for Veasel sessions.')).toBeInTheDocument();
+    expect(within(essentialsCard).getByText('3 skills · 1 MCP server')).toBeInTheDocument();
+
+    const approvedCard = screen.getByRole('heading', { level: 3, name: 'approved-external' }).closest('article')!;
+    expect(within(approvedCard).getByText('Verified')).toBeInTheDocument();
+    expect(within(approvedCard).getByText('Provenance verified')).toBeInTheDocument();
+    expect(within(approvedCard).getByText('network=true')).toHaveAttribute('data-elevated', 'true');
+    expect(within(approvedCard).getByRole('button', { name: 'Install' })).toBeEnabled();
+
+    const pendingCard = screen.getByRole('heading', { level: 3, name: 'pending-review-plugin' }).closest('article')!;
+    expect(within(pendingCard).getByText('Provenance unverified')).toBeInTheDocument();
+    expect(within(pendingCard).getByText(/Blocked: review is not approved/)).toBeInTheDocument();
+    expect(within(pendingCard).getByRole('button', { name: 'Install unavailable' })).toBeDisabled();
+  });
+
+  it('requires explicit community opt-in and dangerous permissions acknowledgement before installing', async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    renderLibrary(bridge);
+
+    const communityCard = (await screen.findByRole('heading', { level: 3, name: 'community-power' })).closest(
+      'article',
+    )!;
+    await user.click(within(communityCard).getByRole('button', { name: 'Install' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Install community-power?' });
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Confirm install' });
+    expect(confirmBtn).toBeDisabled();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /community plugin/i }));
+    expect(confirmBtn).toBeDisabled();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /dangerous permissions/i }));
+    expect(confirmBtn).toBeEnabled();
+
+    await user.click(confirmBtn);
+    await waitFor(() => {
+      expect(bridge.installLibraryEntry).toHaveBeenCalledWith('community-power', {
+        allow_community: true,
+        accept_dangerous: true,
+        update: false,
+      });
+    });
+  });
+
+  it('filters catalog entries by search query and availability filter', async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    renderLibrary(bridge);
+
+    await screen.findByRole('heading', { level: 3, name: 'Veasel Essentials' });
+    await user.click(screen.getByRole('button', { name: /Installed \(1\)/ }));
+    expect(screen.getByRole('heading', { level: 3, name: 'Veasel Essentials' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 3, name: 'approved-external' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /All \(4\)/ }));
+    await user.type(screen.getByLabelText('Filter catalog'), 'apache');
+    expect(screen.getByRole('heading', { level: 3, name: 'approved-external' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 3, name: 'Veasel Essentials' })).not.toBeInTheDocument();
+  });
+
+  it('renders empty and error catalog states without hiding managed plugin links', async () => {
+    const emptyBridge = makeBridge({
+      listLibrary: vi.fn().mockResolvedValue({ name: 'empty', entries: [] }),
+    });
+    const { unmount } = renderLibrary(emptyBridge);
+    expect(await screen.findByText('No plugins are listed in the Library catalog.')).toBeInTheDocument();
+    unmount();
+
+    const errorBridge = makeBridge({
+      listLibrary: vi.fn().mockRejectedValue(new Error('no library catalog is configured or bundled')),
+    });
+    renderLibrary(errorBridge);
+    expect(await screen.findByText('Plugin library catalog is unavailable')).toBeInTheDocument();
+    expect(screen.getByText('no library catalog is configured or bundled')).toBeInTheDocument();
+    // Managed plugin links from GET /v1/plugins/links still render cleanly.
+    expect(await screen.findByText('/opt/veasel/bundled/veasel-essentials')).toBeInTheDocument();
+  });
+
+  it('uninstalls an installed Library plugin and links/unlinks local packages via the real endpoints', async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    renderLibrary(bridge);
+
+    const installedCard = (await screen.findByRole('heading', { level: 3, name: 'Veasel Essentials' })).closest(
+      'article',
+    )!;
+    await user.click(within(installedCard).getByRole('button', { name: 'Uninstall' }));
+    const confirmDialog = screen.getByRole('dialog', { name: 'Uninstall veasel-essentials?' });
+    await user.click(within(confirmDialog).getByRole('button', { name: 'Uninstall plugin' }));
+    await waitFor(() => expect(bridge.removeLibraryEntry).toHaveBeenCalledWith('veasel-essentials'));
+
+    await user.click(screen.getByRole('button', { name: 'Link local plugin' }));
+    const linkDialog = screen.getByRole('dialog', { name: 'Link a local Agent Plugin' });
+    await user.type(within(linkDialog).getByLabelText('Absolute package path'), '/tmp/local-plugin');
+    await user.click(within(linkDialog).getByRole('checkbox', { name: /Replace an existing managed link/i }));
+    await user.click(within(linkDialog).getByRole('button', { name: 'Link package' }));
+    await waitFor(() => expect(bridge.addPluginLink).toHaveBeenCalledWith('/tmp/local-plugin', true));
+
+    await user.click(screen.getByRole('button', { name: 'Unlink' }));
+    const unlinkDialog = screen.getByRole('dialog', { name: 'Unlink veasel-essentials?' });
+    await user.click(within(unlinkDialog).getByRole('button', { name: 'Unlink plugin' }));
+    await waitFor(() => expect(bridge.removePluginLink).toHaveBeenCalledWith('veasel-essentials'));
+  });
+});

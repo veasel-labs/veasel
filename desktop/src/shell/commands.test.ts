@@ -5,7 +5,7 @@ import { filterCommands, PALETTE_COMMANDS } from './commands';
 describe('command palette routes', () => {
   it('offers only registered destinations and valid world jumps', () => {
     const paths = new Set(DESTINATIONS.map((destination) => destination.path));
-    expect(paths).toEqual(new Set(['/focus', '/world', '/providers', '/terminal']));
+    expect(paths).toEqual(new Set(['/focus', '/world', '/providers', '/library', '/terminal']));
 
     for (const command of PALETTE_COMMANDS) {
       switch (command.action.type) {
@@ -29,8 +29,8 @@ describe('command palette routes', () => {
     }
   });
 
-  it('keeps the real Focus, World, Providers, and Terminal routes searchable', () => {
-    for (const path of ['/focus', '/world', '/providers', '/terminal']) {
+  it('keeps the real Focus, World, Providers, Library, and Terminal routes searchable', () => {
+    for (const path of ['/focus', '/world', '/providers', '/library', '/terminal']) {
       expect(
         PALETTE_COMMANDS.some((command) => command.action.type === 'navigate' && command.action.path === path),
       ).toBe(true);

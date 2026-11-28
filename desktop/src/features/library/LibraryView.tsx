@@ -1,0 +1,861 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useBackend } from '../../data/backend';
+import {
+  createVeaselLibraryBridge,
+  type VeaselLibraryBridge,
+  type VeaselLibraryEntry,
+  type VeaselPluginCatalogEntry,
+  type VeaselPluginLink,
+} from '../../data/veasel-bridge';
+import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
+import { useSessionContext } from '../../shell/useSessionContext';
+import {
+  Button,
+  ButtonRow,
+  ConfirmAction,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  Grid,
+  KeyValue,
+  LoadingState,
+  Mono,
+  PageHeader,
+  Panel,
+  Stack,
+  StatusBadge,
+  Table,
+  TextInput,
+  useActionReceipt,
+  type Tone,
+} from '../../ui';
+import styles from './libraryView.module.css';
+
+type CatalogFilter = 'all' | 'installable' | 'installed';
+
+interface PermissionPart {
+  key: string;
+  value: string;
+  elevated: boolean;
+}
+
+export function parsePermissionsSummary(summary: string): PermissionPart[] {
+  if (!summary.trim()) return [];
+  return summary
+    .trim()
+    .split(/\s+/)
+    .map((token) => {
+      const idx = token.indexOf('=');
+      if (idx < 0) return { key: token, value: 'declared', elevated: false };
+      const key = token.slice(0, idx);
+      const value = token.slice(idx + 1) || 'none';
+      const elevated =
+        (key === 'shell' && value !== 'false' && value !== 'none') ||
+        (key === 'network' && value !== 'false' && value !== 'none') ||
+        (key === 'dangerous_permissions' && value !== 'none' && value !== 'false');
+      return { key, value, elevated };
+    });
+}
+
+export function hasDangerousPermissions(summary: string): boolean {
+  return parsePermissionsSummary(summary).some(
+    (part) => part.key === 'dangerous_permissions' && part.value !== 'none' && part.value !== 'false',
+  );
+}
+
+function trustBadge(trust: string): { tone: Tone; label: string } {
+  switch (trust) {
+    case 'first-party':
+      return { tone: 'ok', label: 'First-party' };
+    case 'verified':
+      return { tone: 'info', label: 'Verified' };
+    case 'community':
+      return { tone: 'warn', label: 'Community' };
+    case 'experimental':
+      return { tone: 'idle', label: 'Experimental' };
+    default:
+      return { tone: 'idle', label: trust || 'Unknown trust' };
+  }
+}
+
+function provenanceBadge(entry: VeaselLibraryEntry): { tone: Tone; label: string } {
+  if (entry.review === 'revoked') return { tone: 'err', label: 'Revoked' };
+  if (entry.review_provenance_valid === false) return { tone: 'err', label: 'Provenance unverified' };
+  if (entry.review_provenance_valid === true && entry.installable) {
+    return { tone: 'ok', label: 'Provenance verified' };
+  }
+  if (!entry.installable) {
+    return {
+      tone: 'warn',
+      label: entry.review === 'pending-initial-review' ? 'Pending review' : 'Not installable',
+    };
+  }
+  return { tone: 'info', label: 'Approved' };
+}
+
+function useVeaselLibraryBridge(injected?: VeaselLibraryBridge): VeaselLibraryBridge | null {
+  const { backendUrl } = useBackend();
+  const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (injected || backendUrl) return;
+    let cancelled = false;
+    void resolveVeaselBackendUrl().then((url) => {
+      if (!cancelled) setFallbackUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [backendUrl, injected]);
+
+  const effectiveUrl = backendUrl ?? fallbackUrl;
+  return useMemo(() => {
+    if (injected) return injected;
+    return effectiveUrl ? createVeaselLibraryBridge({ baseUrl: effectiveUrl }) : null;
+  }, [injected, effectiveUrl]);
+}
+
+export default function LibraryView({ bridge: injectedBridge }: { bridge?: VeaselLibraryBridge } = {}) {
+  const bridge = useVeaselLibraryBridge(injectedBridge);
+  const { context } = useSessionContext();
+  const queryClient = useQueryClient();
+
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<CatalogFilter>('all');
+  const [reviewEntry, setReviewEntry] = useState<{ entry: VeaselLibraryEntry; update: boolean } | null>(null);
+  const [allowCommunity, setAllowCommunity] = useState(false);
+  const [acceptDangerous, setAcceptDangerous] = useState(false);
+
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [linkPath, setLinkPath] = useState('');
+  const [linkReplace, setLinkReplace] = useState(false);
+
+  const installReceipt = useActionReceipt('Library plugin installed');
+  const removeReceipt = useActionReceipt('Plugin link removed');
+  const linkReceipt = useActionReceipt('Local plugin linked');
+
+  const libraryQuery = useQuery({
+    queryKey: ['veasel', 'plugins', 'library'],
+    queryFn: () => {
+      if (!bridge) throw new Error('Veasel backend is not connected.');
+      return bridge.listLibrary();
+    },
+    enabled: bridge !== null,
+    retry: false,
+  });
+
+  const linksQuery = useQuery({
+    queryKey: ['veasel', 'plugins', 'links'],
+    queryFn: () => {
+      if (!bridge) throw new Error('Veasel backend is not connected.');
+      return bridge.listPluginLinks();
+    },
+    enabled: bridge !== null,
+    retry: false,
+  });
+
+  const pluginsQuery = useQuery({
+    queryKey: ['veasel', 'plugins', 'active', context.workspace],
+    queryFn: () => {
+      if (!bridge) throw new Error('Veasel backend is not connected.');
+      return bridge.listPlugins(context.workspace);
+    },
+    enabled: bridge !== null,
+    retry: false,
+  });
+
+  const invalidatePluginQueries = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['veasel', 'plugins', 'library'] }),
+      queryClient.invalidateQueries({ queryKey: ['veasel', 'plugins', 'links'] }),
+      queryClient.invalidateQueries({ queryKey: ['veasel', 'plugins', 'active'] }),
+    ]);
+
+  const installMutation = useMutation({
+    mutationFn: ({
+      id,
+      allow_community,
+      accept_dangerous,
+      update,
+    }: {
+      id: string;
+      allow_community: boolean;
+      accept_dangerous: boolean;
+      update: boolean;
+    }) => {
+      if (!bridge) throw new Error('Veasel backend is not connected.');
+      return bridge.installLibraryEntry(id, { allow_community, accept_dangerous, update });
+    },
+    onSuccess: async (link) => {
+      await invalidatePluginQueries();
+      installReceipt.onSuccess?.({ message: `${link.display_name || link.name} (${link.skill_count} skills)` });
+      setReviewEntry(null);
+    },
+    onError: (error) => {
+      installReceipt.onError?.(error);
+    },
+  });
+
+  const removeLibraryMutation = useMutation({
+    mutationFn: (id: string) => {
+      if (!bridge) throw new Error('Veasel backend is not connected.');
+      return bridge.removeLibraryEntry(id);
+    },
+    onSuccess: async (res) => {
+      await invalidatePluginQueries();
+      removeReceipt.onSuccess?.({ message: `Removed ${res.removed}` });
+    },
+    onError: (error) => {
+      removeReceipt.onError?.(error);
+    },
+  });
+
+  const addLinkMutation = useMutation({
+    mutationFn: ({ path, replace }: { path: string; replace: boolean }) => {
+      if (!bridge) throw new Error('Veasel backend is not connected.');
+      return bridge.addPluginLink(path, replace);
+    },
+    onSuccess: async (link) => {
+      await invalidatePluginQueries();
+      linkReceipt.onSuccess?.({ message: `Linked ${link.display_name || link.name}` });
+      setLinkDialogOpen(false);
+      setLinkPath('');
+      setLinkReplace(false);
+    },
+    onError: (error) => {
+      linkReceipt.onError?.(error);
+    },
+  });
+
+  const removeLinkMutation = useMutation({
+    mutationFn: (name: string) => {
+      if (!bridge) throw new Error('Veasel backend is not connected.');
+      return bridge.removePluginLink(name);
+    },
+    onSuccess: async (res) => {
+      await invalidatePluginQueries();
+      removeReceipt.onSuccess?.({ message: `Unlinked ${res.removed}` });
+    },
+    onError: (error) => {
+      removeReceipt.onError?.(error);
+    },
+  });
+
+  const linksByName = useMemo(() => {
+    const map = new Map<string, VeaselPluginLink>();
+    for (const link of linksQuery.data?.links ?? []) map.set(link.name, link);
+    return map;
+  }, [linksQuery.data]);
+
+  const pluginsByName = useMemo(() => {
+    const map = new Map<string, VeaselPluginCatalogEntry>();
+    for (const plugin of pluginsQuery.data?.plugins ?? []) map.set(plugin.name, plugin);
+    return map;
+  }, [pluginsQuery.data]);
+
+  const needle = search.trim().toLocaleLowerCase();
+  const entries = useMemo(() => libraryQuery.data?.entries ?? [], [libraryQuery.data]);
+  const filteredEntries = useMemo(() => {
+    return entries.filter((entry) => {
+      const link = linksByName.get(entry.id);
+      const plugin = pluginsByName.get(entry.id);
+      const isInstalled = entry.installed || Boolean(link);
+      if (filter === 'installable' && !entry.installable) return false;
+      if (filter === 'installed' && !isInstalled) return false;
+      if (!needle) return true;
+      return [
+        entry.id,
+        entry.trust,
+        entry.review,
+        entry.license,
+        entry.permissions_summary,
+        link?.display_name ?? '',
+        link?.description ?? '',
+        plugin?.veasel_extension?.display_name ?? '',
+        plugin?.description ?? '',
+      ]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(needle);
+    });
+  }, [entries, filter, linksByName, needle, pluginsByName]);
+
+  const openInstallReview = (entry: VeaselLibraryEntry, update = false) => {
+    installMutation.reset();
+    setAllowCommunity(false);
+    setAcceptDangerous(false);
+    setReviewEntry({ entry, update });
+  };
+
+  const refreshAll = () => {
+    void libraryQuery.refetch();
+    void linksQuery.refetch();
+    void pluginsQuery.refetch();
+  };
+
+  const reviewNeedsCommunityOptIn = Boolean(
+    reviewEntry && (reviewEntry.entry.opt_in_required || reviewEntry.entry.trust === 'community'),
+  );
+  const reviewHasDangerous = Boolean(reviewEntry && hasDangerousPermissions(reviewEntry.entry.permissions_summary));
+  const reviewCanConfirm =
+    Boolean(reviewEntry?.entry.installable) &&
+    (!reviewNeedsCommunityOptIn || allowCommunity) &&
+    (!reviewHasDangerous || acceptDangerous) &&
+    !installMutation.isPending;
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Library"
+        title="Plugin Library"
+        lede="Curated Agent Plugins from the Veasel catalog, provenance-checked before installation, alongside operator-linked packages and active runtime plugins."
+        actions={
+          <ButtonRow>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                addLinkMutation.reset();
+                setLinkDialogOpen(true);
+              }}
+            >
+              Link local plugin
+            </Button>
+            <Button size="sm" onClick={refreshAll}>
+              Refresh catalog
+            </Button>
+          </ButtonRow>
+        }
+      />
+
+      <Stack>
+        <div className={styles.toolbar}>
+          <Field label="Filter catalog" hint="Search by plugin id, display name, trust tier, or declared permissions.">
+            {(control) => (
+              <TextInput
+                {...control}
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search curated plugins…"
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <div className={styles.filterGroup} role="group" aria-label="Catalog availability filter">
+            {(
+              [
+                ['all', `All (${entries.length})`],
+                ['installable', `Installable (${entries.filter((entry) => entry.installable).length})`],
+                [
+                  'installed',
+                  `Installed (${entries.filter((entry) => entry.installed || linksByName.has(entry.id)).length})`,
+                ],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={styles.filterButton}
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <Panel
+          title="Curated plugin catalog"
+          meta={
+            libraryQuery.data
+              ? `${libraryQuery.data.name || 'library'} · ${filteredEntries.length} of ${entries.length} plugins`
+              : 'GET /v1/plugins/library'
+          }
+        >
+          {bridge === null || libraryQuery.isPending ? <LoadingState label="Loading plugin library catalog" /> : null}
+          {libraryQuery.isError ? (
+            <div className={styles.connectionState}>
+              <ErrorState
+                title="Plugin library catalog is unavailable"
+                error={libraryQuery.error}
+                guidance="Configure VEASEL_CATALOG_PATH or bundle catalog.json with the Veasel backend, then retry. Managed local plugin links below remain available."
+                onRetry={() => void libraryQuery.refetch()}
+                retryLabel="Retry catalog"
+              />
+            </div>
+          ) : null}
+          {libraryQuery.data && entries.length === 0 ? (
+            <EmptyState title="No plugins are listed in the Library catalog.">
+              The configured catalog contains zero entries. Link a local plugin directory if you want to load one
+              manually.
+            </EmptyState>
+          ) : null}
+          {libraryQuery.data && entries.length > 0 && filteredEntries.length === 0 ? (
+            <EmptyState title="No catalog plugins match the current filter.">
+              Clear the search query or switch back to All to inspect every entry.
+            </EmptyState>
+          ) : null}
+          {libraryQuery.data && filteredEntries.length > 0 ? (
+            <div className={styles.catalogGrid}>
+              {filteredEntries.map((entry) => {
+                const link = linksByName.get(entry.id);
+                const plugin = pluginsByName.get(entry.id);
+                const displayName = link?.display_name || plugin?.veasel_extension?.display_name || entry.id;
+                const description = link?.description || plugin?.description || '';
+                const isInstalled = entry.installed || Boolean(link);
+                const trust = trustBadge(entry.trust);
+                const provenance = provenanceBadge(entry);
+                const permissions = parsePermissionsSummary(entry.permissions_summary);
+
+                return (
+                  <article
+                    key={entry.id}
+                    className={styles.card}
+                    data-installed={isInstalled || undefined}
+                    data-blocked={!entry.installable || undefined}
+                  >
+                    <header className={styles.cardHeader}>
+                      <div className={styles.cardHeading}>
+                        <h3 className={styles.cardTitle}>{displayName}</h3>
+                        <p className={styles.cardSubtitle}>
+                          <Mono>{entry.id}</Mono>
+                          <span>v{entry.version || '0.0.0'}</span>
+                          {entry.license ? <span>{entry.license}</span> : null}
+                        </p>
+                      </div>
+                      <StatusBadge
+                        tone={isInstalled ? 'ok' : 'idle'}
+                        label={isInstalled ? (link ? 'Installed · Linked' : 'Installed') : 'Not installed'}
+                      />
+                    </header>
+
+                    <div className={styles.badges}>
+                      <StatusBadge tone={trust.tone} label={trust.label} />
+                      <StatusBadge tone={provenance.tone} label={provenance.label} />
+                      {entry.opt_in_required ? <StatusBadge tone="warn" label="Opt-in required" /> : null}
+                    </div>
+
+                    {description ? (
+                      <p className={styles.description}>{description}</p>
+                    ) : (
+                      <p className={styles.descriptionMuted}>
+                        Catalog metadata only — manifest description is read from plugin.json once installed or linked.
+                      </p>
+                    )}
+
+                    {permissions.length > 0 ? (
+                      <div className={styles.permissions} aria-label={`Declared permissions for ${entry.id}`}>
+                        {permissions.map((perm) => (
+                          <span key={perm.key} className={styles.permChip} data-elevated={perm.elevated || undefined}>
+                            {perm.key}={perm.value}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    <KeyValue
+                      items={[
+                        { label: 'Review status', value: entry.review || 'Unknown' },
+                        {
+                          label: 'Provenance',
+                          value:
+                            entry.review_provenance_valid === true
+                              ? 'Valid and pinned'
+                              : entry.review_provenance_valid === false
+                                ? 'Missing or mismatched'
+                                : 'Not reported by backend',
+                        },
+                        ...(link
+                          ? [
+                              {
+                                label: 'Components',
+                                value: `${link.skill_count} ${link.skill_count === 1 ? 'skill' : 'skills'} · ${link.mcp_server_count} MCP ${link.mcp_server_count === 1 ? 'server' : 'servers'}`,
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
+
+                    {!entry.installable && entry.installable_reason ? (
+                      <p className={styles.blockedReason}>Blocked: {entry.installable_reason}</p>
+                    ) : null}
+
+                    <footer className={styles.cardFooter}>
+                      {isInstalled ? (
+                        <ButtonRow>
+                          {entry.installable ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => openInstallReview(entry, true)}
+                              busy={installMutation.isPending && installMutation.variables?.id === entry.id}
+                            >
+                              Update
+                            </Button>
+                          ) : null}
+                          <ConfirmAction
+                            label="Uninstall"
+                            size="sm"
+                            variant="danger"
+                            title={`Uninstall ${entry.id}?`}
+                            description="Removes the managed plugin symlink and registry entry. Preserves PLUGIN_DATA on disk and never deletes non-link directories."
+                            confirmLabel="Uninstall plugin"
+                            busy={removeLibraryMutation.isPending && removeLibraryMutation.variables === entry.id}
+                            onConfirm={() => removeLibraryMutation.mutate(entry.id)}
+                          />
+                        </ButtonRow>
+                      ) : entry.installable ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => openInstallReview(entry, false)}
+                          busy={installMutation.isPending && installMutation.variables?.id === entry.id}
+                        >
+                          Install
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="secondary" disabled>
+                          Install unavailable
+                        </Button>
+                      )}
+                    </footer>
+                  </article>
+                );
+              })}
+            </div>
+          ) : null}
+          {removeLibraryMutation.isError ? (
+            <p className={styles.reviewNotice} role="alert">
+              {removeLibraryMutation.error.message}
+            </p>
+          ) : null}
+        </Panel>
+
+        <Grid>
+          <Panel
+            title="Managed plugin links"
+            meta={linksQuery.data ? `${linksQuery.data.links.length} linked packages` : 'GET /v1/plugins/links'}
+          >
+            {bridge === null || linksQuery.isPending ? <LoadingState label="Reading managed plugin links" /> : null}
+            {linksQuery.isError ? (
+              <div className={styles.connectionState}>
+                <ErrorState
+                  title="Managed plugin links could not be read"
+                  error={linksQuery.error}
+                  onRetry={() => void linksQuery.refetch()}
+                  retryLabel="Retry links"
+                />
+              </div>
+            ) : null}
+            {linksQuery.data ? (
+              <>
+                {linksQuery.data.links.length === 0 ? (
+                  <EmptyState title="No operator-linked plugins yet.">
+                    Install a plugin from the curated catalog above or link a local Agent Plugin directory.
+                  </EmptyState>
+                ) : (
+                  <Table caption="Symlinked Agent Plugin packages registered with Veasel">
+                    <thead>
+                      <tr>
+                        <th scope="col">Plugin</th>
+                        <th scope="col">Components</th>
+                        <th scope="col">Package path</th>
+                        <th scope="col">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {linksQuery.data.links.map((link) => (
+                        <tr key={link.name}>
+                          <th scope="row">
+                            <span>{link.display_name || link.name}</span>
+                            {link.version ? <small className={styles.descriptionMuted}>v{link.version}</small> : null}
+                            {link.description ? <small className={styles.description}>{link.description}</small> : null}
+                          </th>
+                          <td>
+                            {link.skill_count} {link.skill_count === 1 ? 'skill' : 'skills'} · {link.mcp_server_count}{' '}
+                            MCP
+                          </td>
+                          <td>
+                            <Mono>{link.path}</Mono>
+                          </td>
+                          <td>
+                            <ConfirmAction
+                              label="Unlink"
+                              size="sm"
+                              variant="danger"
+                              title={`Unlink ${link.name}?`}
+                              description="Removes the managed symlink from the plugin directory. The source folder on disk and any PLUGIN_DATA remain untouched."
+                              confirmLabel="Unlink plugin"
+                              busy={removeLinkMutation.isPending && removeLinkMutation.variables === link.name}
+                              onConfirm={() => removeLinkMutation.mutate(link.name)}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                )}
+                {linksQuery.data.diagnostics.length > 0 ? (
+                  <details className={styles.diagnostics}>
+                    <summary>{linksQuery.data.diagnostics.length} link diagnostics</summary>
+                    <ul>
+                      {linksQuery.data.diagnostics.map((diag, index) => (
+                        <li key={`${diag.component}-${index}`}>
+                          <Mono>{diag.component}</Mono>: {diag.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
+                {removeLinkMutation.isError ? (
+                  <p className={styles.reviewNotice} role="alert">
+                    {removeLinkMutation.error.message}
+                  </p>
+                ) : null}
+              </>
+            ) : null}
+          </Panel>
+
+          <Panel
+            title="Active runtime plugins"
+            meta={
+              pluginsQuery.data
+                ? `${pluginsQuery.data.plugins.length} discovered`
+                : context.workspace || 'GET /v1/plugins'
+            }
+          >
+            {bridge === null || pluginsQuery.isPending ? <LoadingState label="Inspecting runtime plugins" /> : null}
+            {pluginsQuery.isError ? (
+              <div className={styles.connectionState}>
+                <ErrorState
+                  title="Active plugins could not be inspected"
+                  error={pluginsQuery.error}
+                  onRetry={() => void pluginsQuery.refetch()}
+                  retryLabel="Retry discovery"
+                />
+              </div>
+            ) : null}
+            {pluginsQuery.data ? (
+              <>
+                {pluginsQuery.data.plugins.length === 0 ? (
+                  <EmptyState title="No active plugins discovered in the runtime." />
+                ) : (
+                  <Table caption="Discovered plugins and standalone skills exposed to sessions">
+                    <thead>
+                      <tr>
+                        <th scope="col">Plugin</th>
+                        <th scope="col">Origin</th>
+                        <th scope="col">Capabilities</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pluginsQuery.data.plugins.map((plugin) => (
+                        <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
+                          <th scope="row">
+                            <span>{plugin.veasel_extension?.display_name || plugin.name}</span>
+                            {plugin.version ? (
+                              <small className={styles.descriptionMuted}>v{plugin.version}</small>
+                            ) : null}
+                            {plugin.description ? (
+                              <small className={styles.description}>{plugin.description}</small>
+                            ) : null}
+                          </th>
+                          <td>
+                            <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
+                          </td>
+                          <td>
+                            <span>
+                              {plugin.skills.length} {plugin.skills.length === 1 ? 'skill' : 'skills'} ·{' '}
+                              {plugin.mcp_servers.length} MCP
+                            </span>
+                            {plugin.skills.length > 0 || plugin.mcp_servers.length > 0 ? (
+                              <details className={styles.componentDetails}>
+                                <summary>Inspect components</summary>
+                                <ul>
+                                  {plugin.skills.map((skill) => (
+                                    <li key={`skill:${skill.name}`}>
+                                      skill <Mono>{skill.name}</Mono>
+                                      {skill.description ? ` — ${skill.description}` : ''}
+                                    </li>
+                                  ))}
+                                  {plugin.mcp_servers.map((mcp) => (
+                                    <li key={`mcp:${mcp.name}`}>
+                                      mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            ) : null}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                )}
+                {pluginsQuery.data.diagnostics.length > 0 ? (
+                  <details className={styles.diagnostics}>
+                    <summary>{pluginsQuery.data.diagnostics.length} discovery diagnostics</summary>
+                    <ul>
+                      {pluginsQuery.data.diagnostics.map((diag, index) => (
+                        <li key={`${diag.component}-${index}`}>
+                          <Mono>{diag.component}</Mono>: {diag.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
+              </>
+            ) : null}
+          </Panel>
+        </Grid>
+
+        <p className={styles.footnote}>
+          External Library packages are pinned to an exact commit SHA and verified against review provenance by the
+          Veasel backend before linking. Unapproved or revoked entries remain read-only.
+        </p>
+      </Stack>
+
+      <Dialog
+        open={reviewEntry !== null}
+        closeDisabled={installMutation.isPending}
+        onClose={() => {
+          if (installMutation.isPending) return;
+          setReviewEntry(null);
+          installMutation.reset();
+        }}
+        title={
+          reviewEntry
+            ? `${reviewEntry.update ? 'Update' : 'Install'} ${reviewEntry.entry.id}?`
+            : 'Review plugin installation'
+        }
+        description="The Veasel backend verifies review provenance and commit pinning before linking the package into your plugin directory."
+        footer={
+          <ButtonRow>
+            <Button disabled={installMutation.isPending} onClick={() => setReviewEntry(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!reviewCanConfirm}
+              busy={installMutation.isPending}
+              busyLabel={reviewEntry?.update ? 'Updating…' : 'Installing…'}
+              onClick={() => {
+                if (!reviewEntry) return;
+                installMutation.mutate({
+                  id: reviewEntry.entry.id,
+                  allow_community: allowCommunity,
+                  accept_dangerous: acceptDangerous,
+                  update: reviewEntry.update,
+                });
+              }}
+            >
+              {reviewEntry?.update ? 'Confirm update' : 'Confirm install'}
+            </Button>
+          </ButtonRow>
+        }
+      >
+        {reviewEntry ? (
+          <>
+            <KeyValue
+              items={[
+                { label: 'Plugin', value: <Mono>{reviewEntry.entry.id}</Mono> },
+                { label: 'Version', value: reviewEntry.entry.version || 'Unknown' },
+                { label: 'Trust tier', value: reviewEntry.entry.trust },
+                { label: 'Review', value: reviewEntry.entry.review },
+                {
+                  label: 'Provenance',
+                  value:
+                    reviewEntry.entry.review_provenance_valid === true
+                      ? 'Valid and pinned'
+                      : reviewEntry.entry.review_provenance_valid === false
+                        ? 'Missing or mismatched'
+                        : 'Not reported',
+                },
+                { label: 'Permissions', value: <Mono>{reviewEntry.entry.permissions_summary || 'none'}</Mono> },
+              ]}
+            />
+            {reviewNeedsCommunityOptIn ? (
+              <label className={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={allowCommunity}
+                  onChange={(event) => setAllowCommunity(event.target.checked)}
+                />
+                <span>I opt in to installing this community plugin (`allow_community`).</span>
+              </label>
+            ) : null}
+            {reviewHasDangerous ? (
+              <label className={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={acceptDangerous}
+                  onChange={(event) => setAcceptDangerous(event.target.checked)}
+                />
+                <span>I acknowledge the declared dangerous permissions (`accept_dangerous`).</span>
+              </label>
+            ) : null}
+            {installMutation.isError ? (
+              <p className={styles.reviewNotice} role="alert">
+                {installMutation.error.message}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={linkDialogOpen}
+        closeDisabled={addLinkMutation.isPending}
+        onClose={() => {
+          if (addLinkMutation.isPending) return;
+          setLinkDialogOpen(false);
+          addLinkMutation.reset();
+        }}
+        title="Link a local Agent Plugin"
+        description="Creates a managed symlink to an existing local Agent Plugin directory outside Veasel's plugin root without copying files."
+        footer={
+          <ButtonRow>
+            <Button disabled={addLinkMutation.isPending} onClick={() => setLinkDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!linkPath.trim() || addLinkMutation.isPending}
+              busy={addLinkMutation.isPending}
+              busyLabel="Linking…"
+              onClick={() => addLinkMutation.mutate({ path: linkPath.trim(), replace: linkReplace })}
+            >
+              Link package
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <Field label="Absolute package path" hint="Must point to a directory containing a valid plugin.json.">
+          {(control) => (
+            <TextInput
+              {...control}
+              mono
+              value={linkPath}
+              onChange={(event) => setLinkPath(event.target.value)}
+              placeholder="/home/user/plugins/my-plugin"
+              autoComplete="off"
+            />
+          )}
+        </Field>
+        <label className={styles.checkboxRow}>
+          <input type="checkbox" checked={linkReplace} onChange={(event) => setLinkReplace(event.target.checked)} />
+          <span>Replace an existing managed link with the same plugin name.</span>
+        </label>
+        {addLinkMutation.isError ? (
+          <p className={styles.reviewNotice} role="alert">
+            {addLinkMutation.error.message}
+          </p>
+        ) : null}
+      </Dialog>
+    </>
+  );
+}

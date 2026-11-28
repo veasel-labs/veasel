@@ -3,6 +3,7 @@ import { buildTimeline, pendingApproval } from '../features/focus/timeline';
 import {
   approvalToEvent,
   createVeaselFocusBridge,
+  createVeaselLibraryBridge,
   messagesAndHistoryEventsToEvents,
   messagesToEvents,
   sessionToThread,
@@ -1000,5 +1001,136 @@ describe('veasel turn outcomes (honest finish events)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('veasel Library bridge HTTP behavior', () => {
+  it('reads curated Library entries, managed plugin links, and active plugins', async () => {
+    const seenPaths: string[] = [];
+    const bridge = createVeaselLibraryBridge({
+      baseUrl: 'http://veasel.test/',
+      fetch: (async (input: string) => {
+        const path = input.replace('http://veasel.test', '');
+        seenPaths.push(path);
+        if (path === '/v1/plugins/library') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'veasel-bundled',
+              entries: [
+                {
+                  id: 'veasel-essentials',
+                  version: '0.1.0',
+                  license: 'MIT',
+                  trust: 'first-party',
+                  review: 'approved',
+                  installable: true,
+                  installable_reason: '',
+                  opt_in_required: false,
+                  permissions_summary: 'shell=false network=false mcp=none hooks=none dangerous_permissions=none',
+                  installed: true,
+                  review_provenance_valid: true,
+                },
+              ],
+            }),
+          };
+        }
+        if (path === '/v1/plugins/links') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              links: [
+                {
+                  name: 'veasel-essentials',
+                  path: '/opt/plugins/veasel-essentials',
+                  version: '0.1.0',
+                  description: 'Essential skills.',
+                  display_name: 'Veasel Essentials',
+                  skill_count: 2,
+                  mcp_server_count: 0,
+                },
+              ],
+              diagnostics: [],
+            }),
+          };
+        }
+        if (path === '/v1/plugins?directory=%2Fws%2Fapp') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ plugins: [], diagnostics: [] }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+      }) as FetchLike,
+    });
+
+    const catalog = await bridge.listLibrary();
+    expect(catalog.name).toBe('veasel-bundled');
+    expect(catalog.entries[0]?.review_provenance_valid).toBe(true);
+
+    const links = await bridge.listPluginLinks();
+    expect(links.links[0]?.display_name).toBe('Veasel Essentials');
+
+    await bridge.listPlugins('/ws/app');
+    expect(seenPaths).toEqual(['/v1/plugins/library', '/v1/plugins/links', '/v1/plugins?directory=%2Fws%2Fapp']);
+  });
+
+  it('installs, removes, and links plugins with explicit opt-in flags and error propagation', async () => {
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const bridge = createVeaselLibraryBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        const path = input.replace('http://veasel.test', '');
+        const method = init?.method ?? 'GET';
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        calls.push({ method, path, body });
+        if (method === 'POST' && path === '/v1/plugins/library/community%2Fone/install') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'community/one',
+              path: '/cache/community-one',
+              skill_count: 1,
+              mcp_server_count: 1,
+            }),
+          };
+        }
+        if (method === 'DELETE' && path === '/v1/plugins/library/community%2Fone') {
+          return { ok: true, status: 200, json: async () => ({ removed: 'community/one' }) };
+        }
+        if (method === 'POST' && path === '/v1/plugins/links') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ name: 'local-pack', path: '/tmp/local-pack', skill_count: 1, mcp_server_count: 0 }),
+          };
+        }
+        if (method === 'DELETE' && path === '/v1/plugins/links/local-pack') {
+          return { ok: true, status: 200, json: async () => ({ removed: 'local-pack' }) };
+        }
+        return { ok: false, status: 500, json: async () => ({ error: 'no library catalog is configured or bundled' }) };
+      }) as FetchLike,
+    });
+
+    const installed = await bridge.installLibraryEntry('community/one', {
+      allow_community: true,
+      accept_dangerous: true,
+      update: false,
+    });
+    expect(installed.name).toBe('community/one');
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      path: '/v1/plugins/library/community%2Fone/install',
+      body: { allow_community: true, accept_dangerous: true, update: false },
+    });
+
+    await expect(bridge.removeLibraryEntry('community/one')).resolves.toEqual({ removed: 'community/one' });
+    await expect(bridge.addPluginLink('/tmp/local-pack', true)).resolves.toMatchObject({ name: 'local-pack' });
+    await expect(bridge.removePluginLink('local-pack')).resolves.toEqual({ removed: 'local-pack' });
+    await expect(bridge.listLibrary()).rejects.toThrow('no library catalog is configured or bundled');
   });
 });

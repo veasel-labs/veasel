@@ -1,0 +1,91 @@
+import type { ReactNode } from 'react';
+import { render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FocusStore } from '../data/focus';
+import type { FocusBridge } from '../types/focus';
+import Shell from './Shell';
+
+const mockFocusStore = vi.hoisted(() => ({ current: null as FocusStore | null }));
+
+vi.mock('../data/veasel-focus', () => ({
+  useVeaselFocusStore: () => mockFocusStore.current,
+  resolveVeaselBackendUrl: async () => 'http://127.0.0.1:4097',
+}));
+
+vi.mock('../data/backend', () => ({
+  useBackend: () => ({
+    client: null,
+    backend: null,
+    backendUrl: 'http://127.0.0.1:4097',
+    restartBackend: async () => {},
+  }),
+  useHealth: () => ({ data: { version: '1.0.0' } }),
+}));
+
+vi.mock('../data/live', () => ({
+  LiveProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+vi.mock('../data/terminal', () => ({
+  TerminalProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+vi.mock('../features/library/LibraryView', () => ({
+  default: () => (
+    <div>
+      <h1>Plugin Library</h1>
+      <p>Mocked route target</p>
+    </div>
+  ),
+}));
+
+vi.mock('../features/focus/FocusView', () => ({
+  default: () => <h1>Focus workspace</h1>,
+}));
+
+function noopFocusBridge(): FocusBridge {
+  return {
+    providers: async () => [],
+    listThreads: async () => [],
+    listOperations: async () => [],
+    createThread: async () => ({ ok: false, error: 'noop' }),
+    readThread: async () => null,
+    updateThread: async () => ({ ok: false, error: 'noop' }),
+    deleteThread: async () => ({ ok: true, value: true }),
+    send: async () => ({ ok: true, value: true }),
+    respondApproval: async () => ({ ok: true, value: true }),
+    respondUserInput: async () => ({ ok: false, error: 'noop' }),
+    interrupt: async () => ({ ok: true, value: true }),
+    gitChanges: async () => ({ ok: true, value: { branch: 'main', changes: [], truncated: false } }),
+    gitDiff: async (_id, path, staged) => ({ ok: true, value: { path, staged, diff: '', truncated: false } }),
+    onUpdate: () => () => {},
+  };
+}
+
+describe('Shell routing for #/library', () => {
+  beforeEach(() => {
+    mockFocusStore.current = new FocusStore(noopFocusBridge());
+    window.location.hash = '';
+  });
+
+  it('routes #/library to LibraryView and highlights the Library nav item instead of redirecting to #/focus', async () => {
+    window.location.hash = '#/library';
+    render(<Shell />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Plugin Library' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Focus workspace' })).not.toBeInTheDocument();
+
+    const nav = screen.getByRole('navigation', { name: 'Destinations' });
+    const libraryLink = Array.from(nav.querySelectorAll('a')).find((link) => link.textContent?.includes('Library'));
+    expect(libraryLink).toBeDefined();
+    expect(libraryLink).toHaveAttribute('aria-current', 'page');
+    expect(libraryLink?.getAttribute('href')).toContain('#/library');
+  });
+
+  it('still redirects unknown hash routes to #/focus', async () => {
+    window.location.hash = '#/unknown-destination';
+    render(<Shell />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+  });
+});

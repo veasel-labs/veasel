@@ -18,6 +18,8 @@ function NavCount(_props: { path: string }) {
 function destinationIcon(path: string): PixelIconName {
   if (path === '/world') return 'world';
   if (path === '/providers') return 'projects';
+  if (path === '/library') return 'library';
+  if (path === '/terminal') return 'terminal';
   return 'focus';
 }
 

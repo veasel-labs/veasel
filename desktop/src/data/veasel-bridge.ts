@@ -396,26 +396,158 @@ function asArray<T>(payload: unknown): T[] {
   return [];
 }
 
+export interface VeaselLibraryEntry {
+  id: string;
+  version: string;
+  license: string;
+  trust: string;
+  review: string;
+  installable: boolean;
+  installable_reason: string;
+  opt_in_required: boolean;
+  permissions_summary: string;
+  installed: boolean;
+  review_provenance_valid?: boolean;
+}
+
+export interface VeaselLibraryCatalog {
+  name: string;
+  entries: VeaselLibraryEntry[];
+}
+
+export interface VeaselLibraryInstallInput {
+  allow_community?: boolean;
+  accept_dangerous?: boolean;
+  update?: boolean;
+}
+
+export interface VeaselPluginLink {
+  name: string;
+  path: string;
+  version?: string;
+  description?: string;
+  display_name?: string;
+  skill_count: number;
+  mcp_server_count: number;
+}
+
+export interface VeaselPluginDiagnostic {
+  component: string;
+  message: string;
+}
+
+export interface VeaselPluginLinkCatalog {
+  links: VeaselPluginLink[];
+  diagnostics: VeaselPluginDiagnostic[];
+}
+
+export interface VeaselPluginLinkRemoval {
+  removed: string;
+}
+
+export interface VeaselPluginSkillSummary {
+  name: string;
+  description: string;
+  allowed_tools?: string;
+  allowed_tools_declared?: boolean;
+  disable_model_invocation?: boolean;
+}
+
+export interface VeaselPluginMcpServerSummary {
+  name: string;
+  transport: string;
+  command?: string;
+  url?: string;
+}
+
+export interface VeaselPluginCatalogEntry {
+  name: string;
+  version: string;
+  description: string;
+  skills: VeaselPluginSkillSummary[];
+  mcp_servers: VeaselPluginMcpServerSummary[];
+  diagnostics: VeaselPluginDiagnostic[];
+  origin?: string;
+  veasel_extension?: {
+    display_name?: string;
+  };
+}
+
+export interface VeaselPluginCatalog {
+  plugins: VeaselPluginCatalogEntry[];
+  diagnostics: VeaselPluginDiagnostic[];
+}
+
+export interface VeaselLibraryBridge {
+  listLibrary: () => Promise<VeaselLibraryCatalog>;
+  listPluginLinks: () => Promise<VeaselPluginLinkCatalog>;
+  listPlugins: (directory?: string) => Promise<VeaselPluginCatalog>;
+  installLibraryEntry: (id: string, input?: VeaselLibraryInstallInput) => Promise<VeaselPluginLink>;
+  removeLibraryEntry: (id: string) => Promise<VeaselPluginLinkRemoval>;
+  addPluginLink: (path: string, replace?: boolean) => Promise<VeaselPluginLink>;
+  removePluginLink: (name: string) => Promise<VeaselPluginLinkRemoval>;
+}
+
+function createVeaselRequest(baseUrl: string, fetchImpl?: FetchLike) {
+  const base = baseUrl.replace(/\/$/, '');
+  const doFetch: FetchLike = fetchImpl ?? ((input, init) => fetch(input, init));
+  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await doFetch(`${base}${path}`, {
+      ...init,
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    });
+    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown> | null;
+    if (!response.ok) {
+      throw new Error(payload && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`);
+    }
+    return payload as T;
+  }
+  return { base, request };
+}
+
+export function createVeaselLibraryBridge(options: { baseUrl: string; fetch?: FetchLike }): VeaselLibraryBridge {
+  const { request } = createVeaselRequest(options.baseUrl, options.fetch);
+  return {
+    listLibrary: () => request<VeaselLibraryCatalog>('/v1/plugins/library'),
+    listPluginLinks: () => request<VeaselPluginLinkCatalog>('/v1/plugins/links'),
+    listPlugins: (directory?: string) => {
+      const trimmed = directory?.trim() ?? '';
+      const query = trimmed ? `?directory=${encodeURIComponent(trimmed)}` : '';
+      return request<VeaselPluginCatalog>(`/v1/plugins${query}`);
+    },
+    installLibraryEntry: (id: string, input: VeaselLibraryInstallInput = {}) =>
+      request<VeaselPluginLink>(`/v1/plugins/library/${encodeURIComponent(id)}/install`, {
+        method: 'POST',
+        body: JSON.stringify({
+          allow_community: Boolean(input.allow_community),
+          accept_dangerous: Boolean(input.accept_dangerous),
+          update: Boolean(input.update),
+        }),
+      }),
+    removeLibraryEntry: (id: string) =>
+      request<VeaselPluginLinkRemoval>(`/v1/plugins/library/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    addPluginLink: (path: string, replace = false) =>
+      request<VeaselPluginLink>('/v1/plugins/links', {
+        method: 'POST',
+        body: JSON.stringify({ path, replace }),
+      }),
+    removePluginLink: (name: string) =>
+      request<VeaselPluginLinkRemoval>(`/v1/plugins/links/${encodeURIComponent(name)}`, {
+        method: 'DELETE',
+      }),
+  };
+}
+
 export function createVeaselFocusBridge(options: {
   baseUrl: string;
   fetch?: FetchLike;
   provider?: FocusThreadProviderId;
   createEventStream?: EventStreamFactory;
 }): FocusBridge {
-  const base = options.baseUrl.replace(/\/$/, '');
-  const doFetch: FetchLike = options.fetch ?? ((input, init) => fetch(input, init));
+  const { base, request } = createVeaselRequest(options.baseUrl, options.fetch);
   const provider = options.provider ?? 'unknown';
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await doFetch(`${base}${path}`, {
-      ...init,
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    });
-    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!response.ok) {
-      throw new Error(typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`);
-    }
-    return payload as T;
-  }
 
   function result<T>(fn: () => Promise<T>): Promise<FocusResult<T>> {
     return fn()

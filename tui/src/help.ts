@@ -10,6 +10,7 @@ export const helpItems: HelpItem[] = [
   { command: "s · /models", description: "Full provider settings cockpit: authenticate, discover models (same j/k · g/G · 1-9 · Home/End · Pg · Ctrl+L filter keys), override endpoint (Ctrl+U), and set output budget (Ctrl+O). Same provider list and filters as /connect." },
   { command: "/skills · /skill on|off|run <source>/<skill> · $source/skill", description: "List discovered Agent Skills (optional text filter; all tokens must match; header shows match counts), enable/disable for persistent injection, or one-shot invoke for the next turn only. Covers plugins and standalone SKILL.md. Project skills need /skill on before model load; user skills can still load on demand." },
   { command: "/plugins · /plugin add · /plugin remove", description: "List operator-managed plugin directory links with package summaries (optional /plugins <text> filter), or link/unlink an absolute local Agent Plugin package. /plugin add --replace retargets an existing link. PLUGIN_DATA stays keyed by plugin name. Only symlinks are removed." },
+  { command: "/library · /library list · /library install <id> · /library remove <id>", description: "Browse official Plugin Library catalog entries (optional query) showing ID, trust tier, provenance validity, installability, permissions summary, and [installed] state. Install with /library install <id> [--allow-community] [--accept-dangerous] [--update] (opt-in flags stay explicit, never auto-enabled). Remove an installed Library link with /library remove <id>." },
   { command: "/mcp · /mcp calls", description: "List configured and Agent Plugin MCP servers (optional /mcp <text> filter for name, transport, or trust state). Select a server to manage session trust and configured servers, or review waiting calls." },
   { command: "/mcp add", description: "Open a guided flow to add a stdio or Streamable HTTP MCP server, or pass details directly: /mcp add [user|project] stdio <name> <command> [args…] or /mcp add [user|project] http <name> <url>. Project scope writes <workspace>/.veasel/mcp-servers.json. Nothing launches until trust; no install scripts are executed." },
   { command: "/mcp remove · /mcp enable · /mcp disable", description: "Remove or toggle a configured MCP server (optional user|project scope) without changing Agent Plugin packages. Removal asks for confirmation; it never deletes the server executable or remote service." },
@@ -46,7 +47,7 @@ export function renderHelp(compact = false) {
     return [
       "VEASEL CODE / QUICK HELP",
       "/help advanced · /agents · /delegate  Syntax and delegated work",
-      "/skills · /plugins · /mcp · /patches · /commands",
+      "/skills · /plugins · /library · /mcp · /patches · /commands",
       "/mcp credentials · /mcp oauth  Named HTTP auth (no secrets shown)",
       "/history older · /runs  Load earlier messages or browse execution history",
       "/connect · /models · /theme · /map  Auth, model, map",

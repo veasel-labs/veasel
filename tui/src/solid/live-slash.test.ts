@@ -96,6 +96,58 @@ describe("resolveLiveSlash", () => {
       kind: "plugin-remove",
       name: "review-tools",
     })
+    expect(resolveLiveSlash("/library")).toEqual({ kind: "library", filter: "" })
+    expect(resolveLiveSlash("/library list")).toEqual({ kind: "library", filter: "" })
+    expect(resolveLiveSlash("/library list security review")).toEqual({
+      kind: "library",
+      filter: "security review",
+    })
+    expect(resolveLiveSlash("/library security")).toEqual({
+      kind: "library",
+      filter: "security",
+    })
+    expect(resolveLiveSlash("/library install review-tools")).toEqual({
+      kind: "library-install",
+      id: "review-tools",
+      allowCommunity: false,
+      acceptDangerous: false,
+      update: false,
+    })
+    expect(
+      resolveLiveSlash("/library install community-kit --allow-community --accept-dangerous --update"),
+    ).toEqual({
+      kind: "library-install",
+      id: "community-kit",
+      allowCommunity: true,
+      acceptDangerous: true,
+      update: true,
+    })
+    expect(resolveLiveSlash("/library install --update community-kit")).toEqual({
+      kind: "library-install",
+      id: "community-kit",
+      allowCommunity: false,
+      acceptDangerous: false,
+      update: true,
+    })
+    expect(resolveLiveSlash("/library install")).toEqual({
+      kind: "library-install",
+      id: undefined,
+      allowCommunity: false,
+      acceptDangerous: false,
+      update: false,
+    })
+    expect(resolveLiveSlash("/library remove review-tools")).toEqual({
+      kind: "library-remove",
+      id: "review-tools",
+    })
+    expect(resolveLiveSlash("/library remove")).toEqual({
+      kind: "library-remove",
+      id: undefined,
+    })
+    expect(resolveLiveSlash("/library install review-tools --bogus")).toEqual({
+      kind: "unsupported",
+      command: "/library install review-tools --bogus",
+    })
     expect(resolveLiveSlash("/map")).toEqual({ kind: "map", hint: "" })
     expect(resolveLiveSlash("/map boot")).toEqual({ kind: "map", hint: "boot" })
     expect(resolveLiveSlash("/history older")).toEqual({ kind: "history-older" })

@@ -377,6 +377,15 @@ function AppShell(props: SolidAppProps) {
           onConfirm: () => setComposerFocused(true),
         })
       },
+      showLibrary: () => {
+        setComposerFocused(false)
+        openDialogAlert(dialog, {
+          title: "Plugin Library",
+          message:
+            "Demo shell · LiveApp lists the official Library catalog via /library and supports /library install|remove.",
+          onConfirm: () => setComposerFocused(true),
+        })
+      },
       showSkills: () => {
         setComposerFocused(false)
         openSkillDialog(dialog, {

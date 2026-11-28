@@ -683,3 +683,104 @@ describe("VeaselApiClient error surfacing", () => {
     await expect(failingFetch(null, 500).listSessions()).rejects.toThrow("HTTP 500")
   })
 })
+
+describe("VeaselApiClient plugin library", () => {
+  const originalFetch = globalThis.fetch
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  test("listLibraryPlugins GETs /v1/plugins/library", async () => {
+    let url = ""
+    let method = ""
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      url = String(input)
+      method = String(init?.method ?? "GET")
+      return Response.json({
+        name: "official",
+        entries: [
+          {
+            id: "review-tools",
+            version: "1.2.0",
+            license: "MIT",
+            trust: "first-party",
+            review: "approved",
+            installable: true,
+            installable_reason: "",
+            opt_in_required: false,
+            permissions_summary: "shell=none network=none mcp=none hooks=none dangerous_permissions=none",
+            installed: true,
+            review_provenance_valid: true,
+          },
+        ],
+      })
+    }) as typeof fetch
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const catalog = await client.listLibraryPlugins()
+    expect(method).toBe("GET")
+    expect(url).toBe("http://127.0.0.1:4097/v1/plugins/library")
+    expect(catalog.name).toBe("official")
+    expect(catalog.entries[0]?.review_provenance_valid).toBe(true)
+    expect(catalog.entries[0]?.installed).toBe(true)
+  })
+
+  test("installLibraryPlugin POSTs explicit opt-in and update flags", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: String(init?.method ?? "GET"),
+        body: JSON.parse(String(init?.body ?? "{}")),
+      })
+      return Response.json({
+        name: "community/kit",
+        path: "/plugins/community-kit",
+        skill_count: 2,
+        mcp_server_count: 1,
+      })
+    }) as typeof fetch
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    await client.installLibraryPlugin("community/kit")
+    const installed = await client.installLibraryPlugin("community/kit", {
+      allow_community: true,
+      accept_dangerous: true,
+      update: true,
+    })
+    expect(installed.name).toBe("community/kit")
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4097/v1/plugins/library/community%2Fkit/install",
+        method: "POST",
+        body: { allow_community: false, accept_dangerous: false, update: false },
+      },
+      {
+        url: "http://127.0.0.1:4097/v1/plugins/library/community%2Fkit/install",
+        method: "POST",
+        body: { allow_community: true, accept_dangerous: true, update: true },
+      },
+    ])
+  })
+
+  test("removeLibraryPlugin DELETEs /v1/plugins/library/:id and surfaces errors", async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    let mode: "json" | "empty" | "not_found" = "json"
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: String(init?.method ?? "GET") })
+      if (mode === "json") return Response.json({ removed: "review-tools" })
+      if (mode === "empty") return new Response(null, { status: 204 })
+      return Response.json({ error: "plugin link not found" }, { status: 404 })
+    }) as typeof fetch
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    expect(await client.removeLibraryPlugin("review-tools")).toEqual({ removed: "review-tools" })
+    mode = "empty"
+    expect(await client.removeLibraryPlugin("other/kit")).toEqual({ removed: "other/kit" })
+    mode = "not_found"
+    await expect(client.removeLibraryPlugin("missing")).rejects.toThrow("HTTP 404: plugin link not found")
+    expect(calls).toEqual([
+      { url: "http://127.0.0.1:4097/v1/plugins/library/review-tools", method: "DELETE" },
+      { url: "http://127.0.0.1:4097/v1/plugins/library/other%2Fkit", method: "DELETE" },
+      { url: "http://127.0.0.1:4097/v1/plugins/library/missing", method: "DELETE" },
+    ])
+  })
+})

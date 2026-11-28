@@ -30,7 +30,7 @@ export function slashCategoryForName(name: string): SlashCategory {
   if (name.startsWith("/help")) return "guide"
   if (name === "/connect" || name === "/models" || name === "/theme") return "setup"
   if (name.startsWith("/skill")) return "skills"
-  if (name.startsWith("/plugin")) return "plugins"
+  if (name.startsWith("/plugin") || name.startsWith("/library")) return "plugins"
   if (name === "/mcp calls" || name.startsWith("/mcp call")) return "approvals"
   if (name.startsWith("/mcp")) return "mcp"
   if (name.startsWith("/patch") || name.startsWith("/command")) return "approvals"
@@ -53,6 +53,8 @@ export function slashContextApplies(requestedSessionId: string, activeSessionId:
 export type SlashCompletionContext = {
   skills?: SlashArgument[]
   pluginLinks?: SlashArgument[]
+  libraryEntries?: SlashArgument[]
+  installedLibraryEntries?: SlashArgument[]
   mcpServers?: SlashArgument[]
   configuredMcpServers?: SlashArgument[]
   mcpCalls?: SlashArgument[]
@@ -77,6 +79,10 @@ export const slashCommands: SlashCommand[] = [
   { name: "/plugins", category: "plugins", description: "List linked Agent Plugin packages; add text to filter" },
   { name: "/plugin add", category: "plugins", description: "Link an absolute local plugin directory (optional --replace)", usage: "/plugin add [--replace] <absolute-path>", run: true },
   { name: "/plugin remove", category: "plugins", description: "Remove a managed plugin link", usage: "/plugin remove <name>" },
+  { name: "/library", category: "plugins", description: "Browse official Plugin Library catalog and provenance; add text to filter" },
+  { name: "/library list", category: "plugins", description: "List official Plugin Library catalog entries; add text to filter" },
+  { name: "/library install", category: "plugins", description: "Install a Plugin Library entry (optional --allow-community --accept-dangerous --update)", usage: "/library install <id> [--allow-community] [--accept-dangerous] [--update]" },
+  { name: "/library remove", category: "plugins", description: "Remove an installed Plugin Library link", usage: "/library remove <id>" },
   { name: "/mcp", category: "mcp", description: "List MCP servers; add text to filter (stdio, trusted, name…)" },
   { name: "/mcp add", category: "mcp", description: "Open a guided flow or add a configured MCP server directly", usage: "/mcp add [user|project] stdio <name> <command> [args…]  or  /mcp add [user|project] http <name> <url>", run: true },
   { name: "/mcp remove", category: "mcp", description: "Remove a configured MCP server", usage: "/mcp remove [user|project] <name>", run: true },
@@ -156,6 +162,12 @@ const argumentSpecs: Record<string, ArgSpec[]> = {
   ],
   "/plugin remove": [
     { kind: "value", values: (context) => context.pluginLinks ?? [], empty: "No managed plugin links yet" },
+  ],
+  "/library install": [
+    { kind: "value", values: (context) => context.libraryEntries ?? [], empty: "No installable Library plugins loaded yet" },
+  ],
+  "/library remove": [
+    { kind: "value", values: (context) => context.installedLibraryEntries ?? [], empty: "No installed Library plugins yet" },
   ],
   "/mcp add": [
     {

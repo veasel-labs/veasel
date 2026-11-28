@@ -8,8 +8,10 @@ files:
   - dist-electron/**/*
   - package.json
 extraResources:
-  # Bundled Veasel V backend: release automation places the platform binary at
-  # resources/bin/veasel(.exe). Electron falls back to VEASEL_BACKEND_BIN/PATH in dev.
+  # Bundled Veasel V backend and offline plugin catalog: `pnpm stage:backend`
+  # places the platform binary at resources/bin/veasel(.exe) and the offline
+  # plugin catalog at resources/bin/bundled/. Electron falls back to
+  # VEASEL_BACKEND_BIN/PATH in dev.
   - from: resources/bin
     to: bin
     filter:

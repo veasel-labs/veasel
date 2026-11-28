@@ -254,4 +254,70 @@ describe('LibraryView', () => {
     await user.click(within(unlinkDialog).getByRole('button', { name: 'Unlink plugin' }));
     await waitFor(() => expect(bridge.removePluginLink).toHaveBeenCalledWith('veasel-essentials'));
   });
+
+  it('renders plugin name, version, and description in separate stacked elements and wraps package paths cleanly', async () => {
+    const bridge = makeBridge({
+      listPluginLinks: vi.fn().mockResolvedValue({
+        links: [
+          {
+            name: 'agent-toolkit-creative-studio',
+            path: '/home/operator/.local/share/veasel/plugins/agent-toolkit-creative-studio-very-long-package-path',
+            version: '1.50.0',
+            description: 'AI-native creative production: design systems, illustration, and motion.',
+            display_name: 'agent-toolkit-creative-studio',
+            skill_count: 5,
+            mcp_server_count: 2,
+          },
+        ],
+        diagnostics: [],
+      }),
+      listPlugins: vi.fn().mockResolvedValue({
+        plugins: [
+          {
+            name: 'agents',
+            version: '0.118.0',
+            description: 'Standalone Agent Skills discovered from ~/.agents/skills.',
+            origin: 'standalone',
+            skills: [{ name: 'triage', description: 'Inspect workspace health.' }],
+            mcp_servers: [],
+            diagnostics: [],
+          },
+        ],
+        diagnostics: [],
+      }),
+    });
+
+    renderLibrary(bridge);
+
+    const linksTable = await screen.findByRole('table', {
+      name: 'Symlinked Agent Plugin packages registered with Veasel',
+    });
+    const linkRow = within(linksTable).getAllByRole('row')[1]!;
+    const linkNameEl = within(linkRow).getByText('agent-toolkit-creative-studio');
+    const linkVersionEl = within(linkRow).getByText('v1.50.0');
+    const linkDescEl = within(linkRow).getByText(
+      'AI-native creative production: design systems, illustration, and motion.',
+    );
+    expect(linkNameEl).not.toBe(linkVersionEl);
+    expect(linkNameEl.closest('div')).toContainElement(linkVersionEl);
+    expect(linkNameEl.closest('div')).not.toContainElement(linkDescEl);
+    expect(linkDescEl.tagName).toBe('P');
+
+    const pathEl = within(linkRow).getByText(
+      '/home/operator/.local/share/veasel/plugins/agent-toolkit-creative-studio-very-long-package-path',
+    );
+    expect(pathEl.className).toMatch(/packagePath/);
+    expect(within(linkRow).getByRole('button', { name: 'Unlink' })).toBeEnabled();
+
+    const activeTable = await screen.findByRole('table', {
+      name: 'Discovered plugins and standalone skills exposed to sessions',
+    });
+    const activeRow = within(activeTable).getAllByRole('row')[1]!;
+    const activeNameEl = within(activeRow).getByText('agents');
+    const activeVersionEl = within(activeRow).getByText('v0.118.0');
+    const activeDescEl = within(activeRow).getByText('Standalone Agent Skills discovered from ~/.agents/skills.');
+    expect(activeNameEl.closest('div')).toContainElement(activeVersionEl);
+    expect(activeNameEl.closest('div')).not.toContainElement(activeDescEl);
+    expect(activeDescEl.tagName).toBe('P');
+  });
 });

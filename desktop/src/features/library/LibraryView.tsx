@@ -95,6 +95,18 @@ function provenanceBadge(entry: VeaselLibraryEntry): { tone: Tone; label: string
   return { tone: 'info', label: 'Approved' };
 }
 
+function PluginSummaryCell({ name, version, description }: { name: string; version?: string; description?: string }) {
+  return (
+    <div className={styles.pluginCell}>
+      <div className={styles.pluginHeader}>
+        <span className={styles.pluginName}>{name}</span>
+        {version ? <span className={styles.pluginVersion}>v{version}</span> : null}
+      </div>
+      {description ? <p className={styles.pluginDescription}>{description}</p> : null}
+    </div>
+  );
+}
+
 function useVeaselLibraryBridge(injected?: VeaselLibraryBridge): VeaselLibraryBridge | null {
   const { backendUrl } = useBackend();
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
@@ -570,19 +582,21 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                     <tbody>
                       {linksQuery.data.links.map((link) => (
                         <tr key={link.name}>
-                          <th scope="row">
-                            <span>{link.display_name || link.name}</span>
-                            {link.version ? <small className={styles.descriptionMuted}>v{link.version}</small> : null}
-                            {link.description ? <small className={styles.description}>{link.description}</small> : null}
+                          <th scope="row" className={styles.tableCellTop}>
+                            <PluginSummaryCell
+                              name={link.display_name || link.name}
+                              version={link.version}
+                              description={link.description}
+                            />
                           </th>
-                          <td>
+                          <td className={styles.tableCellTop}>
                             {link.skill_count} {link.skill_count === 1 ? 'skill' : 'skills'} · {link.mcp_server_count}{' '}
                             MCP
                           </td>
-                          <td>
-                            <Mono>{link.path}</Mono>
+                          <td className={`${styles.tableCellTop} ${styles.packagePathCell}`}>
+                            <Mono className={styles.packagePath}>{link.path}</Mono>
                           </td>
-                          <td>
+                          <td className={`${styles.tableCellTop} ${styles.actionCell}`}>
                             <ConfirmAction
                               label="Unlink"
                               size="sm"
@@ -655,19 +669,17 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                     <tbody>
                       {pluginsQuery.data.plugins.map((plugin) => (
                         <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
-                          <th scope="row">
-                            <span>{plugin.veasel_extension?.display_name || plugin.name}</span>
-                            {plugin.version ? (
-                              <small className={styles.descriptionMuted}>v{plugin.version}</small>
-                            ) : null}
-                            {plugin.description ? (
-                              <small className={styles.description}>{plugin.description}</small>
-                            ) : null}
+                          <th scope="row" className={styles.tableCellTop}>
+                            <PluginSummaryCell
+                              name={plugin.veasel_extension?.display_name || plugin.name}
+                              version={plugin.version}
+                              description={plugin.description}
+                            />
                           </th>
-                          <td>
+                          <td className={styles.tableCellTop}>
                             <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
                           </td>
-                          <td>
+                          <td className={styles.tableCellTop}>
                             <span>
                               {plugin.skills.length} {plugin.skills.length === 1 ? 'skill' : 'skills'} ·{' '}
                               {plugin.mcp_servers.length} MCP

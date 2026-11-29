@@ -545,6 +545,26 @@ class ResponsesProxyTests(unittest.TestCase):
                 context_tokens=8192, output_tokens=2048, client_api_key="local-client-secret-test",
             )
 
+    def test_accepts_opencode_v24_developer_and_function_call_id(self) -> None:
+        payload = self.valid_payload()
+        payload.pop("instructions")
+        payload["tools"] = [t for t in payload["tools"] if t["name"] != "skill"]
+        payload["input"] = [
+            {"type": "message", "role": "developer", "content": "Follow workspace rules."},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Inspect docs."}]},
+            {"type": "function_call", "id": "fc_1", "status": "completed", "call_id": "call_1", "name": "read", "arguments": '{"path":"README.md"}'},
+            {"type": "function_call_output", "call_id": "call_1", "output": "ok"},
+        ]
+        status, _body = self.post_json(payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.proxy.metrics()["upstream_generation_attempts"], 1)
+
+    def test_accepts_veasel_narrowed_tool_subset_without_parallel_flag(self) -> None:
+        payload = self.valid_veasel_payload()
+        payload.pop("parallel_tool_calls")
+        payload["tools"] = [t for t in payload["tools"] if t["name"] == "workspace_search"]
+        self.assertTrue(responses_proxy._valid_veasel_payload(payload, "fixture-model", 2048))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,7 +57,7 @@ contacting Meta.
 
 ```sh
 ISOLATION_WRAPPER="$(pwd)/benchmarks/real-task/benchmark_agent_sandbox.py"
-ISOLATION_WRAPPER_SHA256='eef14cf72151a6f1e426b3b20701db72a3211bac0c4985538a976cc0150e9490' # pinned in run.py
+ISOLATION_WRAPPER_SHA256='f26c84ed75fb5642ac0e73aaa3f825e2b2b1b92a4b20174016556c09ddc33c02' # pinned in run.py
 python3 benchmarks/real-task/run.py run \
   --agent opencode \
   --case benchmarks/real-task/cases/website-173-muse-spark-v0795/case.json \

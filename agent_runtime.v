@@ -502,16 +502,32 @@ fn workspace_read_identity_from_call(call ProviderToolCall) ?string {
 	}
 }
 
-fn workspace_edit_path_was_read(call ProviderToolCall, read_paths map[string]bool) bool {
+fn workspace_path_was_read_any_range(path string, inspected_paths map[string]bool) bool {
+	if path.len == 0 {
+		return false
+	}
+	if inspected_paths[json2.encode[[]string]([path])] {
+		return true
+	}
+	for identity, seen in inspected_paths {
+		if !seen {
+			continue
+		}
+		parts := json2.decode[[]string](identity) or { continue }
+		if parts.len >= 1 && parts[0] == path {
+			return true
+		}
+	}
+	return false
+}
+
+fn workspace_edit_path_was_read(call ProviderToolCall, inspected_paths map[string]bool) bool {
 	if call.function.name != 'workspace_propose_file_edit' {
 		return true
 	}
 	fields := json2.decode[map[string]json2.Any](call.function.arguments) or { return false }
 	path := string_tool_argument(fields, 'path') or { return false }
-	if path.len == 0 {
-		return false
-	}
-	return read_paths[json2.encode[[]string]([path])]
+	return workspace_path_was_read_any_range(path, inspected_paths)
 }
 
 fn agent_workspace_read_succeeded_since(call ProviderToolCall, previous_reads map[string]bool,
@@ -521,7 +537,7 @@ fn agent_workspace_read_succeeded_since(call ProviderToolCall, previous_reads ma
 }
 
 fn agent_workspace_file_was_read(path string, reads map[string]bool) bool {
-	return reads[json2.encode[[]string]([path])]
+	return workspace_path_was_read_any_range(path, reads)
 }
 
 fn agent_workspace_read_call_allowed(call ProviderToolCall, explicit_request bool,
@@ -692,6 +708,14 @@ fn execute_parallel_readonly_workspace_tool_worker(app &App, root string, sessio
 	}
 }
 
+fn record_inspected_read_identities(mut inspected_edit_paths map[string]bool, read_paths map[string]bool) {
+	for identity, seen in read_paths {
+		if seen {
+			inspected_edit_paths[identity] = true
+		}
+	}
+}
+
 // execute_agent_tool_batch runs adjacent read-only workspace calls concurrently,
 // with every other tool acting as a sequential barrier. Results always remain in
 // provider call order, and repeated file reads stay deduplicated across waves.
@@ -699,13 +723,15 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 	session_id string, operation_id string, calls []ProviderToolCall,
 	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
 	mut mcp_connections []PluginMCPConnection, policy ExecutionPolicyTurn,
-	mut read_paths map[string]bool, loop_skip_notes map[string]string) ![]string {
+	mut read_paths map[string]bool, mut inspected_edit_paths map[string]bool,
+	loop_skip_notes map[string]string) ![]string {
 	if calls.len > 1 && agent_tool_readonly_run_end(calls, 0) == calls.len {
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
 		}
 		results := execute_parallel_readonly_workspace_tools(app, root, session_id, calls,
 			skill_context.tool_policy, mut read_paths, loop_skip_notes)
+		record_inspected_read_identities(mut inspected_edit_paths, read_paths)
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
 		}
@@ -725,6 +751,7 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 				batch_results := execute_parallel_readonly_workspace_tools(app, root, session_id,
 					calls[start..index], skill_context.tool_policy, mut read_paths,
 					loop_skip_notes)
+				record_inspected_read_identities(mut inspected_edit_paths, read_paths)
 				for offset, result in batch_results {
 					results[start + offset] = result
 				}
@@ -752,13 +779,14 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 			}
 		}
 		if call.function.name == 'workspace_propose_file_edit'
-			&& !workspace_edit_path_was_read(call, read_paths) {
+			&& !workspace_edit_path_was_read(call, inspected_edit_paths) {
 			results[index] = encode_agent_tool_error('Focused edit rejected: search for the target and read the complete file with workspace_read_file first, then use that exact path. Do not use a placeholder or guessed path.')
 			index++
 			continue
 		}
-		// Edits, shell, and MCP may change workspace contents. A denied Skill
-		// read is handled below without entering the duplicate-read cache.
+		// Edits, shell, and MCP may change workspace contents. Clear only the
+		// duplicate-read suppression cache so re-reads return fresh bytes while
+		// preserving turn-scoped edit inspection state across multi-file edits.
 		if skill_context.tool_policy.allows(call.function.name)
 			&& agent_tool_may_mutate_workspace(call.function.name, mcp_bindings) {
 			read_paths.clear()
@@ -770,6 +798,7 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 		if identity := workspace_read_identity_from_call(call) {
 			if execution_result.workspace_read_succeeded {
 				read_paths[identity] = true
+				inspected_edit_paths[identity] = true
 			}
 		}
 		index++
@@ -1149,6 +1178,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	mut result_bytes := 0
 	mut seen_tool_call_ids := map[string]bool{}
 	mut read_paths := map[string]bool{}
+	mut inspected_edit_paths := map[string]bool{}
 	mut workspace_search_performed := false
 	mut workspace_read_after_search := false
 	mut workspace_search_match_paths := map[string]bool{}
@@ -1547,7 +1577,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		search_performed_before_tool_batch := workspace_search_performed
 		tool_results := execute_agent_tool_batch(app, mut turn_ctx, root, session_id, operation_id,
 			output.tool_calls, mut skill_context, mcp_bindings, mut mcp_connections, policy,
-			mut read_paths, loop_skip_notes)!
+			mut read_paths, mut inspected_edit_paths, loop_skip_notes)!
 		for index, call in output.tool_calls {
 			if index < tool_results.len {
 				tool_result := tool_results[index]

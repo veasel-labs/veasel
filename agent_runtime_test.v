@@ -960,6 +960,7 @@ fn test_agent_skill_load_tool_loads_body_without_session_enable() {
 	mut batch_skill_context := SessionSkillContext{}
 	mut batch_connections := []PluginMCPConnection{}
 	mut batch_read_paths := map[string]bool{}
+	mut batch_inspected_paths := map[string]bool{}
 	mut batch_background := vcontext.background()
 	mut batch_turn, cancel_batch := vcontext.with_timeout(mut batch_background, 2 * time.second)
 	defer { cancel_batch() }
@@ -982,7 +983,7 @@ fn test_agent_skill_load_tool_loads_body_without_session_enable() {
 		], mut batch_skill_context, {}, mut batch_connections, ExecutionPolicyTurn{
 			mode:        .ask
 			interactive: true
-		}, mut batch_read_paths, {}) or { panic(err) }
+		}, mut batch_read_paths, mut batch_inspected_paths, {}) or { panic(err) }
 	assert batch_results.len == 2
 	assert batch_results[0].contains('Use the reference guide.')
 	assert batch_results[1].contains('Turn-loaded reference.')
@@ -1320,6 +1321,7 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 		}
 	}) or { '' } != '["src/main.v","1","2"]'
 	mut parallel_read_paths := map[string]bool{}
+	mut parallel_inspected_paths := map[string]bool{}
 	mut parallel_context := vcontext.background()
 	mut parallel_turn, cancel_parallel := vcontext.with_timeout(mut parallel_context, 2 * time.second)
 	defer { cancel_parallel() }
@@ -1328,7 +1330,7 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	parallel_results := execute_agent_tool_batch(app, mut parallel_turn, root, session.id,
 		'test-parallel-operation', parallel_calls, mut parallel_skill_context, {},
 		mut parallel_connections, ExecutionPolicyTurn{ mode: .ask, interactive: true },
-		mut parallel_read_paths, {}) or { panic(err) }
+		mut parallel_read_paths, mut parallel_inspected_paths, {}) or { panic(err) }
 	assert parallel_results.len == 3
 	assert parallel_results[0].contains('src/main.v')
 	assert parallel_results[1].contains('workspace-sentinel')
@@ -1356,9 +1358,11 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	mut mixed_skill_context := SessionSkillContext{}
 	mut mixed_connections := []PluginMCPConnection{}
 	mut mixed_read_paths := map[string]bool{}
+	mut mixed_inspected_paths := map[string]bool{}
 	mixed_results := execute_agent_tool_batch(app, mut mixed_turn, root, session.id,
 		'test-mixed-operation', mixed_calls, mut mixed_skill_context, {}, mut mixed_connections,
-		ExecutionPolicyTurn{ mode: .ask, interactive: true }, mut mixed_read_paths, {}) or {
+		ExecutionPolicyTurn{ mode: .ask, interactive: true }, mut mixed_read_paths,
+		mut mixed_inspected_paths, {}) or {
 		panic(err)
 	}
 	assert mixed_results.len == mixed_calls.len
@@ -1402,10 +1406,11 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	mut auto_edit_skill_context := SessionSkillContext{}
 	mut auto_edit_connections := []PluginMCPConnection{}
 	mut auto_edit_read_paths := map[string]bool{}
+	mut auto_edit_inspected_paths := map[string]bool{}
 	auto_edit_results := execute_agent_tool_batch(app, mut auto_edit_turn, root, session.id,
 		'test-auto-edit-operation', auto_edit_calls, mut auto_edit_skill_context, {},
 		mut auto_edit_connections, ExecutionPolicyTurn{ mode: .auto_edit },
-		mut auto_edit_read_paths, {}) or { panic(err) }
+		mut auto_edit_read_paths, mut auto_edit_inspected_paths, {}) or { panic(err) }
 	assert auto_edit_results[0].contains('before edit')
 	assert auto_edit_results[1].contains('Applied by graduated execution policy')
 	assert auto_edit_results[2].contains('after edit')
@@ -1426,12 +1431,14 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	}
 	mut denied_read_connections := []PluginMCPConnection{}
 	mut denied_read_paths := map[string]bool{}
+	mut denied_inspected_paths := map[string]bool{}
 	denied_read_results := execute_agent_tool_batch(app, mut denied_read_turn, root, session.id,
 		'test-denied-read-operation', [parallel_calls[1]], mut denied_read_skill_context, {},
 		mut denied_read_connections, ExecutionPolicyTurn{ mode: .ask, interactive: true },
-		mut denied_read_paths, {}) or { panic(err) }
+		mut denied_read_paths, mut denied_inspected_paths, {}) or { panic(err) }
 	assert denied_read_results[0].contains('active Agent Skill tool restrictions')
 	assert denied_read_paths.len == 0
+	assert denied_inspected_paths.len == 0
 
 	skipped_edit := ProviderToolCall{
 		id:       'loop-skipped-edit'
@@ -1446,11 +1453,12 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	mut skip_skill_context := SessionSkillContext{}
 	mut skip_connections := []PluginMCPConnection{}
 	mut skip_read_paths := map[string]bool{}
+	mut skip_inspected_paths := map[string]bool{}
 	edits_before_skipped_call := (store.workspace_edits(session.id) or { panic(err) }).len
 	skipped_results := execute_agent_tool_batch(app, mut skip_turn, root, session.id,
 		'test-loop-skipped-operation', [skipped_edit], mut skip_skill_context, {}, mut skip_connections,
 		ExecutionPolicyTurn{ mode: .ask, interactive: true }, mut skip_read_paths,
-		{
+		mut skip_inspected_paths, {
 			'loop-skipped-edit': agent_tool_loop_stop_note(skipped_edit)
 		}) or { panic(err) }
 	assert skipped_results[0].contains('was not run')
@@ -1534,6 +1542,7 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 		},
 	]
 	mut late_read_paths := map[string]bool{}
+	mut late_inspected_paths := map[string]bool{}
 	mut late_read_context := vcontext.background()
 	mut late_read_turn, cancel_late_read := vcontext.with_timeout(mut late_read_context,
 		2 * time.second)
@@ -1543,11 +1552,12 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	late_read_results := execute_agent_tool_batch(app, mut late_read_turn, root, session.id,
 		'test-late-file-operation', late_read_calls, mut late_read_skills, {},
 		mut late_read_connections, ExecutionPolicyTurn{ mode: .ask, interactive: true },
-		mut late_read_paths, {}) or { panic(err) }
+		mut late_read_paths, mut late_inspected_paths, {}) or { panic(err) }
 	assert late_read_results[0].contains('invalid or unavailable')
 	assert late_read_results[1] == late_read_results[0]
 	assert !late_read_results[1].contains('Already provided this turn')
 	assert !late_read_paths[json2.encode[[]string]([late_path])]
+	assert !late_inspected_paths[json2.encode[[]string]([late_path])]
 	os.write_file(os.join_path(root, late_path), 'appeared after the failed read') or {
 		panic(err)
 	}
@@ -1567,9 +1577,10 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	late_retry_results := execute_agent_tool_batch(app, mut late_retry_turn, root, session.id,
 		'test-late-file-retry-operation', [late_retry_call], mut late_retry_skills, {},
 		mut late_retry_connections, ExecutionPolicyTurn{ mode: .ask, interactive: true },
-		mut late_read_paths, {}) or { panic(err) }
+		mut late_read_paths, mut late_inspected_paths, {}) or { panic(err) }
 	assert late_retry_results[0].contains('appeared after the failed read')
 	assert late_read_paths[json2.encode[[]string]([late_path])]
+	assert late_inspected_paths[json2.encode[[]string]([late_path])]
 	assert workspace_read_path_from_call(ProviderToolCall{
 		id:       'read-spaced-path'
 		function: ProviderFunctionCall{
@@ -3462,4 +3473,204 @@ fn test_provider_retry_backoff_poll_confirms_waited_room() {
 	assert provider_retry_backoff_poll(mut turn_ctx, none, 120)
 	assert time.now() - start >= 120 * time.millisecond
 	assert time.now() - start < time.second
+}
+
+fn test_workspace_edit_path_was_read_accepts_range_read_and_rejects_unread_paths() {
+	mut inspected := map[string]bool{}
+	inspected[json2.encode[[]string](['src/styles/global.css', '1850', '180'])] = true
+	inspected[json2.encode[[]string](['source', '1', '2'])] = true
+
+	assert workspace_path_was_read_any_range('src/styles/global.css', inspected)
+	assert !workspace_path_was_read_any_range('global.css', inspected)
+	assert !workspace_path_was_read_any_range('src/styles/global.css.bak', inspected)
+	assert !workspace_path_was_read_any_range('placeholder', inspected)
+	assert !workspace_path_was_read_any_range('source#1:2', inspected)
+	assert !workspace_path_was_read_any_range('', inspected)
+
+	assert workspace_edit_path_was_read(ProviderToolCall{
+		id:       'edit-global'
+		function: ProviderFunctionCall{
+			name:      'workspace_propose_file_edit'
+			arguments: '{"path":"src/styles/global.css","old_text":"a","new_text":"b"}'
+		}
+	}, inspected)
+	assert !workspace_edit_path_was_read(ProviderToolCall{
+		id:       'edit-placeholder'
+		function: ProviderFunctionCall{
+			name:      'workspace_propose_file_edit'
+			arguments: '{"path":"placeholder","old_text":"a","new_text":"b"}'
+		}
+	}, inspected)
+	assert !workspace_edit_path_was_read(ProviderToolCall{
+		id:       'edit-prefix-mismatch'
+		function: ProviderFunctionCall{
+			name:      'workspace_propose_file_edit'
+			arguments: '{"path":"src/styles/global.css.bak","old_text":"a","new_text":"b"}'
+		}
+	}, inspected)
+
+	root := os.join_path(os.temp_dir(), 'veasel-range-edit-guard-${uuid.new_v4().str()}')
+	os.mkdir_all(os.join_path(root, 'src', 'styles')) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	css_path := os.join_path(root, 'src', 'styles', 'global.css')
+	os.write_file(css_path, '/* line 1 */\n/* line 2 */\n.sidebar { color: red; }\n') or {
+		panic(err)
+	}
+	store := open_store(':memory:') or { panic(err) }
+	defer { store.close() or {} }
+	app := new_app(store, os.join_path(root, 'plugins'))
+	session := store.create_session(SessionInput{
+		title:     'Range read edit guard'
+		directory: root
+	}) or { panic(err) }
+
+	mut read_paths := map[string]bool{}
+	mut inspected_edit_paths := map[string]bool{}
+	mut skills := SessionSkillContext{}
+	mut connections := []PluginMCPConnection{}
+	mut bg := vcontext.background()
+	mut turn_ctx, cancel := vcontext.with_timeout(mut bg, 2 * time.second)
+	defer { cancel() }
+	results := execute_agent_tool_batch(app, mut turn_ctx, root, session.id, 'range-read-edit',
+		[
+			ProviderToolCall{
+				id:       'range-read-css'
+				function: ProviderFunctionCall{
+					name:      'workspace_read_file'
+					arguments: '{"path":"src/styles/global.css","start_line":3,"line_count":1}'
+				}
+			},
+			ProviderToolCall{
+				id:       'focused-edit-css'
+				function: ProviderFunctionCall{
+					name:      'workspace_propose_file_edit'
+					arguments: '{"path":"src/styles/global.css","old_text":".sidebar { color: red; }","new_text":".sidebar { color: blue; }"}'
+				}
+			},
+			ProviderToolCall{
+				id:       'focused-edit-unread'
+				function: ProviderFunctionCall{
+					name:      'workspace_propose_file_edit'
+					arguments: '{"path":"src/styles/unread.css","old_text":"a","new_text":"b"}'
+				}
+			},
+		], mut skills, {}, mut connections, ExecutionPolicyTurn{
+			mode:        .ask
+			interactive: true
+		}, mut read_paths, mut inspected_edit_paths, {}) or { panic(err) }
+	assert results[0].contains('3: .sidebar { color: red; }')
+	assert results[1].contains('Stored for human review')
+	assert results[2].contains('Focused edit rejected')
+}
+
+fn test_multifile_edits_and_shell_preserve_inspected_paths_while_invalidating_read_cache() {
+	root := os.join_path(os.temp_dir(), 'veasel-multifile-inspect-${uuid.new_v4().str()}')
+	os.mkdir_all(os.join_path(root, 'src', 'styles')) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	layout_path := os.join_path(root, 'src', 'DocsLayout.astro')
+	css_path := os.join_path(root, 'src', 'styles', 'global.css')
+	os.write_file(layout_path, '<aside>Browse sections</aside>\n') or { panic(err) }
+	os.write_file(css_path, '/* header */\n/* body */\n.sidebar { display: block; }\n') or {
+		panic(err)
+	}
+	prior_autonomous := os.getenv('VEASEL_ALLOW_AUTONOMOUS_EXECUTION')
+	had_autonomous := 'VEASEL_ALLOW_AUTONOMOUS_EXECUTION' in os.environ()
+	os.setenv('VEASEL_ALLOW_AUTONOMOUS_EXECUTION', '1', true)
+	defer {
+		if had_autonomous {
+			os.setenv('VEASEL_ALLOW_AUTONOMOUS_EXECUTION', prior_autonomous, true)
+		} else {
+			os.unsetenv('VEASEL_ALLOW_AUTONOMOUS_EXECUTION')
+		}
+	}
+
+	store := open_store(':memory:') or { panic(err) }
+	defer { store.close() or {} }
+	app := new_app(store, os.join_path(root, 'plugins'))
+	session := store.create_session(SessionInput{
+		title:     'Multi-file edit after mutation'
+		directory: root
+	}) or { panic(err) }
+
+	mut read_paths := map[string]bool{}
+	mut inspected_edit_paths := map[string]bool{}
+	mut skills := SessionSkillContext{}
+	mut connections := []PluginMCPConnection{}
+	policy := ExecutionPolicyTurn{
+		mode: .auto_edit
+	}
+
+	mut bg := vcontext.background()
+	mut turn_one, cancel_one := vcontext.with_timeout(mut bg, 2 * time.second)
+	defer { cancel_one() }
+	wave_one := execute_agent_tool_batch(app, mut turn_one, root, session.id, 'wave-read-both', [
+		ProviderToolCall{
+			id:       'read-layout'
+			function: ProviderFunctionCall{
+				name:      'workspace_read_file'
+				arguments: '{"path":"src/DocsLayout.astro"}'
+			}
+		},
+		ProviderToolCall{
+			id:       'read-css-slice'
+			function: ProviderFunctionCall{
+				name:      'workspace_read_file'
+				arguments: '{"path":"src/styles/global.css","start_line":3,"line_count":1}'
+			}
+		},
+	], mut skills, {}, mut connections, policy, mut read_paths, mut inspected_edit_paths, {}) or {
+		panic(err)
+	}
+	assert wave_one[0].contains('Browse sections')
+	assert wave_one[1].contains('3: .sidebar { display: block; }')
+
+	mut turn_two, cancel_two := vcontext.with_timeout(mut bg, 5 * time.second)
+	defer { cancel_two() }
+	wave_two := execute_agent_tool_batch(app, mut turn_two, root, session.id, 'wave-edit-and-check',
+		[
+			ProviderToolCall{
+				id:       'edit-layout'
+				function: ProviderFunctionCall{
+					name:      'workspace_propose_file_edit'
+					arguments: '{"path":"src/DocsLayout.astro","old_text":"Browse sections","new_text":"Browse docs"}'
+				}
+			},
+			ProviderToolCall{
+				id:       'run-check'
+				function: ProviderFunctionCall{
+					name:      'workspace_propose_shell_command'
+					arguments: '{"command":"true"}'
+				}
+			},
+			ProviderToolCall{
+				id:       'reread-layout'
+				function: ProviderFunctionCall{
+					name:      'workspace_read_file'
+					arguments: '{"path":"src/DocsLayout.astro"}'
+				}
+			},
+			ProviderToolCall{
+				id:       'edit-css-after-shell'
+				function: ProviderFunctionCall{
+					name:      'workspace_propose_file_edit'
+					arguments: '{"path":"src/styles/global.css","old_text":".sidebar { display: block; }","new_text":".sidebar { display: flex; }"}'
+				}
+			},
+			ProviderToolCall{
+				id:       'edit-unread-css'
+				function: ProviderFunctionCall{
+					name:      'workspace_propose_file_edit'
+					arguments: '{"path":"src/styles/unread.css","old_text":"x","new_text":"y"}'
+				}
+			},
+		], mut skills, {}, mut connections, policy, mut read_paths, mut inspected_edit_paths, {}) or {
+		panic(err)
+	}
+	assert wave_two[0].contains('Applied by graduated execution policy')
+	assert wave_two[2].contains('Browse docs')
+	assert !wave_two[2].contains('Already provided this turn')
+	assert wave_two[3].contains('Applied by graduated execution policy')
+	assert wave_two[4].contains('Focused edit rejected')
+	assert os.read_file(layout_path) or { panic(err) } == '<aside>Browse docs</aside>\n'
+	assert os.read_file(css_path) or { panic(err) } == '/* header */\n/* body */\n.sidebar { display: flex; }\n'
 }

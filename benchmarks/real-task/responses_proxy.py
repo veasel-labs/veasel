@@ -48,6 +48,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class BudgetProxy:
     MAX_REQUEST_BODY_BYTES = 32 * 1024
+    MAX_CONFIGURABLE_REQUEST_BODY_BYTES = 128 * 1024
     MAX_COUNT_RESPONSE_BYTES = 64 * 1024
     MAX_RESPONSE_BYTES = 2 * 1024 * 1024
     UPSTREAM_TIMEOUT_SECONDS = 300
@@ -98,8 +99,8 @@ class BudgetProxy:
                                      + Decimal(output_tokens) * self._output_rate)
         self._max_request_body_bytes = (self.MAX_REQUEST_BODY_BYTES if max_request_body_bytes is None
                                         else max_request_body_bytes)
-        if not 1 <= self._max_request_body_bytes <= self.MAX_REQUEST_BODY_BYTES:
-            raise ValueError("request body byte cap must be between 1 and 32768")
+        if not 1 <= self._max_request_body_bytes <= self.MAX_CONFIGURABLE_REQUEST_BODY_BYTES:
+            raise ValueError("request body byte cap must be between 1 and 131072")
         if self._worst_case_per_call > run_cap:
             raise ValueError("run budget cannot fund one context/output-bounded call")
 
@@ -450,20 +451,26 @@ def _unique_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _valid_opencode_payload(payload: Any, model: str, output_limit: int) -> bool:
-    if not isinstance(payload, dict) or set(payload) != _OPEN_CODE_TOP_LEVEL_KEYS:
+    if not isinstance(payload, dict):
+        return False
+    keys = set(payload)
+    if keys not in (_OPEN_CODE_TOP_LEVEL_KEYS, _OPEN_CODE_TOP_LEVEL_KEYS - {"instructions"}):
         return False
     if payload.get("model") != model or payload.get("stream") is not True or payload.get("store") is not False:
         return False
     output = payload.get("max_output_tokens")
     if not isinstance(output, int) or isinstance(output, bool) or not 16 <= output <= output_limit:
         return False
-    if not isinstance(payload.get("instructions"), str) or not isinstance(payload.get("prompt_cache_key"), str) \
+    if "instructions" in payload and not isinstance(payload.get("instructions"), str):
+        return False
+    if not isinstance(payload.get("prompt_cache_key"), str) \
             or len(payload["prompt_cache_key"]) > 64 or payload.get("include") != _REASONING_INCLUDE:
         return False
     if not _valid_input_items(payload.get("input")):
         return False
     tools = payload.get("tools")
-    if not isinstance(tools, list) or len(tools) != len(_OPEN_CODE_TOOLS):
+    required_tools = _OPEN_CODE_TOOLS - {"skill"}
+    if not isinstance(tools, list) or not len(required_tools) <= len(tools) <= len(_OPEN_CODE_TOOLS):
         return False
     names: set[str] = set()
     for tool in tools:
@@ -475,30 +482,34 @@ def _valid_opencode_payload(payload: Any, model: str, output_limit: int) -> bool
                 or not _valid_json_schema(tool.get("parameters"), 0):
             return False
         names.add(name)
-    return names == _OPEN_CODE_TOOLS
+    return required_tools.issubset(names)
 
 
 def _valid_veasel_payload(payload: Any, model: str, output_limit: int) -> bool:
-    """Validate the pinned Veasel 0.79.5 Meta Responses client contract."""
-    expected_keys = {
+    """Validate the pinned Veasel Meta Responses client contract."""
+    required_keys = {
         "model", "max_output_tokens", "input", "tools", "tool_choice",
-        "parallel_tool_calls", "stream", "store", "include", "reasoning",
+        "stream", "store", "include", "reasoning",
     }
-    if not isinstance(payload, dict) or set(payload) != expected_keys:
+    optional_keys = {"parallel_tool_calls"}
+    if not isinstance(payload, dict) or not required_keys.issubset(payload) \
+            or not set(payload).issubset(required_keys | optional_keys):
         return False
     if payload.get("model") != model or payload.get("stream") is not True or payload.get("store") is not False:
         return False
     output = payload.get("max_output_tokens")
     if not isinstance(output, int) or isinstance(output, bool) or not 16 <= output <= output_limit:
         return False
-    if payload.get("tool_choice") != "auto" or payload.get("parallel_tool_calls") is not True \
+    if "parallel_tool_calls" in payload and not isinstance(payload.get("parallel_tool_calls"), bool):
+        return False
+    if payload.get("tool_choice") != "auto" \
             or payload.get("include") != _REASONING_INCLUDE \
             or payload.get("reasoning") != {"effort": "high", "summary": "auto"}:
         return False
     if not _valid_veasel_input_items(payload.get("input")):
         return False
     tools = payload.get("tools")
-    if not isinstance(tools, list) or not 8 <= len(tools) <= len(_VEASEL_TOOLS):
+    if not isinstance(tools, list) or not 1 <= len(tools) <= len(_VEASEL_TOOLS):
         return False
     names: set[str] = set()
     for tool in tools:
@@ -510,8 +521,7 @@ def _valid_veasel_payload(payload: Any, model: str, output_limit: int) -> bool:
                 or not _valid_json_schema(tool.get("parameters"), 0):
             return False
         names.add(name)
-    required_tools = _VEASEL_TOOLS - {"agent_skill_load", "agent_skill_read_resource"}
-    return required_tools.issubset(names)
+    return bool(names)
 
 
 def _valid_veasel_input_items(value: Any) -> bool:
@@ -575,9 +585,23 @@ def _valid_input_items(value: Any) -> bool:
             return False
         kind = item["type"]
         if kind == "message":
-            if set(item) != {"type", "role", "content"} or item.get("role") not in {"user", "assistant"}:
+            required = {"type", "role", "content"}
+            if not required.issubset(item) or not set(item).issubset(required | {"id", "status", "phase"}):
                 return False
+            if "id" in item and (not isinstance(item["id"], str) or len(item["id"]) > 128):
+                return False
+            if "status" in item and item["status"] not in {"completed", "in_progress"}:
+                return False
+            if "phase" in item and (not isinstance(item["phase"], str) or len(item["phase"]) > 64):
+                return False
+            role = item.get("role")
             content = item.get("content")
+            if role == "developer":
+                if not isinstance(content, str):
+                    return False
+                continue
+            if role not in {"user", "assistant"}:
+                return False
             if not isinstance(content, list) or not content or len(content) > 128:
                 return False
             for part in content:
@@ -586,9 +610,14 @@ def _valid_input_items(value: Any) -> bool:
                         or not isinstance(part.get("text"), str):
                     return False
         elif kind == "function_call":
-            if set(item) != {"type", "call_id", "name", "arguments"} \
+            required = {"type", "call_id", "name", "arguments"}
+            if not required.issubset(item) or not set(item).issubset(required | {"id", "status"}) \
                     or not all(isinstance(item.get(key), str) for key in ("call_id", "name", "arguments")) \
                     or item["name"] not in _OPEN_CODE_TOOLS:
+                return False
+            if "id" in item and (not isinstance(item["id"], str) or len(item["id"]) > 128):
+                return False
+            if "status" in item and item["status"] not in {"completed", "in_progress"}:
                 return False
             try:
                 arguments = json.loads(item["arguments"])

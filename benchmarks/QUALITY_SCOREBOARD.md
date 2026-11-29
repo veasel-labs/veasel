@@ -1,18 +1,42 @@
 # Product quality scoreboard
 
-Updated 2026-11-14 after merges #685 and #686.
+Updated 2026-11-29 after live matched Meta Responses pair (#673) on `v0.118.1-next.0`.
 This file records evidence, not marketing claims.
 The live mission and acceptance gates are tracked in
 [veasel#549](https://github.com/veasel-labs/veasel/issues/549).
 
-> **Current release:** `v0.79.13-next.0` is installed locally. Main is
-> `50bd196b29d9893aef3170d0aca7c04e813d8659`. PRs #685 and #686 and their
-> post-merge CI passed. Homebrew, AUR RPC, and the live website point to `.79.13`.
-> The first real-model attempt on this binary aborted before edits and is unscored;
-> provider request status is indeterminate. Website#173 remains **0 independently
-> verified successes**. There are no comparative speed or quality claims.
+> **Current release:** `v0.118.1-next.0` (`31c6f4de`) is installed locally on HorneroOS
+> with Desktop World (#693 closed) and bundled Library catalog (#874, #875, #876) verified.
+> The first matched live Bubblewrap + `BudgetProxy` Meta Responses pair completed on
+> `muse-spark-1.3-contributor` (`32K/4K` budget, sequential clean workspaces): both
+> Veasel `0.118.1-next.0` and OpenCode `v2.4.2` edited `DocsLayout.astro` cleanly
+> (21/21 repo tests + 0 Astro check errors + full build) but both failed the full
+> independent `website#173` oracle (missing `global.css` styles and regression tests).
+> `website#173` remains **0 independently verified full passes**.
 
-## Latest pinned attempt — Veasel 0.79.13 / Muse Spark 1.3 Contributor
+## Latest matched live pair — Veasel 0.118.1-next.0 vs OpenCode v2.4.2 (Muse Spark 1.3 Contributor)
+
+Both agents ran sequentially on `2026-11-29` inside the pinned Linux Bubblewrap
+network-namespace sandbox (`benchmark_agent_sandbox.py`) through the identical
+loopback `BudgetProxy` (`POST /v1/responses/input_tokens` precheck + atomic cost
+reservation) against `veasel-labs/website#173` (`184c7d86`, prompt SHA-256
+`5e2a8cede...`, `32,768` context / `4,096` output, `600 s` wall cap, USD `0.52`
+per-run cap under the USD `5.00` aggregate authorization):
+
+| Metric | Veasel `0.118.1-next.0` | OpenCode `v2.4.2` |
+|---|---:|---:|
+| Runtime outcome | `completed` (`rc=0`; honestly reported incomplete follow-through) | `timeout` (`rc=-2` at 600 s wall cap) |
+| Wall time | `269.9 s` | `603.0 s` |
+| Upstream generation attempts (0 uncertain/over-budget) | `27` | `62` |
+| Proxy-settled cost (uncached upper bound) | `USD 0.04252750` (`USD 0.02614709` cache-adj. est.) | `USD 0.07738230` |
+| Sampled process-tree RSS max | `157.7 MiB` | `463.3 MiB` |
+| Sampled process-tree CPU max | `1,140 ms` | `11,510 ms` |
+| Independent `website#173` oracle | **Fail** (21/21 tests + build pass; missing `global.css` + new tests) | **Fail** (21/21 tests + build pass; missing active-page visibility, `global.css` + new tests) |
+
+See the [sanitized matched pair report](real-task/reports/real-task-matched-pair-website173-veasel-01181-vs-opencode-242-2026-11-29.json)
+and [pinned case](real-task/cases/website-173-muse-spark-v01181/case.json).
+
+## Prior pinned attempt — Veasel 0.79.13 / Muse Spark 1.3 Contributor
 
 **`website173-veasel-07913-01` — resource aborted; unscored.**
 It ran for 17.104 s.

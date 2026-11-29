@@ -1,0 +1,66 @@
+{
+  "schema": "veasel.real-task-case.v1",
+  "id": "veasel-labs/website#173-muse-spark-1.3-contributor-veasel-0.118.1",
+  "repository": "https://github.com/veasel-labs/website.git",
+  "base_commit": "184c7d86911d4a760ec89c6ddc9097682e65da44",
+  "prompt_file": "prompt.md",
+  "prompt_sha256": "5e2a8cede2b2f2736cfcda848294b1f488e1fdf43961bc4efa565282b0ea918e",
+  "model": {
+    "provider": "meta",
+    "name": "muse-spark-1.3-contributor",
+    "context_tokens": 32768,
+    "output_tokens": 4096
+  },
+  "provider_config": {
+    "mode": "veasel-profile",
+    "provider": "meta",
+    "model": "muse-spark-1.3-contributor",
+    "base_url": "https://api.meta.ai/v1",
+    "credential": "saved-profile"
+  },
+  "runtime": {
+    "veasel_version": "Veasel Code 0.118.1-next.0",
+    "veasel_binary_sha256": "f1c53df276a0bfecec155539d923f2856000d21a7ec3161f2ad0c0a39e434065",
+    "opencode_shell_sandbox_sha256": "71c2acbfd29a9ebad5634060418b9dfed4ea8626fbdb0ba0c32e8bc5258e7388"
+  },
+  "permissions": {
+    "edit": "autonomous inside a disposable Bubblewrap sandbox",
+    "shell": "autonomous inside a disposable Bubblewrap sandbox",
+    "mcp": "disabled",
+    "tool_allowlist": [
+      "read",
+      "edit",
+      "glob",
+      "grep",
+      "list",
+      "shell"
+    ],
+    "web": false,
+    "subagents": false
+  },
+  "budgets": {
+    "wall_seconds": 600,
+    "minimum_startup_available_memory_bytes": 3221225472,
+    "minimum_available_memory_bytes": 2684354560,
+    "minimum_free_swap_bytes": 0
+  },
+  "cost_budget": {
+    "max_cost_usd": 0.52,
+    "input_usd_per_million_tokens": 0.1,
+    "cached_input_usd_per_million_tokens": 0.002,
+    "output_usd_per_million_tokens": 0.2,
+    "max_model_requests": 126,
+    "max_request_body_bytes": 131072,
+    "request_cap_basis": "Veasel 0.118.1-next.0 has 42 maximum model rounds (agent_runtime.v: 24 ordinary, 3 edit-acceptance, 12 bounded post-edit acceptance-review tool rounds, and 3 final acceptance-review rounds) and 3 HTTP attempts per round (provider.v: initial + 2 retries), yielding 126 maximum HTTP requests. OpenCode v2.4.2 is bounded to the same 126 generation attempts by BudgetProxy. Before every generation, the proxy calls Meta POST /v1/responses/input_tokens and fails closed above 32768 context tokens.",
+    "worst_case_cost_note": "Reserves 32,768 uncached input and 4,096 output tokens for each of 126 requests at the pinned Contributor rates: USD 0.51609600 maximum under the USD 0.52 case ceiling."
+  },
+  "oracle": "Externally compare the patch with the merged website#173 change, run the repository checks, and verify responsive accessibility, search, resizing, dark mode, reduced motion, and no-JavaScript behavior. A completed model turn alone is not success.",
+  "comparators": {
+    "opencode_version": "opencode v2.4.2",
+    "opencode_binary_sha256": "4f25a52cd1e98be2270f5ec6bf3afa281ac25b8767398e77c2d1707d06afe4f0",
+    "opencode_model": "museproxy/muse-spark-1.3-contributor",
+    "opencode_agent": "build",
+    "opencode_auto_approve": true,
+    "opencode_title": "benchmark"
+  }
+}

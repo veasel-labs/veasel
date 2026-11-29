@@ -122,6 +122,8 @@ def _guest_environment(state: Path, task: Path) -> dict[str, str]:
         proxy_key = os.environ.get("VEASEL_BENCHMARK_PROXY_KEY", "")
         if proxy_key:
             guest["VEASEL_BENCHMARK_PROXY_KEY"] = proxy_key
+    if os.environ.get("VEASEL_SECRET_STORE") == "file":
+        guest["VEASEL_SECRET_STORE"] = "file"
     for key in (
         "VEASEL_PORT", "VEASEL_MODEL_CONTEXT_TOKENS", "VEASEL_MODEL_MAX_OUTPUT_TOKENS",
         "VEASEL_ALLOW_AUTONOMOUS_EXECUTION",

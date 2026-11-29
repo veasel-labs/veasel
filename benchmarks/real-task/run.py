@@ -45,6 +45,7 @@ PINNED_VEASEL_RUNTIME_MODEL_ROUNDS = {
     ("Veasel Code 0.79.8-next.0", "78164aaf24db5f33c9059db5398aa9af6efe13831bca55c6c92f067f4245fffe"): 28,
     ("Veasel Code 0.79.11-next.0", "b2d03e4d04d72e3af22d3aab78dbd51e623ccd72df4c004edaf7c92f22af6ac6"): 42,
     ("Veasel Code 0.79.13-next.0", "b1a11d3179aff4d75b271a81e0aadfe76e8ac52cc22b4365dee9b2710e52dd21"): 42,
+    ("Veasel Code 0.118.1-next.0", "f1c53df276a0bfecec155539d923f2856000d21a7ec3161f2ad0c0a39e434065"): 42,
 }
 AUTHORIZED_AGGREGATE_SPEND_USD = Decimal("5.00")
 IMPORTED_PRIOR_SPEND_USD = Decimal("0.35444")
@@ -56,7 +57,7 @@ OPEN_CODE_SHELL_WRAPPER = ROOT / "opencode-shell-sandbox.sh"
 OPEN_CODE_SHELL_WRAPPER_SHA256 = "71c2acbfd29a9ebad5634060418b9dfed4ea8626fbdb0ba0c32e8bc5258e7388"
 # Review the sandbox source and its boundary tests before changing this identity pin.
 BENCHMARK_ISOLATION_WRAPPER = ROOT / "benchmark_agent_sandbox.py"
-BENCHMARK_ISOLATION_WRAPPER_SHA256 = "eef14cf72151a6f1e426b3b20701db72a3211bac0c4985538a976cc0150e9490"
+BENCHMARK_ISOLATION_WRAPPER_SHA256 = "f26c84ed75fb5642ac0e73aaa3f825e2b2b1b92a4b20174016556c09ddc33c02"
 REMOTE_CASE_PINS = {
     "veasel-labs/website#173-muse-spark-1.3-contributor-veasel-0.79.5": {
         "case_sha256": "5db9f79592bad398135f5f724938dc57b6e096c1c12e8470deaf56b0ed06c9af",
@@ -81,6 +82,14 @@ REMOTE_CASE_PINS = {
         "max_cost_usd": Decimal("0.16"),
         "max_model_requests": 126,
         "max_request_body_bytes": 32768,
+    },
+    "veasel-labs/website#173-muse-spark-1.3-contributor-veasel-0.118.1": {
+        "case_sha256": "65515b56add8c7caff1daa6ec5ad4d2342fa77e34a11989f90afce55fce1865c",
+        "max_cost_usd": Decimal("0.52"),
+        "max_model_requests": 126,
+        "max_request_body_bytes": 131072,
+        "context_tokens": 32768,
+        "output_tokens": 4096,
     },
 }
 REMOTE_CASE_MODEL = "muse-spark-1.3-contributor"
@@ -108,8 +117,8 @@ def validate_remote_case_pin(case_path: Path, case: dict[str, Any]) -> str | Non
         "model": {
             "provider": REMOTE_CASE_PROVIDER,
             "name": REMOTE_CASE_MODEL,
-            "context_tokens": REMOTE_CASE_CONTEXT_TOKENS,
-            "output_tokens": REMOTE_CASE_OUTPUT_TOKENS,
+            "context_tokens": remote_pin.get("context_tokens", REMOTE_CASE_CONTEXT_TOKENS) if remote_pin else REMOTE_CASE_CONTEXT_TOKENS,
+            "output_tokens": remote_pin.get("output_tokens", REMOTE_CASE_OUTPUT_TOKENS) if remote_pin else REMOTE_CASE_OUTPUT_TOKENS,
         },
         "provider_config": {
             "provider": REMOTE_CASE_PROVIDER,
@@ -1164,6 +1173,8 @@ def build_command(agent: str, binary: str, case: dict[str, Any], workspace: Path
                 "--trace-file", str(trace_path), "--json"]
     command = [binary, "run", "--standalone", "--model", case["comparators"]["opencode_model"],
                "--agent", case["comparators"]["opencode_agent"], "--format", "json", prompt]
+    if case["comparators"].get("opencode_title"):
+        command[3:3] = ["--title", str(case["comparators"]["opencode_title"])]
     if case["comparators"]["opencode_auto_approve"]:
         command.insert(3, "--auto")
     return command
@@ -1656,7 +1667,7 @@ def run_case(args: argparse.Namespace) -> int:
     run_state_dir = private_directory(data_dir / "runs" / sandbox_run_id)
     for name in ("home", "tmp", "xdg-config", "xdg-data", "xdg-cache", "veasel-data", "plugins"):
         private_directory(run_state_dir / name)
-    relay_dir = private_directory(data_dir / "proxy-relays" / sandbox_run_id)
+    relay_dir = private_directory(data_dir / "r" / sandbox_run_id[:8])
     trace_path = artifact_dir / "trajectory.private.json"
     stdout_path = artifact_dir / "stdout.private.log"
     stderr_path = artifact_dir / "stderr.private.log"
@@ -1684,8 +1695,8 @@ def run_case(args: argparse.Namespace) -> int:
                 api_key=upstream_key,
                 model=REMOTE_CASE_MODEL,
                 max_requests=min(proxy_budget["upstream_attempt_limit"], case["cost_budget"]["max_model_requests"]),
-                context_tokens=REMOTE_CASE_CONTEXT_TOKENS,
-                output_tokens=REMOTE_CASE_OUTPUT_TOKENS,
+                context_tokens=case["model"]["context_tokens"],
+                output_tokens=case["model"]["output_tokens"],
                 client_api_key=client_key,
                 max_request_body_bytes=proxy_budget["max_request_body_bytes"],
                 max_run_cost_usd=proxy_budget["enforced_run_cost_cap_usd"],

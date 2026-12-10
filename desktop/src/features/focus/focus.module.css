@@ -1064,6 +1064,11 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.tabList {
+  display: flex;
+  gap: var(--space-1);
+}
+
 .tabs button {
   min-height: var(--target-min);
   padding: 0 var(--space-3);

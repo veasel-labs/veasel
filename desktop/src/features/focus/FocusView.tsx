@@ -322,35 +322,37 @@ function Inspector({
   }, [queryClient, lastSeq, lastType, thread.id]);
 
   return (
-    <aside className={styles.inspector} aria-label="Changes and teamwork">
-      <div className={styles.tabs} role="tablist" aria-label="Inspector">
-        <button
-          ref={changesTabRef}
-          id="inspector-tab-changes"
-          type="button"
-          role="tab"
-          tabIndex={tab === 'changes' ? 0 : -1}
-          aria-selected={tab === 'changes'}
-          aria-controls="inspector-panel-changes"
-          onClick={() => onTabChange('changes')}
-          onKeyDown={onTabKeyDown}
-        >
-          Working tree
-        </button>
-        <button
-          ref={teamworkTabRef}
-          id="inspector-tab-teamwork"
-          type="button"
-          role="tab"
-          tabIndex={tab === 'teamwork' ? 0 : -1}
-          aria-selected={tab === 'teamwork'}
-          aria-controls="inspector-panel-teamwork"
-          onClick={() => onTabChange('teamwork')}
-          onKeyDown={onTabKeyDown}
-        >
-          Teamwork
-          {teamworkActive ? <span className={styles.teamworkLiveDot} aria-hidden="true" /> : null}
-        </button>
+    <aside className={styles.inspector} aria-label="Changes and files">
+      <div className={styles.tabs}>
+        <div className={styles.tabList} role="tablist" aria-label="Inspector">
+          <button
+            ref={changesTabRef}
+            id="inspector-tab-changes"
+            type="button"
+            role="tab"
+            tabIndex={tab === 'changes' ? 0 : -1}
+            aria-selected={tab === 'changes'}
+            aria-controls="inspector-panel-changes"
+            onClick={() => onTabChange('changes')}
+            onKeyDown={onTabKeyDown}
+          >
+            Working tree
+          </button>
+          <button
+            ref={teamworkTabRef}
+            id="inspector-tab-teamwork"
+            type="button"
+            role="tab"
+            tabIndex={tab === 'teamwork' ? 0 : -1}
+            aria-selected={tab === 'teamwork'}
+            aria-controls="inspector-panel-teamwork"
+            onClick={() => onTabChange('teamwork')}
+            onKeyDown={onTabKeyDown}
+          >
+            Teamwork
+            {teamworkActive ? <span className={styles.teamworkLiveDot} aria-hidden="true" /> : null}
+          </button>
+        </div>
         <span className={styles.tabsClose}>
           <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close inspector">
             <PixelIcon name="cross" size={12} />

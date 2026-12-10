@@ -1,0 +1,977 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
+import {
+  cancelTeamworkRun,
+  createTeamworkRun,
+  integrateTeamworkRun,
+  isTeamworkActive,
+  isTeamworkTerminal,
+  mapPermissionModeToExecutionPolicy,
+  submitTeamworkInterview,
+  type TeamworkIntegrateResponse,
+  type TeamworkInterviewAnswer,
+  type TeamworkRunSnapshot,
+} from '../../data/teamwork';
+import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus, FocusThread } from '../../types/focus';
+import { Button, Dialog, PixelIcon } from '../../ui';
+import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
+import { selectStartProject, titleFromTask, type StartProject } from './NewSession';
+import { usePermissionModeGuard } from './PermissionModeGuard';
+import styles from './focus.module.css';
+
+const TEAMWORK_PHASES = [
+  { index: 1, key: 'interviewing', label: '1. Interview' },
+  { index: 2, key: 'planning', label: '2. Plan' },
+  { index: 3, key: 'running', label: '3. Execute' },
+  { index: 4, key: 'verifying', label: '4. Verify' },
+] as const;
+
+const STATUS_BADGE_LABELS: Record<string, string> = {
+  interviewing: 'Interviewing',
+  planning: 'Planning',
+  running: 'Running',
+  verifying: 'Verifying',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  queued: 'Queued',
+  working: 'Working',
+  waiting: 'Waiting',
+  uncertain: 'Uncertain',
+  skipped: 'Skipped',
+};
+
+function statusLabel(status: string): string {
+  return STATUS_BADGE_LABELS[status] ?? status;
+}
+
+function phaseStepState(
+  stepIndex: number,
+  snapshot: TeamworkRunSnapshot,
+): 'done' | 'active' | 'upcoming' | 'failed' | 'cancelled' {
+  const { status, phase_index: phaseIndex } = snapshot.run;
+  const activeStep =
+    status === 'interviewing'
+      ? 1
+      : status === 'planning'
+        ? 2
+        : status === 'running'
+          ? 3
+          : status === 'verifying'
+            ? 4
+            : Math.max(1, phaseIndex || 4);
+
+  if (status === 'completed') return 'done';
+  if (status === 'failed') {
+    if (stepIndex < activeStep) return 'done';
+    if (stepIndex === activeStep) return 'failed';
+    return 'upcoming';
+  }
+  if (status === 'cancelled') {
+    if (stepIndex < activeStep) return 'done';
+    if (stepIndex === activeStep) return 'cancelled';
+    return 'upcoming';
+  }
+  if (stepIndex < activeStep) return 'done';
+  if (stepIndex === activeStep) return 'active';
+  return 'upcoming';
+}
+
+export interface TeamworkModalDefaults {
+  initialPrompt?: string;
+  skipInterview?: boolean;
+  project?: string;
+  providerId?: FocusProviderId | '';
+  model?: string;
+  mode?: FocusPermissionMode;
+}
+
+export function TeamworkModal({
+  open,
+  onClose,
+  thread,
+  snapshot,
+  baseUrl,
+  projects = [],
+  onChooseFolder,
+  providers = [],
+  onRefreshProviders,
+  defaults,
+  forceGoalEntry = false,
+  onThreadCreated,
+  onLaunched,
+}: {
+  open: boolean;
+  onClose: () => void;
+  thread: FocusThread | null;
+  snapshot: TeamworkRunSnapshot | null;
+  baseUrl: string | null;
+  projects?: readonly StartProject[];
+  onChooseFolder?: () => Promise<StartProject | null>;
+  providers?: readonly FocusProviderStatus[];
+  onRefreshProviders?: () => void;
+  defaults?: TeamworkModalDefaults | null;
+  forceGoalEntry?: boolean;
+  onThreadCreated?: (threadId: string) => void;
+  onLaunched?: (snapshot: TeamworkRunSnapshot) => void;
+}) {
+  const bridge = useFocusBridge();
+  const focusStore = useOptionalFocusStore();
+  const queryClient = useQueryClient();
+
+  const usableProjects = useMemo(() => projects.filter((entry) => entry.status === 'ok'), [projects]);
+  const readyProviders = useMemo(() => providers.filter((entry) => providerBlocker(entry) === null), [providers]);
+
+  const [goal, setGoal] = useState('');
+  const [project, setProject] = useState('');
+  const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
+  const [model, setModel] = useState('');
+  const [mode, setMode] = useState<FocusPermissionMode>('ask');
+  const [error, setError] = useState<string | null>(null);
+  const [launching, setLaunching] = useState(false);
+
+  // Optimistic interview snapshot returned directly by POST /teamwork or POST /interview
+  const [localSnapshot, setLocalSnapshot] = useState<TeamworkRunSnapshot | null>(null);
+  const [radioValues, setRadioValues] = useState<Record<string, string>>({});
+  const [textValues, setTextValues] = useState<Record<string, string>>({});
+  const [additionalNotes, setAdditionalNotes] = useState('');
+
+  const goalRef = useRef<HTMLTextAreaElement>(null);
+  const interviewSubmittingRef = useRef(false);
+
+  useEffect(() => {
+    if (!open) {
+      setLocalSnapshot(null);
+      setError(null);
+      interviewSubmittingRef.current = false;
+      return;
+    }
+    setGoal(defaults?.initialPrompt ?? '');
+    setProject(defaults?.project ?? '');
+    setProviderId(defaults?.providerId ?? '');
+    setModel(defaults?.model ?? '');
+    setMode(defaults?.mode ?? 'ask');
+    setRadioValues({});
+    setTextValues({});
+    setAdditionalNotes('');
+    setError(null);
+    interviewSubmittingRef.current = false;
+  }, [open, defaults]);
+
+  const effectiveSnapshot = useMemo(() => {
+    if (forceGoalEntry && !localSnapshot) return null;
+    if (localSnapshot && snapshot && localSnapshot.run.id === snapshot.run.id) {
+      // Prefer server `snapshot` only when it has clearly advanced past `localSnapshot`.
+      if (snapshot.run.status !== 'interviewing' && localSnapshot.run.status === 'interviewing') return snapshot;
+      if (snapshot.interview.round > localSnapshot.interview.round) return snapshot;
+      if (snapshot.interview.answers.length > localSnapshot.interview.answers.length) return snapshot;
+      if (snapshot.interview.answers.length < localSnapshot.interview.answers.length) return localSnapshot;
+      if (
+        snapshot.interview.round === localSnapshot.interview.round &&
+        localSnapshot.interview.generating &&
+        !snapshot.interview.generating &&
+        (snapshot.interview.questions.length > 0 ||
+          Boolean(snapshot.interview.error) ||
+          snapshot.interview.ready_to_launch)
+      ) {
+        return snapshot;
+      }
+      if (
+        snapshot.interview.round === localSnapshot.interview.round &&
+        snapshot.interview.ready_to_launch &&
+        !localSnapshot.interview.ready_to_launch
+      ) {
+        return snapshot;
+      }
+      if (snapshot.run.updated_at > localSnapshot.run.updated_at) return snapshot;
+      return localSnapshot;
+    }
+    return localSnapshot ?? snapshot;
+  }, [forceGoalEntry, localSnapshot, snapshot]);
+
+  const isInterviewing = effectiveSnapshot?.run.status === 'interviewing';
+  const activeProject = selectStartProject(usableProjects, project);
+  const activeProvider = readyProviders.find((entry) => entry.id === providerId) ?? readyProviders[0];
+
+  const permissionGuard = usePermissionModeGuard(
+    mode,
+    activeProvider?.label ?? 'This provider',
+    activeProject?.target ?? '',
+    `${activeProvider?.id ?? ''}:${activeProject?.target ?? ''}`,
+    setMode,
+  );
+
+  useEffect(() => {
+    if (activeProvider && !permissionModeSupported(activeProvider, mode)) setMode('ask');
+  }, [activeProvider, mode]);
+
+  const newSessionBlocker =
+    thread !== null
+      ? null
+      : !bridge
+        ? 'Veasel backend is not connected.'
+        : !activeProject
+          ? project
+            ? 'The selected repository is unavailable. Choose an available project.'
+            : 'Choose a repository folder to start.'
+          : !activeProvider
+            ? providers.length > 0
+              ? 'Sign in to an agent to start.'
+              : 'Install a supported coding agent to start.'
+            : null;
+
+  const canStartGoal = Boolean(goal.trim()) && newSessionBlocker === null && !launching;
+
+  const handleLaunchGoal = async (skipInterview: boolean) => {
+    const trimmed = goal.trim();
+    if (!trimmed || launching) return;
+    setError(null);
+    setLaunching(true);
+    try {
+      let targetThreadId = thread?.id ?? null;
+      let policyMode: FocusPermissionMode | string = thread?.permissionMode ?? mode;
+
+      if (!targetThreadId) {
+        if (!bridge || !activeProject || !activeProvider) {
+          throw new Error(newSessionBlocker ?? 'Select a project and agent to start.');
+        }
+        const created = await bridge.createThread({
+          cwd: activeProject.target,
+          projectName: activeProject.name,
+          provider: activeProvider.id,
+          model: model || null,
+          permissionMode: mode,
+          title: titleFromTask(trimmed),
+        });
+        if (!created.ok) {
+          throw new Error(created.error);
+        }
+        focusStore?.apply({ kind: 'thread', thread: created.value });
+        targetThreadId = created.value.id;
+        policyMode = created.value.permissionMode;
+        onThreadCreated?.(created.value.id);
+      }
+
+      const createdRun = await createTeamworkRun(
+        targetThreadId,
+        {
+          prompt: trimmed,
+          skip_interview: skipInterview,
+          execution_policy: mapPermissionModeToExecutionPolicy(policyMode),
+        },
+        { baseUrl },
+      );
+
+      queryClient.setQueryData(['teamwork', targetThreadId], createdRun);
+      await queryClient.invalidateQueries({ queryKey: ['teamwork', targetThreadId] });
+      if (createdRun.run.status === 'interviewing') {
+        setLocalSnapshot(createdRun);
+        setRadioValues({});
+        setTextValues({});
+        setAdditionalNotes('');
+      } else {
+        onLaunched?.(createdRun);
+        onClose();
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const interviewMutation = useMutation({
+    mutationFn: async ({
+      action,
+      answers,
+      notes,
+    }: {
+      action: 'answer' | 'launch' | 'skip';
+      answers?: TeamworkInterviewAnswer[];
+      notes?: string;
+    }) => {
+      if (!effectiveSnapshot) throw new Error('No active teamwork run.');
+      return submitTeamworkInterview(
+        effectiveSnapshot.run.session_id,
+        effectiveSnapshot.run.id,
+        {
+          action,
+          ...(answers && answers.length > 0 ? { answers } : {}),
+          ...(notes && notes.trim() ? { additional_notes: notes.trim() } : {}),
+        },
+        { baseUrl },
+      );
+    },
+    onSuccess: async (nextSnapshot, variables) => {
+      setError(null);
+      setLocalSnapshot(nextSnapshot);
+      queryClient.setQueryData(['teamwork', nextSnapshot.run.session_id], nextSnapshot);
+      await queryClient.invalidateQueries({ queryKey: ['teamwork', nextSnapshot.run.session_id] });
+      if (variables.action === 'skip' || variables.action === 'launch' || nextSnapshot.run.status !== 'interviewing') {
+        onLaunched?.(nextSnapshot);
+        onClose();
+      } else {
+        setRadioValues({});
+        setTextValues({});
+        setAdditionalNotes('');
+      }
+    },
+    onError: (cause) => {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    },
+    onSettled: () => {
+      interviewSubmittingRef.current = false;
+    },
+  });
+
+  const cancelInterviewMutation = useMutation({
+    mutationFn: async () => {
+      if (!effectiveSnapshot) throw new Error('No active teamwork run.');
+      return cancelTeamworkRun(effectiveSnapshot.run.session_id, effectiveSnapshot.run.id, { baseUrl });
+    },
+    onSuccess: async (nextSnapshot) => {
+      setError(null);
+      setLocalSnapshot(null);
+      await queryClient.invalidateQueries({ queryKey: ['teamwork', nextSnapshot.run.session_id] });
+      onClose();
+    },
+    onError: (cause) => {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    },
+  });
+
+  const collectAnswers = (snap: TeamworkRunSnapshot): TeamworkInterviewAnswer[] => {
+    const answers: TeamworkInterviewAnswer[] = [];
+    for (const q of snap.interview.questions) {
+      const selected = radioValues[q.id] ?? '';
+      const typed = (textValues[q.id] ?? '').trim();
+      const chosen = selected === '__other__' ? 'Other' : selected;
+      const combined = chosen && typed ? `${chosen} — ${typed}` : chosen || typed;
+      if (combined) {
+        answers.push({ question_id: q.id, answer: combined });
+      }
+    }
+    return answers;
+  };
+
+  const triggerInterview = (
+    action: 'answer' | 'launch' | 'skip',
+    answers?: TeamworkInterviewAnswer[],
+    notes?: string,
+  ) => {
+    if (interviewSubmittingRef.current || interviewMutation.isPending) return;
+    interviewSubmittingRef.current = true;
+    interviewMutation.mutate({ action, answers, notes });
+  };
+
+  const handleInterviewSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!effectiveSnapshot || effectiveSnapshot.interview.generating) return;
+    const answers = collectAnswers(effectiveSnapshot);
+    if (effectiveSnapshot.interview.ready_to_launch) {
+      triggerInterview('launch', answers, additionalNotes);
+      return;
+    }
+    triggerInterview('answer', answers, additionalNotes);
+  };
+
+  const interview = effectiveSnapshot?.interview;
+  const collectedAnswers = effectiveSnapshot ? collectAnswers(effectiveSnapshot) : [];
+  const hasAnyInterviewInput = collectedAnswers.length > 0 || Boolean(additionalNotes.trim());
+
+  const title = isInterviewing ? 'Teamwork Scoping Interview' : thread ? 'Start Teamwork' : 'New Teamwork Session';
+
+  const description = isInterviewing
+    ? `Round ${interview?.round ?? 1} of ${interview?.max_rounds ?? 2} — clarify scope before the team begins, or skip directly to launch.`
+    : 'Coordinate explorer, implementer, and reviewer agents in isolated worktrees with live progress tracking.';
+
+  return (
+    <Dialog open={open} onClose={onClose} title={title} description={description} size="wide" initialFocus={goalRef}>
+      {isInterviewing && effectiveSnapshot && interview ? (
+        <form className={styles.teamworkModalForm} onSubmit={handleInterviewSubmit}>
+          <div className={styles.teamworkGoalCard}>
+            <span className={styles.teamworkFieldLabel}>Goal</span>
+            <p className={styles.teamworkGoalText}>{effectiveSnapshot.run.goal}</p>
+          </div>
+
+          {error ? (
+            <p className={styles.startError} role="alert">
+              {error}
+            </p>
+          ) : null}
+
+          {interview.error ? (
+            <p className={styles.startError} role="alert">
+              {interview.error}
+            </p>
+          ) : null}
+
+          {interview.generating ? (
+            <div className={styles.working} role="status" aria-live="polite">
+              <span className={styles.spinner} aria-hidden="true" />
+              <span>Preparing scoping questions…</span>
+            </div>
+          ) : (
+            <>
+              {interview.questions.map((question) => (
+                <fieldset className={styles.userInputQuestion} key={question.id}>
+                  <legend>{question.header}</legend>
+                  <p>{question.question}</p>
+                  {question.options && question.options.length > 0 ? (
+                    <div className={styles.userInputOptions}>
+                      {question.options.map((option, index) => (
+                        <div key={option.label}>
+                          <input
+                            id={`teamwork-opt-${question.id}-${index}`}
+                            type="radio"
+                            name={`teamwork-question-${question.id}`}
+                            aria-label={option.label}
+                            value={option.label}
+                            checked={radioValues[question.id] === option.label}
+                            onChange={() => setRadioValues((current) => ({ ...current, [question.id]: option.label }))}
+                          />
+                          <span>
+                            <strong>{option.label}</strong>
+                            {option.description ? <small>{option.description}</small> : null}
+                          </span>
+                        </div>
+                      ))}
+                      {question.allow_other ? (
+                        <div>
+                          <input
+                            id={`teamwork-opt-${question.id}-other`}
+                            type="radio"
+                            name={`teamwork-question-${question.id}`}
+                            aria-label="Other"
+                            value="__other__"
+                            checked={radioValues[question.id] === '__other__'}
+                            onChange={() => setRadioValues((current) => ({ ...current, [question.id]: '__other__' }))}
+                          />
+                          <span>
+                            <strong>Other</strong>
+                            <small>Add details below.</small>
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <label className={styles.userInputAnswer}>
+                    <span>
+                      {question.options && question.options.length > 0
+                        ? 'Additional details (optional)'
+                        : 'Your answer'}
+                    </span>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={textValues[question.id] ?? ''}
+                      onChange={(event) =>
+                        setTextValues((current) => ({ ...current, [question.id]: event.target.value }))
+                      }
+                    />
+                  </label>
+                </fieldset>
+              ))}
+
+              <label className={styles.teamworkNotesField}>
+                <span>Additional notes (optional)</span>
+                <textarea
+                  rows={2}
+                  value={additionalNotes}
+                  onChange={(event) => setAdditionalNotes(event.target.value)}
+                  placeholder="Constraints, files to focus on, or acceptance checks…"
+                />
+              </label>
+            </>
+          )}
+
+          <div className={styles.teamworkModalActions}>
+            <Button
+              variant="ghost"
+              disabled={cancelInterviewMutation.isPending}
+              onClick={() => cancelInterviewMutation.mutate()}
+            >
+              Stop Team
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={interviewMutation.isPending || cancelInterviewMutation.isPending}
+              busy={interviewMutation.isPending && interviewMutation.variables?.action === 'skip'}
+              busyLabel="Launching…"
+              onClick={() => triggerInterview('skip', undefined, additionalNotes)}
+            >
+              {interview.generating ? 'Skip Interview & Launch' : 'Skip & Launch'}
+            </Button>
+            {!interview.generating && !interview.ready_to_launch && interview.questions.length > 0 ? (
+              <Button
+                type="submit"
+                variant="secondary"
+                disabled={!hasAnyInterviewInput || interviewMutation.isPending}
+                busy={interviewMutation.isPending && interviewMutation.variables?.action === 'answer'}
+                busyLabel="Submitting…"
+              >
+                Submit Answers
+              </Button>
+            ) : null}
+            {!interview.generating ? (
+              <Button
+                type="button"
+                variant="primary"
+                disabled={interviewMutation.isPending}
+                busy={interviewMutation.isPending && interviewMutation.variables?.action === 'launch'}
+                busyLabel="Launching…"
+                onClick={() => triggerInterview('launch', collectedAnswers, additionalNotes)}
+              >
+                Launch Team
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      ) : (
+        <form
+          className={styles.teamworkModalForm}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleLaunchGoal(Boolean(defaults?.skipInterview));
+          }}
+        >
+          {thread === null ? (
+            <div className={styles.teamworkSessionSetup}>
+              <div className={styles.startRow}>
+                <div className={styles.startField}>
+                  <label htmlFor="teamwork-start-project">Project</label>
+                  {usableProjects.length > 0 ? (
+                    <select
+                      id="teamwork-start-project"
+                      value={activeProject?.name ?? ''}
+                      onChange={(event) => setProject(event.target.value)}
+                    >
+                      {usableProjects.map((entry) => (
+                        <option key={entry.name} value={entry.name}>
+                          {entry.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className={styles.startEmpty}>No project linked yet.</p>
+                  )}
+                  {onChooseFolder ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        void onChooseFolder().then((chosen) => {
+                          if (chosen) setProject(chosen.name);
+                        });
+                      }}
+                    >
+                      <PixelIcon name="projects" size={12} />
+                      {usableProjects.length === 0 ? 'Choose a repository folder' : 'Link another folder'}
+                    </Button>
+                  ) : null}
+                </div>
+
+                <div className={styles.startField}>
+                  <label htmlFor="teamwork-start-mode">Permissions</label>
+                  <select
+                    id="teamwork-start-mode"
+                    value={mode}
+                    onChange={(event) => permissionGuard.choose(event.target.value as FocusPermissionMode)}
+                  >
+                    {MODE_OPTIONS.map((option) => (
+                      <option
+                        key={option.id}
+                        value={option.id}
+                        disabled={activeProvider ? !permissionModeSupported(activeProvider, option.id) : false}
+                      >
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className={styles.startRow}>
+                <div className={styles.startField}>
+                  <label htmlFor="teamwork-start-provider">
+                    Agent{' '}
+                    {onRefreshProviders ? (
+                      <button type="button" className={styles.linkButton} onClick={onRefreshProviders}>
+                        Check again
+                      </button>
+                    ) : null}
+                  </label>
+                  {readyProviders.length > 0 ? (
+                    <select
+                      id="teamwork-start-provider"
+                      value={activeProvider?.id ?? ''}
+                      onChange={(event) => {
+                        setProviderId(event.target.value as FocusProviderId);
+                        setModel('');
+                      }}
+                    >
+                      {readyProviders.map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className={styles.startError} role="status">
+                      {newSessionBlocker ?? 'No signed-in agent available.'}
+                    </p>
+                  )}
+                </div>
+
+                {activeProvider && activeProvider.models.length > 0 ? (
+                  <div className={styles.startField}>
+                    <label htmlFor="teamwork-start-model">Model</label>
+                    <select id="teamwork-start-model" value={model} onChange={(event) => setModel(event.target.value)}>
+                      <option value="">Provider default</option>
+                      {activeProvider.models
+                        .filter((option) => option.id !== 'default')
+                        .map((option) => (
+                          <option key={option.id} value={option.id}>
+                            {option.label}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                ) : null}
+              </div>
+              {permissionGuard.dialog}
+            </div>
+          ) : null}
+
+          <label className={styles.teamworkNotesField} htmlFor="teamwork-goal-input">
+            <span>Teamwork goal</span>
+            <textarea
+              id="teamwork-goal-input"
+              ref={goalRef}
+              rows={4}
+              value={goal}
+              onChange={(event) => setGoal(event.target.value)}
+              placeholder="Describe the project or feature you want the multi-agent team to build and verify…"
+            />
+          </label>
+
+          {newSessionBlocker ? (
+            <p className={styles.startHint} role="status">
+              {newSessionBlocker}
+            </p>
+          ) : null}
+
+          {error ? (
+            <p className={styles.startError} role="alert">
+              {error}
+            </p>
+          ) : null}
+
+          <div className={styles.teamworkModalActions}>
+            <Button variant="ghost" onClick={onClose} disabled={launching}>
+              Cancel
+            </Button>
+            <Button
+              variant={defaults?.skipInterview ? 'primary' : 'secondary'}
+              disabled={!canStartGoal}
+              busy={launching}
+              busyLabel="Launching…"
+              onClick={() => void handleLaunchGoal(true)}
+            >
+              Skip Interview &amp; Launch
+            </Button>
+            <Button
+              type="submit"
+              variant={defaults?.skipInterview ? 'secondary' : 'primary'}
+              disabled={!canStartGoal}
+              busy={launching}
+              busyLabel="Starting…"
+              onClick={(event) => {
+                event.preventDefault();
+                void handleLaunchGoal(false);
+              }}
+            >
+              Start with Scoping Interview
+            </Button>
+          </div>
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
+export function TeamworkPanel({
+  threadId,
+  snapshot,
+  isLoading,
+  error,
+  baseUrl,
+  onStartNew,
+  onResumeInterview,
+  onIntegrated,
+}: {
+  threadId: string;
+  snapshot: TeamworkRunSnapshot | null;
+  isLoading: boolean;
+  error: Error | null;
+  baseUrl: string | null;
+  onStartNew: () => void;
+  onResumeInterview: () => void;
+  onIntegrated: (response: TeamworkIntegrateResponse) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [integrateNotice, setIntegrateNotice] = useState<string | null>(null);
+  const runId = snapshot?.run.id ?? null;
+
+  useEffect(() => {
+    setActionError(null);
+    setIntegrateNotice(null);
+  }, [threadId, runId]);
+
+  const stopMutation = useMutation({
+    mutationFn: (teamId: string) => cancelTeamworkRun(threadId, teamId, { baseUrl }),
+    onSuccess: async () => {
+      setActionError(null);
+      await queryClient.invalidateQueries({ queryKey: ['teamwork', threadId] });
+    },
+    onError: (cause) => {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    },
+  });
+
+  const integrateMutation = useMutation({
+    mutationFn: (teamId: string) => integrateTeamworkRun(threadId, teamId, { baseUrl }),
+    onSuccess: async (response) => {
+      setActionError(null);
+      setIntegrateNotice(
+        response.total_conflicts > 0
+          ? `Proposed ${response.total_proposals} change(s) with ${response.total_conflicts} conflict(s).`
+          : `Proposed ${response.total_proposals} change(s) for review.`,
+      );
+      await queryClient.invalidateQueries({ queryKey: ['workspace-edits', threadId] });
+      onIntegrated(response);
+    },
+    onError: (cause) => {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    },
+  });
+
+  if (isLoading && !snapshot) {
+    return (
+      <p className={styles.quiet} role="status">
+        Loading teamwork status…
+      </p>
+    );
+  }
+
+  if (error && !snapshot) {
+    return (
+      <p className={styles.quiet} role="alert">
+        {error.message}
+      </p>
+    );
+  }
+
+  if (!snapshot) {
+    return (
+      <section className={styles.teamworkEmpty} aria-label="Teamwork">
+        <h2 className={styles.threadGroup}>Teamwork</h2>
+        <p className={styles.quiet}>
+          Launch a coordinated multi-agent team (explorer, implementers in isolated worktrees, and reviewer) or type{' '}
+          <code>/teamwork</code> in the composer.
+        </p>
+        <Button variant="primary" size="sm" onClick={onStartNew}>
+          <PixelIcon name="people" size={12} />
+          Start Teamwork
+        </Button>
+      </section>
+    );
+  }
+
+  const { run, members, tasks, board } = snapshot;
+  const active = isTeamworkActive(run.status);
+  const terminal = isTeamworkTerminal(run.status);
+  const hasIntegratableImplementer = members.some(
+    (member) => member.role === 'implementer' && Boolean(member.subagent_run_id),
+  );
+  const sortedTasks = [...tasks].sort((a, b) => a.seq - b.seq);
+  const sortedBoard = [...board].sort((a, b) => a.seq - b.seq);
+  const taskTitleById = new Map(tasks.map((task) => [task.id, `#${task.seq}`]));
+
+  return (
+    <div className={styles.teamworkPanel}>
+      <section className={styles.teamworkHeader} aria-label="Teamwork run summary">
+        <div className={styles.teamworkTitleRow}>
+          <h2 className={styles.teamworkGoalHeading}>{run.goal}</h2>
+          <span className={styles.teamworkStatusPill} data-status={run.status}>
+            {statusLabel(run.status)}
+          </span>
+        </div>
+
+        <ol className={styles.teamworkStepper} aria-label="Teamwork phases">
+          {TEAMWORK_PHASES.map((phase) => {
+            const state = phaseStepState(phase.index, snapshot);
+            return (
+              <li
+                key={phase.key}
+                className={styles.teamworkStep}
+                data-state={state}
+                aria-current={state === 'active' ? 'step' : undefined}
+              >
+                {phase.label}
+              </li>
+            );
+          })}
+        </ol>
+
+        {terminal ? (
+          <div className={styles.teamworkTerminalBanner} data-status={run.status} role="status">
+            <strong>{statusLabel(run.status)}</strong>
+            {run.summary ? <p>{run.summary}</p> : null}
+            {run.error ? <p>{run.error}</p> : null}
+          </div>
+        ) : null}
+
+        <details className={styles.teamworkDetails}>
+          <summary>Refined brief</summary>
+          <p className={styles.teamworkBriefText}>{run.refined_brief || run.goal}</p>
+        </details>
+
+        {actionError ? (
+          <p className={styles.proposalError} role="alert">
+            {actionError}
+          </p>
+        ) : null}
+
+        {integrateNotice ? (
+          <p className={styles.quiet} role="status">
+            {integrateNotice}
+          </p>
+        ) : null}
+
+        <div className={styles.teamworkActions}>
+          {run.status === 'interviewing' ? (
+            <Button variant="primary" size="sm" onClick={onResumeInterview}>
+              Resume Interview
+            </Button>
+          ) : null}
+          {active ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={stopMutation.isPending}
+              busy={stopMutation.isPending}
+              busyLabel="Stopping…"
+              onClick={() => stopMutation.mutate(run.id)}
+            >
+              Stop Team
+            </Button>
+          ) : null}
+          {terminal && hasIntegratableImplementer ? (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={integrateMutation.isPending}
+              busy={integrateMutation.isPending}
+              busyLabel="Integrating…"
+              onClick={() => integrateMutation.mutate(run.id)}
+            >
+              Integrate Changes
+            </Button>
+          ) : null}
+          {terminal ? (
+            <Button variant="secondary" size="sm" onClick={onStartNew}>
+              New Teamwork Run
+            </Button>
+          ) : null}
+        </div>
+      </section>
+
+      <section className={styles.teamworkSection} aria-label="Team roster">
+        <h3 className={styles.threadGroup}>Team roster ({members.length})</h3>
+        {members.length === 0 ? (
+          <p className={styles.quiet}>Coordinator is assembling the team…</p>
+        ) : (
+          <ul className={styles.teamworkList}>
+            {members.map((member) => (
+              <li key={member.id} className={styles.teamworkCard} data-status={member.status}>
+                <div className={styles.teamworkCardHead}>
+                  <strong>{member.name}</strong>
+                  <span className={styles.teamworkRoleBadge}>{member.role}</span>
+                  <span className={styles.teamworkStatusPill} data-status={member.status}>
+                    {statusLabel(member.status)}
+                  </span>
+                </div>
+                {member.model ? <p className={styles.teamworkMeta}>{member.model}</p> : null}
+                {member.owned_paths.length > 0 ? (
+                  <p className={styles.teamworkPaths}>{member.owned_paths.join(', ')}</p>
+                ) : null}
+                {member.activity || member.result_summary || member.error ? (
+                  <p className={styles.teamworkNote}>{member.error || member.result_summary || member.activity}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className={styles.teamworkSection} aria-label="Milestones and tasks">
+        <h3 className={styles.threadGroup}>Milestones / Tasks ({sortedTasks.length})</h3>
+        {sortedTasks.length === 0 ? (
+          <p className={styles.quiet}>No tasks planned yet.</p>
+        ) : (
+          <ul className={styles.teamworkList}>
+            {sortedTasks.map((task) => (
+              <li key={task.id} className={styles.teamworkCard} data-status={task.status}>
+                <div className={styles.teamworkCardHead}>
+                  <strong>
+                    #{task.seq} {task.title}
+                  </strong>
+                  <span className={styles.teamworkRoleBadge}>{task.role}</span>
+                  <span className={styles.teamworkStatusPill} data-status={task.status}>
+                    {statusLabel(task.status)}
+                  </span>
+                </div>
+                <p className={styles.teamworkMeta}>
+                  {task.assigned_member ? `Assignee: ${task.assigned_member}` : 'Unassigned'}
+                  {task.depends_on.length > 0
+                    ? ` · Depends on ${task.depends_on.map((dep) => taskTitleById.get(dep) ?? dep).join(', ')}`
+                    : ''}
+                </p>
+                {task.owned_paths.length > 0 ? (
+                  <p className={styles.teamworkPaths}>{task.owned_paths.join(', ')}</p>
+                ) : null}
+                {task.note ? <p className={styles.teamworkNote}>{task.note}</p> : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className={styles.teamworkSection} aria-label="Live board feed">
+        <h3 className={styles.threadGroup}>Live board ({sortedBoard.length})</h3>
+        {sortedBoard.length === 0 ? (
+          <p className={styles.quiet}>Board posts will appear here as the team progresses.</p>
+        ) : (
+          <ul className={styles.teamworkBoard}>
+            {sortedBoard.map((post) => (
+              <li key={post.id || post.seq} className={styles.teamworkBoardPost}>
+                <div className={styles.teamworkBoardMeta}>
+                  <span className={styles.teamworkSeq}>#{post.seq}</span>
+                  <span className={styles.teamworkBoardKind}>[{post.kind}]</span>
+                  <strong>{post.author}</strong>
+                </div>
+                <p className={styles.teamworkBoardBody}>{post.body}</p>
+                {post.refs && post.refs.length > 0 ? (
+                  <p className={styles.teamworkPaths}>Refs: {post.refs.join(', ')}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}

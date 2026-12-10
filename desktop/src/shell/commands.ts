@@ -11,7 +11,7 @@ export type PaletteAction =
   | { type: 'world-project'; projectName: string }
   | {
       type: 'session';
-      intent: 'new-terminal' | 'restart-backend' | 'replay-onboarding';
+      intent: 'new-terminal' | 'start-teamwork' | 'restart-backend' | 'replay-onboarding';
     }
   | { type: 'theme'; theme: 'meadow' | 'dusk' | 'system' }
   | { type: 'help'; intent: 'shortcuts' };
@@ -66,6 +66,14 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     hint: 'Attention board · open Needs you and current recovery items',
     keywords: ['world', 'office', 'attention', 'needs'],
     action: { type: 'world-jump', target: 'world-attention' },
+  },
+  {
+    id: 'session:start-teamwork',
+    group: 'Session',
+    title: 'Start Teamwork (/teamwork)',
+    hint: 'Coordinate a multi-agent team with optional scoping interview',
+    keywords: ['teamwork', 'team', 'agents', 'interview', 'multi-agent'],
+    action: { type: 'session', intent: 'start-teamwork' },
   },
   {
     id: 'session:new-terminal',

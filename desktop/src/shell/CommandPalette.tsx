@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useBackend } from '../data/backend';
 import { useProjects } from '../data/projects';
+import { requestOpenTeamwork } from '../data/teamwork';
 import { useTerminalSessions } from '../data/terminal';
 import { setThemePreference } from '../design/theme';
 import { requestOnboardingReplay } from '../features/onboarding/complete';
@@ -121,6 +122,10 @@ export function CommandPalette() {
           case 'new-terminal':
             navigate(href('/terminal'));
             terminals.setCreating(true);
+            return;
+          case 'start-teamwork':
+            navigate(href('/focus'));
+            requestOpenTeamwork();
             return;
           case 'restart-backend':
             setRestartConfirmOpen(true);

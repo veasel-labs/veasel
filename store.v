@@ -40,7 +40,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 45
+const latest_schema_version = 46
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -248,6 +248,11 @@ pub:
 	subagent_run_id                string @[omitempty]
 	subagent_status                string @[omitempty]
 	subagent_untrusted             bool   @[omitempty]
+	teamwork_id                    string @[omitempty]
+	teamwork_status                string @[omitempty]
+	teamwork_phase                 string @[omitempty]
+	teamwork_member                string @[omitempty]
+	teamwork_task_id               string @[omitempty]
 }
 
 pub struct SessionPluginSkill {
@@ -1332,6 +1337,16 @@ fn open_store_at(path string) !&Store {
 			db.close() or {}
 			return error('unable to migrate goal task acceptances: ${err}')
 		}
+	}
+	if current < 46 {
+		migrate_teamwork(mut db) or {
+			db.close() or {}
+			return error('unable to migrate teamwork tables: ${err}')
+		}
+	}
+	recover_interrupted_teamwork_runs(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted teamwork runs: ${err}')
 	}
 	initialize_and_recover_goal_task_state(mut db) or {
 		db.close() or {}

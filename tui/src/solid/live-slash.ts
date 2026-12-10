@@ -1,6 +1,7 @@
 import { isConnectCommand, isModelSettingsCommand } from "../help"
 import type { ActiveReviewKind } from "../active-review"
 import { slashCommands } from "../slash-commands"
+import { parseTeamworkCommand } from "./teamwork"
 
 /**
  * LiveApp composer slash routing — maps typed `/commands` onto Solid dialogs
@@ -44,6 +45,9 @@ export type LiveSlashAction =
   | { kind: "runs" }
   | { kind: "agents" }
   | { kind: "delegate"; task: string }
+  | { kind: "teamwork-launch"; skipInterview: boolean; prompt: string }
+  | { kind: "teamwork-status" }
+  | { kind: "teamwork-cancel" }
   | { kind: "unsupported"; command: string }
   | { kind: "unknown"; command: string }
 
@@ -111,6 +115,16 @@ export function resolveLiveSlash(input: string): LiveSlashAction {
   if (content === "/agents") return { kind: "agents" }
   if (content === "/delegate" || content.startsWith("/delegate ")) {
     return { kind: "delegate", task: content === "/delegate" ? "" : content.slice("/delegate ".length).trim() }
+  }
+  const teamwork = parseTeamworkCommand(content)
+  if (teamwork) {
+    if (teamwork.action === "status") return { kind: "teamwork-status" }
+    if (teamwork.action === "cancel") return { kind: "teamwork-cancel" }
+    return {
+      kind: "teamwork-launch",
+      skipInterview: teamwork.skipInterview,
+      prompt: teamwork.prompt,
+    }
   }
   if (content === "/history older") return { kind: "history-older" }
   if (/^\/history(?:\s|$)/.test(content)) return { kind: "history-hint" }

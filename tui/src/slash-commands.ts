@@ -34,7 +34,7 @@ export function slashCategoryForName(name: string): SlashCategory {
   if (name === "/mcp calls" || name.startsWith("/mcp call")) return "approvals"
   if (name.startsWith("/mcp")) return "mcp"
   if (name.startsWith("/patch") || name.startsWith("/command")) return "approvals"
-  if (name.startsWith("/agent") || name.startsWith("/delegate")) return "agents"
+  if (name.startsWith("/agent") || name.startsWith("/delegate") || name.startsWith("/teamwork")) return "agents"
   return "session"
 }
 
@@ -103,6 +103,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/runs", category: "session", description: "Browse durable execution history for this session" },
   { name: "/agents", category: "agents", description: "Inspect delegated agents, durable status, results, model, and usage" },
   { name: "/delegate", category: "agents", description: "Delegate a focused task with an optional role and provider/model override", usage: "/delegate [task]", run: true },
+  { name: "/teamwork", category: "agents", description: "Launch or manage a multi-agent Teamwork team for a goal", usage: "/teamwork [--skip-interview] [prompt]", run: true },
   { name: "/usage", category: "session", description: "Browse provider-reported token usage by model across sessions" },
   { name: "/status", category: "session", description: "Show session, model, and connection status" },
   { name: "/map", category: "session", description: "Show the extractive workspace repository map; add text to hint ranking" },
@@ -246,6 +247,19 @@ const argumentSpecs: Record<string, ArgSpec[]> = {
   "/command": [
     { kind: "choice", choices: decisionChoices },
     { kind: "value", values: (context) => context.commands ?? [], empty: "No shell commands are waiting" },
+  ],
+  "/teamwork": [
+    {
+      kind: "choice",
+      choices: [
+        { value: "status", description: "Inspect live Teamwork status for this session" },
+        { value: "cancel", description: "Cancel the active Teamwork run" },
+        { value: "stop", description: "Stop the active Teamwork run" },
+        { value: "--skip-interview", description: "Skip scoping interview and launch immediately" },
+        { value: "--fast", description: "Alias for --skip-interview" },
+        { value: "--no-interview", description: "Alias for --skip-interview" },
+      ],
+    },
   ],
 }
 

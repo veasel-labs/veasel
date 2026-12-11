@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
           cache: npm
@@ -188,7 +188,7 @@ jobs:
             exit 1
           fi
       - name: Set up Node.js MCP fixtures
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
       - name: Create output directory
@@ -638,7 +638,7 @@ jobs:
           test -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
           v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
       - name: Set up Node.js MCP fixtures
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
       - name: Run shard ${{ matrix.shard }} of 6
@@ -749,7 +749,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.22.0
       - name: Activate pinned pnpm via Corepack
@@ -794,7 +794,7 @@ jobs:
           chmod +x backend-bin/veasel
           test -f backend-bin/bundled/catalog.json
           test "$(backend-bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.22.0
       - name: Activate pinned pnpm via Corepack
@@ -856,7 +856,7 @@ jobs:
           chmod +x backend-bin/veasel
           test -f backend-bin/bundled/catalog.json
           test "$(backend-bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.22.0
       - name: Activate pinned pnpm via Corepack
@@ -916,7 +916,7 @@ jobs:
           if (-not (Test-Path -PathType Leaf backend-bin/bundled/catalog.json)) { throw "bundled catalog missing from Windows backend archive" }
           $version = & backend-bin/veasel.exe --version
           if ($version -ne "Veasel Code ${{ needs.release-plan.outputs.version }}") { throw "backend version mismatch: $version" }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.22.0
       - name: Activate pinned pnpm via Corepack

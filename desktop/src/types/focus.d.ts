@@ -226,6 +226,19 @@ export interface FocusGitDiff {
   truncated: boolean;
 }
 
+export interface FocusGitWorktree {
+  path: string;
+  head?: string;
+  branch?: string;
+  locked: boolean;
+  missing: boolean;
+  is_main: boolean;
+}
+
+export interface FocusGitWorktreeCatalog {
+  worktrees: FocusGitWorktree[];
+}
+
 export interface FocusBridge {
   providers: (options?: { refresh?: boolean }) => Promise<FocusProviderStatus[]>;
   listThreads: () => Promise<FocusThread[]>;
@@ -241,5 +254,6 @@ export interface FocusBridge {
   /** Read-only git working-tree view of the session's own directory. */
   gitChanges: (id: string) => Promise<FocusResult<FocusGitChanges>>;
   gitDiff: (id: string, path: string, staged: boolean) => Promise<FocusResult<FocusGitDiff>>;
+  gitWorktrees?: (id: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
   onUpdate: (listener: (update: FocusLiveUpdate) => void) => () => void;
 }

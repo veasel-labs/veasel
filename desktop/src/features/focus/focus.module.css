@@ -741,11 +741,17 @@
 /* ---------- Composer ---------- */
 
 .composer {
+  position: relative;
   width: min(100% - 2 * var(--space-5), 50rem);
   margin: 0 auto var(--space-4);
-  border: 1px solid var(--border-control);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   background: var(--surface-panel);
+}
+
+.composer[data-drag-active='true'] {
+  border-color: var(--accent-gold);
+  box-shadow: 0 0 0 3px var(--focus-halo);
 }
 
 .composer:focus-within {
@@ -1512,4 +1518,439 @@
 .teamworkPaths {
   font-family: var(--font-mono);
   color: var(--text-muted);
+}
+
+/* ---------- Branch & Environment Strip ---------- */
+
+.branchToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-5);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-chrome-raised);
+  font-size: var(--text-xs);
+}
+
+.branchStripMain,
+.branchStripActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.branchPillButton,
+.branchNamePill,
+.branchMutedPill,
+.envModeBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 1.5rem;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+}
+
+.branchPillButton {
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.branchPillButton:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.branchPillButton[data-dirty='true'] {
+  border-color: var(--accent-gold);
+  background: var(--status-warn-bg);
+  color: var(--status-warn-fg);
+}
+
+.branchRepo {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.branchCopied {
+  color: var(--status-ok-fg);
+  font-weight: 600;
+}
+
+.envModeBadge {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+
+.envModeBadge[data-mode='worktree'] {
+  border-color: var(--cw-teal-deep);
+  background: var(--status-info-bg);
+  color: var(--cw-teal);
+}
+
+.branchNamePill {
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.branchMutedPill {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.branchDirtyDot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--status-ok-fg);
+}
+
+.branchPillButton[data-dirty='true'] .branchDirtyDot {
+  background: var(--accent-gold);
+}
+
+.worktreePickerWrap {
+  position: relative;
+}
+
+.worktreePopover {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  z-index: var(--z-dock);
+  min-width: 20rem;
+  max-width: min(32rem, 80vw);
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-menu);
+}
+
+.worktreeList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.worktreeItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.worktreeItem[data-active='true'] {
+  border-color: var(--accent-gold);
+  background: var(--surface-selected);
+}
+
+.worktreeItemInfo {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.worktreeItemBranch {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.worktreeItemPath {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branchMiniAction {
+  flex: none;
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.branchMiniAction:hover {
+  border-color: var(--accent-gold);
+}
+
+/* ---------- Thread Find Bar ---------- */
+
+.findBarWrap {
+  padding: var(--space-2) var(--space-5) 0;
+}
+
+.findBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  width: min(100%, 50rem);
+  margin: 0 auto;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-chip);
+}
+
+.findIcon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  padding-inline: var(--space-1);
+}
+
+.findInput {
+  flex: 1 1 12rem;
+  min-width: 0;
+  min-height: 1.75rem;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.findCount {
+  min-width: 2.75rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.findCount[data-empty='true'] {
+  color: var(--status-err-fg);
+}
+
+.turn[data-find-match='true'] {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border-strong);
+}
+
+.turn[data-find-active='true'] {
+  padding-left: var(--space-3);
+  border-left: 3px solid var(--accent-gold);
+  background: var(--surface-selected);
+  border-radius: var(--radius-sm);
+}
+
+/* ---------- Prompt Stash & File Drop Overlay ---------- */
+
+.stashDrawer {
+  border-bottom: 1px solid var(--border-subtle);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-sunken);
+}
+
+.stashDrawerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.stashList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 10rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.stashItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+}
+
+.stashPreview {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stashAge {
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.stashItemActions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.fileDropOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-sticky);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  background: var(--surface-overlay);
+  pointer-events: none;
+}
+
+.fileDropCard {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border: 2px solid var(--accent-gold);
+  border-radius: var(--radius-md);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  box-shadow: var(--shadow-menu);
+}
+
+/* ---------- Session Changes Quick Actions & Split Diff ---------- */
+
+.diffToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  padding: var(--space-1) 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.diffToolbarGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.diffFeedback {
+  margin: var(--space-1) 0;
+  font-size: var(--text-xs);
+  color: var(--status-ok-fg);
+}
+
+.hunkBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.hunkCopyButton {
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.hunkCopyButton:hover {
+  border-color: var(--accent-gold);
+  color: var(--text-primary);
+}
+
+.splitDiff {
+  max-height: 20rem;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-terminal);
+  color: var(--text-terminal);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.splitDiffHunk {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+}
+
+.splitDiffRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.splitDiffCell {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.splitDiffCell:first-child {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.splitDiffCell[data-change='removed'] {
+  background: var(--status-err-bg);
+  color: var(--status-err-fg);
+}
+
+.splitDiffCell[data-change='added'] {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.splitLineNum {
+  color: var(--text-terminal-muted);
+  text-align: right;
+  user-select: none;
 }

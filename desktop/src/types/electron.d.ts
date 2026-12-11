@@ -155,6 +155,8 @@ export interface AtkBridge {
   harnessReset: () => Promise<HarnessSwitchResult>;
   /** Native project folder picker; selection is reviewed before the renderer links it. */
   projectChooseDirectory: (defaultPath: string) => Promise<string | null>;
+  /** Open an existing local file in the OS default editor. */
+  openPath?: (targetPath: string) => Promise<boolean>;
   ptyList: () => Promise<PtySessionInfo[]>;
   ptyTail: (id: string) => Promise<string>;
   ptyCreate: (options: PtyCreateOptions) => Promise<PtySessionInfo | null>;

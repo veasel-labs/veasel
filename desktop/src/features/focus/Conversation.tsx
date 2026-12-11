@@ -1,10 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+} from 'react';
 import { useFocusBridge, useFocusStore, useFocusTimeline } from '../../data/focus';
 import { parseTeamworkCommand, type TeamworkParsedCommand } from '../../data/teamwork';
 import type { FocusApprovalDecision, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Button, PixelIcon } from '../../ui';
-import { approvalQuestion, MODE_OPTIONS, STATUS_LABEL } from './labels';
+import { approvalQuestion, MODE_OPTIONS, relativeTime, STATUS_LABEL } from './labels';
 import { Markdown } from './Markdown';
+import { usePromptStash } from './promptStashStore';
+import { findThreadMatches, stepThreadFindIndex } from './threadFind';
+import { ThreadFindBar } from './ThreadFindBar';
 import {
   buildTimeline,
   formatDuration,
@@ -16,7 +28,11 @@ import {
   type ToolItem,
 } from './timeline';
 import { ToolDetail, ToolRow } from './ToolRow';
+import { appendDroppedFilesToDraft, makeWorkspaceFileDropHandlers } from './workspaceFileDrop';
+import { WorkspaceFileDropOverlay } from './WorkspaceFileDropOverlay';
 import styles from './focus.module.css';
+
+export const OPEN_THREAD_FIND_EVENT = 'veasel:focus-find';
 
 function TurnEnd({ item }: { item: Extract<TimelineItem, { kind: 'turn-end' }> }) {
   // Partial work is never reduced to "failed" (it hides what was applied) and
@@ -246,9 +262,27 @@ function UserInputBar({
   );
 }
 
-function Turn({ turn, providerLabel }: { turn: TimelineTurn; providerLabel: string }) {
+function Turn({
+  turn,
+  providerLabel,
+  isMatch,
+  isActiveMatch,
+  registerRef,
+}: {
+  turn: TimelineTurn;
+  providerLabel: string;
+  isMatch: boolean;
+  isActiveMatch: boolean;
+  registerRef: (turnNumber: number, node: HTMLElement | null) => void;
+}) {
   return (
-    <section className={styles.turn} aria-label={`Turn ${turn.turn}`}>
+    <section
+      ref={(node) => registerRef(turn.turn, node)}
+      className={styles.turn}
+      aria-label={`Turn ${turn.turn}`}
+      data-find-match={isMatch || undefined}
+      data-find-active={isActiveMatch || undefined}
+    >
       {turn.items.map((item) => (
         <Item key={item.key} item={item} providerLabel={providerLabel} />
       ))}
@@ -302,11 +336,13 @@ export function Conversation({
   provider,
   onError,
   onTeamworkCommand,
+  findOpenRequestId = 0,
 }: {
   thread: FocusThread;
   provider: FocusProviderStatus | undefined;
   onError: (message: string) => void;
   onTeamworkCommand?: (command: TeamworkParsedCommand) => void;
+  findOpenRequestId?: number;
 }) {
   const bridge = useFocusBridge();
   const focusStore = useFocusStore();
@@ -316,15 +352,41 @@ export function Conversation({
   const userInput = pendingUserInput(turns);
   const userInputRequestId = userInput?.requestId;
   const [draft, setDraft] = useState(() => focusStore.getDraft(thread.id));
+  const [stashOpen, setStashOpen] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findIndex, setFindIndex] = useState(0);
+  const [findFocusRequestId, setFindFocusRequestId] = useState(0);
+  const [findFilterOnly, setFindFilterOnly] = useState(false);
+  const { entries: stashEntries, stash: stashPrompt, take: takeStash, remove: removeStash } = usePromptStash(thread.id);
+
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
   const activeThreadId = useRef(thread.id);
   const previousUserInputId = useRef<string | null>(null);
+  const turnRefs = useRef(new Map<number, HTMLElement>());
   const running =
     thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'awaiting-input';
   const waitingForTurn = (running && !provider?.capabilities?.sendWhileRunning) || Boolean(approval || userInput);
   const providerLabel = provider?.label ?? 'The agent';
+
+  const registerTurnRef = useCallback((turnNumber: number, node: HTMLElement | null) => {
+    if (node) turnRefs.current.set(turnNumber, node);
+    else turnRefs.current.delete(turnNumber);
+  }, []);
+
+  const openFind = useCallback(() => {
+    setFindOpen(true);
+    setFindFocusRequestId((id) => id + 1);
+  }, []);
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    setFindFilterOnly(false);
+    composer.current?.focus();
+  }, []);
 
   // Follow new output only while the reader is already at the bottom.
   useLayoutEffect(() => {
@@ -335,9 +397,35 @@ export function Conversation({
   useEffect(() => {
     activeThreadId.current = thread.id;
     setDraft(focusStore.getDraft(thread.id));
+    setStashOpen(false);
+    setDragActive(false);
+    setFindOpen(false);
+    setFindQuery('');
+    setFindIndex(0);
+    setFindFilterOnly(false);
     pinned.current = true;
     composer.current?.focus();
   }, [focusStore, thread.id]);
+
+  useEffect(() => {
+    if (findOpenRequestId > 0) openFind();
+  }, [findOpenRequestId, openFind]);
+
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        openFind();
+      }
+    };
+    const onEvent = () => openFind();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener(OPEN_THREAD_FIND_EVENT, onEvent);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener(OPEN_THREAD_FIND_EVENT, onEvent);
+    };
+  }, [openFind]);
 
   useLayoutEffect(() => {
     if (userInputRequestId) {
@@ -348,6 +436,21 @@ export function Conversation({
     }
   }, [userInputRequestId]);
 
+  const matches = useMemo(() => findThreadMatches(turns, findQuery), [turns, findQuery]);
+  const clampedFindIndex = matches.length === 0 ? 0 : Math.min(findIndex, matches.length - 1);
+  const activeMatch = matches[clampedFindIndex] ?? null;
+  const matchingTurns = useMemo(() => new Set(matches.map((match) => match.turn)), [matches]);
+  const visibleTurns = useMemo(
+    () => (findOpen && findFilterOnly && findQuery.trim() ? turns.filter((t) => matchingTurns.has(t.turn)) : turns),
+    [findFilterOnly, findOpen, findQuery, matchingTurns, turns],
+  );
+
+  useEffect(() => {
+    if (!findOpen || !activeMatch) return;
+    const node = turnRefs.current.get(activeMatch.turn);
+    node?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeMatch, findOpen]);
+
   const run = useCallback(
     async (action: Promise<{ ok: true } | { ok: false; error: string }> | undefined) => {
       const result = await action;
@@ -357,13 +460,20 @@ export function Conversation({
     [onError],
   );
 
+  const updateDraft = useCallback(
+    (next: string) => {
+      setDraft(next);
+      focusStore.setDraft(thread.id, next);
+    },
+    [focusStore, thread.id],
+  );
+
   const send = async () => {
     const text = draft.trim();
     if (!text) return;
     const parsedTeamwork = parseTeamworkCommand(text);
     if (parsedTeamwork && onTeamworkCommand) {
-      setDraft('');
-      focusStore.setDraft(thread.id, '');
+      updateDraft('');
       onTeamworkCommand(parsedTeamwork);
       return;
     }
@@ -380,6 +490,47 @@ export function Conversation({
   };
 
   const stop = () => void run(bridge?.interrupt(thread.id));
+
+  const stashCurrentDraft = () => {
+    if (!draft.trim()) return;
+    const result = stashPrompt(draft);
+    if (result.full) {
+      onError('Prompt stash is full for this session. Discard or restore an item first.');
+      return;
+    }
+    if (!result.written) {
+      onError('Could not save prompt to stash.');
+      return;
+    }
+    updateDraft('');
+    composer.current?.focus();
+  };
+
+  const restoreStashedPrompt = (entryId: string) => {
+    const existingDraft = draft.trim();
+    const { entry } = takeStash(entryId);
+    if (!entry) return;
+    if (existingDraft) {
+      stashPrompt(draft);
+    }
+    updateDraft(entry.prompt);
+    setStashOpen(false);
+    composer.current?.focus();
+  };
+
+  const dropHandlers = useMemo(
+    () =>
+      makeWorkspaceFileDropHandlers({
+        setDragActive,
+        addFiles: (files) => {
+          const current = focusStore.getDraft(thread.id);
+          const { nextDraft } = appendDroppedFilesToDraft(current, files, thread.cwd);
+          updateDraft(nextDraft);
+          composer.current?.focus();
+        },
+      }),
+    [focusStore, thread.cwd, thread.id, updateDraft],
+  );
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -407,6 +558,23 @@ export function Conversation({
 
   return (
     <div className={styles.conversation}>
+      <ThreadFindBar
+        open={findOpen}
+        query={findQuery}
+        matchCount={matches.length}
+        activeIndex={clampedFindIndex}
+        focusRequestId={findFocusRequestId}
+        filterOnly={findFilterOnly}
+        onQueryChange={(next) => {
+          setFindQuery(next);
+          setFindIndex(0);
+        }}
+        onToggleFilter={() => setFindFilterOnly((current) => !current)}
+        onNext={() => setFindIndex((index) => stepThreadFindIndex(index, matches.length, 1))}
+        onPrevious={() => setFindIndex((index) => stepThreadFindIndex(index, matches.length, -1))}
+        onClose={closeFind}
+      />
+
       <div
         ref={scroller}
         className={styles.timeline}
@@ -414,6 +582,8 @@ export function Conversation({
         aria-label="Conversation"
         aria-live="polite"
         aria-relevant="additions"
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable conversation log must be keyboard-reachable
+        tabIndex={0}
         onScroll={(event) => {
           const element = event.currentTarget;
           pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
@@ -426,8 +596,20 @@ export function Conversation({
               Nothing here yet. Say what you want done in {thread.projectName ?? 'this folder'}.
             </p>
           ) : null}
-          {turns.map((turn) => (
-            <Turn key={turn.turn} turn={turn} providerLabel={providerLabel} />
+          {findOpen && findFilterOnly && findQuery.trim() && visibleTurns.length === 0 ? (
+            <p className={styles.quiet} role="status">
+              No turns match “{findQuery.trim()}”.
+            </p>
+          ) : null}
+          {visibleTurns.map((turn) => (
+            <Turn
+              key={turn.turn}
+              turn={turn}
+              providerLabel={providerLabel}
+              isMatch={findOpen && Boolean(findQuery.trim()) && matchingTurns.has(turn.turn)}
+              isActiveMatch={findOpen && activeMatch?.turn === turn.turn}
+              registerRef={registerTurnRef}
+            />
           ))}
           {thread.status === 'running' && !approval ? (
             <p className={styles.working} role="status">
@@ -458,15 +640,55 @@ export function Conversation({
 
       <form
         className={styles.composer}
+        data-drag-active={dragActive || undefined}
+        onDragEnter={(event: DragEvent<HTMLFormElement>) => dropHandlers.onDragEnter(event as never)}
+        onDragOver={(event: DragEvent<HTMLFormElement>) => dropHandlers.onDragOver(event as never)}
+        onDragLeave={(event: DragEvent<HTMLFormElement>) => dropHandlers.onDragLeave(event as never)}
+        onDrop={(event: DragEvent<HTMLFormElement>) => dropHandlers.onDrop(event as never)}
         onSubmit={(event) => {
           event.preventDefault();
           void send();
         }}
       >
+        <WorkspaceFileDropOverlay active={dragActive} />
         {showTeamworkHint ? (
           <div className={styles.teamworkHint} role="status">
             <span className={styles.teamworkHintPill}>/teamwork</span>
             <span>Scoping interview &amp; multi-agent team · flags: --skip-interview, status, cancel</span>
+          </div>
+        ) : null}
+        {stashOpen && stashEntries.length > 0 ? (
+          <div className={styles.stashDrawer} role="region" aria-label="Stashed prompts">
+            <div className={styles.stashDrawerHeader}>
+              <span>Stashed prompts ({stashEntries.length})</span>
+              <button type="button" className={styles.linkButton} onClick={() => setStashOpen(false)}>
+                Hide
+              </button>
+            </div>
+            {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable stash list must be keyboard-reachable */}
+            <ul className={styles.stashList} tabIndex={0}>
+              {stashEntries.map((entry) => (
+                <li key={entry.id} className={styles.stashItem}>
+                  <span className={styles.stashPreview} title={entry.prompt}>
+                    {entry.prompt.replace(/\s+/g, ' ').trim()}
+                  </span>
+                  <span className={styles.stashAge}>{relativeTime(entry.createdAt)}</span>
+                  <div className={styles.stashItemActions}>
+                    <Button variant="secondary" size="sm" onClick={() => restoreStashedPrompt(entry.id)}>
+                      Restore
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Discard stashed prompt ${entry.prompt.slice(0, 24)}`}
+                      onClick={() => removeStash(entry.id)}
+                    >
+                      Discard
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
         <label className={styles.srOnly} htmlFor="focus-composer">
@@ -485,14 +707,10 @@ export function Conversation({
                 ? 'Draft your next message. Send it when the agent finishes, or stop the current turn'
                 : running
                   ? 'Add a note for the agent. It is delivered when the current step ends'
-                  : 'Describe the next change'
+                  : 'Describe the next change (or drop files here)'
           }
           disabled={Boolean(approval || userInput)}
-          onChange={(event) => {
-            const text = event.target.value;
-            setDraft(text);
-            focusStore.setDraft(thread.id, text);
-          }}
+          onChange={(event) => updateDraft(event.target.value)}
           onKeyDown={onKeyDown}
         />
         <div className={styles.composerBar}>
@@ -502,6 +720,27 @@ export function Conversation({
             {thread.resolvedModel ? <span>{thread.resolvedModel}</span> : null}
           </p>
           <div className={styles.composerActions}>
+            {stashEntries.length > 0 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-expanded={stashOpen}
+                onClick={() => setStashOpen((open) => !open)}
+                title="View stashed prompts for this session"
+              >
+                Stashed ({stashEntries.length})
+              </Button>
+            ) : null}
+            {draft.trim() && !approval && !userInput ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={stashCurrentDraft}
+                title="Stash current draft and clear composer"
+              >
+                Stash
+              </Button>
+            ) : null}
             {running ? (
               <Button variant="secondary" onClick={stop} title="Stop the agent (Esc)">
                 <PixelIcon name="stop" size={12} />

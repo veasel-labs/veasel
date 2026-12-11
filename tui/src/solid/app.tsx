@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { createEffect, createMemo, createSignal, Show } from "solid-js"
 import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
-import { useKeyboard, useRenderer } from "@opentui/solid"
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { SolidComposer } from "./composer"
 import { SolidTranscript, type ToolAwareMessage } from "./transcript"
 import { activityToggleShortcut } from "./activity-group"
@@ -12,7 +12,6 @@ import {
 } from "./transcript-verbosity"
 import { HomeSplash } from "./component/home-splash"
 import { useSolidTheme, useSolidThemeState, SolidThemeProvider } from "./theme"
-import { themes } from "../themes"
 import {
   buildPaletteCommands,
   nextBuiltinThemeId,
@@ -77,8 +76,25 @@ import {
   type ReviewDecision,
   type SolidReviewItem,
 } from "./reviews"
-import { defaultThemeId } from "../themes"
+import { defaultThemeId, resolveTheme, type Theme } from "../themes"
 import type { ActiveReview } from "../active-review"
+
+/** Strictly cap right-hand header status so it never collides with `VEASEL / CODE`. */
+export function truncateHeaderStatus(text: string, columns: number, leftWidth: number): string {
+  const singleLine = text.replace(/[\r\n]+/g, " ").trim()
+  const max = Math.max(8, columns - leftWidth - 4)
+  if (singleLine.length <= max) return singleLine
+  return `${singleLine.slice(0, max - 1).trimEnd()}…`
+}
+
+/** Map leading status glyphs to semantic header colors. */
+export function headerStatusColor(text: string, colors: Theme): string {
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith("✖")) return colors.statusError
+  if (trimmed.startsWith("▲")) return colors.statusWarn
+  if (/^[◌◍○]/.test(trimmed)) return colors.brand
+  return colors.localStatus
+}
 
 export type SolidAppProps = {
   status?: string
@@ -144,6 +160,8 @@ const demoFixture: ToolAwareMessage[] = [
 function AppShell(props: SolidAppProps) {
   const renderer = useRenderer()
   const inlineMode = () => props.altScreen === false || renderer.screenMode === "main-screen"
+  const terminalDimensions = useTerminalDimensions()
+  const terminalColumns = () => terminalDimensions().width
   const colors = useSolidTheme()
   const dialog = useDialog()
   const toast = useToast()
@@ -192,6 +210,12 @@ function AppShell(props: SolidAppProps) {
     const pending = pendingStatusForReviews(reviews())
     if (pending) return pending
     return props.status ?? "LOCAL · Solid shell"
+  })
+  const showInline = () => inlineMode() && terminalColumns() >= 56
+  const headerLeftWidth = () => (showInline() ? 22 : 13)
+  const headerStatusText = createMemo(() => {
+    const raw = /^[●▲✖◌◍○]/.test(status()) ? status() : `● ${status()}`
+    return truncateHeaderStatus(raw, terminalColumns(), headerLeftWidth())
   })
 
   const openReviews = () => {
@@ -568,26 +592,29 @@ function AppShell(props: SolidAppProps) {
     >
       <box
         width="100%"
-        height={3}
+        height={1}
         flexShrink={0}
         flexDirection="row"
         justifyContent="space-between"
         alignItems="center"
+        gap={2}
         backgroundColor={colors.headerBg}
-        border
-        borderColor={colors.headerBorder}
         paddingLeft={1}
         paddingRight={1}
       >
-        <text fg={colors.headerTitle} wrapMode="none">
-          <strong>VEASEL</strong>
-          <span style={{ fg: colors.brand }}> / </span>
-          <span style={{ fg: colors.headerMeta }}>CODE</span>
-          <Show when={inlineMode()}>
+        <text flexShrink={0} wrapMode="none">
+          <span style={{ fg: colors.brand }}><strong>VEASEL</strong></span>
+          <span style={{ fg: colors.muted }}> / </span>
+          <span style={{ fg: colors.headerTitle }}>CODE</span>
+          <Show when={showInline()}>
             <span style={{ fg: colors.muted }}> · inline</span>
           </Show>
         </text>
-        <text fg={colors.localStatus} wrapMode="none">● {status()}</text>
+        <box flexShrink={1} overflow="hidden">
+          <text fg={headerStatusColor(headerStatusText(), colors)} wrapMode="none">
+            {headerStatusText()}
+          </text>
+        </box>
       </box>
 
       <Show
@@ -595,10 +622,16 @@ function AppShell(props: SolidAppProps) {
         fallback={
           <box width="100%" flexGrow={1} flexDirection="column">
             <HomeSplash
-              theme={themes[themeId()] ?? themes.mint}
+              theme={resolveTheme(themeId())}
               directory={directory()}
             />
-            <SolidComposer onSubmit={onSubmit} focused={composerFocused() && !dialog.open()} />
+            <SolidComposer
+              onSubmit={onSubmit}
+              focused={composerFocused() && !dialog.open()}
+              modelLabel={`${activeModel().providerID}/${activeModel().modelID}`}
+              agentLabel={activeAgent()}
+              busy={Boolean(props.streaming)}
+            />
           </box>
         }
       >
@@ -640,10 +673,16 @@ function AppShell(props: SolidAppProps) {
           onMessageNavigated={(info) => {
             toast.info(`Jumped to ${info.role} message`, "Transcript")
           }}
-          cols={80}
+          cols={terminalColumns()}
         />
 
-        <SolidComposer onSubmit={onSubmit} focused={composerFocused() && !dialog.open()} />
+        <SolidComposer
+          onSubmit={onSubmit}
+          focused={composerFocused() && !dialog.open()}
+          modelLabel={`${activeModel().providerID}/${activeModel().modelID}`}
+          agentLabel={activeAgent()}
+          busy={Boolean(props.streaming)}
+        />
       </Show>
     </box>
   )

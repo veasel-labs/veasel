@@ -16,7 +16,6 @@ import {
 import { scrollOffsetFromBottom, transcriptBelowCue, transcriptSegmentLines } from "../transcript-scroll"
 import { prefersReducedMotion, streamingCursorForMotion } from "../reduced-motion"
 import {
-  activityGroupHeader,
   activityItemLine,
   activityToggleShortcut,
   isGroupExpanded,
@@ -57,7 +56,6 @@ import {
   isThinkingExpanded,
   latestThinkingId,
   splitThinkingParts,
-  thinkingHeader,
   thinkingToggleShortcut,
   toggleThinkingExpanded,
 } from "./thinking-blocks"
@@ -206,22 +204,30 @@ function ActivityGroupView(props: {
 }) {
   const colors = useSolidTheme()
   const summary = createMemo(() => summarizeActivityGroup(props.block.items))
+  const noun = () => (summary().count === 1 ? "tool" : "tools")
+  const disclosure = () => (props.expanded ? "▾" : "▸")
+  const statusTail = createMemo(() => {
+    const current = summary()
+    if (current.status === "running") {
+      return ` · ◌ busy · ${current.count} ${noun()} · ${current.statusWord}`
+    }
+    if (current.status === "error") {
+      const failed = current.errorCount === 1 ? "1 failed" : `${current.errorCount} failed`
+      return ` · ✖ ${failed} · ${current.count} ${noun()} · ${current.statusWord}`
+    }
+    return ` · ${current.count} ${noun()} · ${current.statusWord}`
+  })
   return (
-    <box flexDirection="column" width="100%" marginTop={1} marginBottom={1}>
+    <box flexDirection="column" width="100%" marginTop={0} marginBottom={1}>
       <box flexDirection="row" width="100%" onMouseUp={() => props.onToggle()}>
         <text wrapMode="none">
           <span style={{ fg: colors.brand }}>
-            <strong>{activityGroupHeader(props.block.items, props.expanded)}</strong>
+            <strong>{`${disclosure()} activity`}</strong>
           </span>
+          <span style={{ fg: statusFg(summary().status, colors) }}>{statusTail()}</span>
+          <span style={{ fg: colors.muted }}>{`  (${activityToggleShortcut.label})`}</span>
         </text>
       </box>
-      <text wrapMode="none">
-        <span style={{ fg: statusFg(summary().status, colors) }}>
-          {"  "}status  ·  {summary().statusWord}
-          {"  ·  "}
-          {activityToggleShortcut.label} toggle
-        </span>
-      </text>
       <Show when={props.expanded}>
         <For each={props.block.items}>
           {(item) => (
@@ -247,16 +253,11 @@ function ThinkingBlockView(props: {
       <box flexDirection="row" width="100%" onMouseUp={() => props.onToggle()}>
         <text wrapMode="none">
           <span style={{ fg: colors.muted }}>
-            <strong>{thinkingHeader(props.expanded, props.text)}</strong>
+            <strong>{props.expanded ? "▾ thinking" : "▸ thinking"}</strong>
+            {`  (${thinkingToggleShortcut.label})`}
           </span>
         </text>
       </box>
-      <text wrapMode="none">
-        <span style={{ fg: colors.muted }}>
-          {"  "}
-          {thinkingToggleShortcut.label} toggle
-        </span>
-      </text>
       <Show when={props.expanded}>
         <text wrapMode="word">
           <span style={{ fg: colors.muted }}>
@@ -300,17 +301,19 @@ function MessageBlockView(props: {
   const allAssistant = createMemo(
     () => props.messages.length > 0 && props.messages.every((item) => item.role === "assistant"),
   )
+  const isUser = () => message()?.role === "user"
   return (
     <box
       id={`message-${message()?.role ?? "unknown"}-${props.startIndex}`}
       width="100%"
       flexDirection="column"
       flexShrink={0}
-      border={message()?.role === "user" ? ["left"] : []}
+      border={isUser() ? ["left"] : []}
       borderColor={colors.brand}
-      backgroundColor={message()?.role === "user" ? colors.panelBg : colors.shellBg}
-      paddingLeft={message()?.role === "user" ? 1 : 0}
-      marginBottom={message()?.role === "user" ? 1 : 0}
+      backgroundColor={isUser() ? colors.inputBg : colors.shellBg}
+      paddingLeft={1}
+      paddingRight={isUser() ? 1 : 0}
+      marginBottom={1}
     >
     <Show
       when={hasThinking() ? message() : undefined}

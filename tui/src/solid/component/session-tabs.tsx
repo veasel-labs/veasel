@@ -4,7 +4,9 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { useSolidTheme } from "../theme"
 import {
   formatSessionTabLabel,
+  sessionTabUnreadMarker,
   sessionTabsLayout,
+  truncateTabTitle,
   type SessionTab,
 } from "../session-tabs"
 
@@ -17,7 +19,7 @@ export type SessionTabsProps = {
   onNew?: () => void
 }
 
-/** Compact mint session tab rail — switch without leaving the session chrome. */
+/** Compact 1-row borderless session tab strip — switch without leaving the session chrome. */
 export function SessionTabs(props: SessionTabsProps) {
   const colors = useSolidTheme()
   const dimensions = useTerminalDimensions()
@@ -32,56 +34,81 @@ export function SessionTabs(props: SessionTabsProps) {
   return (
     <box
       width="100%"
-      height={3}
+      height={1}
       flexShrink={0}
       flexDirection="row"
       alignItems="center"
       backgroundColor={colors.panelBg}
-      border
-      borderColor={colors.panelBorder}
       paddingLeft={1}
       paddingRight={1}
       gap={1}
     >
-      <Show when={windowed().showLabel}>
-        <text fg={colors.muted} wrapMode="none">TABS </text>
-      </Show>
       <Show when={windowed().overflowLeft > 0}>
-        <text fg={colors.muted}>‹{windowed().overflowLeft}</text>
+        <text fg={colors.muted} flexShrink={0}>‹{windowed().overflowLeft}</text>
       </Show>
       <For each={windowed().tabs}>
         {(tab) => {
           const active = () => tab.id === props.activeId
+          const showActiveDot = () => active() && !tab.unread && windowed().showLabel
           return (
-            <box width={windowed().titleWidth} flexShrink={0} onMouseUp={() => props.onSelect(tab.id)}>
-              <text width={windowed().titleWidth} wrapMode="none">
-                <Show
-                  when={active()}
-                  fallback={
-                    <span style={{ fg: tab.unread ? colors.brand : colors.muted }}>
-                      {formatSessionTabLabel(tab, windowed().titleWidth)}
-                    </span>
-                  }
-                >
-                  <span style={{ fg: colors.brand }}>
+            <Show
+              when={active()}
+              fallback={
+                <box flexShrink={0} onMouseUp={() => props.onSelect(tab.id)}>
+                  <text wrapMode="none">
+                    <Show
+                      when={tab.unread}
+                      fallback={
+                        <span style={{ fg: colors.muted }}>
+                          {truncateTabTitle(tab.title, windowed().titleWidth)}
+                        </span>
+                      }
+                    >
+                      <Show
+                        when={windowed().titleWidth > 2}
+                        fallback={<span style={{ fg: colors.brand }}>{sessionTabUnreadMarker}</span>}
+                      >
+                        <span style={{ fg: colors.brand }}>{sessionTabUnreadMarker} </span>
+                        <span style={{ fg: colors.muted }}>
+                          {truncateTabTitle(tab.title, windowed().titleWidth - 2)}
+                        </span>
+                      </Show>
+                    </Show>
+                  </text>
+                </box>
+              }
+            >
+              <box
+                flexShrink={0}
+                backgroundColor={colors.inputFocusBg}
+                paddingLeft={1}
+                paddingRight={1}
+                onMouseUp={() => props.onSelect(tab.id)}
+              >
+                <text wrapMode="none">
+                  <Show when={showActiveDot()}>
+                    <span style={{ fg: colors.brand }}>{sessionTabUnreadMarker} </span>
+                  </Show>
+                  <span style={{ fg: colors.headerTitle }}>
                     <strong>{formatSessionTabLabel(tab, windowed().titleWidth)}</strong>
                   </span>
-                </Show>
-              </text>
-            </box>
+                </text>
+              </box>
+            </Show>
           )
         }}
       </For>
       <Show when={windowed().overflowRight > 0}>
-        <text fg={colors.muted}>{windowed().overflowRight}›</text>
+        <text fg={colors.muted} flexShrink={0}>{windowed().overflowRight}›</text>
       </Show>
+      <box flexGrow={1} />
       <Show when={windowed().showNew}>
-        <box onMouseUp={() => props.onNew?.()}>
+        <box flexShrink={0} onMouseUp={() => props.onNew?.()}>
           <text fg={colors.muted}>+</text>
         </box>
       </Show>
       <Show when={windowed().showClose && props.activeId}>
-        <box onMouseUp={() => props.onCloseActive?.()}>
+        <box flexShrink={0} onMouseUp={() => props.onCloseActive?.()}>
           <text fg={colors.muted}>✕</text>
         </box>
       </Show>

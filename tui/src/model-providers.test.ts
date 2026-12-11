@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { filterModelCatalog, filterModelProviders, formatModelCatalogCostBadge, formatModelCatalogContextBadge, moveProviderPickerScope, prioritizeModelProviders, providerConnectionGuidance, providerPickerScopeLabel, providerPickerScopes, safeModelCatalogText, type ModelCatalogEntry, type ModelProvider } from "./model-providers"
+import { filterModelCatalog, filterModelProviders, formatLocalCliBadge, formatModelCatalogCostBadge, formatModelCatalogContextBadge, mergeProvidersWithLocalCli, moveProviderPickerScope, prioritizeModelProviders, providerConnectionGuidance, providerPickerScopeLabel, providerPickerScopes, safeModelCatalogText, type ModelCatalogEntry, type ModelProvider } from "./model-providers"
 
 const providers: ModelProvider[] = [
   { id: "meta", name: "Meta Model API", description: "Muse Wonder and Muse Spark · OpenAI Responses API", protocol: "openai-responses", base_url: "https://api.meta.ai/v1", environment_key: "MODEL_API_KEY", documentation_url: "https://dev.meta.ai/docs/coding-agents", requires_api_key: true },
@@ -145,5 +145,90 @@ describe("provider model picker", () => {
     expect(formatModelCatalogContextBadge({ id: "x", name: "x", context_tokens: 200_000 })).toBe("200k ctx (pinned)")
     expect(formatModelCatalogContextBadge({ id: "x", name: "x", context_tokens: 1_000_000 })).toBe("1M ctx (pinned)")
     expect(formatModelCatalogContextBadge({ id: "x", name: "x", context_tokens: 1_048_576 })).toBe("1.05M ctx (pinned)")
+  })
+
+  test("merges installed local CLI harnesses into /connect and Local/Configured scopes", () => {
+    const apiProviders: ModelProvider[] = [
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        description: "Anthropic Messages API",
+        protocol: "anthropic",
+        base_url: "https://api.anthropic.com",
+        environment_key: "ANTHROPIC_API_KEY",
+        requires_api_key: true,
+      },
+      {
+        id: "opencode",
+        name: "OpenCode",
+        description: "OpenAI-compatible Chat Completions API",
+        protocol: "openai-compatible",
+        base_url: "https://opencode.ai/inference/v1",
+        environment_key: "OPENCODE_API_KEY",
+        requires_api_key: true,
+      },
+    ]
+    const cliProviders = [
+      {
+        id: "claude-code",
+        name: "Claude Code",
+        exec: "claude",
+        protocol: "stream-json",
+        installed: true,
+        version: "2.1.322",
+        auth_probe_present: true,
+        auth_state: "verified" as const,
+        auth_method: "claude.ai",
+        account_mode: "max",
+        permission_modes: ["ask", "accept-edits", "plan", "bypass"],
+        session_resume_verified: true,
+        usage_reporting: "adapter-reported",
+        launchable: true,
+      },
+      {
+        id: "opencode",
+        name: "OpenCode",
+        exec: "opencode",
+        protocol: "acp",
+        installed: true,
+        version: "2.4.1",
+        auth_probe_present: true,
+        auth_state: "probe-present" as const,
+        permission_modes: ["ask"],
+        session_resume_verified: true,
+        usage_reporting: "adapter-reported",
+        launchable: true,
+      },
+      {
+        id: "cursor-agent",
+        name: "Cursor Agent",
+        exec: "cursor-agent",
+        protocol: "acp",
+        installed: true,
+        version: "2026.09",
+        auth_probe_present: false,
+        auth_state: "verified" as const,
+        permission_modes: [],
+        session_resume_verified: false,
+        usage_reporting: "unknown",
+        launchable: false,
+        launch_reason: "blocked until ACP auth is verified",
+      },
+    ]
+    const merged = mergeProvidersWithLocalCli(apiProviders, cliProviders, "claude-code", [])
+    expect(merged.providers[0]?.id).toBe("claude-code")
+    expect(merged.providers[0]?.protocol).toBe("installed-cli")
+    expect(merged.providers.filter((item) => item.id === "opencode").length).toBe(1)
+    expect(merged.configuredProviders).toContain("claude-code")
+    expect(merged.configuredProviders).toContain("opencode")
+    expect(merged.configuredProviders).not.toContain("cursor-agent")
+
+    const localOnly = filterModelProviders(merged.providers, "", "local", new Set(merged.configuredProviders))
+    expect(localOnly.map((item) => item.id)).toEqual(["claude-code", "opencode", "cursor-agent"])
+
+    expect(formatLocalCliBadge(cliProviders[0]!)).toBe("CLI · MAX")
+    expect(formatLocalCliBadge(cliProviders[1]!)).toBe("CLI · ready")
+    expect(formatLocalCliBadge(cliProviders[2]!)).toBe("CLI · blocked")
+    expect(providerConnectionGuidance(merged.providers[0]!)).toContain("no API key needed")
   })
 })

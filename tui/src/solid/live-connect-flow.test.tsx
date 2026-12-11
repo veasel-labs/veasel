@@ -138,3 +138,113 @@ test("/connect from a clean-profile home (no sessions) completes the same flow",
     server.stop(true)
   }
 })
+
+test("/connect selects an authenticated local CLI harness in one step without an API key prompt", async () => {
+  const controller = new AbortController()
+  const saveBodies: unknown[] = []
+  let activeProvider = "claude-code"
+  const cliProviders = [
+    {
+      id: "claude-code",
+      name: "Claude Code",
+      exec: "claude",
+      protocol: "stream-json",
+      installed: true,
+      version: "2.1.322",
+      auth_probe_present: true,
+      auth_state: "verified",
+      auth_method: "claude.ai",
+      account_mode: "max",
+      permission_modes: ["ask", "accept-edits", "plan", "bypass"],
+      session_resume_verified: true,
+      usage_reporting: "adapter-reported",
+      launchable: true,
+    },
+    {
+      id: "codex",
+      name: "OpenAI Codex",
+      exec: "codex",
+      protocol: "app-server",
+      installed: true,
+      version: "0.172.0",
+      auth_probe_present: true,
+      auth_state: "verified",
+      auth_method: "chatgpt",
+      permission_modes: ["ask", "accept-edits", "plan", "bypass"],
+      session_resume_verified: true,
+      usage_reporting: "not-published",
+      launchable: true,
+    },
+  ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname
+      if (path === "/v1/events") {
+        return new Response(
+          new ReadableStream({
+            start(stream) {
+              stream.enqueue(new TextEncoder().encode(": connected\n\n"))
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      if (path === "/v1/sessions") return Response.json([])
+      if (path === "/v1/providers/cli") return Response.json(cliProviders)
+      if (path === "/v1/config/model" && request.method === "GET") {
+        return Response.json({
+          active_provider: activeProvider,
+          active_model: "default",
+          active_provider_source: "auto-cli",
+          profiles: {},
+          providers: [PROVIDER],
+          configured_providers: ["claude-code", "codex"],
+          cli_providers: cliProviders,
+          model_ready: true,
+        })
+      }
+      if (path === "/v1/config/model" && request.method === "POST") {
+        const body = await request.json() as { provider?: string }
+        saveBodies.push(body)
+        if (body.provider) activeProvider = body.provider
+        return Response.json({
+          active_provider: activeProvider,
+          active_model: "default",
+          active_provider_source: "saved",
+          profiles: {
+            [activeProvider]: { model: "default", base_url: "", api_key_saved: false, max_output_tokens: 0 },
+          },
+          providers: [PROVIDER],
+          configured_providers: ["claude-code", "codex"],
+          cli_providers: cliProviders,
+          model_ready: true,
+        })
+      }
+      return Response.json({})
+    },
+  })
+  const { setup, until } = await renderLiveApp(server, controller)
+  try {
+    // Auto-detected local CLI shows ready banner instead of setup warning.
+    await until("Claude Code (local CLI · MAX)")
+    expect(setup.captureCharFrame()).not.toContain("No model is configured yet")
+
+    await setup.mockInput.typeText("/connect")
+    setup.mockInput.pressEnter()
+    await until("CONNECT")
+    await until("OpenAI Codex")
+
+    // Filter to Codex and connect in one Enter (no API key dialog!).
+    await setup.mockInput.typeText("codex")
+    await until("▸ OpenAI Codex")
+    setup.mockInput.pressEnter()
+    await until("Connected · OpenAI Codex")
+    expect(saveBodies).toEqual([{ provider: "codex", model: "default", base_url: "" }])
+  } finally {
+    setup.renderer.destroy()
+    controller.abort()
+    server.stop(true)
+  }
+})

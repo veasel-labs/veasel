@@ -271,6 +271,39 @@ export function SolidComposer(props: SolidComposerProps) {
           if (key.name === "left") area?.moveCursorLeft(options)
           else area?.moveCursorRight(options)
         }
+        if (area) setCaret(area.cursorOffset)
+        return
+      }
+      if (
+        (key.name === "backspace" && !key.ctrl && !key.meta)
+        || (key.ctrl && key.name === "h" && !key.meta)
+      ) {
+        consume()
+        if (area) {
+          area.deleteCharBackward()
+          const next = area.plainText
+          setDraft(next)
+          setCaret(area.cursorOffset)
+          area.height = composerHeightForText(next)
+          setSelected(0)
+          props.onDraftChange?.(next)
+        }
+        return
+      }
+      if (
+        (key.name === "delete" && !key.ctrl && !key.meta)
+        || (key.ctrl && key.name === "d" && !key.meta)
+      ) {
+        consume()
+        if (area) {
+          area.deleteChar()
+          const next = area.plainText
+          setDraft(next)
+          setCaret(area.cursorOffset)
+          area.height = composerHeightForText(next)
+          setSelected(0)
+          props.onDraftChange?.(next)
+        }
         return
       }
       if (key.name === "down") {
@@ -322,11 +355,11 @@ export function SolidComposer(props: SolidComposerProps) {
         // Prefer keyboard path so textarea submit does not double-fire.
         consume()
         accept("enter")
+        return
       }
-      return
     }
 
-    // Autocomplete closed → classic readline / ↑↓ prompt history.
+    // Readline editing chords (and ↑↓ prompt history when autocomplete is closed).
     const value = area?.plainText ?? draft()
     const cursor = area?.cursorOffset ?? value.length
     const result = applyComposerReadlineKey(

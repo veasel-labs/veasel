@@ -187,4 +187,104 @@ describe("SolidComposer autocomplete", () => {
     const frame = setup.captureCharFrame()
     expect(frame).toMatch(/▸\s+@b\.ts/)
   })
+
+  test("Backspace deletes characters while the slash tooltip is open without pressing Esc", async () => {
+    const drafts: string[] = []
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            onDraftChange={(value) => {
+              drafts.push(value)
+            }}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("/connect")
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("▸ /connect")
+
+    setup.mockInput.pressBackspace()
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("/connec")
+
+    // Delete the rest of /connec including the leading slash; tooltip closes automatically.
+    for (let index = 0; index < 7; index++) {
+      setup.mockInput.pressBackspace()
+    }
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("")
+    expect(setup.captureCharFrame()).not.toContain("▸ /")
+  })
+
+  test("Ctrl+W and Ctrl+U clear words/line while the slash tooltip is open", async () => {
+    const drafts: string[] = []
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            onDraftChange={(value) => {
+              drafts.push(value)
+            }}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("/connect")
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("▸ /connect")
+
+    setup.mockInput.pressKey("w", { ctrl: true })
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("")
+    expect(setup.captureCharFrame()).not.toContain("▸ /")
+
+    await setup.mockInput.typeText("/models")
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("▸ /models")
+
+    setup.mockInput.pressKey("u", { ctrl: true })
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("")
+    expect(setup.captureCharFrame()).not.toContain("▸ /")
+  })
+
+  test("Delete key erases forward while the slash tooltip is open", async () => {
+    const drafts: string[] = []
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            onDraftChange={(value) => {
+              drafts.push(value)
+            }}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("/help")
+    await setup.renderOnce()
+    setup.mockInput.pressArrow("left")
+    await setup.renderOnce()
+    setup.mockInput.pressKey("\x1b[3~")
+    await setup.renderOnce()
+
+    expect(drafts[drafts.length - 1]).toBe("/hel")
+  })
 })

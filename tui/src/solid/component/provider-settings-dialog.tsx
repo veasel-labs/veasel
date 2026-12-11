@@ -4,6 +4,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import type { InputRenderable, KeyEvent } from "@opentui/core"
 import {
   filterModelProviders,
+  formatLocalCliBadge,
   moveProviderPickerScope,
   providerConnectionGuidance,
   providerPickerScopeLabel,
@@ -301,7 +302,16 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
                     {active() ? "▸ " : "  "}
                     {provider.name}
                   </text>
-                  <text fg={colors.muted} flexShrink={1} wrapMode="none">  {provider.id}</text>
+                  <text fg={colors.muted} flexShrink={1} wrapMode="none">
+                    {"  "}
+                    {provider.id}
+                    {provider.protocol === "installed-cli" && provider.cli_status
+                      ? `  [${formatLocalCliBadge(provider.cli_status)}]`
+                      : configured().has(provider.id)
+                        ? "  [configured]"
+                        : ""}
+                    {props.activeProvider === provider.id ? "  ● active" : ""}
+                  </text>
                 </box>
               )
             }}

@@ -3,15 +3,43 @@
 
 export type ActiveModelView = {
   active_provider?: string
+  active_model?: string
+  active_provider_source?: string
   profiles?: Record<string, { model?: string }>
+  cli_providers?: Array<{
+    id: string
+    name: string
+    installed: boolean
+    launchable?: boolean
+    auth_state: string
+    account_mode?: string
+  }>
 }
 
 export function formatActiveModelLabel(view: ActiveModelView): string | undefined {
   const provider = view.active_provider?.trim()
   if (!provider) return undefined
-  const model = view.profiles?.[provider]?.model?.trim()
+  const model = view.profiles?.[provider]?.model?.trim() || view.active_model?.trim()
   if (!model) return provider
   return `${provider}/${model}`
+}
+
+export function formatAutoDetectedCliStatus(view: ActiveModelView): string | undefined {
+  if (view.active_provider_source !== "auto-cli") return undefined
+  const activeId = view.active_provider?.trim()
+  if (!activeId) return undefined
+  const cliList = view.cli_providers ?? []
+  const activeCli = cliList.find((item) => item.id === activeId)
+  const name = activeCli?.name || activeId
+  const plan = activeCli?.account_mode ? ` · ${activeCli.account_mode.toUpperCase()}` : ""
+  const readyCount = cliList.filter(
+    (item) =>
+      item.installed
+      && item.launchable !== false
+      && (item.auth_state === "verified" || item.auth_state === "probe-present"),
+  ).length
+  const extra = readyCount > 1 ? ` · ${readyCount} local harnesses (/connect to switch)` : " · /connect to switch"
+  return `${name} (local CLI${plan})${extra}`
 }
 
 export function formatListeningStatus(modelLabel?: string): string {

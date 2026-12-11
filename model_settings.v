@@ -45,10 +45,8 @@ mut:
 
 pub struct ModelSettingsView {
 pub:
-	active_provider      string
-	profiles             map[string]ModelProfileView
-	providers            []ModelProviderInfo
-	configured_providers []string
+	profiles  map[string]ModelProfileView
+	providers []ModelProviderInfo
 	// Where saved provider keys live: `keychain` (OS credential store) or
 	// `file` (explicit VEASEL_SECRET_STORE=file opt-in, owner-only 0600).
 	secret_store string
@@ -56,8 +54,18 @@ pub:
 	// keychain, interrupted migration). Never contains a secret.
 	secret_store_error string @[omitempty]
 pub mut:
+	active_provider      string
+	configured_providers []string
+	// Effective model resolved by model_config (e.g. saved profile model, env
+	// model, or 'default' for an auto-detected local CLI harness).
+	active_model string @[omitempty]
+	// Where active_provider came from: 'saved', 'env', 'auto-cli', or ''.
+	active_provider_source string @[omitempty]
+	// Discovered local installed CLI harnesses (Claude Code, Codex, OpenCode,
+	// Muse, Cursor Agent) with honest verification state and launchability.
+	cli_providers []ProviderCliStatus @[omitempty]
 	// True only when the same resolution a chat turn uses (saved profile,
-	// then environment) yields a usable provider, model, and credential.
+	// environment, or ready local CLI harness) yields a usable provider and model.
 	// Set by App.model_settings_view; state.view alone leaves it false.
 	model_ready bool
 }
@@ -144,13 +152,20 @@ fn new_model_settings_state_with(path string, requested_mode string, backend Sec
 	return state
 }
 
+fn is_launchable_cli_provider(provider string) bool {
+	spec := provider_cli_by_id(provider) or { return false }
+	return spec.launch_blocked_reason.len == 0 && spec.protocol != 'unknown'
+		&& spec.permission_modes.len > 0
+}
+
 fn (mut state ModelSettingsState) load_from_disk() {
 	state.plaintext_on_disk = map[string]bool{}
 	if state.path == '' || !os.is_file(state.path) {
 		return
 	}
 	loaded := json2.decode[PersistedModelSettings](os.read_file(state.path) or { '' }) or { return }
-	if loaded.active_provider in supported_model_providers {
+	if loaded.active_provider in supported_model_providers
+		|| is_launchable_cli_provider(loaded.active_provider) {
 		state.settings = loaded
 		for provider, profile in loaded.profiles {
 			if profile.api_key.len > 0 {
@@ -210,11 +225,28 @@ fn (mut state ModelSettingsState) view() ModelSettingsView {
 
 fn (mut state ModelSettingsState) update(input ModelSettingsInput) ! {
 	provider := input.provider.trim_space()
-	if provider !in supported_model_providers {
+	if spec := provider_cli_by_id(provider) {
+		if provider !in supported_model_providers {
+			if spec.launch_blocked_reason.len > 0 {
+				return error(spec.launch_blocked_reason)
+			}
+			if !is_launchable_cli_provider(provider) {
+				return error('unsupported model provider')
+			}
+		}
+	}
+	cli_mode := is_launchable_cli_provider(provider)
+		&& (provider !in supported_model_providers
+			|| (input.base_url.trim_space().len == 0 && input.api_key.trim_space().len == 0))
+	if !cli_mode && provider !in supported_model_providers {
 		return error('unsupported model provider')
 	}
-	model := input.model.trim_space()
-	base_url := secure_endpoint(input.base_url)!
+	model := if cli_mode && input.model.trim_space().len == 0 {
+		'default'
+	} else {
+		input.model.trim_space()
+	}
+	base_url := if cli_mode { '' } else { secure_endpoint(input.base_url)! }
 	if model.len == 0 || model.len > 200 || input.base_url.len > 2_048 || input.api_key.len > 4_096
 		|| model_settings_text_has_unsafe_controls(model)
 		|| model_settings_text_has_unsafe_controls(input.api_key) {
@@ -235,7 +267,11 @@ fn (mut state ModelSettingsState) update(input ModelSettingsInput) ! {
 	}
 	mut keep := false
 	mut key := ''
-	if input.clear_api_key {
+	if cli_mode {
+		// Local CLI harnesses manage their own authentication and never store
+		// HTTP API keys inside Veasel model profiles.
+		key = ''
+	} else if input.clear_api_key {
 		key = ''
 	} else if input.api_key.len > 0 {
 		key = input.api_key
@@ -388,19 +424,71 @@ fn write_private_file(path string, contents string) ! {
 	file.write_string(contents)!
 }
 
+fn (app &App) cli_autodetect_enabled() bool {
+	if os.getenv('VEASEL_DISABLE_CLI_AUTODETECT') == '1' {
+		return false
+	}
+	mut cache := app.cli_provider_cache
+	$if test {
+		return cache.has_override() || os.getenv('VEASEL_ENABLE_CLI_AUTODETECT_IN_TESTS') == '1'
+	}
+	return true
+}
+
+fn (app &App) cached_provider_cli_statuses() []ProviderCliStatus {
+	if !app.cli_autodetect_enabled() {
+		return []ProviderCliStatus{}
+	}
+	mut cache := app.cli_provider_cache
+	return cache.get(false)
+}
+
+fn (app &App) auto_detected_cli_provider() ?ProviderCliStatus {
+	return preferred_ready_cli_provider(app.cached_provider_cli_statuses())
+}
+
 fn (app &App) model_config() !ModelConfig {
 	mut state := app.model_settings
 	state.mu.lock()
 	has_profiles := state.settings.profiles.len > 0
 	active_provider := state.settings.active_provider
+	state.mu.unlock()
+	env_provider := os.getenv('VEASEL_MODEL_PROVIDER').trim_space()
+	env_model := os.getenv('VEASEL_MODEL').trim_space()
 	provider := if has_profiles {
 		active_provider
+	} else if env_provider.len > 0 {
+		env_provider
 	} else {
-		os.getenv_opt('VEASEL_MODEL_PROVIDER') or { active_provider }
+		active_provider
 	}
-	state.mu.unlock()
-	config := app.provider_model_config(provider, os.getenv_opt('VEASEL_MODEL') or { '' })!
+	config := app.provider_model_config(provider, env_model) or {
+		if !has_profiles && env_provider.len == 0
+			&& os.getenv('VEASEL_MODEL_API_KEY').trim_space().len == 0 {
+			if cli := app.auto_detected_cli_provider() {
+				return ModelConfig{
+					provider: cli.id
+					model:    if env_model.len > 0 && env_model.len <= 200
+						&& !model_settings_text_has_unsafe_controls(env_model) {
+						env_model
+					} else {
+						'default'
+					}
+				}
+			}
+		}
+		return err
+	}
 	if config.model.trim_space().len == 0 || config.model.len > 200 {
+		if !has_profiles && env_provider.len == 0
+			&& os.getenv('VEASEL_MODEL_API_KEY').trim_space().len == 0 {
+			if cli := app.auto_detected_cli_provider() {
+				return ModelConfig{
+					provider: cli.id
+					model:    'default'
+				}
+			}
+		}
 		return error('model is not configured')
 	}
 	return config
@@ -412,8 +500,35 @@ fn (app &App) model_config() !ModelConfig {
 fn (app &App) model_settings_view() ModelSettingsView {
 	mut state := app.model_settings
 	mut view := state.view()
-	_ := app.model_config() or { return view }
+	cli_statuses := app.cached_provider_cli_statuses()
+	if cli_statuses.len > 0 {
+		view.cli_providers = cli_statuses
+		for cli in ready_cli_providers(cli_statuses) {
+			if cli.id !in view.configured_providers {
+				view.configured_providers << cli.id
+			}
+		}
+	}
+	state.mu.lock()
+	has_profiles := state.settings.profiles.len > 0
+	state.mu.unlock()
+	config := app.model_config() or { return view }
 	view.model_ready = true
+	view.active_provider = config.provider
+	view.active_model = config.model
+	if has_profiles {
+		view.active_provider_source = 'saved'
+	} else if os.getenv('VEASEL_MODEL_PROVIDER').trim_space().len > 0 {
+		view.active_provider_source = 'env'
+	} else if cli := preferred_ready_cli_provider(cli_statuses) {
+		if cli.id == config.provider {
+			view.active_provider_source = 'auto-cli'
+		} else {
+			view.active_provider_source = 'env'
+		}
+	} else {
+		view.active_provider_source = 'env'
+	}
 	return view
 }
 

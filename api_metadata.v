@@ -151,6 +151,19 @@ pub fn (app &App) get_provider_models(mut ctx Context) veb.Result {
 	if provider.len > 100 {
 		return json_request_error(mut ctx, 'provider identifier is invalid')
 	}
+	if spec := provider_cli_by_id(provider) {
+		if is_launchable_cli_provider(provider) {
+			return ctx.json(ModelCatalogView{
+				provider: provider
+				models:   [
+					ModelCatalogEntry{
+						id:   'default'
+						name: '${spec.name} default (managed by local CLI)'
+					},
+				]
+			})
+		}
+	}
 	config := app.provider_model_config(provider, '') or {
 		return json_request_error(mut ctx, 'Configure credentials for this provider before listing models')
 	}
@@ -173,6 +186,20 @@ pub fn (app &App) discover_provider_models(mut ctx Context) veb.Result {
 	}
 	input := json2.decode[ModelCatalogInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'model catalog request is invalid')
+	}
+	if spec := provider_cli_by_id(input.provider.trim_space()) {
+		if is_launchable_cli_provider(spec.id) && input.base_url.trim_space().len == 0
+			&& input.api_key.trim_space().len == 0 {
+			return ctx.json(ModelCatalogView{
+				provider: spec.id
+				models:   [
+					ModelCatalogEntry{
+						id:   'default'
+						name: '${spec.name} default (managed by local CLI)'
+					},
+				]
+			})
+		}
 	}
 	config := app.provider_catalog_model_config(input) or {
 		return json_request_error(mut ctx, err.msg())

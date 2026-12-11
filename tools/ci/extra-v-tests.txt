@@ -1,5 +1,5 @@
-# V test files run by the sharded `V extra tests / linux` CI job (one `v test` per file).
 # Keep sorted. tools/ci/check_v_test_coverage.py fails CI if a *_test.v is in neither
+# V test files run by the sharded `V extra tests / linux` CI job (one `v test` per file).
 # ci.yml, this list, nor excluded-v-tests.txt.
 acp_client_test.v
 acp_server_test.v
@@ -51,6 +51,7 @@ plugins_mcp_url_test.v
 private_file_test.v
 provider_cache_test.v
 provider_cli_approvals_test.v
+provider_cli_autodetect_test.v
 provider_cli_cancel_test.v
 provider_cli_claude_test.v
 provider_cli_codex_session_test.v

@@ -1,12 +1,15 @@
+import type { ApiCliProvider } from "./api-client"
+
 export type ModelProvider = {
   id: string
   name: string
   description: string
-  protocol: "openai-compatible" | "openai-responses" | "anthropic" | "gemini"
+  protocol: "openai-compatible" | "openai-responses" | "anthropic" | "gemini" | "installed-cli"
   base_url: string
   environment_key: string
   documentation_url?: string
   requires_api_key: boolean
+  cli_status?: ApiCliProvider
 }
 
 export type ModelCatalogEntry = {
@@ -23,8 +26,101 @@ export type ModelCatalogEntry = {
   data_use_notice?: string
 }
 
+export function isReadyLocalCli(provider: ApiCliProvider): boolean {
+  const launchable = provider.id === "cursor-agent"
+    ? provider.launchable === true
+    : provider.launchable !== false
+  return provider.installed && launchable && (provider.auth_state === "verified" || provider.auth_state === "probe-present")
+}
+
+export function formatLocalCliBadge(provider: ApiCliProvider): string {
+  const launchable = provider.id === "cursor-agent"
+    ? provider.launchable === true
+    : provider.launchable !== false
+  if (!launchable) return "CLI · blocked"
+  if (provider.auth_state === "verified") {
+    if (provider.account_mode) return `CLI · ${provider.account_mode.toUpperCase()}`
+    if (provider.auth_method === "chatgpt") return "CLI · ChatGPT"
+    if (provider.auth_method === "claude.ai") return "CLI · Claude.ai"
+    return "CLI · verified"
+  }
+  if (provider.auth_state === "probe-present") return "CLI · ready"
+  if (provider.auth_state === "signed-out") return "CLI · signed out"
+  return "CLI · installed"
+}
+
+export function cliProviderToModelProvider(provider: ApiCliProvider): ModelProvider {
+  const badge = formatLocalCliBadge(provider)
+  const detail = provider.version ? `${safeModelCatalogText(provider.version)} · ${badge}` : badge
+  return {
+    id: provider.id,
+    name: provider.id === "opencode" ? `${provider.name} (Local CLI)` : provider.name,
+    description: `Installed local CLI harness (${provider.protocol}) · ${detail}`,
+    protocol: "installed-cli",
+    base_url: "",
+    environment_key: "",
+    requires_api_key: false,
+    cli_status: provider,
+  }
+}
+
+export function mergeProvidersWithLocalCli(
+  providers: ModelProvider[],
+  cliProviders: ApiCliProvider[] | undefined,
+  activeProvider?: string,
+  configuredProviders?: string[],
+): { providers: ModelProvider[]; configuredProviders: string[] } {
+  const installedCli = Array.isArray(cliProviders)
+    ? cliProviders.filter((item) => Boolean(item && item.installed))
+    : []
+  if (installedCli.length === 0) {
+    return {
+      providers: prioritizeModelProviders(
+        providers,
+        activeProvider ?? "",
+        new Set(configuredProviders ?? []),
+      ),
+      configuredProviders: configuredProviders ?? [],
+    }
+  }
+  const installedCliIds = new Set(installedCli.map((item) => item.id))
+  const configured = new Set(configuredProviders ?? [])
+  for (const cli of installedCli) {
+    if (isReadyLocalCli(cli)) configured.add(cli.id)
+  }
+  const cliEntries = installedCli.map(cliProviderToModelProvider)
+  // Avoid duplicating an HTTP entry when the local CLI shares the same ID (e.g. `opencode`),
+  // since the backend resolves installed CLI IDs through the CLI runner plane.
+  const apiEntries = providers.filter((item) => !installedCliIds.has(item.id))
+  const merged = prioritizeModelProviders(
+    [...cliEntries, ...apiEntries],
+    activeProvider ?? "",
+    configured,
+  )
+  return {
+    providers: merged,
+    configuredProviders: [...configured],
+  }
+}
+
 /** Provider-specific setup note shown before a user starts entering credentials. */
 export function providerConnectionGuidance(provider: ModelProvider): string | undefined {
+  if (provider.protocol === "installed-cli" && provider.cli_status) {
+    const cli = provider.cli_status
+    const launchable = cli.id === "cursor-agent" ? cli.launchable === true : cli.launchable !== false
+    if (!launchable) {
+      return safeModelCatalogText(cli.launch_reason || `${cli.name} is discovered locally but not launchable yet.`)
+    }
+    if (cli.auth_state === "verified") {
+      const via = cli.auth_method ? ` via ${cli.auth_method}` : ""
+      const plan = cli.account_mode ? ` (${cli.account_mode.toUpperCase()} plan)` : ""
+      return `Local ${cli.name} subscription verified${via}${plan}. Press Enter to use it directly — no API key needed.`
+    }
+    if (cli.auth_state === "probe-present") {
+      return `Local ${cli.name} credentials detected. Press Enter to connect directly via ${cli.exec} — no API key needed.`
+    }
+    return `Local ${cli.name} CLI detected (${cli.auth_state}). Sign in with \`${cli.exec}\` if turns fail, or press Enter to select it.`
+  }
   if (provider.id !== "opencode-go") return undefined
   return "Use a fresh OpenCode Console API key (OPENCODE_API_KEY). Veasel cannot reuse the OpenCode CLI login; replace expired keys in Console."
 }
@@ -111,8 +207,8 @@ export function filterModelProviders(
   const matches = providers.flatMap((provider, index) => {
     const inScope = scope === "all"
       || (scope === "configured" && configuredProviders.has(provider.id))
-      || (scope === "local" && isLoopbackEndpoint(profiles[provider.id]?.base_url || provider.base_url))
-      || (scope === "specialized" && provider.protocol !== "openai-compatible")
+      || (scope === "local" && (provider.protocol === "installed-cli" || isLoopbackEndpoint(profiles[provider.id]?.base_url || provider.base_url)))
+      || (scope === "specialized" && provider.protocol !== "openai-compatible" && provider.protocol !== "installed-cli")
       || (scope === "compatible" && provider.protocol === "openai-compatible")
     if (!inScope) return []
     if (!needle) return [{ provider, index, score: 0 }]

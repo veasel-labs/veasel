@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   formatActiveModelLabel,
+  formatAutoDetectedCliStatus,
   formatListeningStatus,
   formatSessionSettings,
   needsModelSetup,
@@ -61,4 +62,51 @@ test("session settings flag bypass and any divergence from what last ran", () =>
       last_provider: "codex",
     }),
   ).toBe("codex")
+})
+
+test("formats auto-detected local CLI harness status and active_model fallback", () => {
+  expect(
+    formatActiveModelLabel({
+      active_provider: "claude-code",
+      active_model: "default",
+    }),
+  ).toBe("claude-code/default")
+
+  expect(
+    formatAutoDetectedCliStatus({
+      active_provider: "claude-code",
+      active_provider_source: "auto-cli",
+      cli_providers: [
+        {
+          id: "claude-code",
+          name: "Claude Code",
+          installed: true,
+          launchable: true,
+          auth_state: "verified",
+          account_mode: "max",
+        },
+        {
+          id: "codex",
+          name: "OpenAI Codex",
+          installed: true,
+          launchable: true,
+          auth_state: "verified",
+        },
+        {
+          id: "cursor-agent",
+          name: "Cursor Agent",
+          installed: true,
+          launchable: false,
+          auth_state: "verified",
+        },
+      ],
+    }),
+  ).toBe("Claude Code (local CLI · MAX) · 2 local harnesses (/connect to switch)")
+
+  expect(
+    formatAutoDetectedCliStatus({
+      active_provider: "openai",
+      active_provider_source: "saved",
+    }),
+  ).toBeUndefined()
 })

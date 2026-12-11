@@ -127,6 +127,7 @@ export function applyComposerReadlineKey(
   if (
     (key.ctrl && name === "w")
     || seq === "\x17"
+    || (key.ctrl && name === "backspace")
     || (key.meta && name === "backspace")
     || seq === "\x1b\x7f"
     || seq === "\x1b\b"

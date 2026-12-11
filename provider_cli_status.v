@@ -2,10 +2,12 @@ module main
 
 import os
 import json2
+import sync
 import time
 
 const provider_cli_status_timeout_ms = 2_000
 const provider_cli_status_output_limit = 16_384
+const provider_cli_status_cache_ttl_seconds = 30
 
 // Installed-CLI status for #691. Sign-in is verified only when a provider's
 // own documented, non-mutating status command returns a recognized result.
@@ -303,4 +305,102 @@ fn provider_cli_probe(spec ProviderCliSpec) ProviderCliStatus {
 
 pub fn provider_cli_statuses() []ProviderCliStatus {
 	return provider_cli_registry().map(provider_cli_probe(it))
+}
+
+// provider_cli_is_ready reports whether an installed local CLI harness is
+// launchable and has either verified native sign-in or a detected local
+// credential probe. Signed-out, missing-probe, or blocked harnesses are
+// never auto-selected.
+pub fn provider_cli_is_ready(status ProviderCliStatus) bool {
+	return status.installed && status.launchable && status.auth_state in ['verified', 'probe-present']
+}
+
+// ready_cli_providers returns every launchable, authenticated local CLI
+// harness, ordering verified sign-ins ahead of probe-only detections while
+// preserving deterministic registry order within each tier.
+pub fn ready_cli_providers(statuses []ProviderCliStatus) []ProviderCliStatus {
+	mut verified := []ProviderCliStatus{}
+	mut probed := []ProviderCliStatus{}
+	for status in statuses {
+		if !provider_cli_is_ready(status) {
+			continue
+		}
+		if status.auth_state == 'verified' {
+			verified << status
+		} else {
+			probed << status
+		}
+	}
+	mut ordered := []ProviderCliStatus{cap: verified.len + probed.len}
+	ordered << verified
+	ordered << probed
+	return ordered
+}
+
+// preferred_ready_cli_provider selects the highest-priority launchable,
+// authenticated local CLI harness for zero-config fallback when no explicit
+// API provider or saved profile is configured.
+pub fn preferred_ready_cli_provider(statuses []ProviderCliStatus) ?ProviderCliStatus {
+	ready := ready_cli_providers(statuses)
+	if ready.len == 0 {
+		return none
+	}
+	return ready[0]
+}
+
+@[heap]
+pub struct ProviderCliStatusCache {
+mut:
+	mu                &sync.Mutex
+	statuses          []ProviderCliStatus
+	loaded            bool
+	expires_at        i64
+	override_set      bool
+	override_statuses []ProviderCliStatus
+}
+
+fn new_provider_cli_status_cache() &ProviderCliStatusCache {
+	return &ProviderCliStatusCache{
+		mu: sync.new_mutex()
+	}
+}
+
+fn (mut cache ProviderCliStatusCache) has_override() bool {
+	cache.mu.lock()
+	defer { cache.mu.unlock() }
+	return cache.override_set
+}
+
+fn (mut cache ProviderCliStatusCache) set_override(statuses []ProviderCliStatus) {
+	cache.mu.lock()
+	defer { cache.mu.unlock() }
+	cache.override_set = true
+	cache.override_statuses = statuses.clone()
+}
+
+fn (mut cache ProviderCliStatusCache) get(force_refresh bool) []ProviderCliStatus {
+	now := time.now().unix()
+	cache.mu.lock()
+	if cache.override_set {
+		snapshot := cache.override_statuses.clone()
+		cache.mu.unlock()
+		return snapshot
+	}
+	if !force_refresh && cache.loaded && now < cache.expires_at {
+		snapshot := cache.statuses.clone()
+		cache.mu.unlock()
+		return snapshot
+	}
+	cache.mu.unlock()
+	fresh := provider_cli_statuses()
+	refreshed_at := time.now().unix()
+	cache.mu.lock()
+	defer { cache.mu.unlock() }
+	if cache.override_set {
+		return cache.override_statuses.clone()
+	}
+	cache.statuses = fresh
+	cache.loaded = true
+	cache.expires_at = refreshed_at + provider_cli_status_cache_ttl_seconds
+	return cache.statuses.clone()
 }

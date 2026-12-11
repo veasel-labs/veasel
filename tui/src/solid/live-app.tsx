@@ -111,11 +111,18 @@ import { shellCommandsWithOutput } from "./shell-output-live"
 import { cancelledTurnNote, completedTurnNote } from "../turn-outcome"
 import {
   formatActiveModelLabel,
+  formatAutoDetectedCliStatus,
   formatSessionSettings,
   needsModelSetup,
   NO_MODEL_SETUP_GUIDANCE,
 } from "../session-model"
-import { safeModelCatalogText, type ModelProvider } from "../model-providers"
+import {
+  formatLocalCliBadge,
+  isReadyLocalCli,
+  mergeProvidersWithLocalCli,
+  safeModelCatalogText,
+  type ModelProvider,
+} from "../model-providers"
 import { exportOpenCodeGoApiKey } from "../opencode-auth"
 import {
   modelVariantIds,
@@ -940,9 +947,13 @@ function LiveAppShell(props: LiveAppProps) {
       const settings = await props.api.getModelSettings()
       provider = settings.active_provider
       const profile = settings.profiles[settings.active_provider]
-      model = profile?.model
+      model = profile?.model || settings.active_model
       if (profile) {
-        usageLine = `max out ${profile.max_output_tokens} · key ${profile.api_key_saved ? "saved" : "missing"}`
+        usageLine = profile.base_url
+          ? `max out ${profile.max_output_tokens} · key ${profile.api_key_saved ? "saved" : "missing"}`
+          : "local CLI harness (subscription managed by CLI)"
+      } else if (settings.active_provider_source === "auto-cli") {
+        usageLine = "auto-detected local CLI harness"
       }
     } catch {
       // Status still useful without model settings.
@@ -2594,13 +2605,57 @@ function LiveAppShell(props: LiveAppProps) {
     setComposerFocused(false)
     try {
       const view = await props.api.getModelSettings()
+      const rawCli = Array.isArray(view.cli_providers) && view.cli_providers.length > 0
+        ? view.cli_providers
+        : await props.api.listCliProviders().catch(() => [])
+      const cliProviders = Array.isArray(rawCli) ? rawCli : []
+      const merged = mergeProvidersWithLocalCli(
+        view.providers,
+        cliProviders,
+        view.active_provider,
+        view.configured_providers,
+      )
       openProviderSettingsDialog(dialog, {
         mode,
-        providers: view.providers,
-        configuredProviders: view.configured_providers,
+        providers: merged.providers,
+        configuredProviders: merged.configuredProviders,
         activeProvider: view.active_provider,
         onStatus: (line) => setStatus(line),
         onSelect: (provider) => {
+          if (provider.protocol === "installed-cli") {
+            const cli = provider.cli_status
+            const launchable = cli
+              ? (cli.id === "cursor-agent" ? cli.launchable === true : cli.launchable !== false)
+              : false
+            if (!launchable) {
+              toast.info(
+                cli?.launch_reason || `${provider.name} is not launchable yet`,
+                "CONNECT",
+              )
+              return
+            }
+            dialog.clear()
+            void (async () => {
+              try {
+                const saved = await props.api.updateModelSettings({
+                  provider: provider.id,
+                  model: "default",
+                  base_url: "",
+                })
+                const label = formatActiveModelLabel(saved) ?? `${provider.id}/default`
+                setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
+                toast.success(`Connected · ${provider.name} (${label})`, "CONNECT")
+              } catch (error) {
+                toast.info(
+                  error instanceof Error ? error.message : "could not select local CLI harness",
+                  "CONNECT",
+                )
+              } finally {
+                setComposerFocused(true)
+              }
+            })()
+            return
+          }
           const profile = view.profiles[provider.id]
           const keySaved = Boolean(profile?.api_key_saved)
           const promptForApiKey = () => {
@@ -2716,9 +2771,14 @@ function LiveAppShell(props: LiveAppProps) {
     setComposerFocused(false)
     try {
       const settings = await props.api.getModelSettings()
+      const rawCli = Array.isArray(settings.cli_providers) && settings.cli_providers.length > 0
+        ? settings.cli_providers
+        : await props.api.listCliProviders().catch(() => [])
+      const cliProviders = Array.isArray(rawCli) ? rawCli : []
       const provider = settings.active_provider
+      const activeCli = cliProviders.find((item) => item.id === provider)
       const providerInfo = settings.providers.find((item) => item.id === provider)
-      const providerName = providerInfo?.name ?? provider
+      const providerName = activeCli?.name ?? providerInfo?.name ?? provider
       const profile = settings.profiles[provider]
       let catalogModels: SolidModelRef[] = []
       let catalogError: string | undefined
@@ -2736,12 +2796,26 @@ function LiveAppShell(props: LiveAppProps) {
           ? error.message
           : "Model catalog unavailable — configure credentials first"
       }
-      if (catalogModels.length === 0 && profile?.model) {
+      // Surface all ready installed local CLI harnesses directly in /models
+      // so switching between Claude Code, Codex, OpenCode, and Muse is one step.
+      for (const cli of cliProviders.filter(isReadyLocalCli)) {
+        if (catalogModels.some((item) => item.providerID === cli.id && item.modelID === "default")) {
+          continue
+        }
+        catalogModels.push({
+          providerID: cli.id,
+          modelID: "default",
+          name: `${cli.name} default (${formatLocalCliBadge(cli)})`,
+          providerName: cli.name,
+        })
+      }
+      if (catalogModels.length === 0 && (profile?.model || settings.active_model)) {
+        const fallbackModel = profile?.model || settings.active_model || "default"
         catalogModels = [
           {
             providerID: provider,
-            modelID: profile.model,
-            name: profile.model,
+            modelID: fallbackModel,
+            name: fallbackModel,
             providerName,
           },
         ]
@@ -2760,25 +2834,30 @@ function LiveAppShell(props: LiveAppProps) {
         )
         return
       }
-      if (catalogError) toast.info(catalogError, "Models")
-      const current: SolidModelRef | undefined = profile?.model
+      if (catalogError && !activeCli) toast.info(catalogError, "Models")
+      const currentModelId = profile?.model || settings.active_model
+      const current: SolidModelRef | undefined = currentModelId
         ? {
             providerID: provider,
-            modelID: profile.model,
-            name: profile.model,
+            modelID: currentModelId,
+            name: currentModelId,
             providerName,
           }
         : undefined
       openModelDialog(dialog, {
         models: catalogModels,
         current,
-        onSelect: (model) =>
+        onSelect: (model) => {
+          const targetCli = cliProviders.find((item) => item.id === model.providerID)
+          const targetProfile = settings.profiles[model.providerID]
+          const targetInfo = settings.providers.find((item) => item.id === model.providerID)
           saveLiveModelSelection(
             model.providerID,
             model.modelID,
-            profile?.base_url || providerInfo?.base_url || "",
-            profile?.max_output_tokens,
-          ),
+            targetCli ? "" : targetProfile?.base_url || targetInfo?.base_url || "",
+            targetCli ? undefined : targetProfile?.max_output_tokens,
+          )
+        },
         onManual: () => {
           promptForModelID(
             providerName,
@@ -2992,6 +3071,7 @@ function LiveAppShell(props: LiveAppProps) {
     // Clean-profile first run: say so up front instead of letting the first
     // prompt fail. Best-effort only; a settings fetch failure stays silent
     // here because connection errors already surface through the event loop.
+    let detectedCliBanner: string | undefined
     void (async () => {
       try {
         const view = await props.api.getModelSettings()
@@ -3005,6 +3085,14 @@ function LiveAppShell(props: LiveAppProps) {
           if (!activeSessionId() && !dialog.open()) {
             setStatus(formatWarnStatus("no model configured · type /connect to set one up"))
           }
+        } else {
+          const autoCliStatus = formatAutoDetectedCliStatus(view)
+          if (autoCliStatus) {
+            detectedCliBanner = `● ready  ·  ${autoCliStatus}`
+            if (!activeSessionId() && !dialog.open()) {
+              setStatus(detectedCliBanner)
+            }
+          }
         }
       } catch {
         // ignored: see above
@@ -3014,7 +3102,7 @@ function LiveAppShell(props: LiveAppProps) {
       {
         onConnected: () => {
           if (!activeSessionId() && !dialog.open()) {
-            setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
+            setStatus(detectedCliBanner ?? formatHomeSessionStatus(selectedIndex(), sessions().length))
           }
         },
         onReconnect: () => setStatus(formatBusyStatus("reconnecting to event stream…")),

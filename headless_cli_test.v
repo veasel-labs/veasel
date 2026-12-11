@@ -256,3 +256,44 @@ fn test_headless_poll_interval_backs_off_to_steady_state() {
 	assert headless_next_poll_interval(0) == headless_poll_initial_interval
 	assert headless_next_poll_interval(headless_poll_interval) == headless_poll_interval
 }
+
+fn test_headless_cli_parses_granular_policy_flags_and_output_schema() {
+	schema_path := os.join_path(os.temp_dir(), 'veasel-schema-${os.getpid()}.json')
+	os.write_file(schema_path, '{"type":"object","required":["status","count"],"properties":{"status":{"type":"string","enum":["ok","fail"]},"count":{"type":"integer"}},"additionalProperties":false}') or {
+		panic(err)
+	}
+	defer { os.rm(schema_path) or {} }
+
+	options := parse_headless_run_args([
+		'--prompt',
+		'Audit files',
+		'--allow-tool',
+		'shell(git:*)',
+		'--deny-tool',
+		'write(.env*)',
+		'--sandbox-edit',
+		'--allow-mcp',
+		'--isolated',
+		'--output-schema',
+		schema_path,
+	], '/tmp/ws') or { panic(err) }
+	assert options.allow_tools == ['shell(git:*)']
+	assert options.deny_tools == ['write(.env*)']
+	assert options.sandbox_edit
+	assert options.allow_mcp
+	assert options.isolated
+	assert options.output_schema.contains('"status"')
+
+	validate_json_against_schema('{"status":"ok","count":2}', options.output_schema) or {
+		panic(err)
+	}
+	if _ := validate_json_against_schema('{"status":"invalid","count":2}', options.output_schema) {
+		assert false, 'enum mismatch must fail schema validation'
+	}
+	if _ := validate_json_against_schema('{"status":"ok","count":2,"extra":true}', options.output_schema) {
+		assert false, 'additionalProperties=false must reject extra properties'
+	}
+	if _ := parse_headless_run_args(['--prompt', 'Task', '--allow-tool', 'invalid('], '/tmp/ws') {
+		assert false, 'malformed --allow-tool rule must fail'
+	}
+}

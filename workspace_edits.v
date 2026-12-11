@@ -139,6 +139,16 @@ fn prepare_workspace_replacement_edit(root string, relative_path string, old_tex
 	return draft
 }
 
+fn prepare_workspace_hashline_edit(root string, relative_path string, ops []HashlineEditOp) !WorkspaceEditDraft {
+	file := workspace_file(root, relative_path)!
+	updated_content := apply_hashline_edits(file.content, ops)!
+	draft := prepare_workspace_edit(root, relative_path, updated_content)!
+	if draft.expected_hash != workspace_content_hash(file.content) {
+		return error('file changed while preparing the hashline edit; read it again and retry')
+	}
+	return draft
+}
+
 fn workspace_line_number_at_offset(content string, offset int) int {
 	mut line := 1
 	mut index := 0

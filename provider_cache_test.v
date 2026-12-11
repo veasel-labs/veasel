@@ -757,3 +757,63 @@ fn test_gemini_cached_content_create_body_shape() {
 	assert parts.len == 1
 	assert parts[0].as_map()['text'] or { panic('missing text') }.str() == 'Be concise'
 }
+
+fn test_prompt_cache_prefix_stays_byte_identical_across_volatile_context_changes() {
+	static_system := agent_system_message_for_provider('anthropic', 'ask', ExecutionPolicyTurn{
+		mode:        .ask
+		interactive: true
+	}, false)
+
+	sys1, vol1 := agent_split_system_and_volatile_context(static_system, AgentVolatileContext{
+		cwd:        '/tmp/repo-a'
+		git_branch: 'main'
+		git_status: '0 changed'
+		date:       '2026-12-10'
+	})
+	sys2, vol2 := agent_split_system_and_volatile_context(static_system, AgentVolatileContext{
+		cwd:        '/tmp/repo-b'
+		git_branch: 'feat/x'
+		git_status: '4 changed'
+		date:       '2026-12-11'
+	})
+	assert sys1 == sys2
+	assert vol1 != vol2
+	assert !sys1.contains('/tmp/repo-a')
+	assert !sys1.contains('2026-12-10')
+
+	mut turn1 := [
+		ChatMessage{ role: 'system', content: sys1 },
+		ChatMessage{ role: 'user', content: 'Inspect module' },
+	]
+	assert attach_volatile_context_to_user_message(mut turn1, AgentVolatileContext{
+		cwd:        '/tmp/repo-a'
+		git_branch: 'main'
+		date:       '2026-12-10'
+	})
+	mut turn2 := [
+		ChatMessage{ role: 'system', content: sys2 },
+		ChatMessage{ role: 'user', content: 'Inspect module' },
+	]
+	assert attach_volatile_context_to_user_message(mut turn2, AgentVolatileContext{
+		cwd:        '/tmp/repo-b'
+		git_branch: 'feat/x'
+		date:       '2026-12-11'
+	})
+	req1 := build_anthropic_request(ModelConfig{ provider: 'anthropic', model: 'claude-fixture' },
+		turn1, [])
+	req2 := build_anthropic_request(ModelConfig{ provider: 'anthropic', model: 'claude-fixture' },
+		turn2, [])
+	assert json2.encode(req1.system) == json2.encode(req2.system)
+	assert turn1[1].content.contains('<workspace_context')
+	assert turn2[1].content.contains('feat/x')
+
+	gemini_req := build_gemini_request(ModelConfig{ provider: 'gemini', model: 'gemini-fixture' },
+		turn1, [
+			AgentToolDefinition{
+				name:           'raw_tool'
+				description:    'test'
+				raw_parameters: '{"type":"object","properties":{"x":{"type":"object","additionalProperties":false}},"additionalProperties":false}'
+			},
+		])
+	assert !json2.encode(gemini_req).contains('additionalProperties')
+}

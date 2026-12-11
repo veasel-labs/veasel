@@ -2671,3 +2671,9 @@ fn test_global_usage_summary_aggregates_across_sessions() {
 	assert summary.models[0].cache_creation_tokens == 5
 	assert summary.models[0].cost == 'unavailable'
 }
+
+fn test_new_cli_subcommand_help_strings_exist() {
+	assert command_help('acp').starts_with('Usage: veasel acp')
+	assert command_help('review').starts_with('Usage: veasel review')
+	assert command_help('stats').starts_with('Usage: veasel stats')
+}

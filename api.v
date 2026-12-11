@@ -73,13 +73,19 @@ pub:
 struct ChatMessageInput {
 pub:
 	content          string
-	provider         string @[omitempty]
-	model            string @[omitempty]
-	permission_mode  string @[json: 'permission_mode'; omitempty]
-	collect_trace    bool   @[json: 'collect_trace'; omitempty]
-	autonomous       bool   @[json: 'autonomous'; omitempty]
-	execution_policy string @[json: 'execution_policy'; omitempty]
-	non_interactive  bool   @[json: 'non_interactive'; omitempty]
+	provider         string   @[omitempty]
+	model            string   @[omitempty]
+	permission_mode  string   @[json: 'permission_mode'; omitempty]
+	collect_trace    bool     @[json: 'collect_trace'; omitempty]
+	autonomous       bool     @[json: 'autonomous'; omitempty]
+	execution_policy string   @[json: 'execution_policy'; omitempty]
+	non_interactive  bool     @[json: 'non_interactive'; omitempty]
+	allow_tools      []string @[json: 'allow_tools'; omitempty]
+	deny_tools       []string @[json: 'deny_tools'; omitempty]
+	sandbox_edit     bool     @[json: 'sandbox_edit'; omitempty]
+	allow_mcp        bool     @[json: 'allow_mcp'; omitempty]
+	isolated         bool     @[json: 'isolated'; omitempty]
+	output_schema    string   @[json: 'output_schema'; omitempty]
 }
 
 // model_config_for_chat_input resolves a per-turn target without changing the
@@ -2100,8 +2106,22 @@ pub fn (app &App) send_session_message(mut ctx Context, id string) veb.Result {
 	raw_input := json2.decode[ChatMessageInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with a content field')
 	}
-	policy := execution_policy_turn_from_input(raw_input.execution_policy, raw_input.autonomous,
-		raw_input.non_interactive)
+	for rule in raw_input.allow_tools {
+		_ = parse_execution_tool_rule('allow', rule) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+	}
+	for rule in raw_input.deny_tools {
+		_ = parse_execution_tool_rule('deny', rule) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+	}
+	if raw_input.output_schema.trim_space().len > 0 {
+		validate_json_schema_definition(raw_input.output_schema) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+	}
+	policy := execution_policy_turn_from_chat_input(raw_input)
 	if err_msg := app.execution_policy_forbidden_reason(policy) {
 		ctx.res.set_status(.forbidden)
 		return ctx.json(APIError{
@@ -2440,8 +2460,7 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		role:    'user'
 		content: input.content
 	}
-	policy := execution_policy_turn_from_input(input.execution_policy, input.autonomous,
-		input.non_interactive)
+	policy := execution_policy_turn_from_chat_input(input)
 	mut handoff_store := app.store
 	prior_operations := handoff_store.list_session_operations(id)!
 	mut source_operation := SessionOperation{}
@@ -2463,24 +2482,27 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		role:    'system'
 		content: system_message
 	}]
-	active_skills := app.store.session_plugin_skills(id) or {
-		return error('Unable to read session skills')
-	}
-	invoked_skills := app.store.take_session_skill_invokes(id) or {
-		return error('Unable to read one-shot skill invokes')
-	}
-	mut turn_skills := active_skills.clone()
-	for invoked in invoked_skills {
-		if !turn_skills.any(it.plugin_name == invoked.plugin_name && it.skill_name == invoked.skill_name) {
-			turn_skills << invoked
+	mut skill_context := if policy.isolated {
+		SessionSkillContext{}
+	} else {
+		active_skills := app.store.session_plugin_skills(id) or {
+			return error('Unable to read session skills')
 		}
-	}
-	session_for_skills := app.store.get_session(id) or {
-		return error('Unable to read session')
-	}
-	mut skill_context := load_session_skill_context_for_project(app.plugin_directory, project_directory_for_skills(session_for_skills.directory),
-		turn_skills) or {
-		return error('Unable to load an enabled plugin skill')
+		invoked_skills := app.store.take_session_skill_invokes(id) or {
+			return error('Unable to read one-shot skill invokes')
+		}
+		mut turn_skills := active_skills.clone()
+		for invoked in invoked_skills {
+			if !turn_skills.any(it.plugin_name == invoked.plugin_name
+				&& it.skill_name == invoked.skill_name) {
+				turn_skills << invoked
+			}
+		}
+		session_for_skills := app.store.get_session(id) or {
+			return error('Unable to read session')
+		}
+		load_session_skill_context_for_project(app.plugin_directory, project_directory_for_skills(session_for_skills.directory),
+			turn_skills) or { return error('Unable to load an enabled plugin skill') }
 	}
 	if skill_context.instructions.len > 0 {
 		messages[0] = ChatMessage{
@@ -2511,6 +2533,10 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		}
 	}
 	messages << user_message
+	volatile_ctx := agent_collect_volatile_context(session.directory)
+	if volatile_ctx.git_branch.len > 0 {
+		attach_volatile_context_to_user_message(mut messages, volatile_ctx)
+	}
 	focus_result := maybe_attach_repository_map_focus_with_cache(mut messages, session.directory,
 		input.content, repository_map_focus_budget_bytes, mut map_cache) or {
 		return error('Unable to build the workspace repository map focus')
@@ -2559,6 +2585,9 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 	}
 	visible := app.store.assistant_text_for_operation(id, operation_id) or { output.content }
 	assistant_content := if visible.len > 0 { visible } else { output.content }
+	if input.output_schema.trim_space().len > 0 {
+		validate_json_against_schema(assistant_content, input.output_schema)!
+	}
 	outcome := derive_turn_outcome('completed', turn_facts_registry.snapshot(id), '')
 	persisted := app.store.append_exchange_with_outcome(id, operation_id, input.content,
 		assistant_content, output.provider, output.model, trace_json, result.usage, outcome) or {

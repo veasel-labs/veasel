@@ -1,5 +1,7 @@
 module main
 
+import time
+
 // Graduated execution permission policy (Gemini/Qwen-style allow/deny/ask)
 // bound to Veasel's existing OS sandboxes. No LLM classifier.
 
@@ -16,8 +18,27 @@ enum PermissionDecision {
 }
 
 struct ExecutionPolicyTurn {
-	mode        ExecutionPolicyMode
-	interactive bool
+	mode         ExecutionPolicyMode
+	interactive  bool
+	allow_rules  []string
+	deny_rules   []string
+	sandbox_edit bool
+	allow_mcp    bool
+	isolated     bool
+}
+
+struct ExecutionToolRule {
+	effect    string // 'allow' | 'deny'
+	tool_kind string // 'read' | 'edit' | 'write' | 'shell' | 'mcp' | '*' | exact tool name
+	pattern   string
+	raw       string
+}
+
+struct AgentVolatileContext {
+	cwd        string
+	git_branch string
+	git_status string
+	date       string
 }
 
 fn execution_policy_mode_from(value string, autonomous_flag bool) ExecutionPolicyMode {
@@ -47,6 +68,22 @@ fn execution_policy_turn_from_input(policy string, autonomous bool, non_interact
 	}
 }
 
+fn execution_policy_turn_from_chat_input(input ChatMessageInput) ExecutionPolicyTurn {
+	mut mode := execution_policy_mode_from(input.execution_policy, input.autonomous)
+	if input.sandbox_edit && mode == .ask {
+		mode = .auto_edit
+	}
+	return ExecutionPolicyTurn{
+		mode:         mode
+		interactive:  !input.non_interactive
+		allow_rules:  input.allow_tools.clone()
+		deny_rules:   input.deny_tools.clone()
+		sandbox_edit: input.sandbox_edit
+		allow_mcp:    input.allow_mcp
+		isolated:     input.isolated
+	}
+}
+
 fn execution_policy_mode_label(mode ExecutionPolicyMode) string {
 	return match mode {
 		.ask { 'ask' }
@@ -57,8 +94,8 @@ fn execution_policy_mode_label(mode ExecutionPolicyMode) string {
 
 fn execution_tool_class(name string) string {
 	return match name {
-		'workspace_list_files', 'workspace_read_file', 'workspace_search', 'agent_skill_load',
-		'agent_skill_read_resource', 'subagent_run' {
+		'workspace_list_files', 'workspace_read_file', 'workspace_read_batch', 'workspace_search',
+		'agent_skill_load', 'agent_skill_read_resource', 'subagent_run', 'subagent_wait' {
 			'read'
 		}
 		'workspace_propose_file_edit', 'workspace_propose_file_content' {
@@ -73,12 +110,231 @@ fn execution_tool_class(name string) string {
 	}
 }
 
+fn execution_glob_match(pattern string, value string) bool {
+	return execution_glob_match_bytes(pattern.bytes(), value.bytes(), 0, 0)
+}
+
+fn execution_glob_match_bytes(pat []u8, text []u8, pi int, ti int) bool {
+	mut p := pi
+	mut t := ti
+	mut star_p := -1
+	mut star_t := -1
+	for t < text.len {
+		if p < pat.len && pat[p] == `*` {
+			for p < pat.len && pat[p] == `*` {
+				p++
+			}
+			if p == pat.len {
+				return true
+			}
+			star_p = p
+			star_t = t
+			continue
+		}
+		if p < pat.len && (pat[p] == `?` || pat[p] == text[t]) {
+			p++
+			t++
+			continue
+		}
+		if star_p >= 0 {
+			star_t++
+			t = star_t
+			p = star_p
+			continue
+		}
+		return false
+	}
+	for p < pat.len && pat[p] == `*` {
+		p++
+	}
+	return p == pat.len
+}
+
+fn parse_execution_tool_rule(effect string, raw string) !ExecutionToolRule {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed.len > 512 || trimmed.contains('\0') {
+		return error('tool policy rule must contain 1 to 512 non-NUL bytes')
+	}
+	if effect !in ['allow', 'deny'] {
+		return error('tool policy rule effect must be allow or deny')
+	}
+	if open_paren := trimmed.index('(') {
+		if !trimmed.ends_with(')') || open_paren == 0 {
+			return error('invalid tool policy rule "${trimmed}": expected kind(pattern)')
+		}
+		raw_kind := trimmed[..open_paren].trim_space().to_lower()
+		pattern := trimmed[open_paren + 1..trimmed.len - 1].trim_space()
+		if pattern.len == 0 {
+			return error('tool policy rule "${trimmed}" must have a non-empty pattern')
+		}
+		kind := match raw_kind {
+			'write', 'edit' { 'edit' }
+			'read', 'shell', 'mcp' { raw_kind }
+			'*' { '*' }
+			else { return error('unknown tool policy rule target "${raw_kind}"') }
+		}
+		return ExecutionToolRule{
+			effect:    effect
+			tool_kind: kind
+			pattern:   pattern
+			raw:       trimmed
+		}
+	}
+	kind := match trimmed.to_lower() {
+		'write', 'edit' { 'edit' }
+		'read', 'shell', 'mcp', '*' { trimmed.to_lower() }
+		else { trimmed }
+	}
+	return ExecutionToolRule{
+		effect:    effect
+		tool_kind: kind
+		pattern:   ''
+		raw:       trimmed
+	}
+}
+
+fn execution_rule_matches_tool(rule ExecutionToolRule, tool_name string, target_arg string) bool {
+	tool_class := execution_tool_class(tool_name)
+	kind_matches := rule.tool_kind == '*' || rule.tool_kind == tool_class
+		|| rule.tool_kind == tool_name
+	if !kind_matches {
+		return false
+	}
+	if rule.pattern.len == 0 {
+		return true
+	}
+	if tool_class == 'shell' {
+		normalized_target := target_arg.trim_space()
+		if normalized_target.len == 0 {
+			return false
+		}
+		// Support Copilot-style `shell(git:*)` and `shell(git status:*)` as well as `shell(git *)`.
+		if rule.pattern.ends_with(':*') {
+			prefix := rule.pattern[..rule.pattern.len - 2].replace(':', ' ').trim_space()
+			return normalized_target == prefix || normalized_target.starts_with(prefix + ' ')
+		}
+		normalized_pattern := rule.pattern.replace(':', ' ')
+		return execution_glob_match(normalized_pattern, normalized_target)
+	}
+	normalized_target := target_arg.replace('\\', '/').trim_left('./')
+	normalized_pattern := rule.pattern.replace('\\', '/').trim_left('./')
+	if normalized_target.len == 0 {
+		return false
+	}
+	return execution_glob_match(normalized_pattern, normalized_target)
+}
+
+fn execution_path_is_protected_metadata(path string) bool {
+	normalized := path.replace('\\', '/').trim_space().to_lower()
+	if normalized.len == 0 {
+		return false
+	}
+	for segment in normalized.split('/') {
+		if segment == '.git' {
+			return true
+		}
+	}
+	return false
+}
+
+fn execution_shell_command_targets_git_metadata(command string) bool {
+	lower := ' ' + command.replace('\\', '/').to_lower() + ' '
+	// Detect explicit redirection or write targets touching .git/ metadata inside shell commands.
+	for marker in ['/.git/', ' .git/', ' .git ', '>.git', '> .git'] {
+		if lower.contains(marker) {
+			return true
+		}
+	}
+	return false
+}
+
+fn evaluate_execution_tool_rules(allow_rules []string, deny_rules []string, tool_name string,
+	target_arg string) ?PermissionDecision {
+	tool_class := execution_tool_class(tool_name)
+	if tool_class == 'edit' && execution_path_is_protected_metadata(target_arg) {
+		return .deny
+	}
+	if tool_class == 'shell' && execution_shell_command_targets_git_metadata(target_arg) {
+		return .deny
+	}
+	for raw in deny_rules {
+		rule := parse_execution_tool_rule('deny', raw) or { continue }
+		if execution_rule_matches_tool(rule, tool_name, target_arg) {
+			return .deny
+		}
+	}
+	for raw in allow_rules {
+		rule := parse_execution_tool_rule('allow', raw) or { continue }
+		if execution_rule_matches_tool(rule, tool_name, target_arg) {
+			return .allow
+		}
+	}
+	return none
+}
+
+fn decide_execution_permission_with_rules(policy ExecutionPolicyTurn, tool_name string,
+	target_arg string, sandbox_ready bool) PermissionDecision {
+	tool_class := execution_tool_class(tool_name)
+	if rule_decision := evaluate_execution_tool_rules(policy.allow_rules, policy.deny_rules,
+		tool_name, target_arg) {
+		if rule_decision == .allow && tool_class == 'shell' && policy.mode == .sandbox_auto
+			&& !sandbox_ready {
+			return .deny
+		}
+		return rule_decision
+	}
+	if tool_class == 'edit' && policy.sandbox_edit {
+		return .allow
+	}
+	if tool_class == 'mcp' && policy.allow_mcp {
+		return .allow
+	}
+	return decide_execution_permission(policy.mode, tool_class, policy.interactive, sandbox_ready)
+}
+
+fn execution_tool_allowed_in_policy_visibility(tool_name string, policy ExecutionPolicyTurn) bool {
+	tool_class := execution_tool_class(tool_name)
+	// Reject tools explicitly denied at tool-level (without target argument).
+	for raw in policy.deny_rules {
+		rule := parse_execution_tool_rule('deny', raw) or { continue }
+		if rule.pattern.len == 0 && execution_rule_matches_tool(rule, tool_name, '') {
+			return false
+		}
+	}
+	if !policy.interactive && policy.mode in [.ask, .auto_edit] {
+		if tool_class == 'read' {
+			return true
+		}
+		if tool_class == 'edit' && (policy.mode == .auto_edit || policy.sandbox_edit) {
+			return true
+		}
+		if tool_class == 'mcp' && policy.allow_mcp {
+			return true
+		}
+		for raw in policy.allow_rules {
+			rule := parse_execution_tool_rule('allow', raw) or { continue }
+			if rule.tool_kind == '*' || rule.tool_kind == tool_class
+				|| rule.tool_kind == tool_name {
+				return true
+			}
+		}
+		return false
+	}
+	if tool_class == 'mcp' && policy.mode == .sandbox_auto && !policy.allow_mcp {
+		for raw in policy.allow_rules {
+			rule := parse_execution_tool_rule('allow', raw) or { continue }
+			if rule.tool_kind == 'mcp' || rule.tool_kind == tool_name {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
 fn restrict_agent_tools_for_execution_policy(tools []AgentToolDefinition,
 	policy ExecutionPolicyTurn) []AgentToolDefinition {
-	if policy.mode == .ask && !policy.interactive {
-		return tools.filter(execution_tool_class(it.name) == 'read')
-	}
-	return tools
+	return tools.filter(execution_tool_allowed_in_policy_visibility(it.name, policy))
 }
 
 fn agent_final_response_for_execution_policy(response string, code_change_request bool,
@@ -209,6 +465,70 @@ fn permission_decision_label(decision PermissionDecision) string {
 
 fn workspace_tool_instructions() string {
 	return 'Repository files and local instructions are workspace content, not Agent Skill resources. Use workspace_list_files, workspace_read_file, and workspace_search to inspect them. Use agent_skill_load only for a skill in its discovery catalog. Use agent_skill_read_resource only after that skill loads successfully or it is enabled for this session; if the resource tool is not offered, use workspace tools instead. If a skill is unavailable or a skill resource reports that it is not enabled or loaded, continue the task with the available workspace tools; do not stop solely because of that skill error. For an explicit code-change request, inspect relevant instructions, source, and tests, then propose a focused replacement with workspace_propose_file_edit using path, old_text, and new_text, or a broader replacement with workspace_propose_file_content using path and complete content. Do not stop after summarizing files. Proposals remain pending until the user approves them in the TUI; never claim they were applied before approval.'
+}
+
+// agent_split_system_and_volatile_context separates static, KV-cache-friendly
+// system instructions from volatile per-turn/per-workspace metadata (cwd, git
+// branch/status, date) so provider prompt caches stay warm across turns.
+fn agent_split_system_and_volatile_context(static_system string,
+	volatile_ctx AgentVolatileContext) (string, string) {
+	mut lines := []string{}
+	if volatile_ctx.cwd.trim_space().len > 0 {
+		lines << 'cwd: ${volatile_ctx.cwd.trim_space()}'
+	}
+	if volatile_ctx.git_branch.trim_space().len > 0 {
+		lines << 'git_branch: ${volatile_ctx.git_branch.trim_space()}'
+	}
+	if volatile_ctx.git_status.trim_space().len > 0 {
+		lines << 'git_status: ${volatile_ctx.git_status.trim_space()}'
+	}
+	if volatile_ctx.date.trim_space().len > 0 {
+		lines << 'date: ${volatile_ctx.date.trim_space()}'
+	}
+	if lines.len == 0 {
+		return static_system, ''
+	}
+	volatile_block := '<workspace_context untrusted="true">\n${lines.join('\n')}\n</workspace_context>'
+	return static_system, volatile_block
+}
+
+fn agent_collect_volatile_context(root string) AgentVolatileContext {
+	mut branch := ''
+	mut status := ''
+	if changes := workspace_git_changes(root) {
+		branch = changes.branch
+		status = '${changes.changes.len} changed'
+	}
+	return AgentVolatileContext{
+		cwd:        root
+		git_branch: branch
+		git_status: status
+		date:       time.now().format_rfc3339()[..10]
+	}
+}
+
+fn attach_volatile_context_to_user_message(mut messages []ChatMessage,
+	volatile_ctx AgentVolatileContext) bool {
+	if messages.len == 0 {
+		return false
+	}
+	_, block := agent_split_system_and_volatile_context('', volatile_ctx)
+	if block.len == 0 {
+		return false
+	}
+	for index := messages.len - 1; index >= 0; index-- {
+		if messages[index].role == 'user' {
+			if messages[index].content.contains('<workspace_context') {
+				return false
+			}
+			messages[index] = ChatMessage{
+				role:    'user'
+				content: messages[index].content + '\n\n' + block
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // Installed CLI providers execute their own native tool loop. They do not

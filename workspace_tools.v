@@ -9,6 +9,8 @@ const max_workspace_list_results = 500
 const max_workspace_file_bytes = 512_000
 const max_workspace_read_range_lines = 200
 const max_workspace_read_range_bytes = 32_000
+const max_workspace_read_batch_items = 12
+const max_workspace_read_batch_total_bytes = 65_536
 const max_workspace_search_bytes = 32_000_000
 const max_workspace_search_results = 100
 const max_workspace_query_bytes = 256
@@ -35,6 +37,32 @@ pub:
 	total_lines int
 	content     string
 	truncated   bool
+}
+
+pub struct WorkspaceBatchReadRequest {
+pub:
+	path         string
+	start_line   int
+	line_count   int
+	end_line     int
+	hash_anchors bool
+}
+
+pub struct WorkspaceBatchReadEntry {
+pub:
+	path        string
+	start_line  int    @[omitempty]
+	end_line    int    @[omitempty]
+	total_lines int    @[omitempty]
+	content     string @[omitempty]
+	truncated   bool   @[omitempty]
+	error       string @[omitempty]
+}
+
+pub struct WorkspaceBatchReadResult {
+pub:
+	results   []WorkspaceBatchReadEntry
+	truncated bool
 }
 
 struct WorkspaceRangeLineAppend {
@@ -199,9 +227,18 @@ fn resolve_workspace_directory_path(root string, relative_directory string) !str
 }
 
 fn workspace_file(root string, relative_path string) !WorkspaceFileContent {
+	return workspace_file_with_options(root, relative_path, false)
+}
+
+fn workspace_file_with_options(root string, relative_path string, hash_anchors bool) !WorkspaceFileContent {
 	resolved_root := canonical_workspace_root(root)!
 	path := resolve_workspace_file_path(resolved_root, relative_path)!
-	content := read_workspace_text_file(path)!
+	raw_content := read_workspace_text_file(path)!
+	content := if hash_anchors {
+		hashline_annotate_content(raw_content, 1)
+	} else {
+		raw_content
+	}
 	return WorkspaceFileContent{
 		path:    relative_path.replace('\\', '/')
 		content: content
@@ -209,6 +246,11 @@ fn workspace_file(root string, relative_path string) !WorkspaceFileContent {
 }
 
 fn workspace_file_range(root string, relative_path string, start_line int, line_count int) !WorkspaceFileRange {
+	return workspace_file_range_with_options(root, relative_path, start_line, line_count, false)
+}
+
+fn workspace_file_range_with_options(root string, relative_path string, start_line int, line_count int,
+	hash_anchors bool) !WorkspaceFileRange {
 	if start_line < 1 || line_count < 1 || line_count > max_workspace_read_range_lines {
 		return error('line range must start at 1 or greater and contain 1 to ${max_workspace_read_range_lines} lines')
 	}
@@ -226,7 +268,7 @@ fn workspace_file_range(root string, relative_path string, start_line int, line_
 			line_number := total_lines + 1
 			if line_number >= start_line && included_lines < line_count && !byte_truncated {
 				append_result := append_workspace_range_line(mut output, content[line_start..index],
-					line_number)
+					line_number, hash_anchors)
 				if append_result.written {
 					included_lines++
 				}
@@ -243,7 +285,8 @@ fn workspace_file_range(root string, relative_path string, start_line int, line_
 	if line_start < content.len {
 		line_number := total_lines + 1
 		if line_number >= start_line && included_lines < line_count && !byte_truncated {
-			append_result := append_workspace_range_line(mut output, content[line_start..], line_number)
+			append_result := append_workspace_range_line(mut output, content[line_start..],
+				line_number, hash_anchors)
 			if append_result.written {
 				included_lines++
 			}
@@ -264,26 +307,19 @@ fn workspace_file_range(root string, relative_path string, start_line int, line_
 	}
 }
 
-fn append_workspace_range_line(mut output strings.Builder, line string, line_number int) WorkspaceRangeLineAppend {
-	prefix_bytes := if line_number < 10 {
-		3
-	} else if line_number < 100 {
-		4
-	} else if line_number < 1_000 {
-		5
-	} else if line_number < 10_000 {
-		6
-	} else if line_number < 100_000 {
-		7
-	} else {
-		8
-	}
+fn append_workspace_range_line(mut output strings.Builder, line string, line_number int,
+	hash_anchors bool) WorkspaceRangeLineAppend {
+	tag := if hash_anchors { '#${hashline_compute_tag(line)}' } else { '' }
+	prefix_bytes := line_number.str().len + tag.len + 2
 	if max_workspace_read_range_bytes - output.len <= prefix_bytes {
 		return WorkspaceRangeLineAppend{
 			truncated: true
 		}
 	}
 	output.write_decimal(i64(line_number))
+	if tag.len > 0 {
+		output.write_string(tag)
+	}
 	output.write_string(': ')
 	remaining := max_workspace_read_range_bytes - output.len
 	if line.len >= remaining {
@@ -304,6 +340,86 @@ fn append_workspace_range_line(mut output strings.Builder, line string, line_num
 	output.write_byte(`\n`)
 	return WorkspaceRangeLineAppend{
 		written: true
+	}
+}
+
+fn workspace_read_batch(root string, requests []WorkspaceBatchReadRequest) !WorkspaceBatchReadResult {
+	if requests.len == 0 || requests.len > max_workspace_read_batch_items {
+		return error('batch read requires 1 to ${max_workspace_read_batch_items} items')
+	}
+	_ = canonical_workspace_root(root)!
+	mut entries := []WorkspaceBatchReadEntry{cap: requests.len}
+	mut total_bytes := 0
+	mut batch_truncated := false
+	for req in requests {
+		if total_bytes >= max_workspace_read_batch_total_bytes {
+			batch_truncated = true
+			entries << WorkspaceBatchReadEntry{
+				path:  req.path.replace('\\', '/')
+				error: 'batch byte budget exceeded'
+			}
+			continue
+		}
+		if req.start_line > 0 {
+			count := if req.end_line > 0 {
+				req.end_line - req.start_line + 1
+			} else {
+				req.line_count
+			}
+			ranged := workspace_file_range_with_options(root, req.path, req.start_line,
+				count, req.hash_anchors) or {
+				entries << WorkspaceBatchReadEntry{
+					path:  req.path.replace('\\', '/')
+					error: err.msg()
+				}
+				continue
+			}
+			mut content := ranged.content
+			mut item_truncated := ranged.truncated
+			remaining := max_workspace_read_batch_total_bytes - total_bytes
+			if content.len > remaining {
+				safe_end := utf8_safe_prefix_end(content, 0, remaining)
+				content = content[..safe_end]
+				item_truncated = true
+				batch_truncated = true
+			}
+			total_bytes += content.len
+			entries << WorkspaceBatchReadEntry{
+				path:        ranged.path
+				start_line:  ranged.start_line
+				end_line:    ranged.end_line
+				total_lines: ranged.total_lines
+				content:     content
+				truncated:   item_truncated
+			}
+		} else {
+			file := workspace_file_with_options(root, req.path, req.hash_anchors) or {
+				entries << WorkspaceBatchReadEntry{
+					path:  req.path.replace('\\', '/')
+					error: err.msg()
+				}
+				continue
+			}
+			mut content := file.content
+			mut item_truncated := false
+			remaining := max_workspace_read_batch_total_bytes - total_bytes
+			if content.len > remaining {
+				safe_end := utf8_safe_prefix_end(content, 0, remaining)
+				content = content[..safe_end]
+				item_truncated = true
+				batch_truncated = true
+			}
+			total_bytes += content.len
+			entries << WorkspaceBatchReadEntry{
+				path:      file.path
+				content:   content
+				truncated: item_truncated
+			}
+		}
+	}
+	return WorkspaceBatchReadResult{
+		results:   entries
+		truncated: batch_truncated
 	}
 }
 

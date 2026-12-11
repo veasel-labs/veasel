@@ -701,9 +701,8 @@ fn new_plugin_mcp_http_client(server PluginMCPServer) !mcp.Client {
 fn new_plugin_mcp_http_connection(server PluginMCPServer) !PluginMCPConnection {
 	mut transport := new_plugin_mcp_http_transport(server)!
 	return PluginMCPConnection{
-		client:         mcp.new_client(transport, mcp.ClientConfig{
-			protocol_version: mcp.latest_protocol_version
-		})
+		client:         mcp.new_client(transport, plugin_mcp_client_config(mcp.latest_protocol_version,
+			false))
 		http_transport: transport
 	}
 }

@@ -720,12 +720,33 @@ fn (mut transport PluginMCPTransport) close() {
 	transport.process.close()
 }
 
+fn plugin_mcp_client_capabilities_json(allow_elicitation bool) string {
+	if allow_elicitation {
+		return '{"roots":{"listChanged":false},"tasks":{},"elicitation":{"form":{},"url":{}}}'
+	}
+	return '{"roots":{"listChanged":false},"tasks":{}}'
+}
+
+fn plugin_mcp_decline_elicitation(_ string) string {
+	return '{"action":"decline"}'
+}
+
+fn plugin_mcp_client_config(protocol_version string, allow_elicitation bool) mcp.ClientConfig {
+	return mcp.ClientConfig{
+		protocol_version:    protocol_version
+		capabilities:        plugin_mcp_client_capabilities_json(allow_elicitation)
+		supported_versions:  [mcp.protocol_version_2025_11_25, mcp.protocol_version_2026_07_28]
+		elicitation_handler: plugin_mcp_decline_elicitation
+	}
+}
+
 fn new_plugin_mcp_connection(plugin_root string, plugin_data string, server PluginMCPServer) !PluginMCPConnection {
 	match server.transport {
 		'stdio' {
 			mut transport := start_plugin_mcp_transport(plugin_root, plugin_data, server)!
 			return PluginMCPConnection{
-				client:          mcp.new_client(transport, mcp.ClientConfig{})
+				client:          mcp.new_client(transport, plugin_mcp_client_config(mcp.protocol_version_2025_11_25,
+					false))
 				stdio_transport: transport
 			}
 		}
@@ -901,6 +922,128 @@ fn (app &App) load_session_plugin_mcp_tools(session_id string) !([]AgentToolDefi
 		}
 	}
 	return definitions, bindings, connections
+}
+
+fn plugin_mcp_connection_tools_list_changed(mut connection PluginMCPConnection) bool {
+	mut changed := false
+	for notif in connection.client.take_notifications() {
+		if notif.method == 'notifications/tools/list_changed' {
+			changed = true
+		}
+	}
+	if !isnil(connection.http_transport) {
+		mut http_transport := connection.http_transport
+		for http_transport.notifications.len > 0 {
+			raw := http_transport.receive_notification() or { break }
+			if raw.contains('notifications/tools/list_changed') {
+				decoded := json2.decode[map[string]json2.Any](raw) or { continue }
+				if method := decoded['method'] {
+					if method is string && method as string == 'notifications/tools/list_changed' {
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+fn collect_plugin_mcp_connection_tools(mut client mcp.Client, connection_index int,
+	plugin_name string, server_name string, existing_total int) !([]AgentToolDefinition, map[string]PluginMCPToolBinding) {
+	mut definitions := []AgentToolDefinition{}
+	mut bindings := map[string]PluginMCPToolBinding{}
+	mut cursor := ''
+	mut seen_cursors := map[string]bool{}
+	for page in 0 .. max_session_plugin_mcp_tool_pages {
+		result := request_plugin_mcp_tool_page(mut client, cursor) or {
+			eprintln('veasel: trusted MCP server tool listing failed')
+			break
+		}
+		tool_values := result['tools'] or { break }
+		if tool_values !is []json2.Any {
+			break
+		}
+		for value in tool_values as []json2.Any {
+			if existing_total + definitions.len >= max_session_plugin_mcp_tools {
+				return error('session exceeds the trusted MCP tool limit')
+			}
+			if value !is map[string]json2.Any {
+				continue
+			}
+			fields := value as map[string]json2.Any
+			native_name_value := fields['name'] or { continue }
+			if native_name_value !is string {
+				continue
+			}
+			native_name := native_name_value as string
+			if native_name.len == 0 || native_name.len > 256 || native_name.contains('\0') {
+				continue
+			}
+			schema_value := fields['inputSchema'] or { continue }
+			schema := json2.encode[json2.Any](schema_value)
+			if schema.len == 0 || schema.len > 64_000 {
+				continue
+			}
+			parsed_schema := json2.decode[map[string]json2.Any](schema) or { continue }
+			schema_type := parsed_schema['type'] or { continue }
+			if schema_type !is string || schema_type as string != 'object' {
+				continue
+			}
+			mut description := ''
+			if desc := fields['description'] {
+				if desc is string && desc.len <= 4_000 {
+					description = desc as string
+				}
+			}
+			provider_name := plugin_mcp_provider_name(plugin_name, server_name, native_name)
+			if provider_name in bindings {
+				continue
+			}
+			definitions << AgentToolDefinition{
+				name:           provider_name
+				description:    if description.len > 0 {
+					'Untrusted plugin metadata: ' + description
+				} else {
+					'Untrusted MCP tool metadata.'
+				}
+				raw_parameters: schema
+			}
+			bindings[provider_name] = PluginMCPToolBinding{
+				connection_index: connection_index
+				native_name:      native_name
+				plugin_name:      plugin_name
+				server_name:      server_name
+			}
+		}
+		next_cursor_value := result['nextCursor'] or { break }
+		if next_cursor_value !is string {
+			eprintln('veasel: trusted MCP server returned an invalid tool cursor')
+			break
+		}
+		next_cursor := next_cursor_value as string
+		if next_cursor.len == 0 || next_cursor.len > max_session_plugin_mcp_cursor_bytes
+			|| next_cursor.contains('\0') || seen_cursors[next_cursor] {
+			eprintln('veasel: trusted MCP server returned an invalid tool cursor')
+			break
+		}
+		if page == max_session_plugin_mcp_tool_pages - 1 {
+			eprintln('veasel: trusted MCP server tool page limit reached')
+			break
+		}
+		seen_cursors[next_cursor] = true
+		cursor = next_cursor
+	}
+	return definitions, bindings
+}
+
+fn refresh_plugin_mcp_connection_tools_if_changed(mut connection PluginMCPConnection,
+	connection_index int, plugin_name string, server_name string) !(bool, []AgentToolDefinition, map[string]PluginMCPToolBinding) {
+	if !plugin_mcp_connection_tools_list_changed(mut connection) {
+		return false, []AgentToolDefinition{}, map[string]PluginMCPToolBinding{}
+	}
+	defs, binds := collect_plugin_mcp_connection_tools(mut connection.client, connection_index,
+		plugin_name, server_name, 0)!
+	return true, defs, binds
 }
 
 fn request_plugin_mcp_tool_page(mut client mcp.Client, cursor string) !map[string]json2.Any {

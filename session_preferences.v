@@ -134,6 +134,12 @@ fn (app &App) resolve_turn_preferences(session Session, input ChatMessageInput) 
 			autonomous:       input.autonomous
 			execution_policy: input.execution_policy
 			non_interactive:  input.non_interactive
+			allow_tools:      input.allow_tools
+			deny_tools:       input.deny_tools
+			sandbox_edit:     input.sandbox_edit
+			allow_mcp:        input.allow_mcp
+			isolated:         input.isolated
+			output_schema:    input.output_schema
 		}
 		target_source:     target_source
 		permission_source: permission_source

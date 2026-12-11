@@ -41,13 +41,19 @@ fn headless_next_poll_interval(current time.Duration) time.Duration {
 
 struct HeadlessRunOptions {
 mut:
-	prompt     string
-	workspace  string
-	session_id string
-	trace_file string
-	json       bool
-	autonomous bool
-	timeout    time.Duration = default_headless_timeout
+	prompt        string
+	workspace     string
+	session_id    string
+	trace_file    string
+	json          bool
+	autonomous    bool
+	allow_tools   []string
+	deny_tools    []string
+	sandbox_edit  bool
+	allow_mcp     bool
+	isolated      bool
+	output_schema string
+	timeout       time.Duration = default_headless_timeout
 }
 
 struct HeadlessRunResult {
@@ -134,6 +140,43 @@ fn parse_headless_run_args(args []string, cwd string) !HeadlessRunOptions {
 			}
 			'--autonomous' {
 				options.autonomous = true
+			}
+			'--sandbox-edit' {
+				options.sandbox_edit = true
+			}
+			'--allow-mcp' {
+				options.allow_mcp = true
+			}
+			'--isolated' {
+				options.isolated = true
+			}
+			'--allow-tool' {
+				index++
+				if index >= args.len || args[index].trim_space().len == 0 {
+					return error('--allow-tool expects a rule such as shell(git:*)')
+				}
+				_ = parse_execution_tool_rule('allow', args[index])!
+				options.allow_tools << args[index].trim_space()
+			}
+			'--deny-tool' {
+				index++
+				if index >= args.len || args[index].trim_space().len == 0 {
+					return error('--deny-tool expects a rule such as write(.env*)')
+				}
+				_ = parse_execution_tool_rule('deny', args[index])!
+				options.deny_tools << args[index].trim_space()
+			}
+			'--output-schema' {
+				index++
+				if index >= args.len || args[index].trim_space().len == 0
+					|| options.output_schema.len > 0 {
+					return error('--output-schema expects one JSON schema file path')
+				}
+				schema_raw := os.read_file(args[index]) or {
+					return error('unable to read --output-schema file ${args[index]}: ${err.msg()}')
+				}
+				validate_json_schema_definition(schema_raw)!
+				options.output_schema = schema_raw
 			}
 			'--help', '-h' {
 				return error('help')
@@ -313,6 +356,12 @@ fn run_headless_task(port int, options HeadlessRunOptions) HeadlessRunResult {
 		collect_trace:   options.trace_file.len > 0
 		autonomous:      options.autonomous
 		non_interactive: true
+		allow_tools:     options.allow_tools
+		deny_tools:      options.deny_tools
+		sandbox_edit:    options.sandbox_edit
+		allow_mcp:       options.allow_mcp
+		isolated:        options.isolated
+		output_schema:   options.output_schema
 	}), true, operation_id) or {
 		return headless_failed_result(session_id, operation_id, 'unable to start model turn: ${err.msg()}')
 	}
@@ -489,7 +538,126 @@ fn attach_headless_session_usage(port int, mut result HeadlessRunResult) {
 }
 
 fn print_headless_help() {
-	println('Usage: veasel run --prompt <text> [options]\n\nOptions:\n  -p, --prompt <text>   Task instructions (required; max 1 MiB by default, raise with VEASEL_MAX_CHAT_INPUT_BYTES up to 64 MiB)\n  -w, --workspace <dir> Workspace directory for a new session (default: current directory)\n      --session <uuid>  Continue an existing session instead of creating one\n      --timeout <secs>  Wait limit from 1 to 86400 seconds (default: 1800)\n      --trace-file <p>  Opt in to an ATIF v1.8 trace at this path (private file; partial on failure/cancellation)\n      --json            Emit a machine-readable result\n      --autonomous      Execute edits and shell proposals without review (isolated sandboxes only)\n  -h, --help            Show this help\n\nThe headless command uses the same local server and provider configuration as the TUI.\nIn default non-interactive ask mode, edits, shell commands, and MCP calls are withheld\nfrom the model because this command cannot collect per-operation approval. Use the\ninteractive TUI or Desktop to review those operations. Configured MCP servers may\ninitialize, but their tools are not offered during a non-interactive ask turn.\n--autonomous is a dangerous opt-in for disposable, externally sandboxed benchmark\nenvironments only. It requires VEASEL_ALLOW_AUTONOMOUS_EXECUTION=1 when the server starts;\nthat switch does not create a sandbox or restrict arbitrary shell access, and does not\nenable MCP tools. Never enable it on a host workspace or with credentials or data you\nwould not expose to task commands.\nATIF traces contain the model-visible conversation and tool I/O with credentials\nredacted; they may still include private instructions and source code. The owner-only output file is written only when\n--trace-file is explicitly supplied.\nWhen a provider reports token counts, --json includes them and the human summary prints them on stderr. Provider-reported prompt-cache counters appear only when the adapter saw cache fields; Veasel never invents cache hits or savings.')
+	println('Usage: veasel run --prompt <text> [options]\n\nOptions:\n  -p, --prompt <text>         Task instructions (required; max 1 MiB by default, raise with VEASEL_MAX_CHAT_INPUT_BYTES up to 64 MiB)\n  -w, --workspace <dir>       Workspace directory for a new session (default: current directory)\n      --session <uuid>        Continue an existing session instead of creating one\n      --timeout <secs>        Wait limit from 1 to 86400 seconds (default: 1800)\n      --trace-file <p>        Opt in to an ATIF v1.8 trace at this path (private file; partial on failure/cancellation)\n      --json                  Emit a machine-readable result\n      --autonomous            Execute edits and shell proposals without review (isolated sandboxes only)\n      --sandbox-edit          Allow workspace-confined edits without full shell autonomy\n      --allow-mcp             Permit configured session MCP tool calls in headless turns\n      --isolated              Skip host user plugins/skills/MCP servers for clean eval runs\n      --allow-tool <rule>     Allow matching tool rule (e.g. shell(git:*), read, mcp(srv:tool)); repeatable\n      --deny-tool <rule>      Deny matching tool rule (e.g. write(.env*), edit(.git/**)); repeatable\n      --output-schema <file>  Validate final assistant JSON response against this JSON schema file\n  -h, --help                  Show this help\n\nThe headless command uses the same local server and provider configuration as the TUI.\nIn default non-interactive ask mode, edits, shell commands, and MCP calls are withheld\nfrom the model because this command cannot collect per-operation approval unless\nexplicitly enabled via --sandbox-edit, --allow-mcp, --allow-tool, or --autonomous.\nExplicit deny rules and protected .git/** metadata paths always take precedence.\n--autonomous is a dangerous opt-in for disposable, externally sandboxed benchmark\nenvironments only. It requires VEASEL_ALLOW_AUTONOMOUS_EXECUTION=1 when the server starts;\nthat switch does not create a sandbox or restrict arbitrary shell access.\nATIF traces contain the model-visible conversation and tool I/O with credentials\nredacted; they may still include private instructions and source code. The owner-only output file is written only when\n--trace-file is explicitly supplied.\nWhen a provider reports token counts, --json includes them and the human summary prints them on stderr. Provider-reported prompt-cache counters appear only when the adapter saw cache fields; Veasel never invents cache hits or savings.')
+}
+
+fn validate_json_schema_definition(schema_json string) ! {
+	if schema_json.len == 0 || schema_json.len > 256_000 {
+		return error('output schema must contain 1 to 256000 bytes')
+	}
+	schema := json2.decode[map[string]json2.Any](schema_json) or {
+		return error('output schema must be a valid JSON object')
+	}
+	if schema.len == 0 {
+		return error('output schema must not be empty')
+	}
+	if raw_type := schema['type'] {
+		if raw_type !is string {
+			return error('output schema type must be a string')
+		}
+		t := raw_type as string
+		if t !in ['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'] {
+			return error('unsupported output schema type "${t}"')
+		}
+	}
+}
+
+fn validate_json_against_schema(payload string, schema_json string) ! {
+	schema := json2.decode[map[string]json2.Any](schema_json) or {
+		return error('invalid output schema')
+	}
+	trimmed := payload.trim_space()
+	value := json2.decode[json2.Any](trimmed) or {
+		return error('assistant output does not match --output-schema: output is not valid JSON')
+	}
+	validate_json_value_against_schema(value, schema, '$')!
+}
+
+fn validate_json_value_against_schema(value json2.Any, schema map[string]json2.Any, path string) ! {
+	if expected_type := schema['type'] {
+		if expected_type is string {
+			t := expected_type as string
+			matches := match t {
+				'object' { value is map[string]json2.Any }
+				'array' { value is []json2.Any }
+				'string' { value is string }
+				'boolean' { value is bool }
+				'number' { value is f64 || value is i64 || value is int }
+				'integer' {
+					match value {
+						int, i64 { true }
+						f64 { value == f64(i64(value)) }
+						else { false }
+					}
+				}
+				'null' { value is json2.Null }
+				else { false }
+			}
+			if !matches {
+				return error('schema validation failed at ${path}: expected ${t}')
+			}
+		}
+	}
+	if raw_enum := schema['enum'] {
+		if raw_enum is []json2.Any {
+			mut found := false
+			encoded_val := json2.encode(value)
+			for item in raw_enum {
+				if json2.encode(item) == encoded_val {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return error('schema validation failed at ${path}: value not in enum')
+			}
+		}
+	}
+	if value is map[string]json2.Any {
+		obj := value as map[string]json2.Any
+		if raw_required := schema['required'] {
+			if raw_required is []json2.Any {
+				for req in raw_required {
+					if req is string {
+						key := req as string
+						if key !in obj {
+							return error('schema validation failed at ${path}: missing required property "${key}"')
+						}
+					}
+				}
+			}
+		}
+		mut props := map[string]json2.Any{}
+		if raw_props := schema['properties'] {
+			if raw_props is map[string]json2.Any {
+				props = raw_props.clone()
+			}
+		}
+		if raw_additional := schema['additionalProperties'] {
+			if raw_additional is bool && !(raw_additional as bool) {
+				for key, _ in obj {
+					if key !in props {
+						return error('schema validation failed at ${path}: unexpected property "${key}"')
+					}
+				}
+			}
+		}
+		for key, sub_schema in props {
+			if key in obj && sub_schema is map[string]json2.Any {
+				validate_json_value_against_schema(obj[key] or { json2.null },
+					sub_schema as map[string]json2.Any, '${path}.${key}')!
+			}
+		}
+	} else if value is []json2.Any {
+		if raw_items := schema['items'] {
+			if raw_items is map[string]json2.Any {
+				item_schema := raw_items as map[string]json2.Any
+				for i, elem in value as []json2.Any {
+					validate_json_value_against_schema(elem, item_schema, '${path}[${i}]')!
+				}
+			}
+		}
+	}
 }
 
 // The single shape every pre-turn --json failure must take, so stdout is
@@ -514,6 +682,9 @@ fn execute_headless_command(port int, args []string) {
 	}
 	if options.autonomous {
 		os.setenv('VEASEL_ALLOW_AUTONOMOUS_EXECUTION', '1', true)
+	}
+	if options.sandbox_edit {
+		os.setenv('VEASEL_ALLOW_AUTO_EDIT', '1', true)
 	}
 	ensure_backend(port, '') or {
 		if options.json {

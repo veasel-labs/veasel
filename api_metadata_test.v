@@ -124,3 +124,23 @@ fn test_opencode_go_data_use_notices_are_curated_by_provider_and_model() {
 	other_provider := annotate_model_catalog_with_data_use_notice('openai', [models[0]])
 	assert other_provider[0].data_use_notice == none
 }
+
+fn test_openapi_documents_a2a_agent_card_and_builder_exposes_protocols() {
+	openapi := os.read_file('docs/openapi.yaml') or { panic(err) }
+	assert openapi.contains('/.well-known/agent-card.json:')
+	assert openapi.contains('operationId: getAgentCard')
+	assert openapi.contains('AgentCard:')
+	assert openapi.contains('AgentCardCapabilities:')
+
+	mut store := open_store(':memory:') or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.temp_dir())
+	defer { app.close() }
+	card := app.build_agent_card()
+	assert card.name == 'Veasel Code'
+	assert card.capabilities.acp_v2
+	assert card.capabilities.atif_eval == 'ATIF-v1.8'
+	assert '2026-07-28' in card.capabilities.mcp_protocol_versions
+	assert card.skills.any(it.id == 'teamwork-orchestration')
+	assert card.skills.any(it.id == 'workspace-coding')
+}

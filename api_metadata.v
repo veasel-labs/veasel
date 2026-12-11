@@ -51,13 +51,14 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'plugins.catalog', 'plugins.links', 'plugins.components', 'mcp.servers.configured',
 		'mcp.credentials', 'mcp.oauth', 'skills.discovery', 'skills.project.trust', 'sessions.skills',
 		'sessions.skills.invoke', 'sessions.mcp_servers', 'workspace.files', 'workspace.read',
-		'workspace.search', 'workspace.repository_map', 'workspace.git.worktrees',
-		'workspace.edits.review', 'workspace.edits.approve', 'workspace.edits.reject',
-		'workspace.commands.propose', 'workspace.commands.review', 'workspace.commands.approve',
-		'workspace.commands.reject', 'sessions.operations.list', 'sessions.operations.global_list',
-		'sessions.operations.result', 'sessions.operations.trace.atif_v1_8',
-		'sessions.operations.durable_queue', 'sessions.teamwork', 'sessions.usage.prompt_cache',
-		'sessions.usage.reasoning']
+		'workspace.search', 'workspace.read_batch', 'workspace.hashline_edit',
+		'workspace.repository_map', 'workspace.git.worktrees', 'workspace.edits.review',
+		'workspace.edits.approve', 'workspace.edits.reject', 'workspace.commands.propose',
+		'workspace.commands.review', 'workspace.commands.approve', 'workspace.commands.reject',
+		'sessions.operations.list', 'sessions.operations.global_list', 'sessions.operations.result',
+		'sessions.operations.trace.atif_v1_8', 'sessions.operations.durable_queue', 'sessions.teamwork',
+		'sessions.usage.prompt_cache', 'sessions.usage.reasoning', 'agent.acp.v2',
+		'agent.a2a.agent_card', 'mcp.protocol.2026_07_28']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}
@@ -252,4 +253,100 @@ fn annotate_model_catalog_with_data_use_notice(provider string, models []ModelCa
 			data_use_notice: if notice.len > 0 { notice } else { none }
 		}
 	})
+}
+
+pub struct AgentCardCapabilities {
+pub:
+	streaming                bool
+	push_notifications       bool     @[json: 'pushNotifications']
+	state_transition_history bool     @[json: 'stateTransitionHistory']
+	acp_v2                   bool     @[json: 'acpV2']
+	mcp_protocol_versions    []string @[json: 'mcpProtocolVersions']
+	atif_eval                string   @[json: 'atifEval']
+}
+
+pub struct AgentCardSkill {
+pub:
+	id          string
+	name        string
+	description string
+	tags        []string
+}
+
+pub struct AgentCardSecurityScheme {
+pub:
+	type_  string @[json: 'type']
+	scheme string
+}
+
+pub struct AgentCard {
+pub:
+	name                 string
+	description          string
+	version              string
+	protocol_version     string @[json: 'protocolVersion']
+	url                  string
+	capabilities         AgentCardCapabilities
+	default_input_modes  []string @[json: 'defaultInputModes']
+	default_output_modes []string @[json: 'defaultOutputModes']
+	security_schemes     map[string]AgentCardSecurityScheme @[json: 'securitySchemes']
+	skills               []AgentCardSkill
+}
+
+fn (app &App) build_agent_card() AgentCard {
+	mut skills := [
+		AgentCardSkill{
+			id:          'workspace-coding'
+			name:        'Confined Workspace Coding'
+			description: 'Bounded file inspection, batch reads, hash-anchored LINE#HH editing, and diff review.'
+			tags:        ['coding', 'hashline', 'sandbox']
+		},
+		AgentCardSkill{
+			id:          'teamwork-orchestration'
+			name:        'Native /teamwork Multi-Agent Orchestration'
+			description: 'Structured interview, task planning, isolated worktree workers, and reviewer verification.'
+			tags:        ['teamwork', 'subagents', 'worktrees']
+		},
+		AgentCardSkill{
+			id:          'atif-eval'
+			name:        'ATIF-v1.8 Trajectory Evals'
+			description: 'Inspect, grade, and score ATIF-v1.8 agent trajectories with unbiased pass@k and pass^k.'
+			tags:        ['eval', 'atif-v1.8', 'pass@k']
+		},
+		AgentCardSkill{
+			id:          'code-review'
+			name:        'Deterministic Git Diff Review'
+			description: 'Hardened git diff inspection with structured severity and confidence findings.'
+			tags:        ['review', 'security', 'git']
+		},
+	]
+	return AgentCard{
+		name:                 'Veasel Code'
+		description:          'Local-first multi-provider coding agent with bounded workspace tools, durable approvals, /teamwork orchestration, ACP v2, MCP 2026-07-28, and ATIF-v1.8 evals.'
+		version:              product_version
+		protocol_version:     '0.3'
+		url:                  'http://127.0.0.1:${default_port}'
+		capabilities:         AgentCardCapabilities{
+			streaming:                true
+			push_notifications:       false
+			state_transition_history: true
+			acp_v2:                   true
+			mcp_protocol_versions:    ['2025-11-25', '2026-07-28']
+			atif_eval:                'ATIF-v1.8'
+		}
+		default_input_modes:  ['text/plain', 'application/json']
+		default_output_modes: ['text/plain', 'application/json']
+		security_schemes:     {
+			'bearerAuth': AgentCardSecurityScheme{
+				type_:  'http'
+				scheme: 'bearer'
+			}
+		}
+		skills:               skills
+	}
+}
+
+@['/.well-known/agent-card.json'; get]
+pub fn (app &App) agent_card(mut ctx Context) veb.Result {
+	return ctx.json(app.build_agent_card())
 }

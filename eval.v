@@ -5,7 +5,7 @@ import math
 import os
 import strings
 
-const eval_command_help = 'Usage: veasel eval <inspect|grade|score> [options]\n\nInspect, grade, and score Veasel ATIF-v1.8 trajectories and portable agent-toolkit/eval-suite@1 JSON suites.\n\nSubcommands:\n  inspect <trace.json> [--json]\n      Summarize steps, tool sequence, errors, thrashing, and reported tokens.\n  grade <trace.json> [--suite <suite.json> --case <id>] [--require-completed]\n        [--require-tool <name>] [--forbid-tool <name>] [--order <t1,t2,...>]\n        [--max-steps <n>] [--max-tool-errors <n>] [--max-repeat-tool <n>]\n        [--max-prompt-tokens <n>] [--max-completion-tokens <n>]\n        [--require-verified-claims] [--json]\n      Grade a trajectory deterministically (exit 0 pass, 1 fail).\n  score <results.json|trace-dir|trace.json...> [--suite <suite.json>] [--case <id>]\n        [--k <n>] [--min-pass-at-k <f>] [--min-pass-pow-k <f>]\n        [--promote-threshold <f>] [--json]\n      Compute unbiased pass@k, pass^k consistency, and CI gate status.\n\nExamples:\n  veasel eval inspect artifacts/trajectory.json\n  veasel eval grade artifacts/trajectory.json --require-completed --order read_file,edit_file,run_command\n  veasel eval score runs/ --k 3 --min-pass-pow-k 0.90 --json'
+const eval_command_help = 'Usage: veasel eval <inspect|grade|score|export> [options]\n\nInspect, grade, score, and export Veasel ATIF-v1.8 trajectories and portable agent-toolkit/eval-suite@1 JSON suites.\n\nSubcommands:\n  inspect <trace.json> [--json]\n      Summarize steps, tool sequence, errors, thrashing, and reported tokens.\n  grade <trace.json> [--suite <suite.json> --case <id>] [--require-completed]\n        [--require-tool <name>] [--forbid-tool <name>] [--order <t1,t2,...>]\n        [--max-steps <n>] [--max-tool-errors <n>] [--max-repeat-tool <n>]\n        [--max-prompt-tokens <n>] [--max-completion-tokens <n>]\n        [--require-verified-claims] [--json]\n      Grade a trajectory deterministically (exit 0 pass, 1 fail).\n  score <results.json|trace-dir|trace.json...> [--suite <suite.json>] [--case <id>]\n        [--k <n>] [--min-pass-at-k <f>] [--min-pass-pow-k <f>]\n        [--promote-threshold <f>] [--json]\n      Compute unbiased pass@k, pass^k consistency, and CI gate status.\n  export <trace.json> --otlp [--out <otlp.json>] [--endpoint <url>] [--json]\n      Export a credential-redacted ATIF-v1.8 trajectory to OpenTelemetry GenAI OTLP JSON.\n\nExamples:\n  veasel eval inspect artifacts/trajectory.json\n  veasel eval grade artifacts/trajectory.json --require-completed --order read_file,edit_file,run_command\n  veasel eval score runs/ --k 3 --min-pass-pow-k 0.90 --json\n  veasel eval export artifacts/trajectory.json --otlp --out artifacts/otlp.json'
 
 struct EvalToolCallInfo {
 	name         string
@@ -791,6 +791,12 @@ fn execute_eval_command(args []string) {
 			}
 			if !passed {
 				exit(1)
+			}
+		}
+		'export' {
+			run_eval_export(rest) or {
+				eprintln('veasel eval export: ${err}')
+				exit(2)
 			}
 		}
 		else {

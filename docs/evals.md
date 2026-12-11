@@ -55,4 +55,16 @@ Metrics computed per case and suite-wide:
 - **Consistency `pass^k`**: `(c / n)^k` (probability all `k` consecutive trials succeed; suited to autonomous loops and unattended PR fleets).
 - **Regression promotion**: capability-suite cases clearing `promote_pass_pow_k` (default `0.90`) at `n >= k` are flagged in `promotion_candidates`.
 
+### 4. Export an ATIF-v1.8 trajectory to OpenTelemetry GenAI OTLP JSON
+
+```sh
+# Write standard OTLP resourceSpans JSON to disk (credential-redacted)
+veasel eval export artifacts/trajectory.json --otlp --out artifacts/otlp.json
+
+# Stream directly to an OTLP/HTTP JSON collector (Langfuse, Arize Phoenix, Grafana Tempo)
+veasel eval export artifacts/trajectory.json --otlp --endpoint http://127.0.0.1:4318/v1/traces --json
+```
+
+Emits standard OpenTelemetry GenAI semantic conventions (`gen_ai.operation.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.conversation.id`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.tool.name`, `gen_ai.tool.call.id`) with root `invoke_agent` and child `chat` / `execute_tool` spans.
+
 See [`docs/benchmarking.md`](benchmarking.md) for ATIF credential redaction rules and Harbor validation details.

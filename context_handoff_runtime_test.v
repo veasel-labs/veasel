@@ -2,11 +2,13 @@ module main
 
 import context as vcontext
 import json2
+import net
 import net.http
 import os
 import sync
 import time
 import uuid
+import veb
 
 struct ContextHandoffProviderFixture {
 mut:
@@ -474,4 +476,180 @@ fn init_context_handoff_runtime_repo(root string) string {
 	_ := run_workspace_git_command(repo, ['add', 'README.md']) or { panic(err) }
 	_ := run_workspace_git_command(repo, ['commit', '-m', 'base']) or { panic(err) }
 	return repo
+}
+
+struct HandoffHTTPTestServer {
+	app          &App
+	port         int
+	server_ready chan &veb.Server
+}
+
+pub fn (mut s HandoffHTTPTestServer) init_server(server &veb.Server) {
+	s.server_ready <- server
+}
+
+@['/v1/sessions/:id/handoff'; post]
+pub fn (mut s HandoffHTTPTestServer) handoff_session(mut ctx Context, id string) veb.Result {
+	return s.app.create_session_handoff(mut ctx, id)
+}
+
+@['/v1/sessions/:id/messages'; post]
+pub fn (mut s HandoffHTTPTestServer) send_message(mut ctx Context, id string) veb.Result {
+	return s.app.send_session_message(mut ctx, id)
+}
+
+fn run_handoff_http_test_server(mut s HandoffHTTPTestServer) {
+	veb.run_at[HandoffHTTPTestServer, Context](mut s,
+		host:   '127.0.0.1'
+		family: .ip
+		port:   s.port
+	) or { panic(err) }
+}
+
+fn find_free_handoff_test_port() !int {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	port := addr.port()!
+	listener.close()!
+	return port
+}
+
+fn handoff_test_auth_header() http.Header {
+	api_auth_state().configure('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+		'', true)
+	mut header := http.new_header()
+	header.set(.authorization, 'Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+	header.set(.content_type, 'application/json')
+	return header
+}
+
+fn test_session_handoff_endpoint_and_slash_command_create_seeded_child_sessions() {
+	defer {
+		api_auth_state().reset()
+	}
+	root := os.join_path(os.temp_dir(), 'veasel-handoff-endpoint-${uuid.new_v4().str()}')
+	repo := init_context_handoff_runtime_repo(root)
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(repo, 'README.md'), 'base\nupdated line\n') or { panic(err) }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer {
+		store.close() or {}
+	}
+
+	parent := store.create_session(SessionInput{
+		title:              'Implement handoff endpoint'
+		directory:          repo
+		preferred_provider: 'openai'
+		preferred_model:    'gpt-5-mini'
+	}) or { panic(err) }
+	op_1 := uuid.new_v4().str()
+	_ = store.create_session_operation(parent.id, op_1) or { panic(err) }
+	_ = store.append_exchange(parent.id, op_1, 'Implement POST /v1/sessions/:id/handoff and /handoff.',
+		'Updated README.md and verified build.', 'openai', 'gpt-5-mini', '', ProviderUsage{}) or {
+		panic(err)
+	}
+	draft := prepare_shell_command(repo, 'echo handoff-ok', '.', 10) or { panic(err) }
+	cmd := store.create_shell_command(parent.id, draft) or { panic(err) }
+	_ = store.review_shell_command(parent.id, cmd.id) or { panic(err) }
+	_ = store.begin_shell_command(parent.id, cmd.id) or { panic(err) }
+	store.finish_shell_command(parent.id, cmd.id, ShellCommandResult{
+		status:    'succeeded'
+		exit_code: 0
+		output:    'handoff-ok\n'
+	}) or { panic(err) }
+
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+	port := find_free_handoff_test_port() or { panic(err) }
+	mut server_app := &HandoffHTTPTestServer{
+		app:          app
+		port:         port
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	server_thread := spawn run_handoff_http_test_server(mut server_app)
+	server := <-server_app.server_ready
+	server.wait_till_running() or { panic(err) }
+	defer {
+		server.shutdown(timeout: 5 * time.second) or {}
+		server_thread.wait()
+	}
+
+	resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/sessions/${parent.id}/handoff'
+		method: .post
+		header: handoff_test_auth_header()
+		data:   '{"title":"API Handoff","goal":"Ship crisp session handoff","note":"Run CI and merge PR"}'
+	) or { panic(err) }
+	assert resp.status_code == 201
+	created := json2.decode[SessionHandoffCreateResponse](resp.body) or { panic(err) }
+	assert created.source_session_id == parent.id
+	assert created.target_session.id != parent.id
+	assert created.target_session.title == 'API Handoff'
+	assert created.target_session.directory == parent.directory
+	assert created.target_session.preferred_provider == 'openai'
+	assert created.target_session.preferred_model == 'gpt-5-mini'
+	assert created.target_session.permission_mode == 'ask'
+	assert created.goal == 'Ship crisp session handoff'
+	assert created.git_branch == 'main'
+	assert created.git_head.len >= 7
+	assert 'README.md' in created.touched_files
+	assert created.verified_receipts.any(it.contains('echo handoff-ok'))
+	assert created.remaining_tasks.any(it.contains('Run CI and merge PR'))
+	assert created.summary.contains('Ship crisp session handoff')
+	assert created.seeded_message_id > 0
+
+	seeded_msgs := store.messages_for_session(created.target_session.id, 10) or { panic(err) }
+	assert seeded_msgs.len == 1
+	assert seeded_msgs[0].id == created.seeded_message_id
+	assert seeded_msgs[0].role == 'user'
+	assert seeded_msgs[0].content == created.summary
+
+	missing_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/sessions/nonexistent-session/handoff'
+		method: .post
+		header: handoff_test_auth_header()
+		data:   '{}'
+	) or { panic(err) }
+	assert missing_resp.status_code == 404
+
+	bad_title_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/sessions/${parent.id}/handoff'
+		method: .post
+		header: handoff_test_auth_header()
+		data:   '{"title":"bad\\u0007title"}'
+	) or { panic(err) }
+	assert bad_title_resp.status_code == 400
+
+	slash_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/sessions/${parent.id}/messages'
+		method: .post
+		header: handoff_test_auth_header()
+		data:   '{"content":"/handoff Focus only on release checks"}'
+	) or { panic(err) }
+	assert slash_resp.status_code == 200
+	slash_exchange := json2.decode[ChatExchange](slash_resp.body) or { panic(err) }
+	assert slash_exchange.provider == 'veasel'
+	assert slash_exchange.model == 'handoff'
+	assert slash_exchange.messages.len == 2
+	assert slash_exchange.messages[0].content == '/handoff Focus only on release checks'
+	assert slash_exchange.messages[1].content.contains('Created linked handoff session')
+
+	sessions := store.list_sessions() or { panic(err) }
+	assert sessions.len == 3
+	mut slash_child_id := ''
+	for sess in sessions {
+		if sess.id != parent.id && sess.id != created.target_session.id {
+			slash_child_id = sess.id
+		}
+	}
+	assert slash_child_id.len > 0
+	slash_msgs := store.messages_for_session(slash_child_id, 10) or { panic(err) }
+	assert slash_msgs.len == 1
+	assert slash_msgs[0].role == 'user'
+	assert slash_msgs[0].content.contains('Focus only on release checks')
 }

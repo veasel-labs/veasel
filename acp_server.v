@@ -137,6 +137,10 @@ fn acp_available_commands_notification(session_id string) string {
 			'name':        json2.Any('/review')
 			'description': json2.Any('Run deterministic git diff review on the session workspace')
 		}),
+		json2.Any({
+			'name':        json2.Any('/handoff')
+			'description': json2.Any('Hand off current session state into a fresh linked child session')
+		}),
 	]
 	return acp_session_update_notification(session_id, {
 		'sessionUpdate':     json2.Any('available_commands_update')
@@ -422,6 +426,10 @@ fn (mut s AcpServer) handle_session_prompt(id_raw json2.Any, params map[string]j
 	if prompt_text == '/review' || prompt_text.starts_with('/review ') {
 		return s.handle_review_acp_prompt(id_raw, session)
 	}
+	// Bridge /handoff into a fresh linked child session seeded with structured state.
+	if handoff_cmd := parse_handoff_slash_command(prompt_text) {
+		return s.handle_handoff_acp_prompt(id_raw, session, handoff_cmd)
+	}
 
 	if s.cancelled_sessions[session_id] {
 		return [
@@ -575,6 +583,23 @@ fn (mut s AcpServer) handle_teamwork_acp_prompt(id_raw json2.Any, session Sessio
 			return out
 		}
 	}
+}
+
+fn (mut s AcpServer) handle_handoff_acp_prompt(id_raw json2.Any, session Session,
+	cmd HandoffSlashCommand) []string {
+	handoff := s.store.create_handoff_session(session.id, SessionHandoffCreateInput{
+		note: cmd.note
+	}) or {
+		return [acp_jsonrpc_error(id_raw, -32603, 'unable to create handoff session: ${err.msg()}')]
+	}
+	return [
+		acp_text_chunk_notification(session.id,
+			'Created handoff session ${handoff.target_session.id} (${handoff.target_session.title}) with ${handoff.touched_files.len} touched file(s) and ${handoff.verified_receipts.len} verified receipt(s).'),
+		acp_jsonrpc_result(id_raw, {
+			'stopReason':       json2.Any('end_turn')
+			'handoffSessionId': json2.Any(handoff.target_session.id)
+		}),
+	]
 }
 
 fn (mut s AcpServer) handle_subagents_acp_prompt(id_raw json2.Any, session Session) []string {

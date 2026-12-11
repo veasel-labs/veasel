@@ -103,7 +103,9 @@ fn (mut walker WorkspaceWalker) visit(path string, entry os.WalkDirEntry) os.Wal
 		return .proceed
 	}
 	if entry.is_dir {
-		if path != walker.root && entry.name in ignored_workspace_directories {
+		if path != walker.root && (entry.name in ignored_workspace_directories
+			|| (entry.name == tool_output_spill_subdir_name
+				&& os.file_name(os.dir(path)) == tool_output_spill_dir_name)) {
 			return .skip_dir
 		}
 		return .proceed

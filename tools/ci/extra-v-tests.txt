@@ -12,6 +12,7 @@ context_handoff_runtime_test.v
 context_handoff_test.v
 cost_schedule_test.v
 cross_provider_subagent_acceptance_test.v
+eval_otlp_test.v
 eval_test.v
 execution_policy_test.v
 goal_capabilities_test.v
@@ -75,6 +76,7 @@ subagent_child_shell_test.v
 subagent_http_routing_test.v
 subagent_runtime_test.v
 teamwork_test.v
+tool_spill_test.v
 trace_redaction_test.v
 turn_model_config_test.v
 turn_outcome_e2e_test.v

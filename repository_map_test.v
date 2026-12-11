@@ -494,6 +494,48 @@ fn test_repository_map_cross_references_personalize_hint_referrers() {
 	assert alpha_index < beta_index
 }
 
+fn test_repository_map_pagerank_prefers_transitive_central_hubs() {
+	root := os.join_path(os.temp_dir(), 'veasel-repo-map-${os.getpid()}-pagerank')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	// Both core_hub.v and isolated_leaf.v have in-degree 1, so 1-hop counting
+	// alone ties them. core_hub.v is called by mid_router.v which itself is
+	// called by 4 callers, so iterative PageRank must rank core_hub.v above
+	// isolated_leaf.v.
+	write_map_fixture_file(os.join_path(root, 'pkg', 'core_hub.v'), 'module main\n\npub fn core_dispatch() {}\n')
+	write_map_fixture_file(os.join_path(root, 'pkg', 'mid_router.v'), 'module main\n\npub fn route_call() { core_dispatch() }\n')
+	for i in 1 .. 5 {
+		write_map_fixture_file(os.join_path(root, 'pkg', 'caller_${i}.v'), 'module main\n\nfn entry_${i}() { route_call() }\n')
+	}
+	write_map_fixture_file(os.join_path(root, 'pkg', 'isolated_leaf.v'), 'module main\n\npub fn leaf_helper() {}\n')
+	write_map_fixture_file(os.join_path(root, 'pkg', 'single_user.v'), 'module main\n\nfn use_leaf() { leaf_helper() }\n')
+
+	result := build_repository_map(root, 'Inspect repository structure', repository_map_default_budget_bytes) or {
+		panic(err)
+	}
+	hub_index := result.ranked_paths.index('pkg/core_hub.v')
+	leaf_index := result.ranked_paths.index('pkg/isolated_leaf.v')
+	assert hub_index >= 0
+	assert leaf_index >= 0
+	assert hub_index < leaf_index
+
+	// Direct graph check: node 0 (core_hub) gets higher damped PageRank than node 6 (isolated_leaf).
+	ranks := compute_repository_map_pagerank([
+		[]int{}, // 0: core_hub
+		[0], // 1: mid_router -> core_hub
+		[1], // 2: caller_1 -> mid_router
+		[1], // 3: caller_2 -> mid_router
+		[1], // 4: caller_3 -> mid_router
+		[1], // 5: caller_4 -> mid_router
+		[]int{}, // 6: isolated_leaf
+		[6], // 7: single_user -> isolated_leaf
+	], [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+	assert ranks[0] > ranks[6]
+}
+
 fn test_repository_map_symbol_count_does_not_flood_ranking() {
 	root := os.join_path(os.temp_dir(), 'veasel-repo-map-${os.getpid()}-flood')
 	os.rmdir_all(root) or {}

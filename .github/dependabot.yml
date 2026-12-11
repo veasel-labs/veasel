@@ -11,6 +11,9 @@ updates:
     directory: /tui
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: solid-js
+        update-types: ["version-update:semver-major"]
     groups:
       bun-dependencies:
         patterns: ["*"]

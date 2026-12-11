@@ -63,8 +63,14 @@ fn test_acp_server_lifecycle_session_teamwork_and_subagents() {
 	assert sub_frames.len >= 2
 	assert sub_frames.last().contains('end_turn')
 
+	// 6b. /handoff creates linked child session cleanly
+	ho_frames := server.handle_frame('{"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":${json2.encode(session_id)},"prompt":[{"type":"text","text":"/handoff continue verification"}]}}')
+	assert ho_frames.len >= 2
+	assert ho_frames.last().contains('handoffSessionId')
+	assert ho_frames.last().contains('end_turn')
+
 	// 7. session/cancel cancels active teamwork run
-	cancel_frames := server.handle_frame('{"jsonrpc":"2.0","id":8,"method":"session/cancel","params":{"sessionId":${json2.encode(session_id)}}}')
+	cancel_frames := server.handle_frame('{"jsonrpc":"2.0","id":9,"method":"session/cancel","params":{"sessionId":${json2.encode(session_id)}}}')
 	assert cancel_frames.len == 1
 	assert cancel_frames[0].contains('"cancelled":true')
 }

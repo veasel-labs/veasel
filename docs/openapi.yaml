@@ -1179,6 +1179,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/sessions/{id}/handoff:
+    post:
+      operationId: createSessionHandoff
+      description: Creates a fresh linked child session pre-seeded with a structured handoff summary (goal, touched files, verified receipts, remaining tasks, git branch/HEAD) so work continues cleanly in a fresh context window.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionHandoffCreateInput'
+      responses:
+        '201':
+          description: Linked handoff session created and seeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionHandoffCreateResponse'
+        '400':
+          description: Invalid handoff request body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unable to create handoff session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/sessions/{id}/usage:
     get:
       operationId: getSessionUsage
@@ -5155,6 +5197,32 @@ components:
         skills:
           type: array
           items: { $ref: '#/components/schemas/AgentCardSkill' }
+    SessionHandoffCreateInput:
+      type: object
+      properties:
+        title: { type: string }
+        goal: { type: string }
+        note: { type: string }
+    SessionHandoffCreateResponse:
+      type: object
+      required: [source_session_id, target_session, summary, goal, touched_files, verified_receipts, remaining_tasks, git_branch, git_head, seeded_message_id]
+      properties:
+        source_session_id: { type: string, format: uuid }
+        target_session: { $ref: '#/components/schemas/Session' }
+        summary: { type: string }
+        goal: { type: string }
+        touched_files:
+          type: array
+          items: { type: string }
+        verified_receipts:
+          type: array
+          items: { type: string }
+        remaining_tasks:
+          type: array
+          items: { type: string }
+        git_branch: { type: string }
+        git_head: { type: string }
+        seeded_message_id: { type: integer }
     Error:
       type: object
       required: [error]

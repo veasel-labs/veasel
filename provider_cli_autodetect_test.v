@@ -222,3 +222,39 @@ fn test_model_settings_persists_launchable_cli_harnesses_and_rejects_blocked_one
 		assert false, 'cursor-agent must remain blocked until ACP auth/permissions are verified'
 	}
 }
+
+fn test_uncredentialed_saved_profile_falls_back_to_authenticated_local_cli() {
+	with_clean_autodetect_env(fn () {
+		root := os.join_path(os.temp_dir(), 'veasel-cli-stale-profile-${uuid.new_v4().str()}')
+		os.mkdir_all(root) or { panic(err) }
+		mut store, app := cli_autodetect_test_app(root)
+		defer {
+			app.close()
+			store.close() or {}
+			os.rmdir_all(root) or {}
+		}
+		mut cache := app.cli_provider_cache
+		cache.set_override(sample_cli_statuses())
+
+		// Reproduce a host whose model-settings.json points to a provider like
+		// `meta` without a stored API key.
+		mut settings := app.model_settings
+		settings.update(ModelSettingsInput{
+			provider: 'meta'
+			model:    'muse-wonder-1.0'
+			base_url: 'https://api.meta.ai/v1'
+		}) or { panic(err) }
+
+		config := app.model_config() or {
+			assert false, 'expected fallback to ready local CLI harness: ${err.msg()}'
+			return
+		}
+		assert config.provider == 'claude-code'
+		assert config.model == 'default'
+
+		view := app.model_settings_view()
+		assert view.model_ready
+		assert view.active_provider == 'claude-code'
+		assert view.active_provider_source == 'auto-cli'
+	})
+}

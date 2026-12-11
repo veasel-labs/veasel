@@ -447,6 +447,29 @@ fn (app &App) auto_detected_cli_provider() ?ProviderCliStatus {
 	return preferred_ready_cli_provider(app.cached_provider_cli_statuses())
 }
 
+fn (app &App) can_fallback_to_auto_cli(has_profiles bool, active_provider string, env_provider string) bool {
+	if env_provider.len > 0 || os.getenv('VEASEL_MODEL_API_KEY').trim_space().len > 0 {
+		return false
+	}
+	if !has_profiles {
+		return true
+	}
+	// If the saved active profile has no stored credential (for example, a
+	// previous API provider profile whose key was never saved or was cleared,
+	// while the OS keychain is healthy), fall back to an authenticated local
+	// CLI harness instead of failing every prompt with HTTP 503.
+	// Never fall back when a saved key exists but the keychain is unavailable
+	// (fail closed).
+	mut state := app.model_settings
+	state.mu.lock()
+	defer { state.mu.unlock() }
+	if state.unavailable[active_provider] {
+		return false
+	}
+	profile := state.settings.profiles[active_provider] or { ModelProfile{} }
+	return profile.api_key.trim_space().len == 0 && !profile.key_in_keychain
+}
+
 fn (app &App) model_config() !ModelConfig {
 	mut state := app.model_settings
 	state.mu.lock()
@@ -463,8 +486,7 @@ fn (app &App) model_config() !ModelConfig {
 		active_provider
 	}
 	config := app.provider_model_config(provider, env_model) or {
-		if !has_profiles && env_provider.len == 0
-			&& os.getenv('VEASEL_MODEL_API_KEY').trim_space().len == 0 {
+		if app.can_fallback_to_auto_cli(has_profiles, active_provider, env_provider) {
 			if cli := app.auto_detected_cli_provider() {
 				return ModelConfig{
 					provider: cli.id
@@ -480,8 +502,7 @@ fn (app &App) model_config() !ModelConfig {
 		return err
 	}
 	if config.model.trim_space().len == 0 || config.model.len > 200 {
-		if !has_profiles && env_provider.len == 0
-			&& os.getenv('VEASEL_MODEL_API_KEY').trim_space().len == 0 {
+		if app.can_fallback_to_auto_cli(has_profiles, active_provider, env_provider) {
 			if cli := app.auto_detected_cli_provider() {
 				return ModelConfig{
 					provider: cli.id
@@ -511,12 +532,13 @@ fn (app &App) model_settings_view() ModelSettingsView {
 	}
 	state.mu.lock()
 	has_profiles := state.settings.profiles.len > 0
+	saved_active := state.settings.active_provider
 	state.mu.unlock()
 	config := app.model_config() or { return view }
 	view.model_ready = true
 	view.active_provider = config.provider
 	view.active_model = config.model
-	if has_profiles {
+	if has_profiles && config.provider == saved_active {
 		view.active_provider_source = 'saved'
 	} else if os.getenv('VEASEL_MODEL_PROVIDER').trim_space().len > 0 {
 		view.active_provider_source = 'env'

@@ -116,6 +116,8 @@ fn create_subagent_workspace(root string, data_directory string, run_id string) 
 		remove_subagent_workspace(root_path, data_path, run_id, true) or {}
 		return error('parent checkout changed while the child workspace snapshot was prepared')
 	}
+	// Apply optional .veasel.json CoW reflink dependency seeding and .env preservation
+	_ = apply_worktree_pool_seeding(root_path, path, branch) or { WorktreeSeedReceipt{} }
 	return SubagentWorkspace{
 		run_id:      run_id
 		path:        os.real_path(path)

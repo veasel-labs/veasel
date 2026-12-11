@@ -143,16 +143,19 @@ function pushPersonCharacters(
 ): void {
   for (const session of sessions) {
     // Activity is claimed only from the real session status: a running
-    // session works, a failed one needs attention, anything else is idle.
-    const working = session.status === 'running';
-    const blocked = session.status === 'failed' || session.status === 'error';
+    // session works, a waiting/failed one needs attention, anything else is idle.
+    const working = session.status === 'running' || session.status === 'queued' || session.status === 'cancelling';
+    const failedOrError = session.status === 'failed' || session.status === 'error' || session.status === 'uncertain';
+    const needsYou = failedOrError || session.status === 'awaiting-approval' || session.status === 'awaiting-input';
+    const activity = needsYou ? 'blocked' : working ? 'working' : undefined;
     entities.push({
       id: `character:person:${session.personId}:${session.id}`,
       kind: 'character',
       concept: 'Person session',
       name: session.name,
       state: session.status ?? 'session open',
-      themeKey: blocked ? 'agent.blocked' : working ? 'agent.working' : 'agent.idle',
+      themeKey: failedOrError ? 'agent.blocked' : working ? 'agent.working' : 'agent.idle',
+      ...(activity ? { activity } : {}),
       characterSprite: session.avatarCharacter,
       characterAccent: session.avatarAccent,
       availability: 'present',

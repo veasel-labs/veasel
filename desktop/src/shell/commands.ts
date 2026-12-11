@@ -4,6 +4,8 @@ export type CommandGroup = 'Go' | 'Session' | 'Appearance' | 'Help';
 
 export type PaletteAction =
   | { type: 'navigate'; path: DestinationPath }
+  | { type: 'toggle-world-focus' }
+  | { type: 'focus-thread'; threadId: string }
   | {
       type: 'world-jump';
       target: 'world-memory' | 'world-projects' | 'world-terminal' | 'world-attention';
@@ -35,6 +37,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     keywords: [destination.label, destination.path.slice(1)],
     action: { type: 'navigate', path: destination.path },
   })),
+  {
+    id: 'go:toggle-world-focus',
+    group: 'Go',
+    title: 'Toggle World / Focus',
+    hint: 'Switch smoothly between Cozy Pixel World and active Focus thread',
+    keys: ['Alt', 'W'],
+    keywords: ['world', 'focus', 'toggle', 'switch'],
+    action: { type: 'toggle-world-focus' },
+  },
   {
     id: 'go:world-memory',
     group: 'Go',
@@ -141,6 +152,8 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
 
 export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string }> = [
   { keys: ['Ctrl', 'K'], action: 'Open the command palette' },
+  { keys: ['Alt', 'W'], action: 'Toggle between World and Focus' },
+  { keys: ['Ctrl', 'F'], action: 'Find inside active Focus thread' },
   { keys: ['Esc'], action: 'Close the innermost dialog' },
   { keys: ['?'], action: 'Show this shortcut map' },
 ];

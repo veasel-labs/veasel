@@ -28,6 +28,21 @@ vi.mock('../data/live', () => ({
 
 vi.mock('../data/terminal', () => ({
   TerminalProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  useTerminalSessions: () => ({
+    available: false,
+    loading: false,
+    sessions: [],
+    extras: {},
+    activeId: null,
+    creating: false,
+    setCreating: () => {},
+    setActiveId: () => {},
+    focusSession: () => false,
+    create: async () => null,
+    stop: async () => false,
+    close: async () => {},
+    restart: async () => {},
+  }),
 }));
 
 vi.mock('../features/library/LibraryView', () => ({

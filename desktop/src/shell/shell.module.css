@@ -561,3 +561,33 @@
 .dockTerminal[hidden] {
   display: none;
 }
+
+.hudCommand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: 26px;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.hudCommand:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-gold);
+}
+
+.hudKbd {
+  padding: 0 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}

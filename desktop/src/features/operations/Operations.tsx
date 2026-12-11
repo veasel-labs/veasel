@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import {
   useCancelJob,
   useCreateJob,
@@ -36,6 +36,18 @@ import {
   jobTone,
   useActionReceipt,
 } from '../../ui';
+import { useFocusOperations, useFocusThreads, useOptionalFocusStore } from '../../data/focus';
+import {
+  ATTENTION_FILTERS,
+  ATTENTION_LABEL,
+  classifySessionAttention,
+  getCachedSessionSignals,
+  matchesAttentionFilter,
+  summarizeFleetAttention,
+  useAttentionCacheTick,
+  type FleetAttentionFilter,
+} from '../focus/attentionState';
+import { threadTitle } from '../focus/labels';
 import { DoctorPanel } from './Doctor';
 import { LoopsPanel } from './Loops';
 import { SwarmsPanel } from './Swarms';
@@ -113,6 +125,7 @@ export default function Operations() {
         onStarted={(id) => patchParams(setParams, { job: id, dialog: null })}
       />
       <Stack>
+        <SessionAttentionPanel />
         <div className={`${styles.split} ${styles.board}`}>
           <Panel title="Board" meta={jobs.isSuccess ? `${list.length} on the backend` : undefined}>
             <QueryView query={jobs} loading="Loading jobs" errorTitle="Could not load jobs">
@@ -171,6 +184,102 @@ export default function Operations() {
         <DoctorPanel />
       </Stack>
     </>
+  );
+}
+
+function SessionAttentionPanel() {
+  const store = useOptionalFocusStore();
+  if (!store) return null;
+  return <SessionAttentionBoard />;
+}
+
+function SessionAttentionBoard() {
+  const { threads } = useFocusThreads();
+  const operationsQuery = useFocusOperations();
+  const { queryClient, tick: attentionTick } = useAttentionCacheTick();
+  const [filter, setFilter] = useState<FleetAttentionFilter>('all');
+
+  const latestOperationBySession = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const operation of operationsQuery.data ?? []) {
+      if (!latest.has(operation.sessionId)) latest.set(operation.sessionId, operation.status);
+    }
+    return latest;
+  }, [operationsQuery.data]);
+
+  const items = useMemo(() => {
+    void attentionTick;
+    return threads
+      .map((thread) => {
+        const signals = getCachedSessionSignals(queryClient, thread.id);
+        const summary = classifySessionAttention({
+          threadStatus: thread.status,
+          operationStatus: latestOperationBySession.get(thread.id),
+          teamworkStatus: signals.teamworkStatus,
+          changedFileCount: signals.changedFileCount,
+          pendingEditCount: signals.pendingEditCount,
+        });
+        return { thread, summary };
+      })
+      .sort((a, b) => a.summary.priority - b.summary.priority || b.thread.updatedAt.localeCompare(a.thread.updatedAt));
+  }, [attentionTick, latestOperationBySession, queryClient, threads]);
+
+  const counts = useMemo(() => summarizeFleetAttention(items.map((item) => item.summary)), [items]);
+  const visible = useMemo(() => items.filter((item) => matchesAttentionFilter(item.summary, filter)), [filter, items]);
+
+  return (
+    <Panel
+      title="Fleet attention"
+      meta={counts.needs_you > 0 ? `${counts.needs_you} need you · ${counts.all} sessions` : `${counts.all} sessions`}
+    >
+      {items.length > 0 ? (
+        <div className={styles.triageBar} role="group" aria-label="Fleet attention filter">
+          {ATTENTION_FILTERS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={styles.triagePill}
+              data-filter={item.id}
+              aria-pressed={filter === item.id}
+              onClick={() => setFilter(item.id)}
+            >
+              <span>{item.label}</span>
+              <span className={styles.triagePillCount}>{counts[item.id]}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {items.length === 0 ? (
+        <EmptyState title="No Focus sessions active.">
+          Sessions you launch from Focus or World appear here with their Needs you, Working, and In review triage
+          status.
+        </EmptyState>
+      ) : visible.length === 0 ? (
+        <EmptyState title={`No ${ATTENTION_LABEL[filter === 'all' ? 'idle' : filter].toLowerCase()} sessions.`}>
+          <Button size="sm" variant="secondary" onClick={() => setFilter('all')}>
+            Show all
+          </Button>
+        </EmptyState>
+      ) : (
+        <ul className={styles.triageList}>
+          {visible.map(({ thread, summary }) => (
+            <li key={thread.id} className={styles.triageRow} data-attention={summary.state}>
+              <div className={styles.triageMain}>
+                <strong>{threadTitle(thread)}</strong>
+                <span className={styles.jobId}>{thread.projectName ?? thread.cwd}</span>
+              </div>
+              <div className={styles.triageMeta}>
+                <StatusBadge tone={summary.tone} label={summary.label} />
+                <span className={styles.triageReason}>{summary.reason}</span>
+                <Link className={styles.triageLink} to={`/focus?thread=${encodeURIComponent(thread.id)}`}>
+                  Open in Focus
+                </Link>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
   );
 }
 

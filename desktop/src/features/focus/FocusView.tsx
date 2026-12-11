@@ -1,12 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   useFocusBackendDown,
   useFocusBridge,
   useFocusProviders,
   useFocusThreads,
   useFocusTimeline,
+  useFocusOperations,
 } from '../../data/focus';
 import { useFocusFolders } from '../../data/focus-folders';
 import {
@@ -32,6 +33,18 @@ import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels'
 import { NewSession } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import { SessionChanges } from './SessionChanges';
+import {
+  ATTENTION_FILTERS,
+  ATTENTION_LABEL,
+  classifySessionAttention,
+  getCachedSessionSignals,
+  matchesAttentionFilter,
+  saveLastFocusThreadId,
+  summarizeFleetAttention,
+  useAttentionCacheTick,
+  type FleetAttentionFilter,
+  type FleetAttentionSummary,
+} from './attentionState';
 import { TeamworkModal, TeamworkPanel, type TeamworkModalDefaults } from './TeamworkPanel';
 import styles from './focus.module.css';
 
@@ -42,54 +55,121 @@ type InspectorTab = 'changes' | 'teamwork';
 function ThreadList({
   threads,
   activeId,
+  attentionByThreadId,
   onSelect,
   onNew,
 }: {
   threads: readonly FocusThread[];
   activeId: string | null;
+  attentionByThreadId: ReadonlyMap<string, FleetAttentionSummary>;
   onSelect: (id: string) => void;
   onNew: () => void;
 }) {
+  const [filter, setFilter] = useState<FleetAttentionFilter>('all');
+  const counts = useMemo(
+    () =>
+      summarizeFleetAttention(
+        threads.map(
+          (thread) => attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status }),
+        ),
+      ),
+    [attentionByThreadId, threads],
+  );
+  const visibleThreads = useMemo(
+    () =>
+      threads.filter((thread) => {
+        const summary = attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
+        return matchesAttentionFilter(summary, filter);
+      }),
+    [attentionByThreadId, filter, threads],
+  );
   const groups = useMemo(() => {
     const byProject = new Map<string, FocusThread[]>();
-    for (const thread of threads) {
+    for (const thread of visibleThreads) {
       const key = thread.projectName ?? 'Other folders';
       const list = byProject.get(key) ?? [];
       list.push(thread);
       byProject.set(key, list);
     }
     return [...byProject.entries()];
-  }, [threads]);
+  }, [visibleThreads]);
   return (
-    <nav className={styles.threads} aria-label="Sessions">
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable session rail must be keyboard-reachable
+    <nav className={styles.threads} aria-label="Sessions" tabIndex={0}>
       <Button variant="secondary" onClick={onNew} aria-current={activeId === null ? 'page' : undefined}>
         <PixelIcon name="plus" size={12} />
         New session
       </Button>
-      {groups.length === 0 ? (
+      {threads.length > 0 ? (
+        <div className={styles.triageFilters} role="group" aria-label="Session attention filter">
+          {ATTENTION_FILTERS.map((item) => {
+            const count = counts[item.id];
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={styles.triageFilter}
+                data-filter={item.id}
+                aria-pressed={filter === item.id}
+                onClick={() => setFilter(item.id)}
+              >
+                <span>{item.label}</span>
+                {count > 0 ? <span className={styles.triageFilterCount}>{count}</span> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {threads.length === 0 ? (
         <p className={styles.quiet}>Sessions you start appear here and stay after a restart.</p>
+      ) : groups.length === 0 ? (
+        <div className={styles.triageEmpty}>
+          <p
+            className={styles.quiet}
+          >{`No ${ATTENTION_LABEL[filter === 'all' ? 'idle' : filter].toLowerCase()} sessions.`}</p>
+          <button type="button" className={styles.linkButton} onClick={() => setFilter('all')}>
+            Show all
+          </button>
+        </div>
       ) : null}
       {groups.map(([project, list]) => (
         <section key={project} aria-label={project}>
           <h2 className={styles.threadGroup}>{project}</h2>
           <ul>
-            {list.map((thread) => (
-              <li key={thread.id}>
-                <button
-                  type="button"
-                  className={styles.thread}
-                  data-status={thread.status}
-                  aria-current={thread.id === activeId ? 'page' : undefined}
-                  onClick={() => onSelect(thread.id)}
-                >
-                  <span className={styles.threadLamp} aria-hidden="true" />
-                  <span className={styles.threadTitle}>{threadTitle(thread)}</span>
-                  <span className={styles.threadMeta}>
-                    {thread.status === 'idle' ? relativeTime(thread.updatedAt) : STATUS_LABEL[thread.status]}
-                  </span>
-                </button>
-              </li>
-            ))}
+            {list.map((thread) => {
+              const attention =
+                attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
+              return (
+                <li key={thread.id}>
+                  <button
+                    type="button"
+                    className={styles.thread}
+                    data-status={thread.status}
+                    data-attention={attention.state}
+                    aria-current={thread.id === activeId ? 'page' : undefined}
+                    onClick={() => onSelect(thread.id)}
+                    title={attention.state !== 'idle' ? `${attention.label}: ${attention.reason}` : undefined}
+                  >
+                    <span className={styles.threadLamp} aria-hidden="true" />
+                    <span className={styles.threadBody}>
+                      <span className={styles.threadTitle}>{threadTitle(thread)}</span>
+                      {attention.state !== 'idle' ? (
+                        <span
+                          className={styles.threadAttentionBadge}
+                          data-state={attention.state}
+                          data-tone={attention.tone}
+                        >
+                          {attention.label}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className={styles.threadMeta}>
+                      {thread.status === 'idle' ? relativeTime(thread.updatedAt) : STATUS_LABEL[thread.status]}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </section>
       ))}
@@ -250,6 +330,9 @@ function Header({
           <PixelIcon name="branch" size={12} />
           Changes
         </Button>
+        <Link className={styles.worldToggleLink} to="/world" title="Switch to Cozy Pixel World (Alt+W)">
+          World
+        </Link>
         <ConfirmAction
           label="Delete"
           size="sm"
@@ -422,6 +505,41 @@ export default function FocusView() {
   const active = threads.find((thread) => thread.id === requested) ?? null;
   const teamwork = useTeamworkSession(active?.id ?? null);
   const teamworkActive = isTeamworkActive(teamwork.snapshot?.run.status);
+  const operationsQuery = useFocusOperations();
+  const { tick: attentionTick } = useAttentionCacheTick();
+
+  useEffect(() => {
+    saveLastFocusThreadId(active?.id ?? null);
+  }, [active?.id]);
+
+  const latestOperationBySession = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const operation of operationsQuery.data ?? []) {
+      if (!latest.has(operation.sessionId)) latest.set(operation.sessionId, operation.status);
+    }
+    return latest;
+  }, [operationsQuery.data]);
+
+  const attentionByThreadId = useMemo(() => {
+    void attentionTick;
+    const map = new Map<string, FleetAttentionSummary>();
+    for (const thread of threads) {
+      const signals = getCachedSessionSignals(queryClient, thread.id);
+      const liveTeamwork =
+        thread.id === active?.id ? (teamwork.snapshot?.run.status ?? signals.teamworkStatus) : signals.teamworkStatus;
+      map.set(
+        thread.id,
+        classifySessionAttention({
+          threadStatus: thread.status,
+          operationStatus: latestOperationBySession.get(thread.id),
+          teamworkStatus: liveTeamwork,
+          changedFileCount: signals.changedFileCount,
+          pendingEditCount: signals.pendingEditCount,
+        }),
+      );
+    }
+    return map;
+  }, [active?.id, attentionTick, latestOperationBySession, queryClient, teamwork.snapshot?.run.status, threads]);
 
   const select = useCallback(
     (id: string | null) => {
@@ -549,7 +667,13 @@ export default function FocusView() {
 
   return (
     <div className={styles.focus} data-inspector={active && inspectorOpen ? 'open' : 'closed'}>
-      <ThreadList threads={threads} activeId={active?.id ?? null} onSelect={select} onNew={() => select(null)} />
+      <ThreadList
+        threads={threads}
+        activeId={active?.id ?? null}
+        attentionByThreadId={attentionByThreadId}
+        onSelect={select}
+        onNew={() => select(null)}
+      />
       <div className={styles.stage}>
         {backendDown ? (
           <p className={styles.banner} role="alert">

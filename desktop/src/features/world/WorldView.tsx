@@ -2,6 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { flushSync } from 'react-dom';
 import { useFocusBackendDown, useFocusOperations, useFocusProviders, useFocusThreads } from '../../data/focus';
+import {
+  classifySessionAttention,
+  getCachedSessionSignals,
+  readLastFocusThreadId,
+  summarizeFleetAttention,
+  useAttentionCacheTick,
+} from '../focus/attentionState';
+import { threadTitle } from '../focus/labels';
 import { useMemoryFile, useMemoryList } from '../../data/memory';
 import { useBackend } from '../../data/backend';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -217,21 +225,77 @@ export default function WorldView() {
     return latest;
   }, [operationsQuery.data]);
 
+  const { queryClient, tick: attentionTick } = useAttentionCacheTick();
+
+  const threadAttention = useMemo(() => {
+    void attentionTick;
+    return threads.map((thread) => {
+      const opStatus = latestOperationBySession.get(thread.id);
+      const signals = getCachedSessionSignals(queryClient, thread.id);
+      const summary = classifySessionAttention({
+        threadStatus: thread.status,
+        operationStatus: opStatus,
+        teamworkStatus: signals.teamworkStatus,
+        changedFileCount: signals.changedFileCount,
+        pendingEditCount: signals.pendingEditCount,
+      });
+      return { thread, opStatus, summary };
+    });
+  }, [attentionTick, latestOperationBySession, queryClient, threads]);
+
+  const fleetSummary = useMemo(
+    () => summarizeFleetAttention(threadAttention.map((item) => item.summary)),
+    [threadAttention],
+  );
+
+  const urgentAttention = useMemo(
+    () =>
+      threadAttention
+        .filter((item) => item.summary.state === 'needs_you')
+        .sort(
+          (a, b) => a.summary.priority - b.summary.priority || b.thread.updatedAt.localeCompare(a.thread.updatedAt),
+        ),
+    [threadAttention],
+  );
+
+  const focusToggleThreadId = useMemo(() => {
+    const lastId = readLastFocusThreadId();
+    return (lastId && threads.some((t) => t.id === lastId) ? lastId : null) ?? urgentAttention[0]?.thread.id ?? null;
+  }, [threads, urgentAttention]);
+
   const personSessions = useMemo(() => {
     const namesByTarget = projectNamesByTarget(threads);
-    return threads.map((thread) => ({
-      id: thread.id,
-      personId: thread.id,
-      name: thread.title || projectNameOf(thread.cwd, thread.projectName),
-      role: thread.provider,
-      cwd: thread.cwd,
-      projectId: namesByTarget.get(thread.cwd) ?? projectNameOf(thread.cwd, thread.projectName),
-      provider: thread.provider,
-      model: thread.resolvedModel ?? thread.model ?? undefined,
-      status: activityStatusFromOperation(thread.status, latestOperationBySession.get(thread.id)),
-      focusThreadId: thread.id,
-    }));
-  }, [latestOperationBySession, threads]);
+    const byId = new Map(threadAttention.map((item) => [item.thread.id, item]));
+    return threads.map((thread) => {
+      const entry = byId.get(thread.id);
+      const baseStatus = activityStatusFromOperation(thread.status, entry?.opStatus);
+      const summaryState = entry?.summary.state;
+      let status = baseStatus;
+      if (
+        summaryState === 'needs_you' &&
+        baseStatus !== 'awaiting-approval' &&
+        baseStatus !== 'awaiting-input' &&
+        baseStatus !== 'error' &&
+        baseStatus !== 'failed'
+      ) {
+        status = 'error';
+      } else if (summaryState === 'in_review' && baseStatus === 'idle') {
+        status = 'in-review';
+      }
+      return {
+        id: thread.id,
+        personId: thread.id,
+        name: thread.title || projectNameOf(thread.cwd, thread.projectName),
+        role: thread.provider,
+        cwd: thread.cwd,
+        projectId: namesByTarget.get(thread.cwd) ?? projectNameOf(thread.cwd, thread.projectName),
+        provider: thread.provider,
+        model: thread.resolvedModel ?? thread.model ?? undefined,
+        status,
+        focusThreadId: thread.id,
+      };
+    });
+  }, [threadAttention, threads]);
 
   const model = useMemo(
     () =>
@@ -366,9 +430,38 @@ export default function WorldView() {
             {selected.state ? ` · ${selected.state}` : ''}
           </span>
         ) : null}
+        {urgentAttention[0] || fleetSummary.working > 0 || fleetSummary.in_review > 0 ? (
+          <div className={styles.worldAttentionStrip} aria-label="Fleet attention summary">
+            {urgentAttention[0] ? (
+              <Link
+                className={styles.worldAttentionJump}
+                data-tone={urgentAttention[0].summary.tone}
+                to={href('/focus', { thread: urgentAttention[0].thread.id })}
+                title={`${urgentAttention[0].summary.reason} — jump to ${threadTitle(urgentAttention[0].thread)} in Focus`}
+              >
+                {`Needs you (${urgentAttention.length}) · ${threadTitle(urgentAttention[0].thread)}`}
+              </Link>
+            ) : null}
+            {fleetSummary.working > 0 ? (
+              <span className={styles.worldAttentionPill} data-tone="info">
+                {fleetSummary.working} working
+              </span>
+            ) : null}
+            {fleetSummary.in_review > 0 ? (
+              <span className={styles.worldAttentionPill} data-tone="warn">
+                {fleetSummary.in_review} in review
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         <Link
           className={styles.worldHeaderLink}
-          to={model.focusProjectId ? href('/world') : href('/focus')}
+          to={
+            model.focusProjectId
+              ? href('/world')
+              : href('/focus', focusToggleThreadId ? { thread: focusToggleThreadId } : undefined)
+          }
+          title={model.focusProjectId ? 'Return to workspace grounds' : 'Switch to Focus view (Alt+W)'}
           onClick={(event) => {
             if (
               !model.focusProjectId ||

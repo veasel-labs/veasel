@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { QueryClientContext } from '@tanstack/react-query';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
+import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
+import { threadTitle } from '../features/focus/labels';
+import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import { useBackend } from '../data/backend';
 import { useProjects } from '../data/projects';
 import { requestOpenTeamwork } from '../data/teamwork';
@@ -24,6 +28,29 @@ function isPaletteChord(event: KeyboardEvent): boolean {
   return (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !event.altKey;
 }
 
+function CommandPaletteProjects({
+  workspace,
+  open,
+  onChange,
+}: {
+  workspace: string;
+  open: boolean;
+  onChange: (commands: readonly PaletteCommand[]) => void;
+}) {
+  const projectsQuery = useProjects(workspace, { enabled: open });
+
+  useEffect(() => {
+    if (!projectsQuery.isSuccess || !projectsQuery.data) {
+      onChange([]);
+      return;
+    }
+    const names = projectsQuery.data.projects.map((row) => row.name);
+    onChange(projectWorldCommands(names));
+  }, [onChange, projectsQuery.data, projectsQuery.isSuccess]);
+
+  return null;
+}
+
 /**
  * Global command palette (Ctrl/Cmd+K). Runs navigation and a few session
  * actions; destination-specific work stays on those screens.
@@ -33,20 +60,17 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
   const [shortcuts, setShortcuts] = useState(false);
+  const [projectCommands, setProjectCommands] = useState<readonly PaletteCommand[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const restartCancelRef = useRef<HTMLButtonElement>(null);
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
+  const fleet = useOptionalFleetAttention();
+  const queryClient = useContext(QueryClientContext);
   const { context, href } = useSessionContext();
   const { restartBackend } = useBackend();
   const terminals = useTerminalSessions();
-  const projectsQuery = useProjects(context.workspace, { enabled: open });
-
-  const projectCommands = useMemo((): readonly PaletteCommand[] => {
-    if (!projectsQuery.isSuccess || !projectsQuery.data) return [];
-    const names = projectsQuery.data.projects.map((row) => row.name);
-    return projectWorldCommands(names);
-  }, [projectsQuery.data, projectsQuery.isSuccess]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -88,7 +112,36 @@ export function CommandPalette() {
     }
   }, [open]);
 
-  const catalog = useMemo(() => [...PALETTE_COMMANDS, ...projectCommands], [projectCommands]);
+  const sessionCommands = useMemo<PaletteCommand[]>(() => {
+    const items: PaletteCommand[] = [];
+    if (fleet.nextUrgentThread) {
+      items.push({
+        id: 'go:next-needs-you',
+        group: 'Session',
+        title: `Jump to Needs you: ${threadTitle(fleet.nextUrgentThread)}`,
+        hint: 'Open highest-priority waiting or blocked session in Focus',
+        keywords: ['needs you', 'attention', 'blocked', 'approval', 'focus'],
+        action: { type: 'focus-thread', threadId: fleet.nextUrgentThread.id },
+      });
+    }
+    for (const entry of fleet.items.slice(0, 6)) {
+      const prefix = entry.summary.state === 'idle' ? 'Session' : entry.summary.label;
+      items.push({
+        id: `session:focus:${entry.thread.id}`,
+        group: 'Session',
+        title: `${prefix}: ${threadTitle(entry.thread)}`,
+        hint: `${entry.thread.projectName ?? entry.thread.cwd} · ${entry.summary.reason}`,
+        keywords: ['focus', 'session', entry.summary.label, entry.thread.projectName ?? ''],
+        action: { type: 'focus-thread', threadId: entry.thread.id },
+      });
+    }
+    return items;
+  }, [fleet.items, fleet.nextUrgentThread]);
+
+  const catalog = useMemo(
+    () => [...PALETTE_COMMANDS, ...sessionCommands, ...projectCommands],
+    [projectCommands, sessionCommands],
+  );
   const matches = useMemo(() => filterCommands(catalog, query), [catalog, query]);
   const active = matches[Math.min(selected, Math.max(matches.length - 1, 0))];
 
@@ -108,6 +161,27 @@ export function CommandPalette() {
       case 'navigate':
         navigate(href(action.path));
         return;
+      case 'focus-thread':
+        saveLastFocusThreadId(action.threadId);
+        navigate(href('/focus', { thread: action.threadId }));
+        return;
+      case 'toggle-world-focus': {
+        if (location.pathname === '/world') {
+          const lastId = readLastFocusThreadId();
+          const targetId =
+            (lastId && fleet.items.some((item) => item.thread.id === lastId) ? lastId : null) ??
+            fleet.nextUrgentThread?.id ??
+            null;
+          navigate(href('/focus', targetId ? { thread: targetId } : undefined));
+        } else {
+          if (location.pathname === '/focus') {
+            const currentThread = new URLSearchParams(location.search).get('thread');
+            if (currentThread) saveLastFocusThreadId(currentThread);
+          }
+          navigate(href('/world'));
+        }
+        return;
+      }
       case 'world-jump': {
         const jump = resolveWorldJump(action.target);
         if (jump) navigate(href(jump.path, jump.extra));
@@ -148,6 +222,9 @@ export function CommandPalette() {
 
   return (
     <>
+      {queryClient ? (
+        <CommandPaletteProjects workspace={context.workspace} open={open} onChange={setProjectCommands} />
+      ) : null}
       <Dialog
         open={open}
         onClose={() => setOpen(false)}

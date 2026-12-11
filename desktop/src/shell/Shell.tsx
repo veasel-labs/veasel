@@ -1,7 +1,11 @@
-import { Suspense } from 'react';
-import { HashRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router';
+import { QueryClientContext } from '@tanstack/react-query';
+import { Suspense, useContext, useEffect } from 'react';
+import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
+import { useFocusOperations, FocusProvider } from '../data/focus';
+import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
+import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
+import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { useBackend, useHealth } from '../data/backend';
-import { FocusProvider } from '../data/focus';
 import { useVeaselFocusStore } from '../data/veasel-focus';
 import { LiveProvider } from '../data/live';
 import { TerminalProvider } from '../data/terminal';
@@ -11,8 +15,17 @@ import { HOME_PATH } from './home';
 import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
 
-function NavCount(_props: { path: string }) {
-  return null;
+function NavCount({ path }: { path: string }) {
+  const { counts } = useOptionalFleetAttention();
+  if (path !== '/focus' || counts.needs_you <= 0) return null;
+  return (
+    <span
+      className={styles.navCount}
+      title={`${counts.needs_you} session${counts.needs_you === 1 ? '' : 's'} need you`}
+    >
+      {counts.needs_you}
+    </span>
+  );
 }
 
 function destinationIcon(path: string): PixelIconName {
@@ -57,6 +70,16 @@ function Hud() {
         ))}
       </ul>
       <div className={styles.hudStatus}>
+        <button
+          type="button"
+          className={styles.hudCommand}
+          onClick={openCommandPalette}
+          aria-haspopup="dialog"
+          title="Open commands & session breadcrumbs (Ctrl+K)"
+        >
+          <span>Commands</span>
+          <kbd className={styles.hudKbd}>Ctrl+K</kbd>
+        </button>
         <p className={styles.version}>{version ? `veasel ${version}` : 'Veasel'}</p>
       </div>
     </nav>
@@ -68,8 +91,63 @@ function RedirectTo({ path }: { path: string }) {
   return <Navigate to={href(path)} replace />;
 }
 
+function FocusOperationsSync() {
+  useFocusOperations();
+  return null;
+}
+
 function ShellFrame() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const { href } = useSessionContext();
+  const fleet = useOptionalFleetAttention();
+  const queryClient = useContext(QueryClientContext);
+
+  useEffect(() => {
+    if (location.pathname !== '/focus') return;
+    const currentThread = new URLSearchParams(location.search).get('thread');
+    if (currentThread) saveLastFocusThreadId(currentThread);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key.toLowerCase() !== 'w') return;
+      const altToggle = event.altKey && !event.ctrlKey && !event.metaKey;
+      const chordToggle = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
+      if (!altToggle && !chordToggle) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          Boolean(target.closest('.xterm')))
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      if (location.pathname === '/world') {
+        const lastId = readLastFocusThreadId();
+        const targetId =
+          (lastId && fleet.items.some((item) => item.thread.id === lastId) ? lastId : null) ??
+          fleet.nextUrgentThread?.id ??
+          null;
+        navigate(href('/focus', targetId ? { thread: targetId } : undefined));
+      } else {
+        if (location.pathname === '/focus') {
+          const currentThread = new URLSearchParams(location.search).get('thread');
+          if (currentThread) saveLastFocusThreadId(currentThread);
+        }
+        navigate(href('/world'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fleet.items, fleet.nextUrgentThread, href, location.pathname, location.search, navigate]);
+
   return (
     <div className={styles.shell} data-destination={location.pathname}>
       <a className={styles.skipLink} href="#main">
@@ -97,6 +175,8 @@ function ShellFrame() {
           </Routes>
         </main>
       </div>
+      <CommandPalette />
+      {queryClient ? <FocusOperationsSync /> : null}
     </div>
   );
 }

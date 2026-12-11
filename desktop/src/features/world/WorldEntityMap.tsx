@@ -35,6 +35,7 @@ function toneForState(state: string): Tone {
   if (
     state === 'ok' ||
     state === 'running' ||
+    state === 'working' ||
     state === 'known' ||
     state === 'ready' ||
     state === 'present' ||
@@ -46,6 +47,8 @@ function toneForState(state: string): Tone {
   if (
     state === 'broken' ||
     state === 'failed' ||
+    state === 'error' ||
+    state === 'uncertain' ||
     state === 'rejected' ||
     state === 'err' ||
     state === 'missing' ||
@@ -53,7 +56,22 @@ function toneForState(state: string): Tone {
   ) {
     return 'err';
   }
-  if (state === 'queued' || state === 'notice' || state === 'empty' || state === 'unavailable') return 'warn';
+  if (
+    state === 'queued' ||
+    state === 'notice' ||
+    state === 'empty' ||
+    state === 'unavailable' ||
+    state === 'awaiting-approval' ||
+    state === 'awaiting-input' ||
+    state === 'awaiting approval' ||
+    state === 'awaiting input' ||
+    state === 'needs you' ||
+    state === 'in-review' ||
+    state === 'in review' ||
+    state.includes('awaiting ')
+  ) {
+    return 'warn';
+  }
   if (state === 'inspector' || state === 'catalog') return 'info';
   return 'idle';
 }
@@ -968,7 +986,21 @@ function EntityTile({
         />
       ) : null}
       {entity.kind === 'character' && entity.activity === 'blocked' ? (
-        <span className={styles.alertBubble} aria-hidden="true" />
+        <>
+          <span className={styles.alertBubble} aria-hidden="true" />
+          <span
+            className={styles.characterAlertTag}
+            data-tone={entity.state === 'awaiting-approval' || entity.state === 'awaiting-input' ? 'warn' : 'err'}
+            aria-hidden="true"
+          >
+            Needs you
+          </span>
+        </>
+      ) : null}
+      {entity.kind === 'character' && entity.activity !== 'blocked' && entity.state === 'in-review' ? (
+        <span className={styles.characterAlertTag} data-tone="warn" aria-hidden="true">
+          In review
+        </span>
       ) : null}
       {canInspect ? (
         <span className={styles.entityTooltip} id={`world-entity-tip-${encodeURIComponent(entity.id)}`}>

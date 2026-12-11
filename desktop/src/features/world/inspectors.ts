@@ -17,6 +17,7 @@ export function entityAccessibleName(
   const parts = [entity.name, entity.concept, entity.state];
   if (entity.detail) parts.push(entity.detail);
   if (entity.activity && entity.activity !== 'calm') parts.push(`activity ${entity.activity}`);
+  if (entity.activity === 'blocked') parts.push('Needs you');
   return parts.join(' · ');
 }
 

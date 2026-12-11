@@ -18,10 +18,10 @@ const agent_code_change_edit_recovery_prompt = 'The edit proposal failed validat
 const agent_code_change_verification_prompt = 'The requested code edit was applied. Before reporting completion, use workspace_propose_shell_command to run a relevant test, typecheck, or build requested by the user. Inspect the command result and fix any failure before finishing. Report only checks that actually ran.'
 const agent_code_change_verification_failure_prompt = 'The requested verification command did not succeed. Inspect its output, fix the code or test issue with workspace tools, then rerun the relevant verification command. Do not report this task as complete until a requested check succeeds.'
 const agent_code_change_acceptance_review_marker = 'ACCEPTANCE_REVIEW: PASS'
-const agent_code_change_acceptance_review_prompt = 'Post-edit acceptance review: independently compare the original user request below with the actual applied workspace diff and the verification outcome. Check every requested behavior and user-visible state, not only whether the code compiles or tests pass. If any acceptance behavior is missing or incomplete, continue the task using the available workspace tools and verify it when the user requested verification. If all requested behavior is implemented, provide a concise result and put the exact marker ACCEPTANCE_REVIEW: PASS alone on the final line. If you cannot verify completeness within the bounded review phase, do not use the marker.'
-const agent_code_change_acceptance_review_followup_prompt = 'Your acceptance review did not confirm that every requested behavior is complete. Continue from the specific gap you identified: inspect or edit the workspace with the available policy-filtered tools, then run any verification required by the original request. Do not repeat the review prompt or claim success unless all requested behavior is present; use the exact ACCEPTANCE_REVIEW: PASS marker only after confirming it.'
-const agent_code_change_exploration_nudge = 'You have spent several tool calls exploring without changing files. Stop broad discovery now: inspect only the files directly related to the requested change and the most relevant tests, then propose the edit. For a focused replacement, use workspace_propose_file_edit with path, old_text, and new_text. For a broader change, use workspace_propose_file_content with path and the complete file content. Keep the change scoped to the user request.'
-const agent_code_change_system_instruction = 'For an explicit code-change request, start with a workspace tool call immediately. Do not send an acknowledgement, plan, or promise before your first workspace tool call. If the request names a file, read it; otherwise search for a distinctive term from the requested behavior. Then read the complete target file and relevant tests, and propose a focused edit with workspace_propose_file_edit before answering. For a localized replacement, pass path, the exact current text as old_text, and the requested text as new_text; the tool preserves all other bytes and requires a unique match. For broader edits, use workspace_propose_file_content with path and complete content. Never replace a file with a fragment or a description of the edit. A file listing or summary is not a completed change. If the request asks for tests, checks, or a build, run a relevant verification command after the edit and fix failures before reporting completion. Report only checks that actually succeeded. Do not ask for details already present in the request. If a necessary detail or permission is missing, identify the concrete blocker.'
+const agent_code_change_acceptance_review_prompt = 'Post-edit acceptance review: compare the original request against the actual applied workspace diff and verification. Check every requested behavior, not only compile/tests; continue with tools if anything is missing. Put ACCEPTANCE_REVIEW: PASS alone on the final line only when all behavior is confirmed.'
+const agent_code_change_acceptance_review_followup_prompt = 'Acceptance review did not confirm completeness. Continue inspecting/editing with policy-filtered tools and verify as requested; emit ACCEPTANCE_REVIEW: PASS only after confirming all requested behavior.'
+const agent_code_change_exploration_nudge = 'Stop broad discovery now: read only directly relevant source/tests and propose the scoped edit via workspace_propose_file_edit (old_text/new_text) or workspace_propose_file_content.'
+const agent_code_change_system_instruction = 'For explicit code-change requests, start with a workspace tool call immediately. Do not send an acknowledgement, plan, or promise first. If the request names a file, read it; otherwise search a distinctive term, read the complete target file and relevant tests, then propose an edit with workspace_propose_file_edit (path, exact old_text, new_text) or workspace_propose_file_content (path, full content). A file listing or summary is not a completed change. If asked for tests, checks, or a build, run a relevant verification command after the edit and report only verified passes; otherwise identify missing details or blockers.'
 const agent_code_change_exploration_nudge_after = 4
 const max_agent_code_change_followthrough_retries = 2
 const max_agent_code_change_acceptance_review_rounds = 3
@@ -254,31 +254,34 @@ fn agent_code_change_tools_for_progress(tools []AgentToolDefinition, explicit_re
 		return tools.filter(it.name == 'workspace_search')
 	}
 	if followthrough_retried && workspace_read_count == 0 {
-		return tools.filter(it.name in ['workspace_read_file', 'workspace_search'])
+		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
+			'workspace_search'])
 	}
 	if workspace_read_count > 0 && workspace_search_performed && workspace_read_after_search {
 		// A first successful read may be an unrelated file or a bounded excerpt.
 		// Keep focused search and read available so the model can locate the target
 		// without reopening broad directory enumeration or gaining shell access.
-		return tools.filter(it.name in ['workspace_read_file', 'workspace_search',
-			'workspace_propose_file_edit', 'workspace_propose_file_content'])
+		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
+			'workspace_search', 'workspace_propose_file_edit', 'workspace_propose_file_content'])
 	}
 	if workspace_read_count > 0 {
 		// Require a matching focused search and a subsequent read before edits are
 		// available; a one-file opportunistic edit is not enough context.
-		return tools.filter(it.name in ['workspace_read_file', 'workspace_search'])
+		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
+			'workspace_search'])
 	}
 	if followthrough_retried {
-		return tools.filter(it.name in ['workspace_read_file', 'workspace_search',
-			'workspace_propose_file_edit', 'workspace_propose_file_content'])
+		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
+			'workspace_search', 'workspace_propose_file_edit', 'workspace_propose_file_content'])
 	}
-	return tools.filter(it.name in ['workspace_read_file', 'workspace_search'])
+	return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch', 'workspace_search'])
 }
 
 fn agent_code_change_tools_after_edit_failures(tools []AgentToolDefinition, explicit_request bool,
 	failed_edit_proposals int) []AgentToolDefinition {
 	if explicit_request && failed_edit_proposals > max_agent_code_change_edit_recovery_attempts {
-		return tools.filter(it.name in ['workspace_read_file', 'workspace_search'])
+		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
+			'workspace_search'])
 	}
 	return tools
 }
@@ -299,8 +302,8 @@ fn agent_code_change_tools_after_exploration(tools []AgentToolDefinition, explic
 		// are restored after an edit is applied.
 		return tools.filter(agent_tool_is_workspace_edit_proposal(it.name))
 	}
-	return tools.filter(it.name in ['workspace_read_file', 'workspace_propose_file_edit',
-		'workspace_propose_file_content'])
+	return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
+		'workspace_propose_file_edit', 'workspace_propose_file_content'])
 }
 
 fn agent_code_change_followthrough_retry_available(explicit_request bool, tools []AgentToolDefinition,
@@ -332,7 +335,8 @@ const plugin_mcp_approval_poll_interval = 250 * time.millisecond
 // sequential so turn-scoped resource grants stay ordered; edits/shell/MCP never
 // parallelize.
 fn agent_tool_allows_parallel_readonly(name string) bool {
-	return name in ['workspace_list_files', 'workspace_read_file', 'workspace_search']
+	return name in ['workspace_list_files', 'workspace_read_file', 'workspace_read_batch',
+		'workspace_search']
 }
 
 // Count all built-in read-only exploration toward the code-change nudge. This
@@ -478,7 +482,10 @@ fn workspace_read_path_from_call(call ProviderToolCall) ?string {
 		return none
 	}
 	tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or { return none }
-	if tool_arguments.len != 1 && tool_arguments.len != 3 {
+	has_hash := 'hash_anchors' in tool_arguments
+	expected_plain := if has_hash { 2 } else { 1 }
+	expected_range := if has_hash { 4 } else { 3 }
+	if tool_arguments.len != expected_plain && tool_arguments.len != expected_range {
 		return none
 	}
 	path := string_tool_argument(tool_arguments, 'path') or { return none }
@@ -491,14 +498,31 @@ fn workspace_read_path_from_call(call ProviderToolCall) ?string {
 	return path
 }
 
+fn workspace_read_hash_anchors_argument(arguments map[string]json2.Any) !bool {
+	raw := arguments['hash_anchors'] or { return false }
+	if raw !is bool {
+		return error('hash_anchors must be a boolean.')
+	}
+	return raw as bool
+}
+
 fn workspace_read_identity_from_call(call ProviderToolCall) ?string {
 	path := workspace_read_path_from_call(call) or { return none }
 	fields := json2.decode[map[string]json2.Any](call.function.arguments) or { return none }
 	start, count := workspace_read_range_arguments(fields) or { return none }
+	hash_anchors := workspace_read_hash_anchors_argument(fields) or { return none }
 	return if start == 0 {
-		json2.encode[[]string]([path])
+		if hash_anchors {
+			json2.encode[[]string]([path, 'hash'])
+		} else {
+			json2.encode[[]string]([path])
+		}
 	} else {
-		json2.encode[[]string]([path, start.str(), count.str()])
+		if hash_anchors {
+			json2.encode[[]string]([path, start.str(), count.str(), 'hash'])
+		} else {
+			json2.encode[[]string]([path, start.str(), count.str()])
+		}
 	}
 }
 
@@ -540,6 +564,44 @@ fn agent_workspace_file_was_read(path string, reads map[string]bool) bool {
 	return workspace_path_was_read_any_range(path, reads)
 }
 
+fn record_workspace_batch_read_paths(result string, mut read_paths map[string]bool) {
+	batch := json2.decode[WorkspaceBatchReadResult](result) or { return }
+	for entry in batch.results {
+		if entry.error.len == 0 && entry.path.len > 0 {
+			read_paths[json2.encode[[]string]([entry.path])] = true
+		}
+	}
+}
+
+fn agent_workspace_batch_read_call_allowed(call ProviderToolCall, explicit_request bool,
+	search_performed bool, search_match_paths map[string]bool) bool {
+	if !explicit_request {
+		return true
+	}
+	if !search_performed {
+		return false
+	}
+	fields := json2.decode[map[string]json2.Any](call.function.arguments) or { return false }
+	raw_requests := fields['requests'] or { return false }
+	if raw_requests !is []json2.Any {
+		return false
+	}
+	items := raw_requests as []json2.Any
+	if items.len == 0 {
+		return false
+	}
+	for item in items {
+		if item !is map[string]json2.Any {
+			return false
+		}
+		path := string_tool_argument(item as map[string]json2.Any, 'path') or { return false }
+		if path in search_match_paths {
+			return true
+		}
+	}
+	return false
+}
+
 fn agent_workspace_read_call_allowed(call ProviderToolCall, explicit_request bool,
 	search_performed bool, search_match_paths map[string]bool) bool {
 	if !explicit_request {
@@ -565,11 +627,16 @@ fn workspace_read_range_arguments(arguments map[string]json2.Any) !(int, int) {
 	has_start := 'start_line' in arguments
 	has_count := 'line_count' in arguments
 	has_end := 'end_line' in arguments
+	has_hash := 'hash_anchors' in arguments
 	if (has_count && has_end) || (has_start != (has_count || has_end)) {
 		return error('start_line must be paired with either line_count or end_line.')
 	}
-	if arguments.len != if has_start { 3 } else { 1 } {
+	expected_len := (if has_start { 3 } else { 1 }) + (if has_hash { 1 } else { 0 })
+	if arguments.len != expected_len {
 		return error('Unexpected tool argument.')
+	}
+	if has_hash {
+		_ = workspace_read_hash_anchors_argument(arguments)!
 	}
 	if !has_start {
 		return 0, 0
@@ -670,6 +737,8 @@ fn execute_parallel_readonly_workspace_tools(app &App, root string, session_id s
 					read_paths.delete(identity)
 				}
 			}
+		} else if run_calls[i].function.name == 'workspace_read_batch' {
+			record_workspace_batch_read_paths(read_result.result, mut read_paths)
 		}
 	}
 	for duplicate_index, primary_index in duplicate_read_indexes {
@@ -800,6 +869,9 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 				read_paths[identity] = true
 				inspected_edit_paths[identity] = true
 			}
+		} else if call.function.name == 'workspace_read_batch' {
+			record_workspace_batch_read_paths(execution_result.result, mut read_paths)
+			record_inspected_read_identities(mut inspected_edit_paths, read_paths)
 		}
 		index++
 	}
@@ -850,6 +922,13 @@ fn agent_tool_result_applied_workspace_edit_diff(call ProviderToolCall, result s
 
 fn prepare_agent_workspace_edit(root string, arguments map[string]json2.Any) !WorkspaceEditDraft {
 	path := string_tool_argument(arguments, 'path')!
+	if 'edits' in arguments {
+		if arguments.len != 2 {
+			return error('hashline edits cannot be combined with old_text, new_text, or content')
+		}
+		ops := parse_hashline_edit_ops_argument(arguments['edits'] or { json2.Any([]json2.Any{}) })!
+		return prepare_workspace_hashline_edit(root, path, ops)
+	}
 	if 'content' in arguments {
 		if arguments.len != 2 {
 			return error('complete content cannot be combined with replacement arguments')
@@ -858,20 +937,68 @@ fn prepare_agent_workspace_edit(root string, arguments map[string]json2.Any) !Wo
 		return prepare_workspace_edit(root, path, content)
 	}
 	if arguments.len != 3 || 'old_text' !in arguments || 'new_text' !in arguments {
-		return error('provide either complete content or both old_text and new_text')
+		return error('provide either edits (hashline ops), complete content, or both old_text and new_text')
 	}
 	old_text := string_tool_argument(arguments, 'old_text')!
 	new_text := string_tool_argument(arguments, 'new_text')!
 	return prepare_workspace_replacement_edit(root, path, old_text, new_text)
 }
 
+fn parse_hashline_edit_ops_argument(raw json2.Any) ![]HashlineEditOp {
+	if raw !is []json2.Any {
+		return error('edits must be an array of hashline operations')
+	}
+	arr := raw as []json2.Any
+	if arr.len == 0 || arr.len > hashline_max_ops {
+		return error('edits must contain 1 to ${hashline_max_ops} hashline operations')
+	}
+	mut ops := []HashlineEditOp{cap: arr.len}
+	for item in arr {
+		if item !is map[string]json2.Any {
+			return error('each hashline edit operation must be a JSON object')
+		}
+		fields := item as map[string]json2.Any
+		op_name := string_tool_argument(fields, 'op') or {
+			return error('hashline edit operation requires string op (replace_lines, set_line, or insert_after)')
+		}
+		start_anchor := if 'start_anchor' in fields {
+			string_tool_argument(fields, 'start_anchor')!
+		} else if 'anchor' in fields {
+			string_tool_argument(fields, 'anchor')!
+		} else {
+			return error('hashline edit operation requires start_anchor or anchor')
+		}
+		end_anchor := if 'end_anchor' in fields {
+			string_tool_argument(fields, 'end_anchor')!
+		} else {
+			''
+		}
+		new_text := if 'new_text' in fields {
+			string_tool_argument(fields, 'new_text')!
+		} else if 'text' in fields {
+			string_tool_argument(fields, 'text')!
+		} else {
+			return error('hashline edit operation requires new_text or text')
+		}
+		ops << HashlineEditOp{
+			op:           op_name
+			start_anchor: start_anchor
+			end_anchor:   end_anchor
+			new_text:     new_text
+		}
+	}
+	return ops
+}
+
 fn prepare_agent_workspace_edit_for_tool(root string, tool_name string,
 	arguments map[string]json2.Any) !WorkspaceEditDraft {
 	match tool_name {
 		'workspace_propose_file_edit' {
-			if arguments.len != 3 || 'path' !in arguments || 'old_text' !in arguments
-				|| 'new_text' !in arguments {
-				return error('provide path, old_text, and new_text for a focused replacement')
+			has_edits := arguments.len == 2 && 'path' in arguments && 'edits' in arguments
+			has_replace := arguments.len == 3 && 'path' in arguments && 'old_text' in arguments
+				&& 'new_text' in arguments
+			if !has_edits && !has_replace {
+				return error('provide path with old_text and new_text, or path with edits for a hashline replacement')
 			}
 		}
 		'workspace_propose_file_content' {
@@ -951,38 +1078,44 @@ fn workspace_agent_tools() []AgentToolDefinition {
 	return [
 		AgentToolDefinition{
 			name:        'workspace_list_files'
-			description: 'List up to 500 regular files in the current workspace or a workspace-relative directory. Provide path to list a subdirectory or a single file; omit path or use . to list the workspace root. Common generated and dependency directories and symbolic links are skipped.'
+			description: 'List up to 500 regular workspace files (omit path or use . for root).'
 			parameters:  ToolParameters{
 				properties: {
-					'path': ToolParameter{ type: 'string', description: 'Optional workspace-relative directory or file to list; omit it or use . for the workspace root.' }
+					'path': ToolParameter{ type: 'string', description: 'Optional relative directory or file.' }
 				}
 				required:   []string{}
 			}
 		},
 		AgentToolDefinition{
 			name:        'workspace_read_file'
-			description: 'Read one UTF-8 text file inside the current workspace (maximum file size 512000 bytes). Omit line range arguments to read the whole file; otherwise provide start_line and line_count to read a bounded, one-based excerpt. Ranged reads return at most 200 lines and 32000 bytes with line numbers.'
+			description: 'Read one UTF-8 workspace file (<=512000 B) or bounded range (start_line + line_count/end_line, <=200 lines). Set hash_anchors=true for LINE#HASH tags.'
 			parameters:  ToolParameters{
 				properties: {
-					'path':       ToolParameter{
+					'path':         ToolParameter{
 						type:        'string'
-						description: 'Relative file path inside the workspace.'
+						description: 'Relative file path.'
 					}
-					'start_line': ToolParameter{ type: 'integer', description: 'One-based first line to return. Requires line_count or end_line.' }
-					'line_count': ToolParameter{ type: 'integer', description: 'Number of lines to return, from 1 to 200. Requires start_line; do not combine with end_line.' }
-					'end_line':   ToolParameter{ type: 'integer', description: 'One-based last line to return, inclusive. Requires start_line and may span at most 200 lines; do not combine with line_count.' }
+					'start_line':   ToolParameter{ type: 'integer', description: '1-based start line.' }
+					'line_count':   ToolParameter{ type: 'integer', description: 'Line count (1-200).' }
+					'end_line':     ToolParameter{ type: 'integer', description: 'Inclusive 1-based end line.' }
+					'hash_anchors': ToolParameter{ type: 'boolean', description: 'Prefix LINE#HASH tags.' }
 				}
 				required:   ['path']
 			}
 		},
 		AgentToolDefinition{
+			name:           'workspace_read_batch'
+			description:    'Read up to 12 files/ranges in one call (optional hash_anchors).'
+			raw_parameters: '{"type":"object","properties":{"requests":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"line_count":{"type":"integer"},"end_line":{"type":"integer"},"hash_anchors":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["requests"],"additionalProperties":false}'
+		},
+		AgentToolDefinition{
 			name:        'workspace_search'
-			description: 'Search bounded workspace files for a case-sensitive literal phrase. If it has no exact matches, the search combines matches from up to four longest query terms and ranks lines matching more terms first.'
+			description: 'Search workspace files for a literal phrase or up to 4 ranked terms.'
 			parameters:  ToolParameters{
 				properties: {
 					'query': ToolParameter{
 						type:        'string'
-						description: 'Literal phrase or a few distinctive terms; exact phrase is tried first, then up to four longest terms are combined and ranked. Maximum 256 UTF-8 bytes.'
+						description: 'Search phrase or terms (<=256 B).'
 					}
 				}
 				required:   ['query']
@@ -990,44 +1123,44 @@ fn workspace_agent_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'subagent_run'
-			description: 'Start one focused child task with a trusted built-in role. The child runs asynchronously in an isolated workspace and returns a durable run ID immediately. Use subagent_wait to collect its terminal result. Optionally select a configured provider and model together; otherwise inherit this conversation operation model.'
+			description: 'Start a child subagent asynchronously in an isolated workspace; collect with subagent_wait.'
 			parameters:  ToolParameters{
 				properties: {
-					'agent_id': ToolParameter{ type: 'string', description: 'Trusted built-in role: explorer, reviewer, or implementer. Implementer can edit only its isolated worktree under the inherited execution policy; parent integration always requires explicit review.' }
-					'task':     ToolParameter{ type: 'string', description: 'Focused task brief, at most 8192 UTF-8 bytes.' }
-					'provider': ToolParameter{ type: 'string', description: 'Optional configured provider ID. Must be supplied together with model.' }
-					'model':    ToolParameter{ type: 'string', description: 'Optional model ID configured for the selected provider. Must be supplied together with provider.' }
+					'agent_id': ToolParameter{ type: 'string', description: 'Role: explorer, reviewer, or implementer.' }
+					'task':     ToolParameter{ type: 'string', description: 'Task brief (<=8192 B).' }
+					'provider': ToolParameter{ type: 'string', description: 'Optional provider ID (pair with model).' }
+					'model':    ToolParameter{ type: 'string', description: 'Optional model ID (pair with provider).' }
 				}
 				required:   ['agent_id', 'task']
 			}
 		},
 		AgentToolDefinition{
 			name:        'subagent_wait'
-			description: 'Wait up to 30 seconds for one child run belonging to this conversation and parent operation. Returns the persisted terminal result if available, otherwise an explicit running or wait-interrupted status. Waiting never cancels the child.'
+			description: 'Wait up to 30s for a child subagent run_id belonging to this operation.'
 			parameters:  ToolParameters{
 				properties: {
-					'run_id':  ToolParameter{ type: 'string', description: 'Durable run ID returned by subagent_run.' }
-					'wait_ms': ToolParameter{ type: 'integer', description: 'Optional bounded wait from 0 to 30000 milliseconds; defaults to 10000.' }
+					'run_id':  ToolParameter{ type: 'string', description: 'Run ID from subagent_run.' }
+					'wait_ms': ToolParameter{ type: 'integer', description: 'Wait ms (0-30000, default 10000).' }
 				}
 				required:   ['run_id']
 			}
 		},
 		AgentToolDefinition{
 			name:        'workspace_propose_file_edit'
-			description: 'Propose a focused replacement in one UTF-8 file. Provide path, exact old_text, and new_text. old_text must match the existing file exactly once; include adjacent unchanged lines when needed to disambiguate repeated text. All other file content is preserved. This never writes the file unless an explicit autonomous execution policy is active; otherwise the user must inspect and approve the stored diff.'
+			description: 'Propose a focused edit in one UTF-8 file using exact text (old_text, new_text) or hash-anchored edits.'
 			parameters:  ToolParameters{
 				properties: {
 					'path':     ToolParameter{
 						type:        'string'
-						description: 'Relative path to an existing file or a new file whose parent directory already exists.'
+						description: 'Relative file path.'
 					}
 					'old_text': ToolParameter{
 						type:        'string'
-						description: 'Exact existing UTF-8 text to replace. Must match exactly once in the current file; include adjacent unchanged lines if needed to distinguish repeated text.'
+						description: 'Exact existing UTF-8 text.'
 					}
 					'new_text': ToolParameter{
 						type:        'string'
-						description: 'UTF-8 replacement text for the exact old_text match. All other file bytes are preserved.'
+						description: 'Replacement UTF-8 text.'
 					}
 				}
 				required:   ['path', 'old_text', 'new_text']
@@ -1035,23 +1168,23 @@ fn workspace_agent_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'workspace_propose_file_content'
-			description: 'Propose a broad change to one UTF-8 file by providing its complete content. Use workspace_propose_file_edit for a focused exact-text replacement. This never writes the file unless an explicit autonomous execution policy is active; otherwise the user must inspect and approve the stored diff.'
+			description: 'Propose complete content for one UTF-8 file (use workspace_propose_file_edit for focused edits).'
 			parameters:  ToolParameters{
 				properties: {
-					'path':    ToolParameter{ type: 'string', description: 'Relative path to an existing file or a new file whose parent directory already exists.' }
-					'content': ToolParameter{ type: 'string', description: 'Complete proposed UTF-8 file text, not a fragment or summary.' }
+					'path':    ToolParameter{ type: 'string', description: 'Relative file path.' }
+					'content': ToolParameter{ type: 'string', description: 'Complete UTF-8 file text.' }
 				}
 				required:   ['path', 'content']
 			}
 		},
 		AgentToolDefinition{
 			name:        'workspace_propose_shell_command'
-			description: 'Propose one single-line shell command for the user to inspect and explicitly approve. This tool never executes commands. Execution uses /bin/sh on POSIX or COMSPEC on Windows with the server OS user identity. Approved commands default to a platform OS sandbox: Bubblewrap on Linux, Seatbelt on macOS, or AppContainer + Job Object on Windows; network is isolated unless VEASEL_SHELL_SANDBOX_NETWORK=allow. Unset/invalid VEASEL_SHELL_SANDBOX fails closed if the platform backend is unavailable. Auto and off also refuse unless the explicit VEASEL_SHELL_ALLOW_UNSANDBOXED opt-in is set; that opt-in inherits the server environment. The Windows wrap is not Codex WFP/LPAC. Capabilities shell.sandbox.bubblewrap, shell.sandbox.seatbelt, and shell.sandbox.windows are true only when that platform will actually wrap approved commands. Execution is never replayed automatically after a restart. Use only when the requested task requires a shell side effect.'
+			description: 'Propose one single-line shell command for inspection/approval (runs sandboxed via Bubblewrap/Seatbelt/AppContainer when approved).'
 			parameters:  ToolParameters{
 				properties: {
-					'command':         ToolParameter{ type: 'string', description: 'Exact single-line command text shown for approval and passed to the platform shell.' }
-					'cwd':             ToolParameter{ type: 'string', description: 'Existing workspace-relative working directory, or . for the workspace root.' }
-					'timeout_seconds': ToolParameter{ type: 'integer', description: 'Execution timeout from 1 to 300 seconds.' }
+					'command':         ToolParameter{ type: 'string', description: 'Single-line shell command.' }
+					'cwd':             ToolParameter{ type: 'string', description: 'Relative working directory or .' }
+					'timeout_seconds': ToolParameter{ type: 'integer', description: 'Timeout (1-300s).' }
 				}
 				required:   ['command', 'cwd', 'timeout_seconds']
 			}
@@ -1151,8 +1284,13 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	}
 	provider_config := app.turn_model_config(session_id, model_config_override)!
 	installed_cli_provider := provider_cli_by_id(provider_config.provider) != none
-	active_mcp_servers := app.store.session_plugin_mcp_servers(session_id)!
-	if policy.mode == .sandbox_auto && active_mcp_servers.len > 0 {
+	active_mcp_servers := if policy.isolated {
+		[]SessionPluginMCPServer{}
+	} else {
+		app.store.session_plugin_mcp_servers(session_id)!
+	}
+	if policy.mode == .sandbox_auto && active_mcp_servers.len > 0 && !policy.allow_mcp
+		&& !policy.allow_rules.any(it.to_lower().starts_with('mcp')) {
 		return error('sandbox-auto execution policy does not allow session MCP servers')
 	}
 	if active_mcp_servers.len > 0 {
@@ -1164,13 +1302,19 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 			mcp_slots.post()
 		}
 	}
-	mcp_tools, mcp_bindings, mut mcp_connections := app.load_session_plugin_mcp_tools(session_id)!
+	mcp_tools, mcp_bindings, mut mcp_connections := if policy.isolated {
+		[]AgentToolDefinition{}, map[string]PluginMCPToolBinding{}, []PluginMCPConnection{}
+	} else {
+		app.load_session_plugin_mcp_tools(session_id)!
+	}
 	defer {
 		close_plugin_mcp_connections(mut mcp_connections)
 	}
 	mut tools := workspace_agent_tools()
-	tools << agent_skill_load_tools(app.available_skills_for_turn(project_directory_for_skills(root),
-		session_id))
+	if !policy.isolated {
+		tools << agent_skill_load_tools(app.available_skills_for_turn(project_directory_for_skills(root),
+			session_id))
+	}
 	tools << mcp_tools
 	tools = restrict_agent_tools(tools, skill_context.tool_policy)
 	tools = restrict_agent_tools_for_execution_policy(tools, policy)
@@ -1572,6 +1716,12 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 				loop_skip_notes[call.id] = encode_agent_tool_error('For explicit code changes, first run a request-relevant search and read a path returned by it before opening files.')
 				continue
 			}
+			if call.function.name == 'workspace_read_batch'
+				&& !agent_workspace_batch_read_call_allowed(call, code_change_request,
+					workspace_search_performed, workspace_search_match_paths) {
+				loop_skip_notes[call.id] = encode_agent_tool_error('For explicit code changes, first run a request-relevant search and include at least one matched path before batch-reading files.')
+				continue
+			}
 		}
 		read_paths_before_tool_batch := read_paths.clone()
 		search_performed_before_tool_batch := workspace_search_performed
@@ -1622,6 +1772,17 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 					if path := workspace_read_path_from_call(call) {
 						workspace_read_after_search = workspace_read_after_search
 							|| path in workspace_search_match_paths
+					}
+				}
+				if call.function.name == 'workspace_read_batch' && search_performed_before_tool_batch {
+					batch := json2.decode[WorkspaceBatchReadResult](tool_result) or {
+						WorkspaceBatchReadResult{}
+					}
+					for entry in batch.results {
+						if entry.error.len == 0 && entry.path in workspace_search_match_paths {
+							workspace_read_after_search = true
+							break
+						}
 					}
 				}
 				if verification_required && workspace_effect_applied
@@ -1842,6 +2003,25 @@ fn sanitize_agent_tool_result(result string) string {
 	return result
 }
 
+fn agent_tool_target_argument(call ProviderToolCall, mcp_bindings map[string]PluginMCPToolBinding) string {
+	if binding := mcp_bindings[call.function.name] {
+		return '${binding.server_name}:${binding.native_name}'
+	}
+	fields := json2.decode[map[string]json2.Any](call.function.arguments) or { return '' }
+	return match call.function.name {
+		'workspace_propose_shell_command' {
+			string_tool_argument(fields, 'command') or { '' }
+		}
+		'workspace_read_file', 'workspace_propose_file_edit', 'workspace_propose_file_content',
+		'workspace_list_files' {
+			string_tool_argument(fields, 'path') or { '' }
+		}
+		else {
+			''
+		}
+	}
+}
+
 fn execute_agent_tool_if_allowed(app &App, mut turn_ctx vcontext.Context, root string,
 	session_id string, operation_id string, call ProviderToolCall,
 	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
@@ -1849,14 +2029,19 @@ fn execute_agent_tool_if_allowed(app &App, mut turn_ctx vcontext.Context, root s
 	if !skill_context.tool_policy.allows(call.function.name) {
 		return encode_agent_tool_error('Tool is not available under the active Agent Skill tool restrictions.')
 	}
+	target_arg := agent_tool_target_argument(call, mcp_bindings)
 	if binding := mcp_bindings[call.function.name] {
-		decision := decide_execution_permission(policy.mode, 'mcp', policy.interactive,
-			fail_closed_shell_sandbox_ready())
+		decision := decide_execution_permission_with_rules(policy, call.function.name,
+			target_arg, fail_closed_shell_sandbox_ready())
 		match decision {
 			.deny {
 				return encode_agent_tool_error('MCP tools are denied by execution policy `${execution_policy_mode_label(policy.mode)}`.')
 			}
 			.allow {
+				if policy.allow_mcp || policy.allow_rules.len > 0 {
+					return execute_plugin_mcp_tool(mut mcp_connections, binding,
+						call.function.arguments)
+				}
 				return encode_agent_tool_error('MCP tools cannot auto-apply under the current policy; they remain approval-gated.')
 			}
 			.ask {
@@ -1866,7 +2051,14 @@ fn execute_agent_tool_if_allowed(app &App, mut turn_ctx vcontext.Context, root s
 		}
 	}
 	tool_class := execution_tool_class(call.function.name)
+	if tool_class == 'read'
+		&& decide_execution_permission_with_rules(policy, call.function.name, target_arg, false) == .deny {
+		return encode_agent_tool_error('`${call.function.name}` is denied by execution policy rules.')
+	}
 	if call.function.name == 'agent_skill_load' {
+		if policy.isolated {
+			return encode_agent_tool_error('Agent Skills are disabled in isolated execution mode.')
+		}
 		mut skill_store := app.store
 		session_skills := skill_store.session_plugin_skills(session_id) or { []SessionPluginSkill{} }
 		result, granted, access := execute_agent_skill_load(app.plugin_directory, project_directory_for_skills(root),
@@ -1881,6 +2073,9 @@ fn execute_agent_tool_if_allowed(app &App, mut turn_ctx vcontext.Context, root s
 		return result
 	}
 	if call.function.name == 'agent_skill_read_resource' {
+		if policy.isolated {
+			return encode_agent_tool_error('Agent Skills are disabled in isolated execution mode.')
+		}
 		return execute_agent_skill_resource(skill_context.resource_access, call)
 	}
 	if call.function.name == 'subagent_run' {
@@ -1891,8 +2086,8 @@ fn execute_agent_tool_if_allowed(app &App, mut turn_ctx vcontext.Context, root s
 		return app.execute_subagent_wait(mut turn_ctx, session_id, operation_id, call)
 	}
 	if tool_class in ['edit', 'shell'] {
-		decision := decide_execution_permission(policy.mode, tool_class, policy.interactive,
-			fail_closed_shell_sandbox_ready())
+		decision := decide_execution_permission_with_rules(policy, call.function.name,
+			target_arg, fail_closed_shell_sandbox_ready())
 		match decision {
 			.allow {
 				return execute_autonomous_workspace_agent_tool(app, mut turn_ctx, root, session_id, call)
@@ -1924,6 +2119,12 @@ fn execute_agent_tool_if_allowed_with_status(app &App, mut turn_ctx vcontext.Con
 		if !skill_context.tool_policy.allows(call.function.name) {
 			return AgentToolExecutionResult{
 				result: encode_agent_tool_error('Tool is not available under the active Agent Skill tool restrictions.')
+			}
+		}
+		target_arg := agent_tool_target_argument(call, mcp_bindings)
+		if decide_execution_permission_with_rules(policy, call.function.name, target_arg, false) == .deny {
+			return AgentToolExecutionResult{
+				result: encode_agent_tool_error('`workspace_read_file` is denied by execution policy rules.')
 			}
 		}
 		return execute_workspace_read_file_tool(root, call)
@@ -2384,6 +2585,9 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 		'workspace_read_file' {
 			execute_workspace_read_file_tool(root, call).result
 		}
+		'workspace_read_batch' {
+			execute_workspace_read_batch_tool(root, call)
+		}
 		'workspace_search' {
 			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
 				return encode_agent_tool_error('Tool arguments must be a JSON object.')
@@ -2454,8 +2658,13 @@ fn execute_workspace_read_file_tool(root string, call ProviderToolCall) AgentToo
 			result: encode_agent_tool_error(err.msg())
 		}
 	}
+	hash_anchors := workspace_read_hash_anchors_argument(tool_arguments) or {
+		return AgentToolExecutionResult{
+			result: encode_agent_tool_error(err.msg())
+		}
+	}
 	if start > 0 {
-		range := workspace_file_range(root, path, start, count) or {
+		range := workspace_file_range_with_options(root, path, start, count, hash_anchors) or {
 			return AgentToolExecutionResult{
 				result: encode_agent_tool_error('The workspace file range is invalid or unavailable.')
 			}
@@ -2465,7 +2674,7 @@ fn execute_workspace_read_file_tool(root string, call ProviderToolCall) AgentToo
 			workspace_read_succeeded: true
 		}
 	}
-	file := workspace_file(root, path) or {
+	file := workspace_file_with_options(root, path, hash_anchors) or {
 		return AgentToolExecutionResult{
 			result: encode_agent_tool_error('The workspace file is invalid or unavailable.')
 		}
@@ -2474,6 +2683,54 @@ fn execute_workspace_read_file_tool(root string, call ProviderToolCall) AgentToo
 		result:                   json2.encode[WorkspaceFileContent](file)
 		workspace_read_succeeded: true
 	}
+}
+
+fn execute_workspace_read_batch_tool(root string, call ProviderToolCall) string {
+	tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
+		return encode_agent_tool_error('Tool arguments must be a JSON object.')
+	}
+	raw_requests := tool_arguments['requests'] or {
+		return encode_agent_tool_error('requests array is required.')
+	}
+	if raw_requests !is []json2.Any || tool_arguments.len != 1 {
+		return encode_agent_tool_error('workspace_read_batch accepts only a requests array.')
+	}
+	items := raw_requests as []json2.Any
+	mut requests := []WorkspaceBatchReadRequest{cap: items.len}
+	for item in items {
+		if item !is map[string]json2.Any {
+			return encode_agent_tool_error('Each batch read entry must be a JSON object.')
+		}
+		fields := item as map[string]json2.Any
+		path := string_tool_argument(fields, 'path') or {
+			return encode_agent_tool_error('Each batch read entry requires a string path.')
+		}
+		start, _ := workspace_read_range_arguments(fields) or {
+			return encode_agent_tool_error(err.msg())
+		}
+		hash_anchors := workspace_read_hash_anchors_argument(fields) or {
+			return encode_agent_tool_error(err.msg())
+		}
+		has_count := 'line_count' in fields
+		has_end := 'end_line' in fields
+		line_count := if has_count {
+			int((fields['line_count'] or { json2.Any(0) }).f64())
+		} else {
+			0
+		}
+		end_line := if has_end { int((fields['end_line'] or { json2.Any(0) }).f64()) } else { 0 }
+		requests << WorkspaceBatchReadRequest{
+			path:         path
+			start_line:   start
+			line_count:   line_count
+			end_line:     end_line
+			hash_anchors: hash_anchors
+		}
+	}
+	batch := workspace_read_batch(root, requests) or {
+		return encode_agent_tool_error(err.msg())
+	}
+	return json2.encode[WorkspaceBatchReadResult](batch)
 }
 
 fn string_tool_argument(arguments map[string]json2.Any, key string) !string {

@@ -743,6 +743,12 @@ fn run_linux_sandboxed_shell_command_with_write_scope(mut turn_ctx vcontext.Cont
 	args << '--bind'
 	args << canonical_writable_root
 	args << canonical_writable_root
+	dot_git := os.join_path(canonical_writable_root, '.git')
+	if os.exists(dot_git) && !os.is_link(dot_git) {
+		args << '--ro-bind'
+		args << dot_git
+		args << dot_git
+	}
 	args << '--chdir'
 	args << os.join_path(canonical_root, cwd)
 	args << '--'
@@ -866,6 +872,7 @@ fn macos_seatbelt_profile(allow_network bool) string {
 		'(allow file-read*)',
 		'(allow file-write-data (require-all (literal "/dev/null") (vnode-type CHARACTER-DEVICE)))',
 		'(allow file-write* (subpath (param "WORKSPACE")))',
+		'(deny file-write* (subpath (param "WORKSPACE_GIT")))',
 		'(allow file-write* (subpath "/private/tmp"))',
 		'(allow file-write* (subpath "/tmp"))',
 		'(allow file-write* (subpath "/private/var/folders"))',
@@ -915,6 +922,7 @@ fn run_macos_sandboxed_shell_command(mut turn_ctx vcontext.Context, root string,
 		'-p',
 		profile,
 		'-DWORKSPACE=${root}',
+		'-DWORKSPACE_GIT=${os.join_path(root, '.git')}',
 		'--',
 		'/bin/sh',
 		'-c',

@@ -183,3 +183,58 @@ fn test_execution_policy_turn_from_input_sets_interactive() {
 	assert non_interactive.mode == .sandbox_auto
 	assert !non_interactive.interactive
 }
+
+fn test_execution_policy_granular_allow_deny_rules_and_git_protection() {
+	policy := ExecutionPolicyTurn{
+		mode:        .ask
+		interactive: false
+		allow_rules: ['shell(git:*)', 'edit(src/**)', 'mcp(local:echo)']
+		deny_rules:  ['write(.env*)', 'shell(git push:*)', 'read(~/.ssh/**)']
+		isolated:    true
+	}
+	assert decide_execution_permission_with_rules(policy, 'workspace_propose_shell_command',
+		'git status', true) == .allow
+	assert decide_execution_permission_with_rules(policy, 'workspace_propose_shell_command',
+		'git push origin main', true) == .deny
+	assert decide_execution_permission_with_rules(policy, 'workspace_propose_file_edit',
+		'src/main.v', true) == .allow
+	assert decide_execution_permission_with_rules(policy, 'workspace_propose_file_edit',
+		'.env.local', true) == .deny
+	// Protected .git metadata is always denied even under broad allow rules.
+	assert decide_execution_permission_with_rules(ExecutionPolicyTurn{
+		mode:        .sandbox_auto
+		interactive: false
+		allow_rules: ['*']
+	}, 'workspace_propose_file_edit', '.git/config', true) == .deny
+	assert decide_execution_permission_with_rules(ExecutionPolicyTurn{
+		mode:        .sandbox_auto
+		interactive: false
+		allow_rules: ['*']
+	}, 'workspace_propose_shell_command', 'rm -rf .git/hooks', true) == .deny
+	assert decide_execution_permission_with_rules(policy, 'mcp_local_echo', 'local:echo',
+		true) == .allow
+}
+
+fn test_execution_policy_sandbox_edit_and_allow_mcp_flags() {
+	turn := execution_policy_turn_from_chat_input(ChatMessageInput{
+		content:         'Fix bug'
+		non_interactive: true
+		sandbox_edit:    true
+		allow_mcp:       true
+		isolated:        true
+	})
+	assert turn.mode == .auto_edit
+	assert turn.sandbox_edit
+	assert turn.allow_mcp
+	assert turn.isolated
+	tools := [
+		AgentToolDefinition{ name: 'workspace_read_file' },
+		AgentToolDefinition{ name: 'workspace_read_batch' },
+		AgentToolDefinition{ name: 'workspace_propose_file_edit' },
+		AgentToolDefinition{ name: 'workspace_propose_shell_command' },
+		AgentToolDefinition{ name: 'mcp_demo_tool' },
+	]
+	visible := restrict_agent_tools_for_execution_policy(tools, turn)
+	assert visible.map(it.name) == ['workspace_read_file', 'workspace_read_batch',
+		'workspace_propose_file_edit', 'mcp_demo_tool']
+}

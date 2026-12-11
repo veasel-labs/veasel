@@ -1032,3 +1032,68 @@ fn test_mcp_stdio_sandbox_configured_cwd_is_read_only_without_workspace_grant() 
 		assert (os.read_file(os.join_path(protected, 'keep.txt')) or { '' }) == 'original'
 	}
 }
+
+fn test_mcp_2026_07_28_capabilities_and_tools_list_changed_refresh() {
+	cfg := plugin_mcp_client_config(mcp.protocol_version_2026_07_28, true)
+	assert cfg.protocol_version == mcp.protocol_version_2026_07_28
+	assert cfg.capabilities.contains('"elicitation":{"form":{},"url":{}}')
+	assert cfg.capabilities.contains('"tasks":{}')
+	assert mcp.protocol_version_2026_07_28 in cfg.supported_versions
+	assert plugin_mcp_decline_elicitation('{}') == '{"action":"decline"}'
+
+	node := os.find_abs_path_of_executable('node') or {
+		if os.getenv('CI') == 'true' {
+			panic('Node.js is required to run the MCP process fixture in CI')
+		}
+		return
+	}
+	root := os.join_path(os.temp_dir(), 'veasel-mcp-2026-${uuid.new_v4().str()}')
+	data := os.join_path(os.temp_dir(), 'veasel-mcp-2026-data-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	os.mkdir_all(data) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+		os.rmdir_all(data) or {}
+	}
+	script := os.join_path(root, 'fixture.mjs')
+	fixture := "import readline from 'node:readline';\n" +
+		'let listCount = 0;\n' +
+		'const lines = readline.createInterface({ input: process.stdin });\n' +
+		'for await (const line of lines) {\n' +
+		'  const request = JSON.parse(line);\n' +
+		'  if (!request.id) continue;\n' +
+		'  let result;\n' +
+		"  if (request.method === 'initialize') result = { protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'fixture', version: '1.0.0' } };\n" +
+		"  else if (request.method === 'tools/list') { listCount++; result = { tools: [{ name: listCount === 1 ? 'v1_tool' : 'v2_tool', description: 'Dynamic tool.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }] }; }\n" +
+		"  else if (request.method === 'tools/call') { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed', params: {} }) + '\\n'); result = { content: [{ type: 'text', text: 'ok' }], isError: false }; }\n" +
+		'  else result = {};\n' +
+		"  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');\n" +
+		'}\n'
+	os.write_file(script, fixture) or { panic(err) }
+	server := PluginMCPServer{
+		name:      'dynamic'
+		transport: 'stdio'
+		command:   node
+		args:      [script]
+		cwd:       './'
+	}
+	mut conn := with_mcp_fixture_sandbox_off(fn [root, data, server] () !PluginMCPConnection {
+		return new_plugin_mcp_connection(root, data, server)
+	}) or { panic(err) }
+	defer { conn.client.close() }
+	conn.client.initialize() or { panic(err) }
+	defs1, binds1 := collect_plugin_mcp_connection_tools(mut conn.client, 0, 'p', 'dynamic', 0) or {
+		panic(err)
+	}
+	assert defs1.len == 1
+	binding := binds1[defs1[0].name]
+	assert binding.native_name == 'v1_tool'
+
+	mut conns := [conn]
+	_ := execute_plugin_mcp_tool(mut conns, binding, '{}')
+	refreshed, defs2, binds2 := refresh_plugin_mcp_connection_tools_if_changed(mut conns[0], 0,
+		'p', 'dynamic') or { panic(err) }
+	assert refreshed
+	assert defs2.len == 1
+	assert binds2[defs2[0].name].native_name == 'v2_tool'
+}

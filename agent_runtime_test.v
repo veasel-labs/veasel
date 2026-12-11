@@ -1227,8 +1227,9 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 
 	definitions := workspace_agent_tools()
 	assert definitions.map(it.name) == ['workspace_list_files', 'workspace_read_file',
-		'workspace_search', 'subagent_run', 'subagent_wait', 'workspace_propose_file_edit',
-		'workspace_propose_file_content', 'workspace_propose_shell_command']
+		'workspace_read_batch', 'workspace_search', 'subagent_run', 'subagent_wait',
+		'workspace_propose_file_edit', 'workspace_propose_file_content',
+		'workspace_propose_shell_command']
 	edit_definition := definitions.filter(it.name == 'workspace_propose_file_edit')[0]
 	assert edit_definition.description.contains('old_text')
 	assert 'old_text' in edit_definition.parameters.properties
@@ -1246,6 +1247,13 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	assert replacement_draft.content == 'module fixture\nupdated\n'
 	assert prepare_agent_workspace_edit_for_tool(root, 'workspace_propose_file_edit',
 		replacement_arguments) or { panic(err) } == replacement_draft
+	hash_tag := hashline_compute_tag('workspace-sentinel')
+	hashline_arguments := json2.decode[map[string]json2.Any]('{"path":"src/main.v","edits":[{"op":"set_line","start_anchor":"2#${hash_tag}","new_text":"hash-updated"}]}') or {
+		panic(err)
+	}
+	hashline_draft := prepare_agent_workspace_edit_for_tool(root, 'workspace_propose_file_edit',
+		hashline_arguments) or { panic(err) }
+	assert hashline_draft.content == 'module fixture\nhash-updated\n'
 	incomplete_arguments := json2.decode[map[string]json2.Any]('{"path":"src/main.v"}') or {
 		panic(err)
 	}

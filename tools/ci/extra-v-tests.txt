@@ -1,6 +1,8 @@
 # V test files run by the sharded `V extra tests / linux` CI job (one `v test` per file).
 # Keep sorted. tools/ci/check_v_test_coverage.py fails CI if a *_test.v is in neither
 # ci.yml, this list, nor excluded-v-tests.txt.
+acp_client_test.v
+acp_server_test.v
 agent_token_budget_api_test.v
 agent_token_budget_test.v
 api_auth_acl_test.v
@@ -25,8 +27,11 @@ goal_task_verification_receipt_test.v
 goal_tasks_test.v
 goal_toolkit_compatibility_test.v
 goals_test.v
+hashline_test.v
 headless_mcp_test.v
+headless_review_test.v
 headless_skills_test.v
+headless_stats_test.v
 headless_worktrees_test.v
 mcp_credentials_test.v
 mcp_oauth_api_test.v

@@ -21,7 +21,7 @@ const agent_code_change_acceptance_review_marker = 'ACCEPTANCE_REVIEW: PASS'
 const agent_code_change_acceptance_review_prompt = 'Post-edit acceptance review: compare the original request against the actual applied workspace diff and verification. Check every requested behavior, not only compile/tests; continue with tools if anything is missing. Put ACCEPTANCE_REVIEW: PASS alone on the final line only when all behavior is confirmed.'
 const agent_code_change_acceptance_review_followup_prompt = 'Acceptance review did not confirm completeness. Continue inspecting/editing with policy-filtered tools and verify as requested; emit ACCEPTANCE_REVIEW: PASS only after confirming all requested behavior.'
 const agent_code_change_exploration_nudge = 'Stop broad discovery now: read only directly relevant source/tests and propose the scoped edit via workspace_propose_file_edit (old_text/new_text) or workspace_propose_file_content.'
-const agent_code_change_system_instruction = 'For explicit code-change requests, start with a workspace tool call immediately. Do not send an acknowledgement, plan, or promise first. If the request names a file, read it; otherwise search a distinctive term, read the complete target file and relevant tests, then propose an edit with workspace_propose_file_edit (path, exact old_text, new_text) or workspace_propose_file_content (path, full content). A file listing or summary is not a completed change. If asked for tests, checks, or a build, run a relevant verification command after the edit and report only verified passes; otherwise identify missing details or blockers.'
+const agent_code_change_system_instruction = 'For an explicit code-change request, start with a workspace tool call immediately. Do not send an acknowledgement, plan, or promise before your first workspace tool call. If the request names a file, read it; otherwise search for a distinctive term from the requested behavior. Then read the complete target file and relevant tests, and propose a focused edit with workspace_propose_file_edit before answering. For a localized replacement, pass path, the exact current text as old_text, and the requested text as new_text; the tool preserves all other bytes and requires a unique match. For broader edits, use workspace_propose_file_content with path and complete content. Never replace a file with a fragment or a description of the edit. A file listing or summary is not a completed change. If the request asks for tests, checks, or a build, run a relevant verification command after the edit and fix failures before reporting completion. Report only checks that actually succeeded. Do not ask for details already present in the request. If a necessary detail or permission is missing, identify the concrete blocker.'
 const agent_code_change_exploration_nudge_after = 4
 const max_agent_code_change_followthrough_retries = 2
 const max_agent_code_change_acceptance_review_rounds = 3
@@ -1078,27 +1078,24 @@ fn workspace_agent_tools() []AgentToolDefinition {
 	return [
 		AgentToolDefinition{
 			name:        'workspace_list_files'
-			description: 'List up to 500 regular workspace files (omit path or use . for root).'
+			description: 'List up to 500 regular workspace files (optional relative path, default .).'
 			parameters:  ToolParameters{
 				properties: {
-					'path': ToolParameter{ type: 'string', description: 'Optional relative directory or file.' }
+					'path': ToolParameter{ type: 'string' }
 				}
 				required:   []string{}
 			}
 		},
 		AgentToolDefinition{
 			name:        'workspace_read_file'
-			description: 'Read one UTF-8 workspace file (<=512000 B) or bounded range (start_line + line_count/end_line, <=200 lines). Set hash_anchors=true for LINE#HASH tags.'
+			description: 'Read one UTF-8 file (<=512KB) or 1-based range (start_line + line_count/end_line, <=200 lines); hash_anchors=true adds LINE#HASH tags.'
 			parameters:  ToolParameters{
 				properties: {
-					'path':         ToolParameter{
-						type:        'string'
-						description: 'Relative file path.'
-					}
-					'start_line':   ToolParameter{ type: 'integer', description: '1-based start line.' }
-					'line_count':   ToolParameter{ type: 'integer', description: 'Line count (1-200).' }
-					'end_line':     ToolParameter{ type: 'integer', description: 'Inclusive 1-based end line.' }
-					'hash_anchors': ToolParameter{ type: 'boolean', description: 'Prefix LINE#HASH tags.' }
+					'path':         ToolParameter{ type: 'string' }
+					'start_line':   ToolParameter{ type: 'integer' }
+					'line_count':   ToolParameter{ type: 'integer' }
+					'end_line':     ToolParameter{ type: 'integer' }
+					'hash_anchors': ToolParameter{ type: 'boolean' }
 				}
 				required:   ['path']
 			}
@@ -1110,81 +1107,69 @@ fn workspace_agent_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'workspace_search'
-			description: 'Search workspace files for a literal phrase or up to 4 ranked terms.'
+			description: 'Search workspace files for a literal phrase or up to 4 ranked terms (query <=256 B).'
 			parameters:  ToolParameters{
 				properties: {
-					'query': ToolParameter{
-						type:        'string'
-						description: 'Search phrase or terms (<=256 B).'
-					}
+					'query': ToolParameter{ type: 'string' }
 				}
 				required:   ['query']
 			}
 		},
 		AgentToolDefinition{
 			name:        'subagent_run'
-			description: 'Start a child subagent asynchronously in an isolated workspace; collect with subagent_wait.'
+			description: 'Start async child subagent (agent_id: explorer/reviewer/implementer, task <=8KB, optional provider+model).'
 			parameters:  ToolParameters{
 				properties: {
-					'agent_id': ToolParameter{ type: 'string', description: 'Role: explorer, reviewer, or implementer.' }
-					'task':     ToolParameter{ type: 'string', description: 'Task brief (<=8192 B).' }
-					'provider': ToolParameter{ type: 'string', description: 'Optional provider ID (pair with model).' }
-					'model':    ToolParameter{ type: 'string', description: 'Optional model ID (pair with provider).' }
+					'agent_id': ToolParameter{ type: 'string' }
+					'task':     ToolParameter{ type: 'string' }
+					'provider': ToolParameter{ type: 'string' }
+					'model':    ToolParameter{ type: 'string' }
 				}
 				required:   ['agent_id', 'task']
 			}
 		},
 		AgentToolDefinition{
 			name:        'subagent_wait'
-			description: 'Wait up to 30s for a child subagent run_id belonging to this operation.'
+			description: 'Wait up to 30s (wait_ms 0-30000) for child subagent run_id.'
 			parameters:  ToolParameters{
 				properties: {
-					'run_id':  ToolParameter{ type: 'string', description: 'Run ID from subagent_run.' }
-					'wait_ms': ToolParameter{ type: 'integer', description: 'Wait ms (0-30000, default 10000).' }
+					'run_id':  ToolParameter{ type: 'string' }
+					'wait_ms': ToolParameter{ type: 'integer' }
 				}
 				required:   ['run_id']
 			}
 		},
 		AgentToolDefinition{
 			name:        'workspace_propose_file_edit'
-			description: 'Propose a focused edit in one UTF-8 file using exact text (old_text, new_text) or hash-anchored edits.'
+			description: 'Propose focused edit in path using exact old_text -> new_text or hashline edits.'
 			parameters:  ToolParameters{
 				properties: {
-					'path':     ToolParameter{
-						type:        'string'
-						description: 'Relative file path.'
-					}
-					'old_text': ToolParameter{
-						type:        'string'
-						description: 'Exact existing UTF-8 text.'
-					}
-					'new_text': ToolParameter{
-						type:        'string'
-						description: 'Replacement UTF-8 text.'
-					}
+					'path':     ToolParameter{ type: 'string' }
+					'old_text': ToolParameter{ type: 'string' }
+					'new_text': ToolParameter{ type: 'string' }
 				}
 				required:   ['path', 'old_text', 'new_text']
 			}
 		},
 		AgentToolDefinition{
 			name:        'workspace_propose_file_content'
-			description: 'Propose complete content for one UTF-8 file (use workspace_propose_file_edit for focused edits).'
+			description: 'Propose complete UTF-8 content for path (use workspace_propose_file_edit for focused edits).'
 			parameters:  ToolParameters{
 				properties: {
-					'path':    ToolParameter{ type: 'string', description: 'Relative file path.' }
-					'content': ToolParameter{ type: 'string', description: 'Complete UTF-8 file text.' }
+					'path':    ToolParameter{ type: 'string' }
+					'content': ToolParameter{ type: 'string' }
 				}
 				required:   ['path', 'content']
 			}
 		},
 		AgentToolDefinition{
 			name:        'workspace_propose_shell_command'
-			description: 'Propose one single-line shell command for inspection/approval (runs sandboxed via Bubblewrap/Seatbelt/AppContainer when approved).'
+			description: 'Propose single-line shell command in cwd with timeout_seconds (1-300s); runs OS-sandboxed when approved.'
 			parameters:  ToolParameters{
 				properties: {
-					'command':         ToolParameter{ type: 'string', description: 'Single-line shell command.' }
-					'cwd':             ToolParameter{ type: 'string', description: 'Relative working directory or .' }
-					'timeout_seconds': ToolParameter{ type: 'integer', description: 'Timeout (1-300s).' }
+					'command':         ToolParameter{ type: 'string' }
+					'cwd':             ToolParameter{ type: 'string' }
+					'timeout_seconds': ToolParameter{ type: 'integer' }
 				}
 				required:   ['command', 'cwd', 'timeout_seconds']
 			}

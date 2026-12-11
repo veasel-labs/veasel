@@ -517,7 +517,7 @@ pub:
 	description string
 	parameters  ToolParameters
 	// MCP input schemas stay raw so nested JSON Schema types pass through intact.
-	raw_parameters string
+	raw_parameters string @[omitempty]
 }
 
 pub struct ToolParameters {

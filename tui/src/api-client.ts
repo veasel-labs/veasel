@@ -52,9 +52,12 @@ export type ModelProfileView = {
 
 export type ModelSettingsView = {
   active_provider: string
+  active_model?: string
+  active_provider_source?: string
   profiles: Record<string, ModelProfileView>
   providers: import("./model-providers").ModelProvider[]
   configured_providers?: string[]
+  cli_providers?: ApiCliProvider[]
   model_ready?: boolean
 }
 

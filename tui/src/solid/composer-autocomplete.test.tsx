@@ -187,4 +187,156 @@ describe("SolidComposer autocomplete", () => {
     const frame = setup.captureCharFrame()
     expect(frame).toMatch(/▸\s+@b\.ts/)
   })
+
+  test("Backspace deletes characters while the slash tooltip is open without pressing Esc", async () => {
+    const drafts: string[] = []
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            onDraftChange={(value) => {
+              drafts.push(value)
+            }}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("/connect")
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("▸ /connect")
+
+    setup.mockInput.pressBackspace()
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("/connec")
+
+    // Delete the rest of /connec including the leading slash; tooltip closes automatically.
+    for (let index = 0; index < 7; index++) {
+      setup.mockInput.pressBackspace()
+    }
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("")
+    expect(setup.captureCharFrame()).not.toContain("▸ /")
+  })
+
+  test("Ctrl+W and Ctrl+U clear words/line while the slash tooltip is open", async () => {
+    const drafts: string[] = []
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            onDraftChange={(value) => {
+              drafts.push(value)
+            }}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("/connect")
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("▸ /connect")
+
+    setup.mockInput.pressKey("w", { ctrl: true })
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("")
+    expect(setup.captureCharFrame()).not.toContain("▸ /")
+
+    await setup.mockInput.typeText("/models")
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("▸ /models")
+
+    setup.mockInput.pressKey("u", { ctrl: true })
+    await setup.renderOnce()
+    expect(drafts[drafts.length - 1]).toBe("")
+    expect(setup.captureCharFrame()).not.toContain("▸ /")
+  })
+
+  test("Delete key erases forward while the slash tooltip is open", async () => {
+    const drafts: string[] = []
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            onDraftChange={(value) => {
+              drafts.push(value)
+            }}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("/help")
+    await setup.renderOnce()
+    setup.mockInput.pressArrow("left")
+    await setup.renderOnce()
+    setup.mockInput.pressKey("\x1b[3~")
+    await setup.renderOnce()
+
+    expect(drafts[drafts.length - 1]).toBe("/hel")
+  })
+
+  test("renders left-rail dock metadata strip for modelLabel, permissionMode, agentLabel, and busy state", async () => {
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            modelLabel="claude-sonnet"
+            permissionMode="accept-edits"
+            agentLabel="coder"
+            attachments={[
+              { id: "att-1", path: "/tmp/file.ts", name: "file.ts", kind: "file", bytes: 42 },
+            ]}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("❯")
+    expect(frame).toContain("◆ claude-sonnet")
+    expect(frame).toContain("accept-edits")
+    expect(frame).toContain("coder")
+    expect(frame).toContain("Enter send · / commands")
+    expect(frame).toContain("@file.ts")
+    expect(frame).toContain("Ctrl+Shift+X clear")
+    expect(frame).not.toContain("┌─ Compose")
+
+    const busySetup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            modelLabel="claude-sonnet"
+            permissionMode="bypass"
+            busy={true}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(busySetup)
+    await busySetup.renderOnce()
+
+    const busyFrame = busySetup.captureCharFrame()
+    expect(busyFrame).toContain("◆ claude-sonnet")
+    expect(busyFrame).toContain("bypass")
+    expect(busyFrame).toContain("Esc cancel")
+  })
 })

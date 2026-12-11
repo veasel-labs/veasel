@@ -183,18 +183,18 @@ function ToastOverlay() {
       {(current) => (
         <box
           position="absolute"
-          top={1}
+          top={2}
           right={2}
           zIndex={2500}
           maxWidth={Math.min(56, Math.max(24, dimensions().width - 6))}
           flexDirection="column"
-          border
+          border={["left"]}
           borderColor={toastBorderColor(current().variant, colors)}
-          backgroundColor={colors.panelBg}
-          paddingTop={1}
-          paddingBottom={1}
-          paddingLeft={2}
-          paddingRight={2}
+          backgroundColor={colors.inputFocusBg}
+          paddingTop={0}
+          paddingBottom={0}
+          paddingLeft={1}
+          paddingRight={1}
           onMouseOver={() => {
             setHovered(true)
             toast.pause()
@@ -208,7 +208,7 @@ function ToastOverlay() {
             toast.activate()
           }}
         >
-          <box width="100%" flexDirection="row" marginBottom={current().title ? 1 : 0}>
+          <box width="100%" flexDirection="row">
             <Show
               when={current().title}
               fallback={

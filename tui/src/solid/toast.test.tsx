@@ -101,4 +101,45 @@ describe("Solid toast overlay", () => {
     expect(frame).toContain("Toast")
     expect(frame).toMatch(/Solid|mint|notice/i)
   })
+
+  test("toast sits below the 1-row header with compact left-accented chrome", async () => {
+    function Fixture() {
+      const toast = useToast()
+      onMount(() => {
+        toast.show({
+          variant: "warning",
+          title: "Notice",
+          message: "Compact card check",
+          duration: 60_000,
+        })
+      })
+      return (
+        <box width="100%" height="100%" flexDirection="column">
+          <text height={1}>VEASEL / CODE</text>
+          <box flexGrow={1} />
+        </box>
+      )
+    }
+
+    const setup = await testRender(
+      () => (
+        <ToastProvider>
+          <Fixture />
+        </ToastProvider>
+      ),
+      { width: 80, height: 10, kittyKeyboard: true },
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+    await setup.renderOnce()
+
+    const lines = setup.captureCharFrame().split("\n")
+    expect(lines[0]).toContain("VEASEL / CODE")
+    expect(lines[1]?.trim()).toBe("")
+    expect(lines[2]).toContain("│")
+    expect(lines[2]).toContain("Notice")
+    expect(lines[3]).toContain("Compact card check")
+    expect(lines.join("\n")).not.toContain("┌")
+    expect(lines.join("\n")).not.toContain("┘")
+  })
 })

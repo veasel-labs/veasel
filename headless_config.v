@@ -143,9 +143,14 @@ fn headless_config_api_error(response http.Response) string {
 }
 
 fn format_headless_model_settings_view(view ModelSettingsView) string {
-	mut lines := []string{cap: view.profiles.len + 4}
+	mut lines := []string{cap: view.profiles.len + view.cli_providers.len + 4}
 	active := if view.active_provider.len > 0 { view.active_provider } else { '(none)' }
-	lines << 'Active provider: ${active}'
+	source_suffix := if view.active_provider_source == 'auto-cli' {
+		' (auto-detected local CLI)'
+	} else {
+		''
+	}
+	lines << 'Active provider: ${active}${source_suffix}'
 	if view.profiles.len == 0 {
 		lines << '(no saved profiles)'
 	}
@@ -153,6 +158,15 @@ fn format_headless_model_settings_view(view ModelSettingsView) string {
 		marker := if provider == view.active_provider { '*' } else { ' ' }
 		key_state := if profile.api_key_saved { 'key=saved' } else { 'key=missing' }
 		lines << '${marker} ${provider}  model=${profile.model}  budget=${profile.max_output_tokens}  ${key_state}  ${profile.base_url}'
+	}
+	ready_cli := ready_cli_providers(view.cli_providers)
+	if ready_cli.len > 0 {
+		lines << 'Detected local CLI harnesses:'
+		for cli in ready_cli {
+			marker := if cli.id == view.active_provider { '*' } else { ' ' }
+			plan := if cli.account_mode.len > 0 { ' (${cli.account_mode})' } else { '' }
+			lines << '${marker} ${cli.id}  ${cli.name}  auth=${cli.auth_state}${plan}  protocol=${cli.protocol}'
+		}
 	}
 	return lines.join('\n')
 }

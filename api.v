@@ -303,6 +303,7 @@ pub struct App {
 	goal_verifier_dispatches    map[string]bool
 	teamwork_mutex              &sync.Mutex
 	teamwork_cancels            map[string]TeamworkCancelEntry
+	cli_provider_cache          &ProviderCliStatusCache
 mut:
 	teamwork_closing bool
 pub:
@@ -358,6 +359,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 		goal_verifier_dispatches:    map[string]bool{}
 		teamwork_mutex:              sync.new_mutex()
 		teamwork_cancels:            map[string]TeamworkCancelEntry{}
+		cli_provider_cache:          new_provider_cli_status_cache()
 	}
 	// Queued Prefer: respond-async turns survive store reopen; resume workers now.
 	mut mutable_store := store
@@ -2801,7 +2803,8 @@ pub fn (app &App) delete_session(mut ctx Context, id string) veb.Result {
 
 @['/v1/providers/cli'; get]
 pub fn (app &App) list_cli_providers(mut ctx Context) veb.Result {
-	return ctx.json(provider_cli_statuses())
+	mut cache := app.cli_provider_cache
+	return ctx.json(cache.get(true))
 }
 
 @['/v1/usage'; get]

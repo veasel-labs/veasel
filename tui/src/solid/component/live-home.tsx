@@ -62,11 +62,11 @@ export function LiveHome(props: LiveHomeProps) {
           width={resize.size()}
           flexShrink={0}
           flexDirection="column"
-          padding={1}
+          paddingLeft={1}
+          paddingRight={1}
+          paddingTop={1}
           gap={1}
           backgroundColor={colors.panelBg}
-          border
-          borderColor={colors.panelBorder}
         >
           <text fg={colors.sidebarLabel} minHeight={1}>
             SESSIONS
@@ -79,17 +79,28 @@ export function LiveHome(props: LiveHomeProps) {
             when={visible().length > 0}
             fallback={<text fg={colors.muted} minHeight={1}>No sessions yet · press n</text>}
           >
-            <For each={visible()}>
-              {(session, index) => {
-                const active = () => index() === props.selectedIndex
-                return (
-                  <text fg={active() ? colors.brand : colors.sidebarFg} minHeight={1}>
-                    {active() ? "▸ " : "  "}
-                    {session.title}
-                  </text>
-                )
-              }}
-            </For>
+            <box width="100%" flexDirection="column" gap={0}>
+              <For each={visible()}>
+                {(session, index) => {
+                  const active = () => index() === props.selectedIndex
+                  return (
+                    <box
+                      width="100%"
+                      backgroundColor={active() ? colors.inputFocusBg : undefined}
+                    >
+                      <text width="100%" wrapMode="none" minHeight={1}>
+                        <span style={{ fg: active() ? colors.brand : colors.muted }}>
+                          {active() ? "▸ " : "  "}
+                        </span>
+                        <span style={{ fg: active() ? colors.sessionSelectedFg : colors.sidebarFg }}>
+                          {session.title}
+                        </span>
+                      </text>
+                    </box>
+                  )
+                }}
+              </For>
+            </box>
           </Show>
           <text fg={colors.muted} minHeight={1}>VEASEL CODE{"\n"}your local workspace</text>
         </box>
@@ -100,8 +111,6 @@ export function LiveHome(props: LiveHomeProps) {
           flexGrow={1}
           flexDirection="column"
           backgroundColor={colors.panelBg}
-          border
-          borderColor={colors.panelBorder}
         >
           <HomeSplash
             theme={props.theme}

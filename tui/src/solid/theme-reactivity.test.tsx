@@ -3,8 +3,14 @@ import { expect, test } from "bun:test"
 import { onMount } from "solid-js"
 import { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
-import { themes, type BuiltinThemeId } from "../themes"
-import { SolidThemeProvider, useSolidThemeState } from "./theme"
+import {
+  clearCustomThemes,
+  loadCustomThemes,
+  themeThemesDir,
+  themes,
+  type BuiltinThemeId,
+} from "../themes"
+import { SolidThemeProvider, solidToneFg, useSolidThemeState } from "./theme"
 import { SolidTranscript } from "./transcript"
 import { SolidComposer } from "./composer"
 import { DialogProvider, useDialog } from "./ui/dialog"
@@ -81,6 +87,53 @@ test("theme providers do not leak selection across application roots", async () 
     expect(first.colors.shellBg).toBe(themes.ember.shellBg)
     expect(second.colors.shellBg).toBe(themes.mint.shellBg)
   } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("SolidThemeProvider resolves custom JSON themes and keeps inlineCode/codeBody distinct", async () => {
+  const home = "/tmp/veasel-solid-custom-theme"
+  const env = { XDG_CONFIG_HOME: `${home}/.config` }
+  const userDir = themeThemesDir(env, home)
+  loadCustomThemes({
+    env,
+    home,
+    readDir: (path) => (path === userDir ? ["ocean.json"] : []),
+    readFile: () =>
+      JSON.stringify({
+        id: "ocean",
+        name: "Ocean",
+        extends: "mint",
+        brand: "#7dd3fc",
+        shellBg: "#0a1628",
+      }),
+  })
+  let state!: ReturnType<typeof useSolidThemeState>
+  function Probe() {
+    state = useSolidThemeState()
+    return <text fg={state.colors.brand}>Custom probe</text>
+  }
+  const setup = await testRender(
+    () => (
+      <SolidThemeProvider initialTheme="ocean">
+        <Probe />
+      </SolidThemeProvider>
+    ),
+    { width: 60, height: 10 },
+  )
+  try {
+    await setup.renderOnce()
+    expect(state.colors.brand).toBe("#7dd3fc")
+    expect(state.colors.shellBg).toBe("#0a1628")
+    state.setThemeId("mint")
+    expect(state.colors.brand).toBe(themes.mint.brand)
+    state.setThemeId("ocean")
+    expect(state.colors.brand).toBe("#7dd3fc")
+    expect(solidToneFg("inlineCode", themes.mint)).not.toBe(solidToneFg("assistantText", themes.mint))
+    expect(solidToneFg("codeBody", themes.mint)).not.toBe(solidToneFg("inlineCode", themes.mint))
+    expect(solidToneFg("codeBody", themes.mint)).not.toBe(solidToneFg("assistantText", themes.mint))
+  } finally {
+    clearCustomThemes()
     setup.renderer.destroy()
   }
 })

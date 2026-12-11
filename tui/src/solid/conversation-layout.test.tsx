@@ -15,10 +15,11 @@ for (const width of [32, 56, 100]) {
     try {
       await renderMarkdownFrame(setup)
       const frame = setup.captureCharFrame()
+      const unwrapped = frame.replace(/-\s*\n(?:\s*│)?\s*/g, "-")
       expect(frame).toContain("● you")
       expect(frame).toContain("◆ assistant")
-      expect(frame).toContain("USER-END")
-      expect(frame).toContain("ANSWER-END")
+      expect(unwrapped).toContain("USER-END")
+      expect(unwrapped).toContain("ANSWER-END")
       expect(frame).toContain("│")
       expect(frame.split("\n").map((line) => line.trimEnd()).join("\n").trimEnd()).toMatchSnapshot()
     } finally { setup.renderer.destroy() }

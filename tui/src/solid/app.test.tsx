@@ -25,13 +25,40 @@ describe("Solid shell P0", () => {
     await setup.renderOnce()
 
     const frame = setup.captureCharFrame()
+    const firstLine = frame.split("\n")[0] ?? ""
+    expect(firstLine).toContain("VEASEL / CODE")
+    expect(firstLine).not.toContain("┌")
     expect(frame).toContain("VEASEL")
     expect(frame).toContain("CODE")
     expect(frame).toContain("LOCAL")
     expect(frame).toContain("SESSION")
-    expect(frame).toContain("Compose")
+    expect(frame).toContain("Message Veasel")
     expect(frame).toContain(userLabel)
     expect(frame.split("\n").length).toBeGreaterThanOrEqual(10)
+  })
+
+  test("header truncates long error status without colliding with VEASEL / CODE", async () => {
+    for (const size of [{ width: 32, height: 12 }, demoSize]) {
+      const setup = await testRender(
+        () => (
+          <App
+            status="✖ error  ·  This is an extremely long error message from the backend provider that must never collide with the brand"
+            initialReviews={[]}
+          />
+        ),
+        size,
+      )
+      setups.push(setup)
+      await setup.renderOnce()
+
+      const firstLine = (setup.captureCharFrame().split("\n")[0] ?? "").trimEnd()
+      expect(firstLine).toContain("VEASEL / CODE")
+      expect(firstLine).toContain("✖")
+      expect(firstLine).toContain("…")
+      expect(firstLine).not.toContain("CODEX")
+      expect(firstLine).not.toContain("CODE✖")
+      expect(firstLine.length).toBeLessThanOrEqual(size.width)
+    }
   })
 
   test("composer accepts text and submits", async () => {

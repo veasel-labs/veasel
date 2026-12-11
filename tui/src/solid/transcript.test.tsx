@@ -230,10 +230,7 @@ describe("Solid transcript scrollbox", () => {
 
     const frame = setup.captureCharFrame()
     expect(frame).toContain("VEASEL")
-    expect(frame).toContain("activity")
-    expect(frame).toContain("2 tools")
-    expect(frame).toContain("done")
-    expect(frame).toContain("Ctrl+G")
+    expect(frame).toContain("▸ activity · 2 tools · done  (Ctrl+G)")
     // Collapsed by default when done — item details stay hidden.
     expect(frame).not.toContain("summarizeActivityGroup")
     expect(frame).toContain("grouped above")
@@ -359,16 +356,15 @@ visible-answer-marker`,
     setups.push(setup)
     await renderMarkdownFrame(setup)
     let frame = setup.captureCharFrame()
-    expect(frame).toContain("▸ thinking")
+    expect(frame).toContain("▸ thinking  (Ctrl+H)")
     expect(frame).toContain("visible-answer-marker")
-    expect(frame).toContain("Ctrl+H")
     // Collapsed body is not fully mounted as a wrapped paragraph.
     expect(frame).not.toContain("▾ thinking")
 
     setTick(1)
     await setup.renderOnce()
     frame = setup.captureCharFrame()
-    expect(frame).toContain("▾ thinking")
+    expect(frame).toContain("▾ thinking  (Ctrl+H)")
     expect(frame).toContain("reasoning-body-line")
   })
 

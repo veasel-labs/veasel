@@ -2141,6 +2141,22 @@ pub fn (app &App) send_session_message(mut ctx Context, id string) veb.Result {
 			error: 'session not found'
 		})
 	}
+	if handoff_cmd := parse_handoff_slash_command(raw_input.content) {
+		mut handoff_store := app.store
+		handoff := handoff_store.create_handoff_session(id, SessionHandoffCreateInput{
+			note: handoff_cmd.note
+		}) or { return json_server_error(mut ctx, 'Unable to create handoff session: ${err.msg()}') }
+		reply := 'Created linked handoff session ${handoff.target_session.id} (${handoff.target_session.title}) with crisp summary (${handoff.touched_files.len} touched file(s), ${handoff.verified_receipts.len} verified receipt(s), ${handoff.remaining_tasks.len} remaining task(s)).'
+		persisted := handoff_store.append_exchange(id, '', raw_input.content, reply,
+			'veasel', 'handoff', '', ProviderUsage{}) or {
+			return json_server_error(mut ctx, 'Unable to persist handoff exchange')
+		}
+		return ctx.json(ChatExchange{
+			messages: persisted
+			provider: 'veasel'
+			model:    'handoff'
+		})
+	}
 	resolved := app.resolve_turn_preferences(session, raw_input) or {
 		return session_preference_error_response(mut ctx, err)
 	}
@@ -2685,6 +2701,40 @@ pub fn (app &App) fork_session(mut ctx Context, id string) veb.Result {
 	}
 	ctx.res.set_status(.created)
 	return ctx.json(session)
+}
+
+@['/v1/sessions/:id/handoff'; post]
+pub fn (app &App) create_session_handoff(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Handoff request exceeds the 16 KiB limit')
+	}
+	mut input := SessionHandoffCreateInput{}
+	trimmed_body := ctx.req.data.trim_space()
+	if trimmed_body.len > 0 {
+		input = json2.decode[SessionHandoffCreateInput](trimmed_body) or {
+			return json_request_error(mut ctx, 'Expected optional JSON object with title, goal, or note')
+		}
+	}
+	if input.title.contains('\0') || input.goal.contains('\0') || input.note.contains('\0')
+		|| model_settings_text_has_unsafe_controls(input.title) {
+		return json_request_error(mut ctx, 'Handoff fields contain invalid control bytes')
+	}
+	if input.title.trim_space().len > 0 && !valid_session_title(input.title.trim_space()) {
+		return json_request_error(mut ctx, 'Title must contain 1 to 200 printable characters without control bytes')
+	}
+	mut store := app.store
+	response := store.create_handoff_session(id, input) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		eprintln('veasel: create handoff session failed: ${err}')
+		return json_server_error(mut ctx, 'Unable to create handoff session')
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(response)
 }
 
 fn valid_session_title(title string) bool {

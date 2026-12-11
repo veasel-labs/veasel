@@ -1797,8 +1797,13 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 			}
 		}
 		mut trace_observations := []ATIFObservationResult{}
+		spill_threshold := configured_tool_output_spill_bytes()
 		for i, call in output.tool_calls {
-			result := tool_results[i]
+			mut result := tool_results[i]
+			if tool_output_spill_eligible(call.function.name, call.function.arguments) {
+				result = spill_oversized_tool_output(root, call.function.name, call.id,
+					result, spill_threshold)
+			}
 			result_bytes += result.len
 			if result_bytes > max_agent_tool_result_bytes {
 				return error('agent tool result limit reached')

@@ -1,6 +1,7 @@
 module main
 
 import json2
+import strings
 import uuid
 
 // Context handoffs live in the existing per-session event stream. Keep the
@@ -439,4 +440,272 @@ fn context_handoff_workspace_reference(directory string) (string, string) {
 		return 'unavailable', 'committed-head-unavailable'
 	}
 	return 'git-head:${clean_head}', 'committed-head-only; dirty workspace state not captured'
+}
+
+struct SessionHandoffCreateInput {
+pub:
+	title string @[omitempty]
+	goal  string @[omitempty]
+	note  string @[omitempty]
+}
+
+pub struct SessionHandoffCreateResponse {
+pub:
+	source_session_id string
+	target_session    Session
+	summary           string
+	goal              string
+	touched_files     []string
+	verified_receipts []string
+	remaining_tasks   []string
+	git_branch        string
+	git_head          string
+	seeded_message_id int
+}
+
+struct HandoffSlashCommand {
+	note string
+}
+
+fn parse_handoff_slash_command(content string) ?HandoffSlashCommand {
+	trimmed := content.trim_space()
+	if !trimmed.starts_with('/handoff') {
+		return none
+	}
+	if trimmed.len > '/handoff'.len {
+		next_ch := trimmed['/handoff'.len]
+		if next_ch != ` ` && next_ch != `\t` && next_ch != `\n` && next_ch != `\r` {
+			return none
+		}
+	}
+	return HandoffSlashCommand{
+		note: trimmed['/handoff'.len..].trim_space()
+	}
+}
+
+fn session_handoff_git_state(directory string) (string, string) {
+	mut branch := ''
+	mut head := ''
+	if b := run_workspace_git_command(directory, ['rev-parse', '--abbrev-ref', 'HEAD']) {
+		clean_b := b.trim_space()
+		if clean_b.len > 0 && !clean_b.contains('\n') {
+			branch = clean_b
+		}
+	}
+	if h := run_workspace_git_command(directory, ['rev-parse', '--verify', 'HEAD']) {
+		clean_h := h.trim_space()
+		if valid_git_object_id(clean_h) {
+			head = clean_h
+		}
+	}
+	return branch, head
+}
+
+fn (mut store Store) create_handoff_session(source_id string,
+	input SessionHandoffCreateInput) !SessionHandoffCreateResponse {
+	source := store.get_session(source_id)!
+	secrets := trace_secret_env_values()
+	messages := store.messages_for_session(source_id, 64) or { []ChatTurn{} }
+	edits := store.workspace_edits(source_id) or { []WorkspaceEditSummary{} }
+	commands := store.shell_commands(source_id) or { []ShellCommandSummary{} }
+	subagents := store.list_subagent_runs(source_id) or { []SubagentRun{} }
+
+	mut goal := redact_trace_text(input.goal.trim_space(), secrets)
+	if goal.len == 0 {
+		for msg in messages {
+			trimmed_msg := msg.content.trim_space()
+			if msg.role == 'user' && !trimmed_msg.starts_with('/handoff')
+				&& !trimmed_msg.starts_with('<session_handoff') {
+				goal = redact_trace_text(utf8_safe_prefix(trimmed_msg, 400), secrets)
+				break
+			}
+		}
+	}
+	if goal.len == 0 {
+		goal = redact_trace_text(source.title, secrets)
+	}
+
+	mut touched_files := []string{}
+	mut seen_files := map[string]bool{}
+	mut verified_receipts := []string{}
+	mut remaining_tasks := []string{}
+
+	for edit in edits {
+		if edit.path.len > 0 && !seen_files[edit.path] {
+			seen_files[edit.path] = true
+			if touched_files.len < 32 {
+				touched_files << edit.path
+			}
+		}
+		if edit.status == 'applied' && verified_receipts.len < 20 {
+			verified_receipts << 'applied edit: ${edit.path}'
+		} else if edit.status == 'pending' && remaining_tasks.len < 20 {
+			remaining_tasks << 'review pending workspace edit: ${edit.path}'
+		}
+	}
+	if git_changes := workspace_git_changes(source.directory) {
+		for change in git_changes.changes {
+			clean_path := change.path.replace('\\', '/')
+			if clean_path.len == 0
+				|| clean_path.starts_with('${tool_output_spill_dir_name}/${tool_output_spill_subdir_name}/') {
+				continue
+			}
+			if !seen_files[clean_path] {
+				seen_files[clean_path] = true
+				if touched_files.len < 32 {
+					touched_files << clean_path
+				}
+			}
+		}
+	}
+	touched_files.sort()
+
+	for cmd in commands {
+		cmd_safe := redact_trace_text(utf8_safe_prefix(cmd.command.trim_space(), 160), secrets)
+		if cmd.status == 'succeeded' && cmd.exit_code == 0 && verified_receipts.len < 20 {
+			verified_receipts << 'passed shell (exit 0): ${cmd_safe}'
+		} else if cmd.status in ['failed', 'interrupted', 'pending', 'timed_out', 'cancelled']
+			&& remaining_tasks.len < 20 {
+			remaining_tasks << 'resolve shell (${cmd.status}, exit ${cmd.exit_code}): ${cmd_safe}'
+		}
+	}
+
+	for run in subagents {
+		if run.status in ['queued', 'running', 'waiting', 'failed'] && remaining_tasks.len < 20 {
+			task_safe := redact_trace_text(utf8_safe_prefix(run.task.trim_space(), 140),
+				secrets)
+			remaining_tasks << 'subagent ${run.agent_id} (${run.status}): ${task_safe}'
+		}
+	}
+
+	note := redact_trace_text(input.note.trim_space(), secrets)
+	if note.len > 0 && remaining_tasks.len < 20 {
+		remaining_tasks << 'focus: ${note}'
+	}
+
+	git_branch, git_head := session_handoff_git_state(source.directory)
+	safe_branch := git_branch.replace('"', "'")
+
+	mut sb := strings.new_builder(2048)
+	sb.writeln('<session_handoff source_session_id="${source.id}" git_branch="${safe_branch}" git_head="${git_head}">')
+	sb.writeln('## Goal')
+	sb.writeln(goal)
+	sb.writeln('')
+	sb.writeln('## Touched Files')
+	if touched_files.len == 0 {
+		sb.writeln('- (none recorded)')
+	} else {
+		for path in touched_files {
+			sb.writeln('- ${path}')
+		}
+	}
+	sb.writeln('')
+	sb.writeln('## Verified Receipts')
+	if verified_receipts.len == 0 {
+		sb.writeln('- (none recorded)')
+	} else {
+		for receipt in verified_receipts {
+			sb.writeln('- ${receipt}')
+		}
+	}
+	sb.writeln('')
+	sb.writeln('## Remaining Tasks')
+	if remaining_tasks.len == 0 {
+		sb.writeln('- Continue task from the crisp handoff above.')
+	} else {
+		for item in remaining_tasks {
+			sb.writeln('- ${item}')
+		}
+	}
+	if note.len > 0 {
+		sb.writeln('')
+		sb.writeln('## Operator Note')
+		sb.writeln(note)
+	}
+	sb.write_string('</session_handoff>')
+	summary := utf8_safe_prefix(sb.str(), 16_384)
+
+	mut target_title := input.title.trim_space()
+	if target_title.len == 0 {
+		target_title = if source.title.ends_with(' (handoff)') {
+			utf8_safe_prefix(source.title, 200)
+		} else {
+			'${utf8_safe_prefix(source.title, 180)} (handoff)'
+		}
+	}
+	if !valid_session_title(target_title) {
+		return error('handoff title must contain 1 to 200 printable characters without control bytes')
+	}
+
+	target := store.create_session(SessionInput{
+		title:              target_title
+		directory:          source.directory
+		preferred_provider: source.preferred_provider
+		preferred_model:    source.preferred_model
+		permission_mode:    'ask'
+	})!
+	seeded_id := store.seed_handoff_session_message(source.id, target.id, summary,
+		git_branch, git_head, touched_files)!
+
+	return SessionHandoffCreateResponse{
+		source_session_id: source.id
+		target_session:    target
+		summary:           summary
+		goal:              goal
+		touched_files:     touched_files
+		verified_receipts: verified_receipts
+		remaining_tasks:   remaining_tasks
+		git_branch:        git_branch
+		git_head:          git_head
+		seeded_message_id: seeded_id
+	}
+}
+
+fn (mut store Store) seed_handoff_session_message(source_id string, target_id string,
+	summary string, git_branch string, git_head string, touched_files []string) !int {
+	delta := json2.encode({
+		'source_session_id': json2.Any(source_id)
+		'target_session_id': json2.Any(target_id)
+		'git_branch':        json2.Any(git_branch)
+		'git_head':          json2.Any(git_head)
+		'touched_count':     json2.Any(touched_files.len)
+	})
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	store.db.begin()!
+	_ = store.db.exec_param_many('INSERT INTO messages (session_id, role, content) VALUES (?, ?, ?)', [
+		target_id,
+		'user',
+		summary,
+	]) or {
+		store.db.rollback() or {}
+		return error('unable to seed handoff message')
+	}
+	row_ids := store.db.exec('SELECT last_insert_rowid()') or {
+		store.db.rollback() or {}
+		return error('unable to read seeded handoff message id')
+	}
+	seeded_id := if row_ids.len == 1 { row_ids[0].val(0).int() } else { 0 }
+	event_json := json2.encode[EventData](EventData{
+		delta: delta
+	})
+	for sid in [source_id, target_id] {
+		_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+			'session.handoff_created',
+			sid,
+			event_json,
+		]) or {
+			store.db.rollback() or {}
+			return error('unable to record handoff event')
+		}
+	}
+	store.db.commit() or {
+		store.db.rollback() or {}
+		return error('unable to commit handoff session')
+	}
+	store.prune_session_events_unlocked(source_id)
+	store.prune_session_events_unlocked(target_id)
+	return seeded_id
 }

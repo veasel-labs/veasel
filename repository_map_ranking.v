@@ -827,14 +827,78 @@ const repository_map_cross_reference_weight = 40.0
 const repository_map_cross_reference_hint_multiplier = 2.0
 const repository_map_cross_reference_hint_min_path_score = 120.0
 const repository_map_cross_reference_max_boost = 400.0
+const repository_map_pagerank_damping = 0.85
+const repository_map_pagerank_iterations = 12
+const repository_map_pagerank_max_boost = 220.0
 const repository_map_cross_reference_max_definers = 8
 const repository_map_cross_reference_min_symbol_len = 3
 
-// boost_repository_map_cross_references raises files whose defined symbols
-// are mentioned by other files. One distinct referring file contributes one
-// weight unit regardless of mention count, symbols defined in many files
-// are skipped as too generic, and the total boost per file is capped.
+fn compute_repository_map_pagerank(out_edges [][]int, personalization []f64) []f64 {
+	n := out_edges.len
+	if n == 0 {
+		return []f64{}
+	}
+	mut sum_p := 0.0
+	if personalization.len == n {
+		for p in personalization {
+			if p > 0.0 {
+				sum_p += p
+			}
+		}
+	}
+	mut teleport := []f64{len: n}
+	if sum_p > 0.0 && personalization.len == n {
+		for i in 0 .. n {
+			p := personalization[i]
+			teleport[i] = if p > 0.0 { p / sum_p } else { 0.0 }
+		}
+	} else {
+		uniform := 1.0 / f64(n)
+		for i in 0 .. n {
+			teleport[i] = uniform
+		}
+	}
+	mut rank := teleport.clone()
+	mut next := []f64{len: n}
+	one_minus_d := 1.0 - repository_map_pagerank_damping
+	for _ in 0 .. repository_map_pagerank_iterations {
+		mut dangling_mass := 0.0
+		for u in 0 .. n {
+			if out_edges[u].len == 0 {
+				dangling_mass += rank[u]
+			}
+		}
+		base_factor := one_minus_d + repository_map_pagerank_damping * dangling_mass
+		for v in 0 .. n {
+			next[v] = base_factor * teleport[v]
+		}
+		for u in 0 .. n {
+			deg := out_edges[u].len
+			if deg == 0 {
+				continue
+			}
+			share := repository_map_pagerank_damping * rank[u] / f64(deg)
+			for v in out_edges[u] {
+				if v >= 0 && v < n {
+					next[v] += share
+				}
+			}
+		}
+		for v in 0 .. n {
+			rank[v] = next[v]
+		}
+	}
+	return rank
+}
+
+// boost_repository_map_cross_references builds the directed cross-file symbol
+// reference graph and applies damped personalized PageRank centrality combined
+// with direct referrer weights. Files whose definitions are transitively or
+// heavily referenced by query-relevant callers rank highest under tight budgets.
 fn boost_repository_map_cross_references(mut entries []RepositoryMapEntry, contents map[string]string, hints RepositoryMapHintSet, lexical_hints RepositoryMapLexicalHints) {
+	if entries.len == 0 {
+		return
+	}
 	mut definers := map[string][]int{}
 	for index, entry in entries {
 		if entry.path !in contents {
@@ -861,8 +925,19 @@ fn boost_repository_map_cross_references(mut entries []RepositoryMapEntry, conte
 	// index, so repeated identifiers and references are deduplicated in O(1).
 	mut seen_referrers := []int{len: entries.len, init: -1}
 	mut referrers := []int{cap: entries.len}
-	mut boosts := []f64{len: entries.len}
+	mut direct_boosts := []f64{len: entries.len}
+	mut out_edges := [][]int{len: entries.len}
+	mut has_incoming := []bool{len: entries.len}
+	mut personalization := []f64{len: entries.len, init: 1.0}
 	for index, entry in entries {
+		referrer_score := if entry.path_score != 0.0 {
+			entry.path_score
+		} else {
+			score_repository_map_path_with_lexical_hints(entry.path, hints, lexical_hints)
+		}
+		if referrer_score >= repository_map_cross_reference_hint_min_path_score {
+			personalization[index] = referrer_score
+		}
 		content := contents[entry.path] or { continue }
 		referrers.clear()
 		mut start := -1
@@ -904,15 +979,8 @@ fn boost_repository_map_cross_references(mut entries []RepositoryMapEntry, conte
 				}
 			}
 		}
-		// Personalization (Aider-style): a reference coming from a file the
-		// hint already points at counts more than one from an unrelated file.
-		// Keep the path-only relevance computed before content and structural
-		// boosts. Re-scoring here repeats all hint/path matching for each source
-		// file (up to repository_map_max_symbol_files candidates).
-		referrer_score := if entry.path_score != 0.0 {
-			entry.path_score
-		} else {
-			score_repository_map_path_with_lexical_hints(entry.path, hints, lexical_hints)
+		if referrers.len > 0 {
+			out_edges[index] = referrers.clone()
 		}
 		referrer_weight := if referrer_score >= repository_map_cross_reference_hint_min_path_score {
 			repository_map_cross_reference_weight * repository_map_cross_reference_hint_multiplier
@@ -920,14 +988,31 @@ fn boost_repository_map_cross_references(mut entries []RepositoryMapEntry, conte
 			repository_map_cross_reference_weight
 		}
 		for definer in referrers {
-			boosts[definer] += referrer_weight
+			direct_boosts[definer] += referrer_weight
+			has_incoming[definer] = true
 		}
 	}
-	for index, boost in boosts {
-		capped := if boost > repository_map_cross_reference_max_boost {
+	pagerank := compute_repository_map_pagerank(out_edges, personalization)
+	mut max_incoming_rank := 0.0
+	for index in 0 .. entries.len {
+		if has_incoming[index] && pagerank[index] > max_incoming_rank {
+			max_incoming_rank = pagerank[index]
+		}
+	}
+	for index in 0 .. entries.len {
+		if !has_incoming[index] {
+			continue
+		}
+		pr_boost := if max_incoming_rank > 0.0 {
+			(pagerank[index] / max_incoming_rank) * repository_map_pagerank_max_boost
+		} else {
+			0.0
+		}
+		total := direct_boosts[index] + pr_boost
+		capped := if total > repository_map_cross_reference_max_boost {
 			repository_map_cross_reference_max_boost
 		} else {
-			boost
+			total
 		}
 		entries[index].score += capped
 	}

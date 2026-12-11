@@ -187,5 +187,38 @@ fn test_eval_score_loads_portable_suite_and_flags_promotion() {
 }
 
 fn test_eval_command_help_is_registered() {
-	assert command_help('eval').starts_with('Usage: veasel eval <inspect|grade|score>')
+	assert command_help('eval').starts_with('Usage: veasel eval <inspect|grade|score|export>')
+}
+
+fn test_eval_export_otlp_emits_standard_genai_spans_and_redacts_secrets() {
+	raw_trace := '{"schema_version":"ATIF-v1.8","session_id":"sess-otlp-1","agent":{"name":"Veasel Code","version":"0.1.0-dev","model_name":"claude-sonnet-4"},"final_metrics":{"total_prompt_tokens":120,"total_completion_tokens":45,"cache_read_tokens":80},"extra":{"outcome":"completed"},"steps":[{"step_id":1,"source":"user","message":"Fix bug with api_key=sk-secret-123456"},{"step_id":2,"source":"agent","model_name":"claude-sonnet-4","message":"Inspecting","tool_calls":[{"tool_call_id":"call-1","function_name":"workspace_read_file","arguments":{"path":"src/main.v","token":"Bearer secret-tok"}}],"observation":{"results":[{"source_call_id":"call-1","content":"ok"}]}},{"step_id":3,"source":"agent","model_name":"claude-sonnet-4","message":"Running tests","tool_calls":[{"tool_call_id":"call-2","function_name":"workspace_propose_shell_command","arguments":{"command":"v test"}}],"observation":{"results":[{"source_call_id":"call-2","content":"exit code 1: failed"}]}}]}'
+
+	otlp_json, report := atif_to_otlp_payload(raw_trace, 'trace.json') or { panic(err) }
+	assert report.trace_id.len == 32
+	assert report.span_count == 6 // 1 root + 3 step spans + 2 tool child spans
+	assert !otlp_json.contains('sk-secret-123456')
+	assert !otlp_json.contains('Bearer secret-tok')
+	assert otlp_json.contains('"resourceSpans"')
+	assert otlp_json.contains('"gen_ai.operation.name"')
+	assert otlp_json.contains('"invoke_agent"')
+	assert otlp_json.contains('"execute_tool"')
+	assert otlp_json.contains('"gen_ai.usage.input_tokens"')
+	assert otlp_json.contains('"120"')
+	assert otlp_json.contains('"gen_ai.usage.cache_read.input_tokens"')
+	assert otlp_json.contains('"tool_error"')
+
+	// Determinism: exporting twice yields byte-identical OTLP JSON.
+	otlp_json_2, _ := atif_to_otlp_payload(raw_trace, 'trace.json') or { panic(err) }
+	assert otlp_json == otlp_json_2
+
+	// File export roundtrip via run_eval_export
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-otlp-test-${uuid.new_v4().str()}')
+	os.mkdir_all(tmp_dir) or { panic(err) }
+	defer { os.rmdir_all(tmp_dir) or {} }
+	in_path := os.join_path(tmp_dir, 'trace.json')
+	out_path := os.join_path(tmp_dir, 'sub', 'otlp.json')
+	os.write_file(in_path, raw_trace) or { panic(err) }
+	run_eval_export([in_path, '--otlp', '--out', out_path, '--json']) or { panic(err) }
+	written := os.read_file(out_path) or { panic(err) }
+	assert written.trim_space() == otlp_json
 }

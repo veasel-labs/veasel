@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type Accessor } from "solid-js"
-import { getTreeSitterClient, type KeyEvent, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
+import { CodeRenderable, getTreeSitterClient, type KeyEvent, type MarkdownRenderable, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer } from "@opentui/solid"
 import type { Theme } from "../themes"
 import type { ChatTurn } from "../chat-history"
@@ -152,23 +152,38 @@ function SegmentLines(props: { segments: TranscriptSegment[] }) {
 function AssistantMarkdown(props: { content: string; streaming: boolean }) {
   const colors = useSolidTheme()
   const renderer = useRenderer()
+  let markdownRef: MarkdownRenderable | undefined
   const syntaxStyle = createMemo(() => createMarkdownSyntaxStyle(colors, renderer.nativeScene))
   // Destroy each superseded native style when the theme recreates it, not
   // only the latest one at unmount (#554). The cleanup runs in the same
   // synchronous flush that applies the new style to <markdown>, whose
   // setter invalidates pending highlights, so no async highlight can read
   // the destroyed style.
+  // Also invalidate any in-flight CodeRenderable highlight passes on unmount /
+  // renderer teardown before OpenTUI tears down the shared TreeSitterClient,
+  // so stale highlight promises exit quietly instead of warning on teardown.
+  onCleanup(() => {
+    if (markdownRef && !markdownRef.isDestroyed) {
+      for (const block of markdownRef.blocks) {
+        if (block.renderable instanceof CodeRenderable && !block.renderable.isDestroyed) {
+          block.renderable.content = ""
+        }
+      }
+    }
+  })
   createEffect(() => {
     const style = syntaxStyle()
     onCleanup(() => style.destroy())
   })
   return (
     <markdown
+      ref={(el: MarkdownRenderable) => {
+        markdownRef = el
+      }}
       syntaxStyle={syntaxStyle()}
       content={props.content}
       fg={colors.assistantText}
       streaming={props.streaming}
-      internalBlockMode="top-level"
       conceal={true}
       treeSitterClient={getTreeSitterClient()}
       bg={colors.shellBg}

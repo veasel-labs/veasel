@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { createEffect, createMemo, createSignal, Show } from "solid-js"
 import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
-import { useKeyboard } from "@opentui/solid"
+import { useKeyboard, useRenderer } from "@opentui/solid"
 import { SolidComposer } from "./composer"
 import { SolidTranscript, type ToolAwareMessage } from "./transcript"
 import { activityToggleShortcut } from "./activity-group"
@@ -84,6 +84,8 @@ export type SolidAppProps = {
   status?: string
   sessionTitle?: string
   directory?: string
+  /** Use terminal alternate screen buffer (false for `--no-alt-screen` inline scrollback). */
+  altScreen?: boolean
   /** Seed messages for the conversation pane (fixture / tests / demo). */
   initialMessages?: ToolAwareMessage[]
   /**
@@ -140,6 +142,8 @@ const demoFixture: ToolAwareMessage[] = [
 ]
 
 function AppShell(props: SolidAppProps) {
+  const renderer = useRenderer()
+  const inlineMode = () => props.altScreen === false || renderer.screenMode === "main-screen"
   const colors = useSolidTheme()
   const dialog = useDialog()
   const toast = useToast()
@@ -579,6 +583,9 @@ function AppShell(props: SolidAppProps) {
           <strong>VEASEL</strong>
           <span style={{ fg: colors.brand }}> / </span>
           <span style={{ fg: colors.headerMeta }}>CODE</span>
+          <Show when={inlineMode()}>
+            <span style={{ fg: colors.muted }}> · inline</span>
+          </Show>
         </text>
         <text fg={colors.localStatus} wrapMode="none">● {status()}</text>
       </box>

@@ -20,7 +20,7 @@ import { ComposerRenderable } from "./composer-input"
 import { mergeChatTurns, pageMayHaveOlder, type ChatTurn } from "./chat-history"
 import { isConnectCommand, isModelSettingsCommand, renderHelp, unknownSlashCommand } from "./help"
 import { filterModelCatalog, filterModelProviders, formatModelCatalogCostBadge, formatModelCatalogContextBadge, moveProviderPickerScope, providerPickerScopeLabel, prioritizeModelProviders, safeModelCatalogText, type ModelCatalogEntry, type ModelProvider, type ProviderPickerScope } from "./model-providers"
-import { formatTuiHelp, formatTuiVersion, parseTuiCliAction } from "./cli"
+import { formatTuiHelp, formatTuiVersion, parseTuiCliOptions, resolveTuiRendererConfig } from "./cli"
 import {
   activeReviewIndex,
   moveActiveReviewIndex,
@@ -358,12 +358,12 @@ function selectStyle() {
 }
 
 const tuiVersion = process.env.VEASEL_TUI_VERSION ?? "development"
-const tuiCliAction = parseTuiCliAction(process.argv)
-if (tuiCliAction === "help") {
+const tuiCliOptions = parseTuiCliOptions(process.argv)
+if (tuiCliOptions.action === "help") {
   console.log(formatTuiHelp(tuiVersion))
   process.exit(0)
 }
-if (tuiCliAction === "version") {
+if (tuiCliOptions.action === "version") {
   console.log(formatTuiVersion(tuiVersion))
   process.exit(0)
 }
@@ -506,7 +506,9 @@ try {
   console.error(`veasel: ${error instanceof Error ? error.message : String(error)}`)
   process.exit(1)
 }
-const renderer = await createCliRenderer({ exitOnCtrlC: true })
+const renderer = await createCliRenderer(
+  resolveTuiRendererConfig(tuiCliOptions, { exitOnCtrlC: true }),
+)
 const controller = new AbortController()
 const chatHistoryPageSize = 100
 

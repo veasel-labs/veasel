@@ -1,5 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  clearThreadStash,
+  readPersistedThreadDraft,
+  writePersistedThreadDraft,
+} from '../features/focus/promptStashStore';
 import type { LiveText } from '../features/focus/timeline';
 import type {
   FocusBridge,
@@ -75,12 +80,17 @@ export class FocusStore {
   getBackendDown = (): boolean => this.backendDown;
 
   getDraft(threadId: string): string {
-    return this.drafts.get(threadId) ?? '';
+    const cached = this.drafts.get(threadId);
+    if (cached !== undefined) return cached;
+    const persisted = readPersistedThreadDraft(threadId);
+    if (persisted) this.drafts.set(threadId, persisted);
+    return persisted;
   }
 
   setDraft(threadId: string, text: string): void {
     if (text) this.drafts.set(threadId, text);
     else this.drafts.delete(threadId);
+    writePersistedThreadDraft(threadId, text);
   }
 
   getTimeline(id: string | null): ThreadTimeline {
@@ -186,6 +196,7 @@ export class FocusStore {
         this.threads = this.threads.filter((thread) => thread.id !== update.threadId);
         this.timelines.delete(update.threadId);
         this.drafts.delete(update.threadId);
+        clearThreadStash(update.threadId);
         break;
       case 'event': {
         this.flushDeltas(false);

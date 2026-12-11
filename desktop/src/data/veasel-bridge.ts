@@ -19,6 +19,7 @@ import type {
   FocusCreateThreadInput,
   FocusGitChanges,
   FocusGitDiff,
+  FocusGitWorktreeCatalog,
   FocusEvent,
   FocusLiveUpdate,
   FocusPermissionMode,
@@ -859,6 +860,15 @@ export function createVeaselFocusBridge(options: {
           `/v1/sessions/${encodeURIComponent(id)}/workspace/git/diff?path=${encodeURIComponent(path)}&staged=${staged}`,
         ),
       );
+    },
+
+    gitWorktrees(id: string): Promise<FocusResult<FocusGitWorktreeCatalog>> {
+      return result(async () => {
+        const raw = await request<Partial<FocusGitWorktreeCatalog>>(
+          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/worktrees`,
+        );
+        return { worktrees: Array.isArray(raw.worktrees) ? raw.worktrees : [] };
+      });
     },
 
     onUpdate(listener: (update: FocusLiveUpdate) => void): () => void {

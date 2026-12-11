@@ -12,6 +12,7 @@ export interface IpcDeps {
   getHarness: () => HarnessController | null;
   getMcpSecrets?: () => McpSecretStore | null;
   chooseProjectDirectory?: (defaultPath: string) => Promise<string | null>;
+  openPath?: (targetPath: string) => Promise<boolean>;
   /** When set, rewrite backend.url to the same-origin renderer proxy. */
   getPublicBackendUrl?: () => string | null;
 }
@@ -98,6 +99,12 @@ export function registerIpc(deps: IpcDeps): void {
   ipcMain.handle('atk:project-choose-directory', async (_event, defaultPath: unknown) => {
     if (typeof defaultPath !== 'string') return null;
     return deps.chooseProjectDirectory?.(defaultPath) ?? null;
+  });
+  ipcMain.handle('atk:open-path', async (_event, targetPath: unknown) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.length > 4096 || targetPath.includes('\0')) {
+      return false;
+    }
+    return deps.openPath?.(targetPath) ?? false;
   });
 
   ipcMain.handle('atk:pty-list', () => deps.getTerminals()?.list() ?? []);

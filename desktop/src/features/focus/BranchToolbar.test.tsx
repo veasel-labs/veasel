@@ -1,0 +1,182 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FocusProvider, FocusStore } from '../../data/focus';
+import type { FocusBridge, FocusThread } from '../../types/focus';
+import { BranchToolbar, resolveBranchEnvironment } from './BranchToolbar';
+
+const makeThread = (patch: Partial<FocusThread> = {}): FocusThread => ({
+  id: 'th_branch_1',
+  title: 'Branch test session',
+  workspace: '/ws/repo',
+  projectName: 'repo',
+  cwd: '/ws/repo',
+  provider: 'claude',
+  model: null,
+  resolvedModel: null,
+  permissionMode: 'ask',
+  providerSessionId: null,
+  status: 'idle',
+  createdAt: '2026-12-10T00:00:00.000Z',
+  updatedAt: '2026-12-10T00:00:00.000Z',
+  turns: 0,
+  lastError: null,
+  usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null },
+  ...patch,
+});
+
+function makeQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+}
+
+function makeBridge(overrides: Partial<FocusBridge> = {}): FocusBridge {
+  return {
+    providers: async () => [],
+    listThreads: async () => [],
+    listOperations: async () => [],
+    createThread: async () => ({ ok: false, error: 'unused' }),
+    readThread: async () => null,
+    updateThread: async () => ({ ok: false, error: 'unused' }),
+    deleteThread: async () => ({ ok: true, value: true }),
+    send: async () => ({ ok: true, value: true }),
+    respondApproval: async () => ({ ok: true, value: true }),
+    respondUserInput: async () => ({ ok: true, value: true }),
+    interrupt: async () => ({ ok: true, value: true }),
+    gitChanges: async () => ({ ok: true, value: { branch: 'main', changes: [], truncated: false } }),
+    gitDiff: async () => ({ ok: true, value: { path: '', staged: false, diff: '', truncated: false } }),
+    onUpdate: () => () => undefined,
+    ...overrides,
+  };
+}
+
+describe('resolveBranchEnvironment', () => {
+  it('identifies Local vs Worktree mode from worktree catalog', () => {
+    const localEnv = resolveBranchEnvironment({
+      thread: { cwd: '/ws/repo', projectName: 'repo' },
+      gitChanges: {
+        branch: 'main',
+        changes: [{ index: 'M', worktree: ' ', path: 'a.ts', untracked: false }],
+        truncated: false,
+      },
+      worktrees: [
+        { path: '/ws/repo', branch: 'main', locked: false, missing: false, is_main: true },
+        { path: '/ws/wt-feat', branch: 'feat/ui', locked: false, missing: false, is_main: false },
+      ],
+    });
+    expect(localEnv.envMode).toBe('local');
+    expect(localEnv.branch).toBe('main');
+    expect(localEnv.changeCount).toBe(1);
+    expect(localEnv.isGitRepo).toBe(true);
+
+    const worktreeEnv = resolveBranchEnvironment({
+      thread: { cwd: '/ws/wt-feat/', projectName: 'wt-feat' },
+      gitChanges: { branch: 'feat/ui', changes: [], truncated: false },
+      worktrees: [
+        { path: '/ws/repo', branch: 'main', locked: false, missing: false, is_main: true },
+        { path: '/ws/wt-feat', branch: 'feat/ui', locked: false, missing: false, is_main: false },
+      ],
+    });
+    expect(worktreeEnv.envMode).toBe('worktree');
+    expect(worktreeEnv.branch).toBe('feat/ui');
+    expect(worktreeEnv.changeCount).toBe(0);
+  });
+
+  it('handles non-git folders cleanly without errors', () => {
+    const nonGit = resolveBranchEnvironment({
+      thread: { cwd: '/tmp/notes', projectName: null },
+      gitError: 'the session directory must be a git repository top level',
+      worktrees: [],
+    });
+    expect(nonGit.isGitRepo).toBe(false);
+    expect(nonGit.envMode).toBe('local');
+    expect(nonGit.repoLabel).toBe('notes');
+    expect(nonGit.branch).toBe('');
+  });
+});
+
+describe('BranchToolbar', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shows Worktree badge, branch, dirty change count, and worktree popover', async () => {
+    const onOpenChanges = vi.fn();
+    const onOpenFind = vi.fn();
+    const thread = makeThread({ cwd: '/ws/wt-feat', projectName: 'demo' });
+    const bridge = makeBridge({
+      gitChanges: async () => ({
+        ok: true,
+        value: {
+          branch: 'feat/ergonomics',
+          changes: [
+            { index: 'M', worktree: ' ', path: 'src/a.ts', untracked: false },
+            { index: '?', worktree: '?', path: 'src/b.ts', untracked: true },
+          ],
+          truncated: false,
+        },
+      }),
+      gitWorktrees: async () => ({
+        ok: true,
+        value: {
+          worktrees: [
+            { path: '/ws/repo', branch: 'main', locked: false, missing: false, is_main: true },
+            { path: '/ws/wt-feat', branch: 'feat/ergonomics', locked: false, missing: false, is_main: false },
+          ],
+        },
+      }),
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <BranchToolbar thread={thread} onOpenChanges={onOpenChanges} onOpenFind={onOpenFind} />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    const region = screen.getByRole('region', { name: 'Thread environment' });
+    expect(region).toHaveTextContent('demo');
+    await waitFor(() => expect(region).toHaveTextContent('Worktree'));
+    expect(region).toHaveTextContent('feat/ergonomics');
+    expect(region).toHaveTextContent('2 changes');
+
+    await user.click(screen.getByRole('button', { name: /2 changes/ }));
+    expect(onOpenChanges).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Find' }));
+    expect(onOpenFind).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: /Worktrees \(2\)/ }));
+    const popover = screen.getByRole('region', { name: 'Linked worktrees' });
+    expect(popover).toHaveTextContent('/ws/repo');
+    expect(popover).toHaveTextContent('/ws/wt-feat');
+  });
+
+  it('falls back gracefully to Folder badge on non-git directories', async () => {
+    const bridge = makeBridge({
+      gitChanges: async () => ({ ok: false, error: 'not a git repository' }),
+      gitWorktrees: async () => ({ ok: false, error: 'not a git repository' }),
+    });
+
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <BranchToolbar
+            thread={makeThread({ cwd: '/tmp/plain', projectName: null })}
+            onOpenChanges={vi.fn()}
+            onOpenFind={vi.fn()}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    const region = screen.getByRole('region', { name: 'Thread environment' });
+    expect(region).toHaveTextContent('plain');
+    expect(region).toHaveTextContent('Local');
+    await waitFor(() => expect(region).toHaveTextContent('Folder'));
+  });
+});

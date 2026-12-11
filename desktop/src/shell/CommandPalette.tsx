@@ -5,6 +5,7 @@ import { useProjects } from '../data/projects';
 import { requestOpenTeamwork } from '../data/teamwork';
 import { useTerminalSessions } from '../data/terminal';
 import { setThemePreference } from '../design/theme';
+import { OPEN_THREAD_FIND_EVENT } from '../features/focus/Conversation';
 import { requestOnboardingReplay } from '../features/onboarding/complete';
 import { projectWorldCommands, resolveProjectWorldJump, resolveWorldJump } from '../features/world/worldJumps';
 import { Button, Dialog, Kbd, TextInput, VisuallyHidden } from '../ui';
@@ -126,6 +127,10 @@ export function CommandPalette() {
           case 'start-teamwork':
             navigate(href('/focus'));
             requestOpenTeamwork();
+            return;
+          case 'find-in-thread':
+            navigate(href('/focus'));
+            window.dispatchEvent(new Event(OPEN_THREAD_FIND_EVENT));
             return;
           case 'restart-backend':
             setRestartConfirmOpen(true);

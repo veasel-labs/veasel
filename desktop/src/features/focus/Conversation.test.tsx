@@ -5,6 +5,7 @@ import { FocusProvider, FocusStore } from '../../data/focus';
 import type { AtkBridge } from '../../types/electron';
 import type { FocusBridge, FocusEvent, FocusEventBody, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Conversation } from './Conversation';
+import { resetPromptStashForTest } from './promptStashStore';
 
 const thread = (patch: Partial<FocusThread> = {}): FocusThread => ({
   id: 'th_test000001',
@@ -56,10 +57,12 @@ function setup(current: FocusThread, events: FocusEvent[], providerStatus = prov
 }
 
 beforeEach(() => {
+  resetPromptStashForTest();
   Element.prototype.scrollBy ??= () => undefined;
 });
 
 afterEach(() => {
+  resetPromptStashForTest();
   delete window.atk;
 });
 
@@ -364,5 +367,58 @@ describe('Conversation', () => {
       ]),
     );
     expect(await screen.findByText(/Result uncertain/)).toBeInTheDocument();
+  });
+
+  it('opens ThreadFindBar on Ctrl+F, navigates matches, filters turns, and closes with Escape', async () => {
+    const events: FocusEvent[] = [
+      { seq: 1, at: '2026-11-12T00:00:00.000Z', turn: 1, type: 'user', text: 'Audit token refresh' },
+      {
+        seq: 2,
+        at: '2026-11-12T00:00:01.000Z',
+        turn: 1,
+        type: 'assistant',
+        itemId: 'a1',
+        text: 'Checked token expiry.',
+      },
+      { seq: 3, at: '2026-11-12T00:00:02.000Z', turn: 2, type: 'user', text: 'Fix billing retry' },
+      { seq: 4, at: '2026-11-12T00:00:03.000Z', turn: 2, type: 'assistant', itemId: 'a2', text: 'Updated billing.' },
+    ];
+    const { user } = setup(thread(), events);
+
+    await screen.findByText('Audit token refresh');
+    await user.keyboard('{Control>}f{/Control}');
+
+    const searchBox = screen.getByRole('searchbox', { name: 'Find in conversation' });
+    expect(searchBox).toHaveFocus();
+    await user.type(searchBox, 'token');
+    expect(screen.getByText('1/2')).toBeInTheDocument();
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByText('2/2')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Filter' }));
+    expect(screen.getByRole('log', { name: 'Conversation' })).not.toHaveTextContent('Fix billing retry');
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('searchbox', { name: 'Find in conversation' })).toBeNull();
+  });
+
+  it('persists drafts across store reload and supports Stash/Restore in the composer', async () => {
+    const { user, unmount } = setup(thread(), []);
+    const box = await screen.findByLabelText('Message');
+    await user.type(box, 'Half-written prompt');
+
+    // Simulate page reload with a fresh FocusStore instance.
+    unmount();
+    setup(thread(), []);
+    expect(await screen.findByLabelText('Message')).toHaveValue('Half-written prompt');
+
+    await user.click(screen.getByRole('button', { name: 'Stash' }));
+    expect(screen.getByLabelText('Message')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Stashed (1)' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Stashed (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Restore' }));
+    expect(screen.getByLabelText('Message')).toHaveValue('Half-written prompt');
   });
 });

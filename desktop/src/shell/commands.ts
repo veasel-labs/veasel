@@ -11,7 +11,7 @@ export type PaletteAction =
   | { type: 'world-project'; projectName: string }
   | {
       type: 'session';
-      intent: 'new-terminal' | 'start-teamwork' | 'restart-backend' | 'replay-onboarding';
+      intent: 'new-terminal' | 'start-teamwork' | 'find-in-thread' | 'restart-backend' | 'replay-onboarding';
     }
   | { type: 'theme'; theme: 'meadow' | 'dusk' | 'system' }
   | { type: 'help'; intent: 'shortcuts' };
@@ -74,6 +74,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     hint: 'Coordinate a multi-agent team with optional scoping interview',
     keywords: ['teamwork', 'team', 'agents', 'interview', 'multi-agent'],
     action: { type: 'session', intent: 'start-teamwork' },
+  },
+  {
+    id: 'session:find-in-thread',
+    group: 'Session',
+    title: 'Find in conversation',
+    hint: 'Search messages and tool output in the active Focus session',
+    keys: ['Ctrl', 'F'],
+    keywords: ['find', 'search', 'focus', 'thread'],
+    action: { type: 'session', intent: 'find-in-thread' },
   },
   {
     id: 'session:new-terminal',

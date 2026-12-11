@@ -45,6 +45,18 @@ async function chooseProjectDirectory(defaultPath: string): Promise<string | nul
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
+async function openLocalFile(targetPath: string): Promise<boolean> {
+  if (!path.isAbsolute(targetPath)) return false;
+  try {
+    const resolved = fs.realpathSync(targetPath);
+    if (!fs.statSync(resolved).isFile()) return false;
+    const error = await shell.openPath(resolved);
+    return error === '';
+  } catch {
+    return false;
+  }
+}
+
 async function resolveRendererUrl(): Promise<string> {
   const devUrl = process.env.ATK_DESKTOP_DEV_URL;
   if (devUrl) return devUrl;
@@ -186,6 +198,7 @@ async function createWindow(): Promise<void> {
       getMcpSecrets: () => mcpSecrets,
       getPublicBackendUrl: () => rendererServer?.url ?? null,
       chooseProjectDirectory,
+      openPath: openLocalFile,
     });
     ipcRegistered = true;
   }

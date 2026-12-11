@@ -26,6 +26,7 @@ import { useTerminalSessions } from '../../data/terminal';
 import { OPEN_TERMINAL_DOCK_EVENT } from '../../shell/events';
 import type { FocusPermissionMode, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Button, ConfirmAction, PixelIcon } from '../../ui';
+import { BranchToolbar } from './BranchToolbar';
 import { Conversation } from './Conversation';
 import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels';
 import { NewSession } from './NewSession';
@@ -366,7 +367,7 @@ function Inspector({
         aria-labelledby={tab === 'changes' ? 'inspector-tab-changes' : 'inspector-tab-teamwork'}
       >
         {tab === 'changes' ? (
-          <SessionChanges key={thread.id} threadId={thread.id} />
+          <SessionChanges key={thread.id} threadId={thread.id} threadCwd={thread.cwd} />
         ) : (
           <TeamworkPanel
             key={`${thread.id}:${teamworkSnapshot?.run.id ?? 'none'}`}
@@ -407,6 +408,7 @@ export default function FocusView() {
   const [teamworkModalOpen, setTeamworkModalOpen] = useState(false);
   const [teamworkForceGoal, setTeamworkForceGoal] = useState(false);
   const [teamworkDefaults, setTeamworkDefaults] = useState<TeamworkModalDefaults | null>(null);
+  const [findOpenRequestId, setFindOpenRequestId] = useState(0);
 
   useEffect(() => {
     const query = window.matchMedia(WIDE_WINDOW);
@@ -598,11 +600,20 @@ export default function FocusView() {
               onError={showError}
               onDeleted={() => select(null)}
             />
+            <BranchToolbar
+              thread={active}
+              onOpenChanges={() => {
+                setInspectorTab('changes');
+                setInspectorOpen(true);
+              }}
+              onOpenFind={() => setFindOpenRequestId((id) => id + 1)}
+            />
             <Conversation
               thread={active}
               provider={provider}
               onError={showError}
               onTeamworkCommand={(cmd) => void handleTeamworkCommand(cmd)}
+              findOpenRequestId={findOpenRequestId}
             />
           </>
         ) : requested && !loaded ? (

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusBridge } from '../../data/focus';
 import {
   approveWorkspaceEdit,
@@ -10,6 +10,7 @@ import {
 } from '../../data/teamwork';
 import type { FocusGitChange } from '../../types/focus';
 import { Button } from '../../ui';
+import { buildSplitDiffRows, parseDiffHunks, resolveSessionFilePath } from './diffFileActions';
 import styles from './focus.module.css';
 
 const STATE_LABEL: Record<string, string> = {
@@ -49,24 +50,89 @@ export function DiffLines({ path, diff }: { path: string; diff: string }) {
   );
 }
 
+function SplitDiffPreview({ path, diff }: { path: string; diff: string }) {
+  const rows = useMemo(() => buildSplitDiffRows(diff), [diff]);
+  return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable diff region must be keyboard-reachable
+    <div className={styles.splitDiff} role="region" aria-label={`Changes to ${path}`} tabIndex={0}>
+      {rows.map((row, index) =>
+        row.kind === 'hunk' ? (
+          <div key={`hunk-${index}`} className={styles.splitDiffHunk}>
+            {row.header}
+          </div>
+        ) : (
+          <div key={`row-${index}`} className={styles.splitDiffRow}>
+            <div className={styles.splitDiffCell} data-change={row.left?.kind}>
+              <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
+              <code>{row.left?.text ?? ''}</code>
+            </div>
+            <div className={styles.splitDiffCell} data-change={row.right?.kind}>
+              <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>
+              <code>{row.right?.text ?? ''}</code>
+            </div>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
+
 /**
  * What the agent changed, read straight from the repository the session runs in (Veasel backend
  * `workspace/git/changes` and `workspace/git/diff`), plus pending `WorkspaceEditProposal`s
  * awaiting user review and explicit Approve/Reject.
  */
-export function SessionChanges({ threadId }: { threadId: string }) {
+export function SessionChanges({ threadId, threadCwd }: { threadId: string; threadCwd?: string }) {
   const bridge = useFocusBridge();
   const queryClient = useQueryClient();
   const baseUrl = useResolvedVeaselBackendUrl();
   const [selected, setSelected] = useState<{ path: string; staged: boolean } | null>(null);
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setSelected(null);
     setSelectedProposalId(null);
     setActionError(null);
+    setCopyFeedback(null);
   }, [threadId]);
+
+  useEffect(() => () => void (copyTimer.current && clearTimeout(copyTimer.current)), []);
+
+  const flashCopied = (label: string) => {
+    setCopyFeedback(label);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopyFeedback(null), 2_000);
+  };
+
+  const copyText = (value: string, label: string) => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setActionError('Clipboard is unavailable in this environment.');
+      return;
+    }
+    void navigator.clipboard.writeText(value).then(
+      () => {
+        setActionError(null);
+        flashCopied(label);
+      },
+      () => setActionError(`Could not copy ${label.toLowerCase()}.`),
+    );
+  };
+
+  const openExternal = (fullPath: string) => {
+    const openPath = typeof window !== 'undefined' ? window.atk?.openPath : undefined;
+    if (!openPath) return;
+    void openPath(fullPath).then(
+      (ok) => {
+        if (!ok) setActionError(`Could not open ${fullPath}.`);
+        else setActionError(null);
+      },
+      () => setActionError(`Could not open ${fullPath}.`),
+    );
+  };
 
   const edits = useQuery({
     queryKey: ['workspace-edits', threadId],
@@ -147,6 +213,10 @@ export function SessionChanges({ threadId }: { threadId: string }) {
     staleTime: 0,
     retry: false,
   });
+
+  const activeFullPath = active ? resolveSessionFilePath(threadCwd, active.path) : null;
+  const canOpenExternal = Boolean(activeFullPath && typeof window !== 'undefined' && window.atk?.openPath);
+  const diffHunks = useMemo(() => (diff.data?.diff ? parseDiffHunks(diff.data.diff) : []), [diff.data?.diff]);
 
   const pendingSection =
     pendingProposals.length > 0 ? (
@@ -271,6 +341,68 @@ export function SessionChanges({ threadId }: { threadId: string }) {
           ))}
         </ul>
         {changes.data?.truncated ? <p className={styles.toolNote}>Only the first changes are listed.</p> : null}
+        {active ? (
+          <div className={styles.diffToolbar} role="toolbar" aria-label="File diff actions">
+            <div className={styles.diffToolbarGroup}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => copyText(active.path, 'Relative path')}
+                title="Copy relative file path"
+              >
+                Copy path
+              </Button>
+              {activeFullPath ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => copyText(activeFullPath, 'Full path')}
+                  title={`Copy ${activeFullPath}`}
+                >
+                  Copy full path
+                </Button>
+              ) : null}
+              {canOpenExternal && activeFullPath ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => openExternal(activeFullPath)}
+                  title="Open file in external editor"
+                >
+                  Open in editor
+                </Button>
+              ) : null}
+            </div>
+            <div className={styles.diffToolbarGroup}>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={diffMode === 'unified'}
+                onClick={() => setDiffMode('unified')}
+              >
+                Unified
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={diffMode === 'split'}
+                onClick={() => setDiffMode('split')}
+              >
+                Split
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {copyFeedback ? (
+          <p className={styles.diffFeedback} role="status" aria-live="polite">
+            Copied {copyFeedback}
+          </p>
+        ) : null}
+        {actionError && pendingProposals.length === 0 ? (
+          <p className={styles.proposalError} role="alert">
+            {actionError}
+          </p>
+        ) : null}
         {active && activeEntry?.untracked ? (
           <p className={styles.quiet}>{active.path} is a new file that git does not track yet.</p>
         ) : null}
@@ -279,7 +411,30 @@ export function SessionChanges({ threadId }: { threadId: string }) {
             {diff.error.message}
           </p>
         ) : null}
-        {diff.data && active ? <DiffLines path={active.path} diff={diff.data.diff || '(no textual changes)'} /> : null}
+        {diff.data && active ? (
+          <>
+            {diffHunks.length > 0 ? (
+              <div className={styles.hunkBar} aria-label="Diff hunks">
+                {diffHunks.map((hunk) => (
+                  <button
+                    key={hunk.index}
+                    type="button"
+                    className={styles.hunkCopyButton}
+                    onClick={() => copyText(hunk.patchText, `Hunk ${hunk.index + 1}`)}
+                    title={`Copy patch for ${hunk.header}`}
+                  >
+                    Copy hunk {hunk.index + 1}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {diffMode === 'split' && diff.data.diff ? (
+              <SplitDiffPreview path={active.path} diff={diff.data.diff} />
+            ) : (
+              <DiffLines path={active.path} diff={diff.data.diff || '(no textual changes)'} />
+            )}
+          </>
+        ) : null}
       </section>
     </>
   );

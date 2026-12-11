@@ -9,7 +9,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "danger": "^14.1.0",
+    "danger": "^14.2.0",
     "typescript": "^6.0.3"
   }
 }

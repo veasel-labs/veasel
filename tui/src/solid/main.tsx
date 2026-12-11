@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { resolveLoopbackApiBase, VeaselApiClient } from "../api-client"
 import { connectAuthenticated } from "../backend-auth"
+import { parseTuiCliOptions, resolveTuiRendererConfig } from "../cli"
 
 // Load the renderer and full UI graph only after the lightweight CLI entry
 // has selected the interactive path.
@@ -8,6 +9,9 @@ const [{ render }, { LiveApp }] = await Promise.all([
   import("@opentui/solid"),
   import("./live-app"),
 ])
+
+const tuiCliOptions = parseTuiCliOptions(process.argv)
+const rendererConfig = resolveTuiRendererConfig(tuiCliOptions)
 
 const controller = new AbortController()
 const apiBase = resolveLoopbackApiBase()
@@ -27,10 +31,14 @@ const quit = () => {
 process.on("SIGINT", quit)
 process.on("SIGTERM", quit)
 
-await render(() => (
-  <LiveApp
-    api={api}
-    directory={process.env.VEASEL_PROJECT_DIR ?? process.cwd()}
-    onQuit={quit}
-  />
-))
+await render(
+  () => (
+    <LiveApp
+      api={api}
+      directory={process.env.VEASEL_PROJECT_DIR ?? process.cwd()}
+      altScreen={tuiCliOptions.altScreen}
+      onQuit={quit}
+    />
+  ),
+  rendererConfig,
+)

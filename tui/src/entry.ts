@@ -1,15 +1,15 @@
 import { existsSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { formatTuiHelp, formatTuiVersion, parseTuiCliAction } from "./cli"
+import { formatTuiHelp, formatTuiVersion, parseTuiCliOptions } from "./cli"
 
-const tuiCliAction = parseTuiCliAction(process.argv)
+const tuiCliOptions = parseTuiCliOptions(process.argv)
 const tuiVersion = process.env.VEASEL_TUI_VERSION ?? "development"
 
-if (tuiCliAction === "help") {
+if (tuiCliOptions.action === "help") {
   console.log(formatTuiHelp(tuiVersion))
   process.exit(0)
 }
-if (tuiCliAction === "version") {
+if (tuiCliOptions.action === "version") {
   console.log(formatTuiVersion(tuiVersion))
   process.exit(0)
 }

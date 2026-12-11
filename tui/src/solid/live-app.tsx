@@ -206,6 +206,8 @@ type QueuedFollowUp = {
 export type LiveAppProps = {
   api: VeaselApiClient
   directory?: string
+  /** Use terminal alternate screen buffer (false for `--no-alt-screen` inline scrollback). */
+  altScreen?: boolean
   onQuit?: () => void
 }
 
@@ -219,7 +221,9 @@ function sessionEntry(session: ApiSession): SolidSessionEntry {
 }
 
 function LiveAppShell(props: LiveAppProps) {
-  const attention = createAttentionNotifier(useRenderer())
+  const renderer = useRenderer()
+  const attention = createAttentionNotifier(renderer)
+  const inlineMode = () => props.altScreen === false || renderer.screenMode === "main-screen"
   const terminalDimensions = useTerminalDimensions()
   const colors = useSolidTheme()
   const dialog = useDialog()
@@ -3418,10 +3422,13 @@ function LiveAppShell(props: LiveAppProps) {
         paddingLeft={1}
         paddingRight={1}
       >
-        <text fg={colors.headerTitle} wrapMode="none">
+        <text fg={colors.headerTitle} wrapMode="none" flexShrink={0}>
           <strong>VEASEL</strong>
           <span style={{ fg: colors.brand }}> / </span>
           <span style={{ fg: colors.headerMeta }}>CODE</span>
+          <Show when={inlineMode() && terminalColumns() >= 56}>
+            <span style={{ fg: colors.muted }}> · inline</span>
+          </Show>
         </text>
         {/* Below 44 columns the full status overlaps the wordmark; keep
             only the connection dot segment (e.g. "● connected"). */}

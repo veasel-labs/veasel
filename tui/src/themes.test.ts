@@ -136,7 +136,7 @@ describe("TUI themes", () => {
     expect(defaultThemeId).toBe("mint")
     expect(themes.mint.brand).toBe("#9af7c9")
     expect(themes.mint.headerTitle).toBe("#9af7c9")
-    expect(themes.mint.shellBg).toBe("#0c0f12")
+    expect(themes.mint.shellBg).toBe("#0b0e12")
     expect(themes.mint.localStatus).toBe(themes.mint.brand)
   })
 

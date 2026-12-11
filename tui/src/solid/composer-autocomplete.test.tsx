@@ -287,4 +287,56 @@ describe("SolidComposer autocomplete", () => {
 
     expect(drafts[drafts.length - 1]).toBe("/hel")
   })
+
+  test("renders left-rail dock metadata strip for modelLabel, permissionMode, agentLabel, and busy state", async () => {
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            modelLabel="claude-sonnet"
+            permissionMode="accept-edits"
+            agentLabel="coder"
+            attachments={[
+              { id: "att-1", path: "/tmp/file.ts", name: "file.ts", kind: "file", bytes: 42 },
+            ]}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("❯")
+    expect(frame).toContain("◆ claude-sonnet")
+    expect(frame).toContain("accept-edits")
+    expect(frame).toContain("coder")
+    expect(frame).toContain("Enter send · / commands")
+    expect(frame).toContain("@file.ts")
+    expect(frame).toContain("Ctrl+Shift+X clear")
+    expect(frame).not.toContain("┌─ Compose")
+
+    const busySetup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            modelLabel="claude-sonnet"
+            permissionMode="bypass"
+            busy={true}
+          />
+        </box>
+      ),
+      size,
+    )
+    setups.push(busySetup)
+    await busySetup.renderOnce()
+
+    const busyFrame = busySetup.captureCharFrame()
+    expect(busyFrame).toContain("◆ claude-sonnet")
+    expect(busyFrame).toContain("bypass")
+    expect(busyFrame).toContain("Esc cancel")
+  })
 })

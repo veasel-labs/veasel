@@ -8,6 +8,7 @@ import {
   type ApiSessionOperation,
   type ApiTeamworkIntegrateResponse,
   type ApiTeamworkRunSnapshot,
+  type ModelSettingsView,
   type SessionTurnCompletion,
   type VeaselApiClient,
 } from "../api-client"
@@ -22,11 +23,14 @@ import {
 import { prefersReducedMotion } from "../reduced-motion"
 import { liveStreamStatusMessage } from "../transcript-scroll"
 import { formatProviderConnectionError } from "../settings-errors"
-import { homeFooterHint, homeFooterHintForWidth } from "../footer-hints"
+import { homeFooterHintForWidth, sessionFooterForMode } from "../footer-hints"
+import { pathMentionAt } from "../path-autocomplete"
+import { skillMentionAt } from "../skill-autocomplete"
+import { headerStatusColor, truncateHeaderStatus } from "./app"
 import {
   isBuiltinThemeId,
+  resolveTheme,
   saveThemeId,
-  themes,
 } from "../themes"
 import { DialogProvider, useDialog } from "./ui/dialog"
 import { ToastProvider, useToast } from "./ui/toast"
@@ -186,7 +190,6 @@ import {
 } from "./composer-attachments"
 
 /** Solid live chrome: Open/Workspaces use session git worktree HTTP. */
-const liveFooterHint = `Ctrl+R reviews · ${paletteShortcut.label} commands · Ctrl+X stop turn · Ctrl+Shift+X cancel queued follow-up · ${homeFooterHint} · Ctrl+O open · Ctrl+W worktrees`
 const historyPageSize = 100
 import {
   type SolidOpenProject,
@@ -227,6 +230,61 @@ function sessionEntry(session: ApiSession): SolidSessionEntry {
   }
 }
 
+/** Format active model / local CLI harness pill for the composer footer. */
+export function formatActiveModelPill(
+  view?: ModelSettingsView,
+  session?: Pick<ApiSession, "preferred_provider" | "preferred_model">,
+): string | undefined {
+  const preferredProvider = session?.preferred_provider?.trim()
+  if (preferredProvider) {
+    const cli = view?.cli_providers?.find((item) => item.id === preferredProvider)
+    const preferredModel = session?.preferred_model?.trim()
+    if (cli) {
+      if (preferredModel && preferredModel !== "default") {
+        return `${preferredProvider}/${preferredModel} (CLI)`
+      }
+      if (cli.account_mode) {
+        return `${cli.name || preferredProvider} · ${cli.account_mode.toUpperCase()} (CLI)`
+      }
+      return `${preferredProvider}/${preferredModel || "default"} (CLI)`
+    }
+    const isCli =
+      view?.providers?.find((item) => item.id === preferredProvider)?.protocol === "installed-cli"
+      || preferredModel === "default"
+    const model = preferredModel || view?.profiles?.[preferredProvider]?.model?.trim()
+    if (isCli) return `${preferredProvider}/${model || "default"} (CLI)`
+    return model ? `${preferredProvider}/${model}` : providerLabelFallback(preferredProvider)
+  }
+  if (!view || needsModelSetup(view)) return undefined
+  const provider = view.active_provider?.trim()
+  if (!provider) return undefined
+  const cli = view.cli_providers?.find((item) => item.id === provider)
+  if (view.active_provider_source === "auto-cli") {
+    if (cli) {
+      const plan = cli.account_mode ? ` · ${cli.account_mode.toUpperCase()}` : ""
+      return `${cli.name || provider}${plan} (CLI)`
+    }
+    return `${provider}/default (CLI)`
+  }
+  const model = view.profiles?.[provider]?.model?.trim() || view.active_model?.trim()
+  const isCli =
+    Boolean(cli)
+    || view.providers?.find((item) => item.id === provider)?.protocol === "installed-cli"
+  if (isCli) return `${provider}/${model || "default"} (CLI)`
+  return model ? `${provider}/${model}` : provider
+}
+
+function providerLabelFallback(provider: string): string {
+  return provider
+}
+
+function formatInlineErrorSummary(error: string, columns: number): string {
+  const compact = error.replace(/\s+/g, " ").trim()
+  const max = Math.max(32, columns * 2 - 42)
+  if (compact.length <= max) return compact
+  return `${compact.slice(0, max - 1).trimEnd()}…`
+}
+
 function LiveAppShell(props: LiveAppProps) {
   const renderer = useRenderer()
   const attention = createAttentionNotifier(renderer)
@@ -240,8 +298,29 @@ function LiveAppShell(props: LiveAppProps) {
   const directory = () => sessionDirectory() ?? launchDirectory()
 
   const [sessions, setSessions] = createSignal<SolidSessionEntry[]>([])
+  const [sessionDetailsById, setSessionDetailsById] = createSignal<Record<string, ApiSession>>({})
+  const [modelSettings, setModelSettings] = createSignal<ModelSettingsView | undefined>()
   const [selectedIndex, setSelectedIndex] = createSignal(0)
   const [activeSessionId, setActiveSessionId] = createSignal<string | undefined>()
+  const activeSessionDetails = createMemo(() => {
+    const id = activeSessionId()
+    return id ? sessionDetailsById()[id] : undefined
+  })
+  const activeModelPill = createMemo(() =>
+    formatActiveModelPill(modelSettings(), activeSessionDetails()),
+  )
+  const activeSessionPermissionMode = createMemo(() => {
+    const mode = activeSessionDetails()?.permission_mode?.trim()
+    return mode || "ask"
+  })
+  const rememberSessionDetails = (list: ApiSession[]) => {
+    const next: Record<string, ApiSession> = {}
+    for (const item of list) next[item.id] = item
+    setSessionDetailsById(next)
+  }
+  const upsertSessionDetail = (session: ApiSession) => {
+    setSessionDetailsById((current) => ({ ...current, [session.id]: session }))
+  }
   const [pendingReviewItems, setPendingReviewItems] = createSignal<SolidReviewItem[]>([])
   const [pendingReviewSessionId, setPendingReviewSessionId] = createSignal<string | undefined>()
   const [pendingReviewInventoryError, setPendingReviewInventoryError] = createSignal(false)
@@ -302,7 +381,9 @@ function LiveAppShell(props: LiveAppProps) {
         error: message,
       }),
     )
-    setStatus(formatErrorStatus(message))
+    const firstLine = message.replace(/\s+/g, " ").trim()
+    const summary = firstLine.length > 48 ? `${firstLine.slice(0, 47).trimEnd()}…` : firstLine
+    setStatus(formatErrorStatus(summary))
   }
   const [streaming, setStreaming] = createSignal(false)
   const [streamingText, setStreamingText] = createSignal("")
@@ -634,6 +715,7 @@ function LiveAppShell(props: LiveAppProps) {
                 throw new Error("The active session changed; reopen the runner picker")
               }
               const updated = await props.api.updateSessionTarget(session, provider)
+              upsertSessionDetail(updated)
               await refreshSessions()
               const label = provider || "default model provider"
               if (activeSessionId() !== sessionId) {
@@ -1808,6 +1890,7 @@ function LiveAppShell(props: LiveAppProps) {
   const refreshSessions = async () => {
     try {
       const listed = await props.api.listSessions()
+      rememberSessionDetails(listed)
       setSessions(listed.map(sessionEntry))
       setSelectedIndex((index) => Math.min(index, Math.max(0, listed.length - 1)))
       if (!activeSessionId()) {
@@ -1828,7 +1911,8 @@ function LiveAppShell(props: LiveAppProps) {
     operations: ApiSessionOperation[],
     snapshotRevision: number,
   ) => {
-    const reconciled = operations.map(({ id, status }) => ({ id, status }))
+    const list = Array.isArray(operations) ? operations : []
+    const reconciled = list.map(({ id, status }) => ({ id, status }))
     // Only events received during this fetch supersede its snapshot. Older
     // events must not overwrite a newer server state (e.g. running -> cancelling).
     for (const [id, observed] of observedOperationStatuses) {
@@ -1957,6 +2041,7 @@ function LiveAppShell(props: LiveAppProps) {
   const createSession = async () => {
     try {
       const created = await props.api.createSession("New session", directory())
+      upsertSessionDetail(created)
       await refreshSessions()
       await openSession(sessionEntry(created))
       toast.success(`Created · ${created.title}`, "Session")
@@ -1978,6 +2063,7 @@ function LiveAppShell(props: LiveAppProps) {
     }
     try {
       const forked = await props.api.forkSession(sessionId)
+      upsertSessionDetail(forked)
       await refreshSessions()
       await openSession(sessionEntry(forked))
       toast.success(`Forked · ${forked.title}`, "Session")
@@ -2386,6 +2472,7 @@ function LiveAppShell(props: LiveAppProps) {
       toast.info("Restoring this session's queued turns; try again shortly", "Session recovery")
       return
     }
+    setLastError(undefined)
     if (sending() || queuedFollowUps().length > 0) {
       const queueSessionId = activeTurnSessionId ?? queuedFollowUps().at(-1)?.sessionId
       if (queueSessionId && queueSessionId !== sessionId) {
@@ -2532,6 +2619,7 @@ function LiveAppShell(props: LiveAppProps) {
             api_key: apiKey || undefined,
             max_output_tokens: profileMaxOut,
           })
+          setModelSettings(saved)
           const label = formatActiveModelLabel(saved) ?? `${provider.id}/${model}`
           toast.success(`Connected · ${label}`, "MODEL SETTINGS")
         } catch (error) {
@@ -2605,6 +2693,7 @@ function LiveAppShell(props: LiveAppProps) {
     setComposerFocused(false)
     try {
       const view = await props.api.getModelSettings()
+      setModelSettings(view)
       const rawCli = Array.isArray(view.cli_providers) && view.cli_providers.length > 0
         ? view.cli_providers
         : await props.api.listCliProviders().catch(() => [])
@@ -2642,6 +2731,7 @@ function LiveAppShell(props: LiveAppProps) {
                   model: "default",
                   base_url: "",
                 })
+                setModelSettings(saved)
                 const label = formatActiveModelLabel(saved) ?? `${provider.id}/default`
                 setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
                 toast.success(`Connected · ${provider.name} (${label})`, "CONNECT")
@@ -2757,6 +2847,7 @@ function LiveAppShell(props: LiveAppProps) {
           base_url: baseUrl,
           max_output_tokens: maxOutputTokens,
         })
+        setModelSettings(saved)
         const label = formatActiveModelLabel(saved) ?? `${provider}/${model}`
         toast.success(`Model · ${label}`, "Models")
       } catch (error) {
@@ -2771,6 +2862,7 @@ function LiveAppShell(props: LiveAppProps) {
     setComposerFocused(false)
     try {
       const settings = await props.api.getModelSettings()
+      setModelSettings(settings)
       const rawCli = Array.isArray(settings.cli_providers) && settings.cli_providers.length > 0
         ? settings.cli_providers
         : await props.api.listCliProviders().catch(() => [])
@@ -2886,6 +2978,7 @@ function LiveAppShell(props: LiveAppProps) {
     setComposerFocused(false)
     try {
       const settings = await props.api.getModelSettings()
+      setModelSettings(settings)
       const provider = settings.active_provider
       const providerInfo = settings.providers.find((item) => item.id === provider)
       const profile = settings.profiles[provider]
@@ -2903,12 +2996,13 @@ function LiveAppShell(props: LiveAppProps) {
           const budget = outputBudgetForVariant(id)
           void (async () => {
             try {
-              await props.api.updateModelSettings({
+              const saved = await props.api.updateModelSettings({
                 provider,
                 model: profile.model,
                 base_url: profile.base_url || providerInfo?.base_url || "",
                 max_output_tokens: budget,
               })
+              setModelSettings(saved)
               toast.success(`Variant · ${variantBudgetLabel(id)}`, "Variant")
             } catch (error) {
               toast.info(
@@ -2939,6 +3033,7 @@ function LiveAppShell(props: LiveAppProps) {
     const sessionId = sessionIdForWorktrees()
     try {
       const listed = await props.api.listSessions()
+      rememberSessionDetails(listed)
       setSessions(listed.map(sessionEntry))
       let projects: SolidOpenProject[] = []
       let worktreesByProject = groupWorktreesByProject([])
@@ -3075,6 +3170,7 @@ function LiveAppShell(props: LiveAppProps) {
     void (async () => {
       try {
         const view = await props.api.getModelSettings()
+        setModelSettings(view)
         if (needsModelSetup(view)) {
           // The toast occupies almost the full top row on compact terminals.
           // Keep the brand and tabs visible there; the persistent status still
@@ -3414,6 +3510,24 @@ function LiveAppShell(props: LiveAppProps) {
       switchSessionTab(key.name === "]" ? 1 : -1)
       return
     }
+    if (key.name === "escape" && !key.ctrl && !key.meta && homeComposerOpen()) {
+      key.preventDefault()
+      setHomeComposerOpen(false)
+      setComposerFocused(false)
+      return
+    }
+    if (key.name === "escape" && !key.ctrl && !key.meta && lastError() && !activeTurnId()) {
+      key.preventDefault()
+      setLastError(undefined)
+      if (status().startsWith("✖")) {
+        setStatus(
+          inSession()
+            ? "● connected  ·  listening for activity"
+            : formatHomeSessionStatus(selectedIndex(), sessions().length),
+        )
+      }
+      return
+    }
     if (!inSession()) {
       if (key.meta && (key.name === "left" || key.name === "right") && !key.ctrl) {
         key.preventDefault()
@@ -3490,6 +3604,50 @@ function LiveAppShell(props: LiveAppProps) {
     turnController?.abort()
   })
 
+  const showInline = () => inlineMode() && terminalColumns() >= 56
+  const headerLeftWidth = () => (showInline() ? 22 : 13)
+  const rawHeaderStatus = createMemo(() => {
+    const pendingCount = totalPendingReviews(countsFromReviews(currentPendingReviewItems()))
+    const teamworkCue = activeTeamworkCue()
+    if (statusNeedsPriority()) {
+      const base = terminalColumns() < 44 ? (status().split("·")[0]?.trimEnd() ?? status()) : status()
+      return teamworkCue && terminalColumns() >= 44 ? `${base} · ${teamworkCue}` : base
+    }
+    if (teamworkCue) {
+      return pendingCount > 0 ? `${teamworkCue} · ▲ ${pendingCount} pending` : teamworkCue
+    }
+    if (pendingCount > 0) {
+      return `▲ ${pendingCount} pending${terminalColumns() >= 44 ? ` · ${reviewShortcut.label}` : ""}${pendingReviewInventoryError() ? " · refresh failed" : ""}`
+    }
+    if (pendingReviewInventoryError()) {
+      return terminalColumns() < 44 ? "▲ approvals unavailable" : `▲ approvals unavailable · ${reviewShortcut.label}`
+    }
+    return terminalColumns() < 44 ? (status().split("·")[0]?.trimEnd() ?? status()) : status()
+  })
+  const headerStatusText = createMemo(() =>
+    truncateHeaderStatus(rawHeaderStatus(), terminalColumns(), headerLeftWidth()),
+  )
+  const sessionFooterText = createMemo(() => {
+    const cols = terminalColumns()
+    const pendingCount = totalPendingReviews(countsFromReviews(currentPendingReviewItems()))
+    const hasPendingOrReviewError = pendingCount > 0 || pendingReviewInventoryError()
+    if (hasPendingOrReviewError) {
+      if (cols < 40) return "Ctrl+R reviews"
+      if (cols < 84) return "Ctrl+R reviews · Ctrl+P commands · Esc · ? help"
+      return `Ctrl+R reviews · ${sessionFooterForMode({ streaming: streaming() || Boolean(activeTurnId()) })}`
+    }
+    const draft = composerDraft()
+    const pathComplete = Boolean(pathMentionAt(draft, draft.length))
+    const skillComplete = Boolean(skillMentionAt(draft, draft.length))
+    const slashComplete = !pathComplete && !skillComplete && /^\/\S*$/.test(draft.trimStart())
+    return sessionFooterForMode({
+      pathComplete,
+      skillComplete,
+      slashComplete,
+      streaming: streaming() || Boolean(activeTurnId()),
+    })
+  })
+
   return (
     <box
       width="100%"
@@ -3499,42 +3657,29 @@ function LiveAppShell(props: LiveAppProps) {
     >
       <box
         width="100%"
-        height={3}
+        height={1}
         flexShrink={0}
         flexDirection="row"
         justifyContent="space-between"
         alignItems="center"
+        gap={2}
         backgroundColor={colors.headerBg}
-        border
-        borderColor={colors.headerBorder}
         paddingLeft={1}
         paddingRight={1}
       >
-        <text fg={colors.headerTitle} wrapMode="none" flexShrink={0}>
-          <strong>VEASEL</strong>
-          <span style={{ fg: colors.brand }}> / </span>
-          <span style={{ fg: colors.headerMeta }}>CODE</span>
-          <Show when={inlineMode() && terminalColumns() >= 56}>
+        <text flexShrink={0} wrapMode="none">
+          <span style={{ fg: colors.brand }}><strong>VEASEL</strong></span>
+          <span style={{ fg: colors.muted }}> / </span>
+          <span style={{ fg: colors.headerTitle }}>CODE</span>
+          <Show when={showInline()}>
             <span style={{ fg: colors.muted }}> · inline</span>
           </Show>
         </text>
-        {/* Below 44 columns the full status overlaps the wordmark; keep
-            only the connection dot segment (e.g. "● connected"). */}
-        <text fg={colors.localStatus} wrapMode="none">
-          {statusNeedsPriority()
-            ? terminalColumns() < 44
-              ? status().split("·")[0]?.trimEnd()
-              : activeTeamworkCue() ? `${status()} · ${activeTeamworkCue()}` : status()
-            : activeTeamworkCue()
-              ? totalPendingReviews(countsFromReviews(currentPendingReviewItems())) > 0
-                ? `${activeTeamworkCue()} · ▲ ${totalPendingReviews(countsFromReviews(currentPendingReviewItems()))} pending`
-                : activeTeamworkCue()
-              : totalPendingReviews(countsFromReviews(currentPendingReviewItems())) > 0
-                ? `▲ ${totalPendingReviews(countsFromReviews(currentPendingReviewItems()))} pending${terminalColumns() >= 44 ? ` · ${reviewShortcut.label}` : ""}${pendingReviewInventoryError() ? " · refresh failed" : ""}`
-                : pendingReviewInventoryError()
-                  ? terminalColumns() < 44 ? "▲ approvals unavailable" : `▲ approvals unavailable · ${reviewShortcut.label}`
-                  : terminalColumns() < 44 ? status().split("·")[0]?.trimEnd() : status()}
-        </text>
+        <box flexShrink={1} overflow="hidden">
+          <text fg={headerStatusColor(headerStatusText(), colors)} wrapMode="none">
+            {headerStatusText()}
+          </text>
+        </box>
       </box>
 
       <Show
@@ -3544,7 +3689,7 @@ function LiveAppShell(props: LiveAppProps) {
             sessions={sessions()}
             selectedIndex={selectedIndex()}
             directory={directory()}
-            theme={themes[themeId()] ?? themes.mint}
+            theme={resolveTheme(themeId())}
             sidebarWidth={sidebarWidth()}
             terminalColumns={terminalColumns()}
             onSidebarWidthChange={commitSidebarWidth}
@@ -3604,12 +3749,36 @@ function LiveAppShell(props: LiveAppProps) {
             if (cancelling()) return
             setStatus(offsetFromBottom > 0 ? formatWarnStatus(live) : live)
           }}
-          cols={80}
+          cols={terminalColumns()}
           hasOlder={historyHasOlder()}
         />
       </Show>
+      <Show when={lastError()}>
+        {(err) => (
+          <box
+            width="100%"
+            flexShrink={0}
+            border={["left"]}
+            borderColor={colors.statusError}
+            backgroundColor={colors.panelBg}
+            paddingLeft={1}
+            paddingRight={1}
+          >
+            <text wrapMode="word">
+              <span style={{ fg: colors.statusError }}>
+                {`✖ ${formatInlineErrorSummary(err().error, terminalColumns())}`}
+              </span>
+              <span style={{ fg: colors.muted }}>{"  ·  Ctrl+P details · Esc dismiss"}</span>
+            </text>
+          </box>
+        )}
+      </Show>
       <Show when={composerVisible()}>
         <SolidComposer
+          modelLabel={activeModelPill()}
+          permissionMode={activeSessionPermissionMode()}
+          agentLabel={executionPolicy() === "ask" ? undefined : executionPolicy()}
+          busy={streaming() || Boolean(activeTurnId())}
           placeholder={
             inSession()
               ? (restoringSessionOperations() === activeSessionId()
@@ -3662,13 +3831,13 @@ function LiveAppShell(props: LiveAppProps) {
         />
       </Show>
       <Show when={inSession() || homeComposerOpen()}>
-        <box width="100%" height={1} flexShrink={0} paddingLeft={1}>
-          <text fg={colors.muted}>
+        <box width="100%" height={1} flexShrink={0} paddingLeft={1} paddingRight={1} overflow="hidden">
+          <text fg={colors.muted} wrapMode="none">
             <Show
               when={inSession()}
               fallback={homeFooterHintForWidth(terminalColumns())}
             >
-              {terminalColumns() < 40 ? "Ctrl+R reviews" : terminalColumns() < 64 ? "Ctrl+R reviews · Ctrl+P commands" : liveFooterHint} · Ctrl+[ / ] tabs · Alt+[ / ] user msgs · Ctrl+T timeline · Ctrl+E export · Ctrl+M MCP · Ctrl+I status · Ctrl+S stash · Ctrl+D diffs · theme {themeId()}
+              {sessionFooterText()}
             </Show>
           </text>
         </box>

@@ -15,7 +15,9 @@ export function PaneResizeHandle(props: PaneResizeHandleProps) {
       width={1}
       height="100%"
       flexShrink={0}
-      backgroundColor={active() ? colors.brand : colors.panelBorder}
+      border={["left"]}
+      borderColor={active() ? colors.brand : colors.panelBorder}
+      backgroundColor={colors.shellBg}
       onMouseOver={props.resize.onMouseOver}
       onMouseOut={props.resize.onMouseOut}
       onMouseDown={props.resize.onMouseDown}

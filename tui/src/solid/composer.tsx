@@ -23,7 +23,6 @@ import {
   type ComposerAutocompleteMenu,
 } from "./composer-autocomplete"
 import {
-  attachmentChipLabel,
   formatMessageWithAttachments,
   normalizeAttachmentPath,
   resolveAttachmentPath,
@@ -57,12 +56,27 @@ export type SolidComposerProps = {
   onPreviewAttachment?: (attachment: ComposerAttachment) => void
   /** When paste is a local filepath, stage it instead of inserting text. */
   onPathPaste?: (path: string) => boolean | void
+  modelLabel?: string
+  permissionMode?: string
+  agentLabel?: string
+  busy?: boolean
 }
 
 function kindTitle(kind: ComposerAutocompleteMenu["kind"]): string {
   if (kind === "path") return "paths"
   if (kind === "skill") return "skills"
   return "commands"
+}
+
+function accentColor(colors: ReturnType<typeof useSolidTheme>): string {
+  return (colors as { accent?: string }).accent ?? colors.diffMeta
+}
+
+function permissionModeColor(mode: string, colors: ReturnType<typeof useSolidTheme>): string {
+  if (mode === "bypass") return colors.statusError
+  if (mode === "accept-edits") return colors.statusWarn
+  if (mode === "plan") return accentColor(colors)
+  return colors.muted
 }
 
 // Reactive multiline composer with `/` `@` `$` autocomplete (classic matchers).
@@ -73,6 +87,7 @@ export function SolidComposer(props: SolidComposerProps) {
   const [selected, setSelected] = createSignal(0)
   const [dismissed, setDismissed] = createSignal<ComposerAutocompleteDismissed | undefined>(undefined)
   const [readline, setReadline] = createSignal<ComposerReadlineState>(emptyComposerReadlineState())
+  const [areaHeight, setAreaHeight] = createSignal(1)
   let area: TextareaRenderable | undefined
   let lastRestoreId: string | undefined
   /** Token waiting for the textarea mount (home `/` race). */
@@ -80,6 +95,17 @@ export function SolidComposer(props: SolidComposerProps) {
 
   const skills = () => props.skills ?? []
   const pathFrecency = sharedPathFrecencyStore()
+  const isFocused = () => props.focused ?? true
+  const dockBackground = () => (isFocused() ? colors.inputFocusBg : colors.inputBg)
+  const dockRailColor = () =>
+    props.busy ? colors.statusWarn : isFocused() ? colors.brand : colors.panelBorder
+
+  const syncAreaHeight = (text: string) => {
+    const virtualLines = area ? area.virtualLineCount : 0
+    const next = Math.min(composerMaxHeight, Math.max(1, composerHeightForText(text), virtualLines))
+    setAreaHeight(next)
+    if (area) area.height = next
+  }
 
   const applyRestore = (token: { id: string; text: string }) => {
     lastRestoreId = token.id
@@ -90,10 +116,11 @@ export function SolidComposer(props: SolidComposerProps) {
     setSelected(0)
     if (area) {
       area.setText(token.text)
-      area.height = composerHeightForText(token.text)
+      syncAreaHeight(token.text)
       area.cursorOffset = token.text.length
     } else {
       pendingRestore = token
+      setAreaHeight(composerHeightForText(token.text))
     }
     props.onDraftChange?.(token.text)
   }
@@ -125,6 +152,12 @@ export function SolidComposer(props: SolidComposerProps) {
     return active ? windowedComposerItems(active) : []
   })
 
+  const menuNameColWidth = createMemo(() => {
+    const items = visibleItems()
+    if (items.length === 0) return 0
+    return Math.min(28, Math.max(...items.map((item) => item.name.length + 2)))
+  })
+
   // When the menu is open, suspend textarea navigation bindings and claim Esc /
   // Tab / Enter so classic autocomplete chords win (OpenCode prompt traits pattern).
   createEffect(() => {
@@ -148,6 +181,7 @@ export function SolidComposer(props: SolidComposerProps) {
     setCaret(cursor)
     if (!area) {
       setDraft(value)
+      setAreaHeight(composerHeightForText(value))
       setDismissed(undefined)
       setSelected(0)
       return
@@ -155,7 +189,7 @@ export function SolidComposer(props: SolidComposerProps) {
     area.setText(value)
     area.cursorOffset = cursor
     setDraft(value)
-    area.height = composerHeightForText(value)
+    syncAreaHeight(value)
     setDismissed(undefined)
     setSelected(0)
   }
@@ -167,7 +201,7 @@ export function SolidComposer(props: SolidComposerProps) {
     props.onDraftChange?.("")
     setSelected(0)
     setDismissed(undefined)
-    if (area) area.height = composerHeightForText("")
+    syncAreaHeight("")
   }
 
   const attachments = () => props.attachments ?? []
@@ -284,7 +318,7 @@ export function SolidComposer(props: SolidComposerProps) {
           const next = area.plainText
           setDraft(next)
           setCaret(area.cursorOffset)
-          area.height = composerHeightForText(next)
+          syncAreaHeight(next)
           setSelected(0)
           props.onDraftChange?.(next)
         }
@@ -300,7 +334,7 @@ export function SolidComposer(props: SolidComposerProps) {
           const next = area.plainText
           setDraft(next)
           setCaret(area.cursorOffset)
-          area.height = composerHeightForText(next)
+          syncAreaHeight(next)
           setSelected(0)
           props.onDraftChange?.(next)
         }
@@ -406,17 +440,38 @@ export function SolidComposer(props: SolidComposerProps) {
                 return (
                   <box
                     width="100%"
+                    flexDirection="row"
+                    gap={2}
                     backgroundColor={isSelected() ? colors.inputFocusBg : colors.panelBg}
                     paddingLeft={1}
+                    paddingRight={1}
                   >
-                    <text fg={isSelected() ? colors.brand : colors.body}>
-                      {`${isSelected() ? "▸" : " "} ${item.name}  ${item.description}`}
+                    <box minWidth={menuNameColWidth()} flexShrink={0}>
+                      <Show
+                        when={isSelected()}
+                        fallback={
+                          <text fg={colors.body} wrapMode="none">
+                            {`  ${item.name}`}
+                          </text>
+                        }
+                      >
+                        <text fg={colors.brand} wrapMode="none">
+                          <strong>{`▸ ${item.name}`}</strong>
+                        </text>
+                      </Show>
+                    </box>
+                    <text fg={colors.muted} flexShrink={1} wrapMode="none" overflow="hidden">
+                      {item.description}
                     </text>
                   </box>
                 )
               }}
             </For>
-            <text fg={colors.muted}>{active().footer}</text>
+            <box paddingLeft={1} paddingRight={1}>
+              <text fg={colors.muted} wrapMode="none">
+                {active().footer}
+              </text>
+            </box>
           </box>
         )}
       </Show>
@@ -424,102 +479,146 @@ export function SolidComposer(props: SolidComposerProps) {
         <box
           width="100%"
           flexShrink={0}
-          flexDirection="column"
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          gap={2}
+          border={["left"]}
+          borderColor={accentColor(colors)}
           backgroundColor={colors.panelBg}
-          border
-          borderColor={colors.panelBorder}
           paddingLeft={1}
           paddingRight={1}
-          title=" Attachments "
-          titleColor={colors.brand}
         >
-          <For each={attachments()}>
-            {(item) => (
-              <box flexDirection="row" width="100%" gap={1}>
-                <box
-                  onMouseUp={() => props.onPreviewAttachment?.(item)}
-                  flexGrow={1}
-                >
-                  <text wrapMode="none">
-                    <span style={{ fg: colors.body }}>{attachmentChipLabel(item)}</span>
-                  </text>
+          <box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+            <For each={attachments()}>
+              {(item) => (
+                <box flexDirection="row" gap={1} flexShrink={0}>
+                  <box onMouseUp={() => props.onPreviewAttachment?.(item)}>
+                    <text fg={colors.body} wrapMode="none">
+                      {`@${item.name}`}
+                    </text>
+                  </box>
+                  <box onMouseUp={() => props.onRemoveAttachment?.(item.id)}>
+                    <text fg={colors.muted} wrapMode="none">
+                      ✕
+                    </text>
+                  </box>
                 </box>
-                <box onMouseUp={() => props.onRemoveAttachment?.(item.id)}>
-                  <text wrapMode="none">
-                    <span style={{ fg: colors.muted }}>✕</span>
-                  </text>
-                </box>
-              </box>
-            )}
-          </For>
-          <text wrapMode="none">
-            <span style={{ fg: colors.muted }}>click preview · ✕ remove · submit sends @paths</span>
-          </text>
+              )}
+            </For>
+          </box>
+          <box flexShrink={0}>
+            <text fg={colors.muted} wrapMode="none">
+              Ctrl+Shift+X clear
+            </text>
+          </box>
         </box>
       </Show>
       <box
         width="100%"
         flexShrink={0}
-        border
-        borderColor={colors.panelBorder}
-        backgroundColor={colors.panelBg}
+        flexDirection="column"
+        border={["left"]}
+        borderColor={dockRailColor()}
+        backgroundColor={dockBackground()}
         paddingLeft={1}
         paddingRight={1}
         paddingTop={0}
         paddingBottom={0}
-        title=" Compose "
-        titleColor={colors.brand}
       >
-        <textarea
-          ref={(next: TextareaRenderable) => {
-            area = next
-            // Home `/` opens the composer and sets restoreToken before the
-            // textarea exists; flush so `/connect` is not submitted as `connect`.
-            if (next && pendingRestore) {
-              const token = pendingRestore
-              pendingRestore = undefined
-              next.setText(token.text)
-              next.height = composerHeightForText(token.text)
-              next.cursorOffset = token.text.length
-              setDraft(token.text)
-              props.onDraftChange?.(token.text)
+        <box flexDirection="row" gap={1} width="100%">
+          <text fg={isFocused() ? colors.brand : colors.muted} flexShrink={0} wrapMode="none">
+            ❯
+          </text>
+          <textarea
+            ref={(next: TextareaRenderable) => {
+              area = next
+              // Home `/` opens the composer and sets restoreToken before the
+              // textarea exists; flush so `/connect` is not submitted as `connect`.
+              if (next && pendingRestore) {
+                const token = pendingRestore
+                pendingRestore = undefined
+                next.setText(token.text)
+                syncAreaHeight(token.text)
+                next.cursorOffset = token.text.length
+                setDraft(token.text)
+                props.onDraftChange?.(token.text)
+              }
+            }}
+            flexGrow={1}
+            minHeight={1}
+            maxHeight={composerMaxHeight}
+            height={areaHeight()}
+            wrapMode="word"
+            focused={isFocused()}
+            placeholder={
+              props.placeholder ?? "Message Veasel…  (/ commands · @ files · $ skills)"
             }
-          }}
+            placeholderColor={colors.muted}
+            textColor={colors.inputText}
+            focusedTextColor={colors.inputText}
+            backgroundColor={dockBackground()}
+            focusedBackgroundColor={colors.inputFocusBg}
+            cursorColor={colors.cursor}
+            keyBindings={composerKeyBindings}
+            onPaste={handlePaste}
+            onCursorChange={() => {
+              const next = area?.cursorOffset ?? 0
+              if (next === caret()) return
+              setCaret(next)
+              setSelected(0)
+              setDismissed(undefined)
+            }}
+            onContentChange={() => {
+              const next = area?.plainText ?? ""
+              setDraft(next)
+              props.onDraftChange?.(next)
+              syncAreaHeight(next)
+              const prior = dismissed()
+              if (prior && prior.value !== next) setDismissed(undefined)
+              setSelected(0)
+            }}
+            onSubmit={submit}
+          />
+        </box>
+        <box
           width="100%"
-          minHeight={1}
-          maxHeight={composerMaxHeight}
-          height={composerHeightForText(draft())}
-          wrapMode="none"
-          focused={props.focused ?? true}
-          placeholder={
-            props.placeholder ?? "Message Veasel…  ·  / commands  ·  @ paths  ·  $ skills"
-          }
-          placeholderColor={colors.muted}
-          textColor={colors.inputText}
-          focusedTextColor={colors.inputText}
-          backgroundColor={colors.inputBg}
-          focusedBackgroundColor={colors.inputFocusBg}
-          cursorColor={colors.cursor}
-          keyBindings={composerKeyBindings}
-          onPaste={handlePaste}
-          onCursorChange={() => {
-            const next = area?.cursorOffset ?? 0
-            if (next === caret()) return
-            setCaret(next)
-            setSelected(0)
-            setDismissed(undefined)
-          }}
-          onContentChange={() => {
-            const next = area?.plainText ?? ""
-            setDraft(next)
-            props.onDraftChange?.(next)
-            if (area) area.height = composerHeightForText(next)
-            const prior = dismissed()
-            if (prior && prior.value !== next) setDismissed(undefined)
-            setSelected(0)
-          }}
-          onSubmit={submit}
-        />
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          gap={2}
+        >
+          <box flexDirection="row" gap={2} flexShrink={1} overflow="hidden">
+            <Show when={props.modelLabel}>
+              {(label) => (
+                <text fg={colors.brand} wrapMode="none">
+                  {`◆ ${label()}`}
+                </text>
+              )}
+            </Show>
+            <Show when={props.permissionMode}>
+              {(mode) => (
+                <box backgroundColor={colors.panelBg} paddingLeft={1} paddingRight={1} flexShrink={0}>
+                  <text fg={permissionModeColor(mode(), colors)} wrapMode="none">
+                    {mode()}
+                  </text>
+                </box>
+              )}
+            </Show>
+            <Show when={props.agentLabel}>
+              {(label) => (
+                <text fg={colors.muted} wrapMode="none">
+                  {label()}
+                </text>
+              )}
+            </Show>
+          </box>
+          <box flexShrink={0}>
+            <text fg={colors.muted} wrapMode="none">
+              {props.busy ? "Esc cancel" : "Enter send · / commands"}
+            </text>
+          </box>
+        </box>
       </box>
     </box>
   )

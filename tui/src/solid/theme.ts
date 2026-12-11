@@ -1,28 +1,42 @@
-import { themes, type Theme } from "../themes"
+import {
+  defaultThemeId,
+  isThemeId,
+  loadThemeId,
+  resolveTheme,
+  themes,
+  type BuiltinThemeId,
+  type Theme,
+  type ThemeId,
+} from "../themes"
 import type { TranscriptTone } from "../transcript"
 
 import { createComponent, createContext, createSignal, useContext, type ParentProps } from "solid-js"
-import { isBuiltinThemeId, loadThemeId, type BuiltinThemeId } from "../themes"
 
 type SolidThemeState = {
   colors: Theme
   themeId: () => BuiltinThemeId
-  setThemeId: (id: BuiltinThemeId) => void
+  setThemeId: (id: ThemeId) => void
 }
 
 const ThemeContext = createContext<SolidThemeState>()
 
 /** One reactive theme per application root, including overlays and notifications. */
-export function SolidThemeProvider(props: ParentProps<{ initialTheme?: BuiltinThemeId }>) {
+export function SolidThemeProvider(props: ParentProps<{ initialTheme?: ThemeId }>) {
   const saved = props.initialTheme ?? loadThemeId()
-  const [themeId, setThemeId] = createSignal<BuiltinThemeId>(isBuiltinThemeId(saved) ? saved : "mint")
+  const [themeId, setThemeId] = createSignal<ThemeId>(isThemeId(saved) ? saved : defaultThemeId)
   const colors = new Proxy(themes.mint, {
     get(_target, key: keyof Theme) {
-      return themes[themeId()][key]
+      return resolveTheme(themeId())[key]
     },
   })
   return createComponent(ThemeContext.Provider, {
-    value: { colors, themeId, setThemeId },
+    value: {
+      colors,
+      // Existing palette/dialog callers narrow `themeId()` as BuiltinThemeId while
+      // custom JSON themes resolve dynamically via `resolveTheme(themeId())`.
+      themeId: themeId as () => BuiltinThemeId,
+      setThemeId,
+    },
     get children() { return props.children },
   })
 }
@@ -77,9 +91,9 @@ export function solidToneFg(tone: TranscriptTone, theme: Theme = themes.mint): s
     case "codeLang":
       return theme.brand
     case "codeBody":
-      return theme.inputText
+      return theme.title
     case "inlineCode":
-      return theme.inputText
+      return theme.diffAdd
     case "strong":
       return theme.assistantText
     case "listMarker":

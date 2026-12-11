@@ -1911,8 +1911,8 @@ function LiveAppShell(props: LiveAppProps) {
     operations: ApiSessionOperation[],
     snapshotRevision: number,
   ) => {
-    const list = Array.isArray(operations) ? operations : []
-    const reconciled = list.map(({ id, status }) => ({ id, status }))
+    if (!Array.isArray(operations)) return
+    const reconciled = operations.map(({ id, status }) => ({ id, status }))
     // Only events received during this fetch supersede its snapshot. Older
     // events must not overwrite a newer server state (e.g. running -> cancelling).
     for (const [id, observed] of observedOperationStatuses) {

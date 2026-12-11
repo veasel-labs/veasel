@@ -43,6 +43,7 @@ export function NewSession({
   onRefreshProviders,
   defaults,
   onStarted,
+  onStartTeamwork,
 }: {
   projects: readonly StartProject[];
   projectsLoading: boolean;
@@ -53,6 +54,13 @@ export function NewSession({
   onRefreshProviders: () => void;
   defaults?: NewSessionDefaults;
   onStarted: (threadId: string) => void;
+  onStartTeamwork?: (defaults: {
+    initialPrompt?: string;
+    project?: string;
+    providerId?: FocusProviderId | '';
+    model?: string;
+    mode?: FocusPermissionMode;
+  }) => void;
 }) {
   const bridge = useFocusBridge();
   const focusStore = useOptionalFocusStore();
@@ -329,6 +337,23 @@ export function NewSession({
           aria-describedby="focus-start-hint"
         >
           Start session
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={!bridge || starting}
+          onClick={() =>
+            onStartTeamwork?.({
+              initialPrompt: task.trim() || undefined,
+              project: activeProject?.name,
+              providerId: activeProvider?.id ?? '',
+              model,
+              mode,
+            })
+          }
+        >
+          <PixelIcon name="people" size={12} />
+          Start Teamwork
         </Button>
         <span
           id="focus-start-hint"

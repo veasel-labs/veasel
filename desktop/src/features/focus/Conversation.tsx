@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useFocusBridge, useFocusStore, useFocusTimeline } from '../../data/focus';
+import { parseTeamworkCommand, type TeamworkParsedCommand } from '../../data/teamwork';
 import type { FocusApprovalDecision, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Button, PixelIcon } from '../../ui';
 import { approvalQuestion, MODE_OPTIONS, STATUS_LABEL } from './labels';
@@ -300,10 +301,12 @@ export function Conversation({
   thread,
   provider,
   onError,
+  onTeamworkCommand,
 }: {
   thread: FocusThread;
   provider: FocusProviderStatus | undefined;
   onError: (message: string) => void;
+  onTeamworkCommand?: (command: TeamworkParsedCommand) => void;
 }) {
   const bridge = useFocusBridge();
   const focusStore = useFocusStore();
@@ -356,7 +359,15 @@ export function Conversation({
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || !bridge || waitingForTurn) return;
+    if (!text) return;
+    const parsedTeamwork = parseTeamworkCommand(text);
+    if (parsedTeamwork && onTeamworkCommand) {
+      setDraft('');
+      focusStore.setDraft(thread.id, '');
+      onTeamworkCommand(parsedTeamwork);
+      return;
+    }
+    if (!bridge || waitingForTurn) return;
     const threadId = thread.id;
     setDraft('');
     focusStore.setDraft(threadId, '');
@@ -389,6 +400,10 @@ export function Conversation({
   };
 
   const mode = MODE_OPTIONS.find((option) => option.id === thread.permissionMode);
+  const parsedTeamworkDraft = useMemo(() => parseTeamworkCommand(draft), [draft]);
+  const showTeamworkHint = draft.trimStart().startsWith('/teamwork');
+  const sendDisabled =
+    !draft.trim() || Boolean(approval || userInput) || (waitingForTurn && !(parsedTeamworkDraft && onTeamworkCommand));
 
   return (
     <div className={styles.conversation}>
@@ -448,6 +463,12 @@ export function Conversation({
           void send();
         }}
       >
+        {showTeamworkHint ? (
+          <div className={styles.teamworkHint} role="status">
+            <span className={styles.teamworkHintPill}>/teamwork</span>
+            <span>Scoping interview &amp; multi-agent team · flags: --skip-interview, status, cancel</span>
+          </div>
+        ) : null}
         <label className={styles.srOnly} htmlFor="focus-composer">
           Message
         </label>
@@ -487,12 +508,7 @@ export function Conversation({
                 Stop
               </Button>
             ) : null}
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={!draft.trim() || Boolean(approval) || waitingForTurn}
-              title="Send (Enter)"
-            >
+            <Button type="submit" variant="primary" disabled={sendDisabled} title="Send (Enter)">
               <PixelIcon name="send" size={12} />
               Send
             </Button>

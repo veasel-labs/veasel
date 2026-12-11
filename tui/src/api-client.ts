@@ -293,6 +293,7 @@ export type ApiWorkspaceEditProposal = ApiWorkspaceEditSummary & {
 }
 
 export type ApiSubagentIntegration = {
+  member_name?: string
   run_id: string
   status: string
   proposals: ApiWorkspaceEditProposal[]
@@ -368,11 +369,203 @@ export type ApiCliToolApproval = {
   updated_at: string
 }
 
+export type ApiTeamworkStatus =
+  | "interviewing"
+  | "planning"
+  | "running"
+  | "verifying"
+  | "completed"
+  | "failed"
+  | "cancelled"
+
+export type ApiTeamworkMemberRole =
+  | "coordinator"
+  | "explorer"
+  | "implementer"
+  | "reviewer"
+
+export type ApiTeamworkMemberStatus =
+  | "queued"
+  | "working"
+  | "waiting"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "uncertain"
+
+export type ApiTeamworkTaskStatus =
+  | "queued"
+  | "running"
+  | "verifying"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "skipped"
+
+export type ApiTeamworkBoardKind =
+  | "brief"
+  | "status"
+  | "checkpoint"
+  | "done"
+  | "review"
+  | "stall"
+  | "system"
+  | "interview"
+  | "answer"
+
+export type ApiTeamworkInterviewOption = {
+  label: string
+  description?: string
+}
+
+export type ApiTeamworkInterviewQuestion = {
+  id: string
+  header: string
+  question: string
+  options?: ApiTeamworkInterviewOption[]
+  allow_other?: boolean
+}
+
+export type ApiTeamworkInterviewAnswer = {
+  question_id: string
+  answer: string
+}
+
+export type ApiTeamworkInterviewState = {
+  generating: boolean
+  round: number
+  max_rounds: number
+  ready_to_launch: boolean
+  questions: ApiTeamworkInterviewQuestion[]
+  answers: ApiTeamworkInterviewAnswer[]
+  error?: string
+}
+
+export type ApiTeamworkMember = {
+  id: string
+  team_id: string
+  name: string
+  role: ApiTeamworkMemberRole | string
+  agent_id: string
+  subagent_run_id?: string
+  task_id?: string
+  status: ApiTeamworkMemberStatus | string
+  activity?: string
+  owned_paths: string[]
+  provider?: string
+  model?: string
+  result_summary?: string
+  error?: string
+  created_at: string
+  updated_at: string
+}
+
+export type ApiTeamworkTask = {
+  id: string
+  team_id: string
+  seq: number
+  title: string
+  description: string
+  role: string
+  assigned_member?: string
+  subagent_run_id?: string
+  owned_paths: string[]
+  depends_on: string[]
+  status: ApiTeamworkTaskStatus | string
+  note?: string
+  created_at: string
+  updated_at: string
+}
+
+export type ApiTeamworkBoardPost = {
+  id: number
+  team_id: string
+  seq: number
+  author: string
+  kind: ApiTeamworkBoardKind | string
+  body: string
+  refs?: string[]
+  created_at: string
+}
+
+export type ApiTeamworkRun = {
+  id: string
+  request_id: string
+  session_id: string
+  goal: string
+  refined_brief: string
+  status: ApiTeamworkStatus | string
+  phase_label: string
+  phase_index: number
+  phase_total: number
+  skip_interview: boolean
+  execution_policy: string
+  target_provider?: string
+  target_model?: string
+  summary?: string
+  error?: string
+  cancel_requested: boolean
+  created_at: string
+  updated_at: string
+}
+
+export type ApiTeamworkRunSnapshot = {
+  run: ApiTeamworkRun
+  interview: ApiTeamworkInterviewState
+  members: ApiTeamworkMember[]
+  tasks: ApiTeamworkTask[]
+  board: ApiTeamworkBoardPost[]
+}
+
+export type ApiTeamworkListResponse = {
+  session_id: string
+  active: ApiTeamworkRunSnapshot | null
+  runs: ApiTeamworkRun[]
+}
+
+export type CreateTeamworkInput = {
+  request_id?: string
+  prompt: string
+  skip_interview?: boolean
+  execution_policy?: string
+  target?: { provider: string; model: string }
+}
+
+export type TeamworkInterviewInput = {
+  action: "answer" | "launch" | "skip"
+  answers?: ApiTeamworkInterviewAnswer[]
+  additional_notes?: string
+}
+
+export type ApiTeamworkIntegrateMemberResult = ApiSubagentIntegration & {
+  member_name?: string
+}
+
+export type ApiTeamworkIntegrateResponse = {
+  team_id: string
+  results: ApiTeamworkIntegrateMemberResult[]
+  total_proposals: number
+  total_conflicts: number
+}
+
+export type ApiTeamworkSseEvent = {
+  type: string
+  session_id?: string
+  data?: {
+    teamwork_id?: string
+    teamwork_status?: string
+    teamwork_phase?: string
+    teamwork_member?: string
+    teamwork_task_id?: string
+  }
+}
+
 export type EventHandlers = {
   onAssistantDelta?: (delta: string) => void
   onTurnQueued?: (sessionId: string, operationId: string) => void
   onTurnStarted?: (sessionId: string, operationId: string) => void
   onTurnCompleted?: (sessionId: string, completion: SessionTurnCompletion) => void
+  onTeamworkEvent?: (event: ApiTeamworkSseEvent) => void
   onEvent?: (eventType: string) => void
   onReconnect?: () => void
   onConnected?: () => void
@@ -573,6 +766,70 @@ export class VeaselApiClient {
     )
     if (!response.ok) throw await httpError(response)
     return await response.json() as ApiSubagentIntegration
+  }
+
+  async createTeamwork(sessionId: string, input: CreateTeamworkInput): Promise<ApiTeamworkRunSnapshot> {
+    const response = await fetch(`${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/teamwork`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiTeamworkRunSnapshot
+  }
+
+  async listTeamwork(sessionId: string): Promise<ApiTeamworkListResponse> {
+    const response = await fetch(`${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/teamwork`, {
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiTeamworkListResponse
+  }
+
+  async getTeamwork(sessionId: string, teamId: string): Promise<ApiTeamworkRunSnapshot> {
+    const response = await fetch(
+      `${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}`,
+      { signal: this.signal },
+    )
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiTeamworkRunSnapshot
+  }
+
+  async submitTeamworkInterview(
+    sessionId: string,
+    teamId: string,
+    input: TeamworkInterviewInput,
+  ): Promise<ApiTeamworkRunSnapshot> {
+    const response = await fetch(
+      `${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/interview`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+        signal: this.signal,
+      },
+    )
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiTeamworkRunSnapshot
+  }
+
+  async cancelTeamwork(sessionId: string, teamId: string): Promise<ApiTeamworkRunSnapshot> {
+    const response = await fetch(
+      `${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/cancel`,
+      { method: "POST", signal: this.signal },
+    )
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiTeamworkRunSnapshot
+  }
+
+  async integrateTeamwork(sessionId: string, teamId: string): Promise<ApiTeamworkIntegrateResponse> {
+    const response = await fetch(
+      `${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/integrate`,
+      { method: "POST", signal: this.signal },
+    )
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiTeamworkIntegrateResponse
   }
 
   async updateModelSettings(input: {
@@ -1148,6 +1405,21 @@ export class VeaselApiClient {
             const eventType = parsed.event
             if (!eventType || eventType === "heartbeat") continue
             if (!isAssistantDeltaEvent(eventType)) handlers.onEvent?.(eventType)
+            if (eventType.startsWith("teamwork.")) {
+              try {
+                const event = JSON.parse(parsed.data) as {
+                  session_id?: string
+                  data?: ApiTeamworkSseEvent["data"]
+                }
+                handlers.onTeamworkEvent?.({
+                  type: eventType,
+                  session_id: event.session_id,
+                  data: event.data,
+                })
+              } catch {
+                // Malformed payloads are ignored; persisted teamwork state stays authoritative.
+              }
+            }
             if (
               isAssistantDeltaEvent(eventType)
               || eventType === "session.turn_queued"

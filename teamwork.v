@@ -1,0 +1,1280 @@
+module main
+
+import context as vcontext
+import json2
+import sync
+import time
+import uuid
+
+const max_teamwork_prompt_bytes = 32 * 1024
+const max_teamwork_interview_rounds = 2
+const max_teamwork_tasks_per_run = 12
+const max_teamwork_concurrent_workers = 3
+const teamwork_worker_poll_interval_ms = 250
+
+pub enum TeamworkStatus {
+	interviewing
+	planning
+	running
+	verifying
+	completed
+	failed
+	cancelled
+}
+
+pub enum TeamworkMemberRole {
+	coordinator
+	explorer
+	implementer
+	reviewer
+}
+
+pub struct TeamworkInterviewOption {
+pub:
+	label       string
+	description string @[omitempty]
+}
+
+pub struct TeamworkInterviewQuestion {
+pub:
+	id          string
+	header      string
+	question    string
+	options     []TeamworkInterviewOption @[omitempty]
+	allow_other bool                      @[omitempty]
+}
+
+pub struct TeamworkInterviewAnswer {
+pub:
+	question_id string
+	answer      string
+}
+
+pub struct TeamworkInterviewState {
+pub:
+	generating      bool
+	round           int
+	max_rounds      int
+	ready_to_launch bool
+	questions       []TeamworkInterviewQuestion
+	answers         []TeamworkInterviewAnswer
+	error           string @[omitempty]
+}
+
+pub struct TeamworkMember {
+pub:
+	id              string
+	team_id         string
+	name            string
+	role            string // 'coordinator' | 'explorer' | 'implementer' | 'reviewer'
+	agent_id        string // '' for coordinator, else 'explorer' | 'implementer' | 'reviewer'
+	subagent_run_id string @[omitempty]
+	task_id         string @[omitempty]
+	status          string // 'queued' | 'working' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'uncertain'
+	activity        string @[omitempty]
+	owned_paths     []string
+	provider        string @[omitempty]
+	model           string @[omitempty]
+	result_summary  string @[omitempty]
+	error           string @[omitempty]
+	created_at      string
+	updated_at      string
+}
+
+pub struct TeamworkTask {
+pub:
+	id              string
+	team_id         string
+	seq             int
+	title           string
+	description     string
+	role            string // 'explorer' | 'implementer' | 'reviewer'
+	assigned_member string @[omitempty]
+	subagent_run_id string @[omitempty]
+	owned_paths     []string
+	depends_on      []string // persisted teamwork_tasks.id UUIDs
+	status          string   // 'queued' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'skipped'
+	note            string @[omitempty]
+	created_at      string
+	updated_at      string
+}
+
+pub struct TeamworkBoardPost {
+pub:
+	id         int
+	team_id    string
+	seq        int
+	author     string
+	kind       string // 'brief' | 'status' | 'checkpoint' | 'done' | 'review' | 'stall' | 'system' | 'interview' | 'answer'
+	body       string
+	refs       []string @[omitempty]
+	created_at string
+}
+
+pub struct TeamworkRun {
+pub:
+	id               string
+	request_id       string
+	session_id       string
+	goal             string
+	refined_brief    string
+	status           string // 'interviewing' | 'planning' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled'
+	phase_label      string
+	phase_index      int
+	phase_total      int
+	skip_interview   bool
+	execution_policy string
+	target_provider  string @[omitempty]
+	target_model     string @[omitempty]
+	summary          string @[omitempty]
+	error            string @[omitempty]
+	cancel_requested bool
+	created_at       string
+	updated_at       string
+}
+
+pub struct TeamworkRunSnapshot {
+pub:
+	run       TeamworkRun
+	interview TeamworkInterviewState
+	members   []TeamworkMember
+	tasks     []TeamworkTask
+	board     []TeamworkBoardPost
+}
+
+pub struct TeamworkTargetInput {
+pub:
+	provider string @[omitempty]
+	model    string @[omitempty]
+}
+
+pub struct TeamworkCreateInput {
+pub:
+	request_id       string @[omitempty]
+	prompt           string
+	skip_interview   bool                 @[omitempty]
+	execution_policy string               @[omitempty]
+	target           ?TeamworkTargetInput @[omitempty]
+}
+
+pub struct TeamworkInterviewInput {
+pub:
+	action           string
+	answers          []TeamworkInterviewAnswer @[omitempty]
+	additional_notes string                    @[omitempty]
+}
+
+pub struct TeamworkListResponse {
+pub:
+	session_id string
+	active     ?TeamworkRunSnapshot
+	runs       []TeamworkRun
+}
+
+pub struct TeamworkIntegrateMemberResult {
+pub:
+	member_name string
+	run_id      string
+	status      string
+	proposals   []WorkspaceEditProposal
+	conflicts   []SubagentIntegrationConflict
+}
+
+pub struct TeamworkIntegrateResponse {
+pub:
+	team_id         string
+	results         []TeamworkIntegrateMemberResult
+	total_proposals int
+	total_conflicts int
+}
+
+pub struct TeamworkSlashCommand {
+pub:
+	kind           string // 'launch' | 'status' | 'cancel'
+	skip_interview bool
+	prompt         string
+}
+
+pub fn parse_teamwork_slash_command(raw string) ?TeamworkSlashCommand {
+	trimmed := raw.trim_space()
+	if !trimmed.starts_with('/teamwork') {
+		return none
+	}
+	if trimmed.len > '/teamwork'.len {
+		next_ch := trimmed['/teamwork'.len]
+		if next_ch !in [` `, `\t`, `\n`, `\r`] {
+			return none
+		}
+	}
+	mut rest := trimmed['/teamwork'.len..].trim_space()
+	if rest.len == 0 {
+		return TeamworkSlashCommand{
+			kind:           'launch'
+			skip_interview: false
+			prompt:         ''
+		}
+	}
+	if rest == 'status' {
+		return TeamworkSlashCommand{
+			kind:           'status'
+			skip_interview: false
+			prompt:         ''
+		}
+	}
+	if rest == 'cancel' || rest == 'stop' {
+		return TeamworkSlashCommand{
+			kind:           'cancel'
+			skip_interview: false
+			prompt:         ''
+		}
+	}
+	mut skip_interview := false
+	for rest.len > 0 {
+		mut split_idx := -1
+		for i, ch in rest {
+			if ch in [` `, `\t`, `\n`, `\r`] {
+				split_idx = i
+				break
+			}
+		}
+		token := if split_idx >= 0 { rest[..split_idx] } else { rest }
+		if token in ['--skip-interview', '--fast', '--no-interview'] {
+			skip_interview = true
+			rest = if split_idx >= 0 { rest[split_idx..].trim_space() } else { '' }
+			continue
+		}
+		break
+	}
+	return TeamworkSlashCommand{
+		kind:           'launch'
+		skip_interview: skip_interview
+		prompt:         rest
+	}
+}
+
+fn (app &App) resolve_teamwork_model_config(session Session, target_provider string, target_model string) !ModelConfig {
+	tp := target_provider.trim_space()
+	tm := target_model.trim_space()
+	if tp.len > 0 || tm.len > 0 {
+		return app.resolve_explicit_target(tp, tm)
+	}
+	if session.preferred_provider.len > 0 {
+		return app.resolve_explicit_target(session.preferred_provider, session.preferred_model)
+	}
+	return app.model_config_for_session(session.id)
+}
+
+fn teamwork_cli_permission_mode(spec ProviderCliSpec) string {
+	return if 'plan' in spec.permission_modes { 'plan' } else { 'ask' }
+}
+
+fn (app &App) complete_teamwork_json_prompt(mut turn_ctx vcontext.Context, config ModelConfig,
+	cwd string, messages []ChatMessage, request_deadline time.Time) !CompletionOutput {
+	if context_error := turn_context_error(mut turn_ctx) {
+		return error(context_error)
+	}
+	if spec := provider_cli_by_id(config.provider) {
+		mut cli_config := config
+		cli_config.permission_mode = teamwork_cli_permission_mode(spec)
+		cli_config.request_deadline = request_deadline
+		cli_config.cli_cancel = fn [mut turn_ctx] () ?string {
+			return turn_context_error(mut turn_ctx)
+		}
+		return complete_cli_provider_turn(messages, cli_config, cwd, ignore_provider_text_delta)
+	}
+	mut http_config := config
+	http_config.request_deadline = request_deadline
+	app.acquire_provider_slot(mut turn_ctx, .regular)!
+	mut slots := app.provider_slots
+	workers := app.begin_provider_worker() or {
+		slots.post()
+		return error('app_shutting_down')
+	}
+	result_chan := chan ProviderTurnResult{cap: 1}
+	spawn fn (slots &sync.Semaphore, workers &sync.WaitGroup, turn_ctx vcontext.Context,
+		messages []ChatMessage, config ModelConfig, result_chan chan ProviderTurnResult) {
+		defer {
+			mut provider_slots := slots
+			provider_slots.post()
+			mut provider_workers := workers
+			provider_workers.done()
+		}
+		mut worker_ctx := turn_ctx
+		result := complete_with_turn_context_retry(mut worker_ctx, messages, [],
+			ignore_provider_text_delta, config)
+		result_chan <- result
+	}(slots, workers, turn_ctx, messages.clone(), http_config, result_chan)
+	return wait_for_provider_turn(mut turn_ctx, result_chan)
+}
+
+struct TeamworkCancelEntry {
+	token  string
+	cancel vcontext.CancelFn @[required]
+}
+
+fn (app &App) register_teamwork_cancel(team_id string) (vcontext.Context, vcontext.CancelFn, string) {
+	mut bg := vcontext.background()
+	ctx, cancel := vcontext.with_cancel(mut bg)
+	token := uuid.new_v4().str()
+	mut old_cancel := ?vcontext.CancelFn(none)
+	mut closing := false
+	mut mu := app.teamwork_mutex
+	mu.lock()
+	if app.teamwork_closing {
+		closing = true
+	} else {
+		mut cancels := app.teamwork_cancels
+		if old := cancels[team_id] {
+			old_cancel = old.cancel
+		}
+		cancels[team_id] = TeamworkCancelEntry{
+			token:  token
+			cancel: cancel
+		}
+	}
+	mu.unlock()
+	if prev := old_cancel {
+		prev()
+	}
+	if closing {
+		cancel()
+	}
+	return ctx, cancel, token
+}
+
+fn (app &App) clear_teamwork_cancel(team_id string, token string, cancel vcontext.CancelFn) {
+	mut mu := app.teamwork_mutex
+	mu.lock()
+	mut cancels := app.teamwork_cancels
+	if existing := cancels[team_id] {
+		if existing.token == token {
+			cancels.delete(team_id)
+		}
+	}
+	mu.unlock()
+	cancel()
+}
+
+fn (app &App) cancel_teamwork_context(team_id string) {
+	mut mu := app.teamwork_mutex
+	mu.lock()
+	mut cancels := app.teamwork_cancels
+	mut target := ?vcontext.CancelFn(none)
+	if existing := cancels[team_id] {
+		target = existing.cancel
+		cancels.delete(team_id)
+	}
+	mu.unlock()
+	if fn_cancel := target {
+		fn_cancel()
+	}
+}
+
+fn (mut app App) cancel_all_teamwork_runs() {
+	mut mu := app.teamwork_mutex
+	mu.lock()
+	app.teamwork_closing = true
+	mut cancels := app.teamwork_cancels
+	entries := cancels.values()
+	cancels.clear()
+	mu.unlock()
+	for entry in entries {
+		entry.cancel()
+	}
+}
+
+fn extract_teamwork_json_object(raw string) string {
+	mut text := raw.trim_space()
+	if text.starts_with('```') {
+		if nl := text.index('\n') {
+			text = text[nl + 1..]
+		}
+		if end_fence := text.last_index('```') {
+			text = text[..end_fence]
+		}
+		text = text.trim_space()
+	}
+	start := text.index('{') or { return text }
+	end := text.last_index('}') or { return text }
+	if end >= start {
+		return text[start..end + 1]
+	}
+	return text
+}
+
+struct TeamworkInterviewPromptResponse {
+	ready_to_launch bool
+	questions       []TeamworkInterviewQuestion
+}
+
+fn (app &App) spawn_teamwork_interview(session Session, run TeamworkRun, round int) ! {
+	workers := app.begin_provider_worker() or { return error('app_shutting_down') }
+	mut turn_ctx, cancel, cancel_token := app.register_teamwork_cancel(run.id)
+	spawn fn (app &App, workers &sync.WaitGroup, mut turn_ctx vcontext.Context,
+		cancel vcontext.CancelFn, cancel_token string, session Session, run TeamworkRun, round int) {
+		defer {
+			app.clear_teamwork_cancel(run.id, cancel_token, cancel)
+			mut w := workers
+			w.done()
+		}
+		app.generate_teamwork_interview(mut turn_ctx, session, run, round)
+	}(app, workers, mut turn_ctx, cancel, cancel_token, session, run, round)
+}
+
+fn (app &App) generate_teamwork_interview(mut turn_ctx vcontext.Context, session Session,
+	run TeamworkRun, round int) {
+	mut store := app.store
+	config := app.resolve_teamwork_model_config(session, run.target_provider, run.target_model) or {
+		_ = store.record_teamwork_interview_error(run.id, session.id, err.msg()) or { false }
+		return
+	}
+	system_prompt := 'You are the Teamwork Scoping Coordinator. Ask 2 to 4 concise, high-signal clarifying questions to turn the user goal into an unambiguous multi-agent execution brief. Respond ONLY with strict JSON matching: {"ready_to_launch": false, "questions": [{"id": "q1", "header": "Short Label", "question": "Specific question?", "options": [{"label": "Option A", "description": "Why"}], "allow_other": true}]}. Keep headers <= 30 chars. Set ready_to_launch=true and questions=[] only if the brief already specifies exact scope, deliverables, and verification.'
+	user_prompt := 'Round ${round} of ${max_teamwork_interview_rounds}.\n\nCurrent Brief:\n${run.refined_brief}'
+	messages := [
+		ChatMessage{
+			role:    'system'
+			content: system_prompt
+		},
+		ChatMessage{
+			role:    'user'
+			content: user_prompt
+		},
+	]
+	deadline := time.now().add(90 * time.second)
+	output := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
+		messages, deadline) or {
+		if turn_context_error(mut turn_ctx) != none {
+			return
+		}
+		_ = store.record_teamwork_interview_error(run.id, session.id, err.msg()) or { false }
+		return
+	}
+	if turn_context_error(mut turn_ctx) != none {
+		return
+	}
+	mut parsed := json2.decode[TeamworkInterviewPromptResponse](extract_teamwork_json_object(output.content)) or {
+		// One strict JSON-repair attempt.
+		repair_messages := [
+			ChatMessage{
+				role:    'system'
+				content: 'Convert the provided text into valid JSON matching {"ready_to_launch": bool, "questions": [{"id": string, "header": string, "question": string, "options": [{"label": string, "description": string}], "allow_other": bool}]}. Return JSON only.'
+			},
+			ChatMessage{
+				role:    'user'
+				content: output.content
+			},
+		]
+		repaired := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
+			repair_messages, time.now().add(45 * time.second)) or {
+			if turn_context_error(mut turn_ctx) != none {
+				return
+			}
+			_ = store.record_teamwork_interview_error(run.id, session.id,
+				'Scoping question generation returned invalid JSON; retry or skip interview to launch.') or {
+				false
+			}
+			return
+		}
+		json2.decode[TeamworkInterviewPromptResponse](extract_teamwork_json_object(repaired.content)) or {
+			_ = store.record_teamwork_interview_error(run.id, session.id,
+				'Scoping question generation returned invalid JSON; retry or skip interview to launch.') or {
+				false
+			}
+			return
+		}
+	}
+	mut sanitized := []TeamworkInterviewQuestion{}
+	for idx, q in parsed.questions {
+		if sanitized.len >= 4 {
+			break
+		}
+		q_text := q.question.trim_space()
+		if q_text.len == 0 {
+			continue
+		}
+		qid := if q.id.trim_space().len > 0 { q.id.trim_space() } else { 'q${round}_${idx + 1}' }
+		header := if q.header.trim_space().len > 0 {
+			truncate_utf8_bytes(q.header.trim_space(), 48)
+		} else {
+			'Question ${idx + 1}'
+		}
+		mut opts := []TeamworkInterviewOption{}
+		for opt in q.options {
+			if opt.label.trim_space().len == 0 {
+				continue
+			}
+			opts << TeamworkInterviewOption{
+				label:       truncate_utf8_bytes(opt.label.trim_space(), 120)
+				description: truncate_utf8_bytes(opt.description.trim_space(), 240)
+			}
+		}
+		sanitized << TeamworkInterviewQuestion{
+			id:          qid
+			header:      header
+			question:    truncate_utf8_bytes(q_text, 512)
+			options:     opts
+			allow_other: q.allow_other || opts.len == 0
+		}
+	}
+	_ = store.record_teamwork_interview_round(run.id, session.id, round, parsed.ready_to_launch,
+		sanitized) or { false }
+}
+
+struct TeamworkPlanDraftTask {
+	key         string
+	title       string
+	description string
+	role        string
+	owned_paths []string
+	depends_on  []string
+}
+
+struct TeamworkPlanDraft {
+	headline string
+	tasks    []TeamworkPlanDraftTask
+}
+
+fn (app &App) spawn_teamwork_orchestrator(session Session, run TeamworkRun) ! {
+	workers := app.begin_provider_worker() or { return error('app_shutting_down') }
+	mut turn_ctx, cancel, cancel_token := app.register_teamwork_cancel(run.id)
+	spawn fn (app &App, workers &sync.WaitGroup, mut turn_ctx vcontext.Context,
+		cancel vcontext.CancelFn, cancel_token string, session Session, run TeamworkRun) {
+		defer {
+			app.clear_teamwork_cancel(run.id, cancel_token, cancel)
+			mut w := workers
+			w.done()
+		}
+		app.run_teamwork_orchestrator(mut turn_ctx, session, run)
+	}(app, workers, mut turn_ctx, cancel, cancel_token, session, run)
+}
+
+fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session Session,
+	initial_run TeamworkRun) {
+	mut store := app.store
+	config := app.resolve_teamwork_model_config(session, initial_run.target_provider,
+		initial_run.target_model) or {
+		store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '', err.msg()) or {}
+		return
+	}
+	_ = store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
+		'', 'working', 'Planning team execution', []string{}, config.provider, config.model) or {
+		store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '', err.msg()) or {}
+		return
+	}
+	if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id) {
+		store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
+			'Cancelled by user.') or {}
+		return
+	}
+	headline, tasks, members := app.plan_teamwork_tasks(mut turn_ctx, session, initial_run, config) or {
+		if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id)
+			|| err.msg() == 'cancelled' {
+			store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
+				'Cancelled by user.') or {}
+		} else {
+			store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
+				err.msg()) or {}
+		}
+		return
+	}
+	if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id) {
+		store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
+			'Cancelled by user.') or {}
+		return
+	}
+	store.persist_teamwork_plan(initial_run.id, session.id, headline, tasks, members) or {
+		store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '', err.msg()) or {}
+		return
+	}
+
+	policy := execution_policy_turn_from_input(initial_run.execution_policy, false, false)
+	mut current_tasks := tasks.clone()
+	mut entered_verifying := false
+	mut task_summaries := map[string]string{}
+	mut completed_count := 0
+	mut failed_count := 0
+
+	for {
+		if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id) {
+			app.cancel_teamwork_active_workers(mut current_tasks, initial_run.id, session.id)
+			store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
+				'Cancelled by user.') or {}
+			return
+		}
+		// Poll active subagents first.
+		mut active_count := 0
+		for i in 0 .. current_tasks.len {
+			mut t := current_tasks[i]
+			if t.status !in ['running', 'verifying'] || t.subagent_run_id.len == 0 {
+				continue
+			}
+			sub_run := store.get_subagent_run(t.subagent_run_id) or { continue }
+			if sub_run.status in ['completed', 'failed', 'cancelled', 'uncertain'] {
+				task_terminal := if sub_run.status == 'completed' {
+					'completed'
+				} else if sub_run.status == 'cancelled' {
+					'cancelled'
+				} else {
+					'failed'
+				}
+				note := if sub_run.status == 'completed' {
+					truncate_utf8_bytes(sub_run.result.trim_space(), 2048)
+				} else {
+					truncate_utf8_bytes(sub_run.error.trim_space(), 1024)
+				}
+				if task_terminal == 'completed' {
+					completed_count++
+					task_summaries[t.id] = note
+				} else {
+					failed_count++
+				}
+				store.update_teamwork_task_state(initial_run.id, session.id, t.id, task_terminal,
+					sub_run.id, note, t.assigned_member) or {}
+				store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+					sub_run.status, 'Finished (${sub_run.status})', sub_run.id, t.id, sub_run.provider,
+					sub_run.model, note, sub_run.error) or {}
+				post_kind := if task_terminal == 'completed' {
+					if t.role == 'reviewer' { 'review' } else { 'done' }
+				} else {
+					'system'
+				}
+				post_body := if note.len > 0 {
+					'[#${t.seq} ${t.title}] ${note}'
+				} else {
+					'[#${t.seq} ${t.title}] Finished with status ${sub_run.status}.'
+				}
+				_ = store.append_teamwork_board_post(initial_run.id, session.id, t.assigned_member,
+					post_kind, post_body, [t.id]) or { TeamworkBoardPost{} }
+				current_tasks[i] = TeamworkTask{
+					...t
+					status: task_terminal
+					note:   note
+				}
+			} else {
+				active_count++
+			}
+		}
+
+		// Mark downstream tasks skipped when upstream dependencies failed/cancelled/skipped.
+		mut status_by_id := map[string]string{}
+		for t in current_tasks {
+			status_by_id[t.id] = t.status
+		}
+		for i in 0 .. current_tasks.len {
+			t := current_tasks[i]
+			if t.status != 'queued' {
+				continue
+			}
+			mut any_failed := false
+			mut all_terminal := true
+			mut any_completed := false
+			for dep_id in t.depends_on {
+				dep_status := status_by_id[dep_id] or { 'completed' }
+				if dep_status in ['queued', 'running', 'verifying'] {
+					all_terminal = false
+				} else if dep_status == 'completed' {
+					any_completed = true
+				} else {
+					any_failed = true
+				}
+			}
+			should_skip := if t.role == 'reviewer' {
+				all_terminal && t.depends_on.len > 0 && !any_completed
+			} else {
+				any_failed
+			}
+			if should_skip {
+				skip_note := 'Skipped because an upstream dependency did not complete.'
+				store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'skipped', '',
+					skip_note, t.assigned_member) or {}
+				store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+					'cancelled', skip_note, '', t.id, '', '', '', skip_note) or {}
+				current_tasks[i] = TeamworkTask{
+					...t
+					status: 'skipped'
+					note:   skip_note
+				}
+				status_by_id[t.id] = 'skipped'
+			}
+		}
+
+		// Check if all non-reviewer tasks are terminal and we should enter verifying phase.
+		if !entered_verifying {
+			mut non_reviewer_pending := false
+			mut has_queued_reviewer := false
+			for t in current_tasks {
+				if t.role != 'reviewer' && t.status in ['queued', 'running'] {
+					non_reviewer_pending = true
+				}
+				if t.role == 'reviewer' && t.status == 'queued' {
+					has_queued_reviewer = true
+				}
+			}
+			if !non_reviewer_pending && has_queued_reviewer {
+				entered_verifying = true
+				store.update_teamwork_phase(initial_run.id, session.id, 'verifying', 'Verifying',
+					4) or {}
+				store.update_teamwork_member_state(initial_run.id, session.id, 'coordinator',
+					'working', 'Running verification review', '', '', config.provider, config.model,
+					'', '') or {}
+			}
+		}
+
+		// Dispatch ready queued tasks up to concurrency bounds.
+		mut available_slots := max_teamwork_concurrent_workers - active_count
+		parent_active := store.active_subagent_run_count(session.id)
+		if max_active_subagent_runs_per_parent - parent_active < available_slots {
+			available_slots = max_active_subagent_runs_per_parent - parent_active
+		}
+		for i in 0 .. current_tasks.len {
+			if available_slots <= 0 {
+				break
+			}
+			t := current_tasks[i]
+			if t.status != 'queued' {
+				continue
+			}
+			mut ready := true
+			for dep_id in t.depends_on {
+				dep_status := status_by_id[dep_id] or { 'completed' }
+				if t.role == 'reviewer' {
+					if dep_status !in ['completed', 'failed', 'cancelled', 'skipped'] {
+						ready = false
+						break
+					}
+				} else if dep_status != 'completed' {
+					ready = false
+					break
+				}
+			}
+			if !ready {
+				continue
+			}
+			if store.total_subagent_run_count(session.id) >= max_subagent_runs_per_parent {
+				cap_err := 'Subagent run ceiling (${max_subagent_runs_per_parent}) reached for this session.'
+				app.fail_remaining_queued_teamwork_tasks(mut current_tasks, initial_run.id,
+					session.id, cap_err)
+				app.cancel_teamwork_active_workers(mut current_tasks, initial_run.id, session.id)
+				store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
+					cap_err) or {}
+				return
+			}
+			brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
+				task_summaries)
+			req_id := 'tw-${initial_run.id}-${t.seq}'
+			// Pass resolved provider/model explicitly so both CLI and session preferences propagate cleanly.
+			prepared := app.prepare_subagent_task_with_policy(session.id, '', req_id, t.role,
+				brief, config.provider, config.model, policy, AgentToolPolicy{}) or {
+				failed_count++
+				err_text := truncate_utf8_bytes(err.msg(), 1024)
+				store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed', '',
+					err_text, t.assigned_member) or {}
+				store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+					'failed', 'Failed to start', '', t.id, config.provider, config.model, '',
+					err_text) or {}
+				_ = store.append_teamwork_board_post(initial_run.id, session.id, t.assigned_member,
+					'system', '[#${t.seq} ${t.title}] Unable to start worker: ${err_text}',
+					[t.id]) or { TeamworkBoardPost{} }
+				current_tasks[i] = TeamworkTask{
+					...t
+					status: 'failed'
+					note:   err_text
+				}
+				status_by_id[t.id] = 'failed'
+				continue
+			}
+			launched := app.launch_prepared_subagent_task(prepared) or {
+				failed_count++
+				err_text := truncate_utf8_bytes(err.msg(), 1024)
+				store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed',
+					prepared.run.id, err_text, t.assigned_member) or {}
+				store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+					'failed', 'Failed to launch', prepared.run.id, t.id, prepared.run.provider,
+					prepared.run.model, '', err_text) or {}
+				current_tasks[i] = TeamworkTask{
+					...t
+					subagent_run_id: prepared.run.id
+					status:          'failed'
+					note:            err_text
+				}
+				status_by_id[t.id] = 'failed'
+				continue
+			}
+			task_state := if t.role == 'reviewer' { 'verifying' } else { 'running' }
+			store.update_teamwork_task_state(initial_run.id, session.id, t.id, task_state,
+				launched.id, 'Dispatched to ${t.assigned_member}', t.assigned_member) or {}
+			store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+				'working', 'Working on #${t.seq}: ${t.title}', launched.id, t.id,
+				launched.provider, launched.model, '', '') or {}
+			current_tasks[i] = TeamworkTask{
+				...t
+				subagent_run_id: launched.id
+				status:          task_state
+			}
+			status_by_id[t.id] = task_state
+			active_count++
+			available_slots--
+		}
+
+		// Check if all tasks are terminal.
+		mut any_pending := false
+		for t in current_tasks {
+			if t.status in ['queued', 'running', 'verifying'] {
+				any_pending = true
+				break
+			}
+		}
+		if !any_pending {
+			break
+		}
+		time.sleep(teamwork_worker_poll_interval_ms * time.millisecond)
+	}
+
+	if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id) {
+		store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
+			'Cancelled by user.') or {}
+		return
+	}
+	summary := build_teamwork_final_summary(initial_run, current_tasks)
+	final_status := if completed_count == 0 && failed_count > 0 { 'failed' } else { 'completed' }
+	final_phase := if final_status == 'completed' { 'Completed' } else { 'Failed' }
+	final_err := if final_status == 'failed' {
+		'All teamwork execution tasks failed.'
+	} else {
+		''
+	}
+	store.finish_teamwork_run(initial_run.id, session.id, final_status, final_phase, summary,
+		final_err) or {}
+}
+
+fn (app &App) teamwork_is_cancelled(mut turn_ctx vcontext.Context, team_id string, session_id string) bool {
+	if turn_context_error(mut turn_ctx) != none {
+		return true
+	}
+	mut store := app.store
+	run := store.get_teamwork_run(session_id, team_id) or { return true }
+	return run.cancel_requested || run.status == 'cancelled'
+}
+
+fn (app &App) cancel_teamwork_active_workers(mut tasks []TeamworkTask, team_id string, session_id string) {
+	mut store := app.store
+	for i in 0 .. tasks.len {
+		t := tasks[i]
+		if t.status in ['running', 'verifying'] && t.subagent_run_id.len > 0 {
+			_ = app.cancel_subagent_run(session_id, t.subagent_run_id) or { SubagentRun{} }
+			store.update_teamwork_task_state(team_id, session_id, t.id, 'cancelled',
+				t.subagent_run_id, 'Cancelled by teamwork stop.', t.assigned_member) or {}
+			store.update_teamwork_member_state(team_id, session_id, t.assigned_member,
+				'cancelled', 'Cancelled', t.subagent_run_id, t.id, '', '', '',
+				'Cancelled by teamwork stop.') or {}
+			tasks[i] = TeamworkTask{
+				...t
+				status: 'cancelled'
+			}
+		} else if t.status == 'queued' {
+			store.update_teamwork_task_state(team_id, session_id, t.id, 'cancelled', '',
+				'Cancelled before dispatch.', t.assigned_member) or {}
+			store.update_teamwork_member_state(team_id, session_id, t.assigned_member,
+				'cancelled', 'Cancelled', '', t.id, '', '', '', 'Cancelled before dispatch.') or {}
+			tasks[i] = TeamworkTask{
+				...t
+				status: 'cancelled'
+			}
+		}
+	}
+}
+
+fn (app &App) fail_remaining_queued_teamwork_tasks(mut tasks []TeamworkTask, team_id string,
+	session_id string, err_msg string) {
+	mut store := app.store
+	for i in 0 .. tasks.len {
+		t := tasks[i]
+		if t.status == 'queued' {
+			store.update_teamwork_task_state(team_id, session_id, t.id, 'failed', '', err_msg,
+				t.assigned_member) or {}
+			store.update_teamwork_member_state(team_id, session_id, t.assigned_member, 'failed',
+				err_msg, '', t.id, '', '', '', err_msg) or {}
+			tasks[i] = TeamworkTask{
+				...t
+				status: 'failed'
+				note:   err_msg
+			}
+		}
+	}
+}
+
+fn (app &App) plan_teamwork_tasks(mut turn_ctx vcontext.Context, session Session, run TeamworkRun,
+	config ModelConfig) !(string, []TeamworkTask, []TeamworkMember) {
+	system_prompt := 'You are the Teamwork Lead Coordinator. Decompose the brief into 1 to 6 focused milestone tasks with disjoint owned_paths for implementers. Allowed roles: "explorer" (read-only discovery), "implementer" (isolated worktree changes), "reviewer" (read-only verification). Respond ONLY with strict JSON: {"headline": "...", "tasks": [{"key": "t1", "title": "...", "description": "...", "role": "explorer|implementer|reviewer", "owned_paths": ["path/or/dir"], "depends_on": ["t0"]}]}.'
+	user_prompt := 'Workspace: ${session.directory}\n\nRefined Brief:\n${run.refined_brief}'
+	messages := [
+		ChatMessage{
+			role:    'system'
+			content: system_prompt
+		},
+		ChatMessage{
+			role:    'user'
+			content: user_prompt
+		},
+	]
+	output := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
+		messages, time.now().add(90 * time.second))!
+	if context_err := turn_context_error(mut turn_ctx) {
+		return error(context_err)
+	}
+	mut draft := json2.decode[TeamworkPlanDraft](extract_teamwork_json_object(output.content)) or {
+		repair_messages := [
+			ChatMessage{
+				role:    'system'
+				content: 'Convert the provided text into valid JSON matching {"headline": string, "tasks": [{"key": string, "title": string, "description": string, "role": string, "owned_paths": [string], "depends_on": [string]}]}. Return JSON only.'
+			},
+			ChatMessage{
+				role:    'user'
+				content: output.content
+			},
+		]
+		if repaired := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
+			repair_messages, time.now().add(45 * time.second)) {
+			if repaired_draft := json2.decode[TeamworkPlanDraft](extract_teamwork_json_object(repaired.content)) {
+				repaired_draft
+			} else {
+				TeamworkPlanDraft{}
+			}
+		} else {
+			if turn_context_error(mut turn_ctx) != none {
+				return error('cancelled')
+			}
+			TeamworkPlanDraft{}
+		}
+	}
+	if draft.tasks.len == 0 {
+		return fallback_teamwork_plan(run.id, run.refined_brief, config.provider, config.model)
+	}
+	tasks, members := normalize_teamwork_plan(run.id, draft.tasks, config.provider, config.model)
+	return truncate_utf8_bytes(draft.headline.trim_space(), 200), tasks, members
+}
+
+fn fallback_teamwork_plan(team_id string, refined_brief string, provider string,
+	model string) (string, []TeamworkTask, []TeamworkMember) {
+	drafts := [
+		TeamworkPlanDraftTask{
+			key:         'explore'
+			title:       'Explore relevant workspace context'
+			description: 'Inspect the repository structure, files, and tests relevant to: ${refined_brief}'
+			role:        'explorer'
+			owned_paths: []string{}
+			depends_on:  []string{}
+		},
+		TeamworkPlanDraftTask{
+			key:         'implement'
+			title:       'Implement requested changes'
+			description: 'Implement the requested work in an isolated worktree according to the brief: ${refined_brief}'
+			role:        'implementer'
+			owned_paths: []string{}
+			depends_on:  ['explore']
+		},
+	]
+	tasks, members := normalize_teamwork_plan(team_id, drafts, provider, model)
+	return 'Structured team plan', tasks, members
+}
+
+fn normalize_teamwork_plan(team_id string, raw_drafts []TeamworkPlanDraftTask, provider string,
+	model string) ([]TeamworkTask, []TeamworkMember) {
+	max_input := max_teamwork_tasks_per_run - 1
+	limit := if raw_drafts.len > max_input { max_input } else { raw_drafts.len }
+	mut drafts := []TeamworkPlanDraftTask{cap: limit + 1}
+	mut uuids := []string{cap: limit + 1}
+	mut key_to_idx := map[string]int{}
+	for i in 0 .. limit {
+		raw := raw_drafts[i]
+		role := match raw.role.trim_space().to_lower() {
+			'explorer', 'implementer', 'reviewer' { raw.role.trim_space().to_lower() }
+			else { 'implementer' }
+		}
+		title := if raw.title.trim_space().len > 0 {
+			truncate_utf8_bytes(raw.title.trim_space(), 160)
+		} else {
+			'Task ${i + 1}'
+		}
+		desc := if raw.description.trim_space().len > 0 {
+			truncate_utf8_bytes(raw.description.trim_space(), 4096)
+		} else {
+			title
+		}
+		mut clean_paths := []string{}
+		for p in raw.owned_paths {
+			cleaned := p.trim_space().replace('\\', '/').trim_left('./').trim_right('/')
+			if cleaned.len > 0 && cleaned !in clean_paths {
+				clean_paths << cleaned
+			}
+		}
+		key := if raw.key.trim_space().len > 0 {
+			raw.key.trim_space()
+		} else {
+			'task-${i + 1}'
+		}
+		if key !in key_to_idx {
+			key_to_idx[key] = drafts.len
+		}
+		drafts << TeamworkPlanDraftTask{
+			key:         key
+			title:       title
+			description: desc
+			role:        role
+			owned_paths: clean_paths
+			depends_on:  raw.depends_on
+		}
+		uuids << uuid.new_v4().str()
+	}
+
+	mut deps := [][]int{len: drafts.len, init: []int{}}
+	for i, d in drafts {
+		for dep_key in d.depends_on {
+			dep_idx := key_to_idx[dep_key.trim_space()] or { continue }
+			if dep_idx == i || dep_idx in deps[i] {
+				continue
+			}
+			deps[i] << dep_idx
+		}
+	}
+
+	// Break cycles via 3-color DFS (0=unvisited, 1=visiting, 2=visited).
+	mut color := []int{len: drafts.len, init: 0}
+	for i in 0 .. drafts.len {
+		if color[i] == 0 {
+			break_teamwork_cycles_dfs(i, mut color, mut deps)
+		}
+	}
+
+	// Enforce disjoint owned_paths across parallel implementer tasks.
+	for i in 0 .. drafts.len {
+		if drafts[i].role != 'implementer' {
+			continue
+		}
+		for j in (i + 1) .. drafts.len {
+			if drafts[j].role != 'implementer' {
+				continue
+			}
+			if !teamwork_owned_paths_conflict(drafts[i].owned_paths, drafts[j].owned_paths) {
+				continue
+			}
+			if teamwork_depends_on_reachable(j, i, deps)
+				|| teamwork_depends_on_reachable(i, j, deps) {
+				continue
+			}
+			deps[j] << i
+		}
+	}
+
+	// Auto-append a final reviewer task whenever implementer tasks exist
+	// unless the plan already ends with a reviewer task.
+	mut impl_indices := []int{}
+	for i, d in drafts {
+		if d.role == 'implementer' {
+			impl_indices << i
+		}
+	}
+	if impl_indices.len > 0 {
+		if drafts.len > 0 && drafts[drafts.len - 1].role == 'reviewer' {
+			rev_idx := drafts.len - 1
+			for impl_idx in impl_indices {
+				if impl_idx !in deps[rev_idx]
+					&& !teamwork_depends_on_reachable(impl_idx, rev_idx, deps) {
+					deps[rev_idx] << impl_idx
+				}
+			}
+		} else {
+			drafts << TeamworkPlanDraftTask{
+				key:         'auto-reviewer'
+				title:       'Verify team implementation'
+				description: 'Review all implementer changes, diffs, and verification evidence read-only against the brief.'
+				role:        'reviewer'
+				owned_paths: []string{}
+				depends_on:  []string{}
+			}
+			uuids << uuid.new_v4().str()
+			deps << impl_indices.clone()
+		}
+	}
+
+	// Deterministic topological order (Kahn's algorithm, lowest index tie-break).
+	mut in_degree := []int{len: drafts.len, init: 0}
+	mut dependents := [][]int{len: drafts.len, init: []int{}}
+	for u in 0 .. drafts.len {
+		in_degree[u] = deps[u].len
+		for v in deps[u] {
+			dependents[v] << u
+		}
+	}
+	mut topo := []int{cap: drafts.len}
+	mut placed := []bool{len: drafts.len, init: false}
+	for topo.len < drafts.len {
+		mut picked := -1
+		for i in 0 .. drafts.len {
+			if !placed[i] && in_degree[i] == 0 {
+				picked = i
+				break
+			}
+		}
+		if picked == -1 {
+			for i in 0 .. drafts.len {
+				if !placed[i] {
+					picked = i
+					break
+				}
+			}
+		}
+		placed[picked] = true
+		topo << picked
+		for dep_of in dependents[picked] {
+			if in_degree[dep_of] > 0 {
+				in_degree[dep_of]--
+			}
+		}
+	}
+
+	mut role_counts := map[string]int{}
+	mut tasks := []TeamworkTask{cap: drafts.len}
+	mut members := []TeamworkMember{cap: drafts.len}
+	for seq_idx, idx in topo {
+		d := drafts[idx]
+		task_id := uuids[idx]
+		role_counts[d.role] = (role_counts[d.role] or { 0 }) + 1
+		member_name := '${d.role}-${role_counts[d.role]}'
+		mut dep_uuids := []string{cap: deps[idx].len}
+		for dep_idx in deps[idx] {
+			dep_uuids << uuids[dep_idx]
+		}
+		tasks << TeamworkTask{
+			id:              task_id
+			team_id:         team_id
+			seq:             seq_idx + 1
+			title:           d.title
+			description:     d.description
+			role:            d.role
+			assigned_member: member_name
+			owned_paths:     d.owned_paths
+			depends_on:      dep_uuids
+			status:          'queued'
+		}
+		members << TeamworkMember{
+			id:          uuid.new_v4().str()
+			team_id:     team_id
+			name:        member_name
+			role:        d.role
+			agent_id:    d.role
+			task_id:     task_id
+			status:      'queued'
+			activity:    'Queued for #${seq_idx + 1}'
+			owned_paths: d.owned_paths
+			provider:    provider
+			model:       model
+		}
+	}
+	return tasks, members
+}
+
+fn break_teamwork_cycles_dfs(u int, mut color []int, mut deps [][]int) {
+	color[u] = 1
+	mut kept := []int{cap: deps[u].len}
+	for v in deps[u] {
+		if color[v] == 1 {
+			continue // Drop cycle back-edge.
+		}
+		if color[v] == 0 {
+			break_teamwork_cycles_dfs(v, mut color, mut deps)
+		}
+		kept << v
+	}
+	deps[u] = kept
+	color[u] = 2
+}
+
+fn teamwork_depends_on_reachable(start int, target int, deps [][]int) bool {
+	mut visited := []bool{len: deps.len, init: false}
+	mut stack := [start]
+	for stack.len > 0 {
+		curr := stack.pop()
+		if curr == target {
+			return true
+		}
+		if visited[curr] {
+			continue
+		}
+		visited[curr] = true
+		for nxt in deps[curr] {
+			if !visited[nxt] {
+				stack << nxt
+			}
+		}
+	}
+	return false
+}
+
+fn teamwork_owned_paths_conflict(a []string, b []string) bool {
+	if a.len == 0 || b.len == 0 {
+		return true
+	}
+	for pa in a {
+		for pb in b {
+			if teamwork_paths_overlap(pa, pb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn teamwork_paths_overlap(raw_a string, raw_b string) bool {
+	a := raw_a.trim_space().replace('\\', '/').trim_left('./').trim_right('/')
+	b := raw_b.trim_space().replace('\\', '/').trim_left('./').trim_right('/')
+	if a.len == 0 || b.len == 0 || a in ['.', '*', '**'] || b in ['.', '*', '**'] {
+		return true
+	}
+	return a == b || a.starts_with('${b}/') || b.starts_with('${a}/')
+}
+
+fn build_teamwork_worker_brief(refined_brief string, task TeamworkTask, all_tasks []TeamworkTask,
+	summaries map[string]string) string {
+	mut parts := [
+		'Teamwork Goal & Brief:\n${truncate_utf8_bytes(refined_brief, 2500)}',
+		'Assigned Milestone (#${task.seq} - ${task.title}):\n${task.description}',
+	]
+	if task.owned_paths.len > 0 {
+		parts << 'Owned Paths (stay strictly within these paths): ${task.owned_paths.join(', ')}'
+	}
+	if task.depends_on.len > 0 {
+		mut dep_lines := ['Prior Dependency Outcomes:']
+		for dep_id in task.depends_on {
+			for other in all_tasks {
+				if other.id == dep_id {
+					summary := summaries[dep_id] or { other.note }
+					dep_lines << '- #${other.seq} (${other.title}, ${other.status}): ${truncate_utf8_bytes(summary, 800)}'
+				}
+			}
+		}
+		parts << dep_lines.join('\n')
+	}
+	return truncate_utf8_bytes(parts.join('\n\n'), 8000)
+}
+
+fn build_teamwork_final_summary(run TeamworkRun, tasks []TeamworkTask) string {
+	mut lines := ['Teamwork Summary for: ${truncate_utf8_bytes(run.goal, 200)}', '']
+	mut has_implementer := false
+	for t in tasks {
+		if t.role == 'implementer' && t.subagent_run_id.len > 0 {
+			has_implementer = true
+		}
+		note_preview := if t.note.len > 0 {
+			': ${truncate_utf8_bytes(t.note.replace('\n', ' '), 240)}'
+		} else {
+			''
+		}
+		lines << '- #${t.seq} [${t.status}] ${t.title} (${t.assigned_member})${note_preview}'
+	}
+	if has_implementer {
+		lines << ''
+		lines << 'Implementer changes remain isolated in child worktrees until integrated for review via POST /v1/sessions/${run.session_id}/teamwork/${run.id}/integrate.'
+	}
+	return truncate_utf8_bytes(lines.join('\n'), 16 * 1024)
+}

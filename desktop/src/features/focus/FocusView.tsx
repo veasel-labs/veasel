@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   useFocusBackendDown,
@@ -9,6 +9,19 @@ import {
   useFocusTimeline,
 } from '../../data/focus';
 import { useFocusFolders } from '../../data/focus-folders';
+import {
+  cancelTeamworkRun,
+  consumePendingOpenTeamwork,
+  createTeamworkRun,
+  isTeamworkActive,
+  mapPermissionModeToExecutionPolicy,
+  OPEN_TEAMWORK_EVENT,
+  useTeamworkSession,
+  type OpenTeamworkDetail,
+  type TeamworkIntegrateResponse,
+  type TeamworkParsedCommand,
+  type TeamworkRunSnapshot,
+} from '../../data/teamwork';
 import { useTerminalSessions } from '../../data/terminal';
 import { OPEN_TERMINAL_DOCK_EVENT } from '../../shell/events';
 import type { FocusPermissionMode, FocusProviderStatus, FocusThread } from '../../types/focus';
@@ -18,9 +31,12 @@ import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels'
 import { NewSession } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import { SessionChanges } from './SessionChanges';
+import { TeamworkModal, TeamworkPanel, type TeamworkModalDefaults } from './TeamworkPanel';
 import styles from './focus.module.css';
 
 const WIDE_WINDOW = '(min-width: 78.0625rem)';
+
+type InspectorTab = 'changes' | 'teamwork';
 
 function ThreadList({
   threads,
@@ -85,7 +101,10 @@ function Header({
   provider,
   models,
   inspectorOpen,
+  inspectorTab,
+  teamworkActive,
   onToggleInspector,
+  onOpenTeamwork,
   onOpenTerminal,
   onError,
   onDeleted,
@@ -94,7 +113,10 @@ function Header({
   provider: FocusProviderStatus | undefined;
   models: ReadonlyArray<{ id: string; label: string }>;
   inspectorOpen: boolean;
+  inspectorTab: InspectorTab;
+  teamworkActive: boolean;
   onToggleInspector: () => void;
+  onOpenTeamwork: () => void;
   onOpenTerminal: () => void;
   onError: (message: string) => void;
   onDeleted: () => void;
@@ -209,8 +231,19 @@ function Header({
         <Button
           variant="ghost"
           size="sm"
+          onClick={onOpenTeamwork}
+          aria-pressed={inspectorOpen && inspectorTab === 'teamwork'}
+          title="Start or inspect multi-agent Teamwork"
+        >
+          <PixelIcon name="people" size={12} />
+          Teamwork
+          {teamworkActive ? <span className={styles.teamworkLiveDot} aria-hidden="true" /> : null}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={onToggleInspector}
-          aria-pressed={inspectorOpen}
+          aria-pressed={inspectorOpen && inspectorTab === 'changes'}
           title="Show changes and files"
         >
           <PixelIcon name="branch" size={12} />
@@ -237,11 +270,50 @@ function Header({
   );
 }
 
-function Inspector({ thread, onClose }: { thread: FocusThread; onClose: () => void }) {
+function Inspector({
+  thread,
+  tab,
+  onTabChange,
+  onClose,
+  teamworkSnapshot,
+  teamworkLoading,
+  teamworkError,
+  teamworkBaseUrl,
+  onStartNewTeamwork,
+  onResumeInterview,
+  onIntegrated,
+}: {
+  thread: FocusThread;
+  tab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  onClose: () => void;
+  teamworkSnapshot: TeamworkRunSnapshot | null;
+  teamworkLoading: boolean;
+  teamworkError: Error | null;
+  teamworkBaseUrl: string | null;
+  onStartNewTeamwork: () => void;
+  onResumeInterview: () => void;
+  onIntegrated: (response: TeamworkIntegrateResponse) => void;
+}) {
   const queryClient = useQueryClient();
   const timeline = useFocusTimeline(thread.id);
   const lastSeq = timeline.events.at(-1)?.seq ?? 0;
   const lastType = timeline.events.at(-1)?.type;
+  const teamworkActive = isTeamworkActive(teamworkSnapshot?.run.status);
+  const changesTabRef = useRef<HTMLButtonElement>(null);
+  const teamworkTabRef = useRef<HTMLButtonElement>(null);
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') {
+      return;
+    }
+    event.preventDefault();
+    const nextTab: InspectorTab =
+      event.key === 'Home' ? 'changes' : event.key === 'End' ? 'teamwork' : tab === 'changes' ? 'teamwork' : 'changes';
+    onTabChange(nextTab);
+    if (nextTab === 'changes') changesTabRef.current?.focus();
+    else teamworkTabRef.current?.focus();
+  };
 
   // The working tree changes when a tool finishes or a turn ends: re-read Git then, not on a timer.
   useEffect(() => {
@@ -252,15 +324,62 @@ function Inspector({ thread, onClose }: { thread: FocusThread; onClose: () => vo
   return (
     <aside className={styles.inspector} aria-label="Changes and files">
       <div className={styles.tabs}>
-        <h2 className={styles.threadGroup}>Working tree</h2>
+        <div className={styles.tabList} role="tablist" aria-label="Inspector">
+          <button
+            ref={changesTabRef}
+            id="inspector-tab-changes"
+            type="button"
+            role="tab"
+            tabIndex={tab === 'changes' ? 0 : -1}
+            aria-selected={tab === 'changes'}
+            aria-controls="inspector-panel-changes"
+            onClick={() => onTabChange('changes')}
+            onKeyDown={onTabKeyDown}
+          >
+            Working tree
+          </button>
+          <button
+            ref={teamworkTabRef}
+            id="inspector-tab-teamwork"
+            type="button"
+            role="tab"
+            tabIndex={tab === 'teamwork' ? 0 : -1}
+            aria-selected={tab === 'teamwork'}
+            aria-controls="inspector-panel-teamwork"
+            onClick={() => onTabChange('teamwork')}
+            onKeyDown={onTabKeyDown}
+          >
+            Teamwork
+            {teamworkActive ? <span className={styles.teamworkLiveDot} aria-hidden="true" /> : null}
+          </button>
+        </div>
         <span className={styles.tabsClose}>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close changes and files">
+          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close inspector">
             <PixelIcon name="cross" size={12} />
           </Button>
         </span>
       </div>
-      <div className={styles.inspectorBody}>
-        <SessionChanges threadId={thread.id} />
+      <div
+        className={styles.inspectorBody}
+        role="tabpanel"
+        id={tab === 'changes' ? 'inspector-panel-changes' : 'inspector-panel-teamwork'}
+        aria-labelledby={tab === 'changes' ? 'inspector-tab-changes' : 'inspector-tab-teamwork'}
+      >
+        {tab === 'changes' ? (
+          <SessionChanges key={thread.id} threadId={thread.id} />
+        ) : (
+          <TeamworkPanel
+            key={`${thread.id}:${teamworkSnapshot?.run.id ?? 'none'}`}
+            threadId={thread.id}
+            snapshot={teamworkSnapshot}
+            isLoading={teamworkLoading}
+            error={teamworkError}
+            baseUrl={teamworkBaseUrl}
+            onStartNew={onStartNewTeamwork}
+            onResumeInterview={onResumeInterview}
+            onIntegrated={onIntegrated}
+          />
+        )}
       </div>
     </aside>
   );
@@ -268,10 +387,12 @@ function Inspector({ thread, onClose }: { thread: FocusThread; onClose: () => vo
 
 /**
  * Focus: one real coding session at a time. The conversation, tool activity
- * and approvals come from the session journal; the project's working tree
- * and files sit beside it; a real terminal opens in the same folder.
+ * and approvals come from the session journal; the project's working tree,
+ * pending proposals, and Teamwork team state sit beside it; a real terminal
+ * opens in the same folder.
  */
 export default function FocusView() {
+  const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const { threads, loaded } = useFocusThreads();
   const backendDown = useFocusBackendDown();
@@ -282,6 +403,11 @@ export default function FocusView() {
   const [error, setError] = useState<string | null>(null);
   // Beside the conversation on a wide window; an overlay you open on demand on a compact one.
   const [inspectorOpen, setInspectorOpen] = useState(() => window.matchMedia(WIDE_WINDOW).matches);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('changes');
+  const [teamworkModalOpen, setTeamworkModalOpen] = useState(false);
+  const [teamworkForceGoal, setTeamworkForceGoal] = useState(false);
+  const [teamworkDefaults, setTeamworkDefaults] = useState<TeamworkModalDefaults | null>(null);
+
   useEffect(() => {
     const query = window.matchMedia(WIDE_WINDOW);
     const onChange = (event: MediaQueryListEvent) => setInspectorOpen(event.matches);
@@ -292,6 +418,8 @@ export default function FocusView() {
 
   const requested = params.get('thread');
   const active = threads.find((thread) => thread.id === requested) ?? null;
+  const teamwork = useTeamworkSession(active?.id ?? null);
+  const teamworkActive = isTeamworkActive(teamwork.snapshot?.run.status);
 
   const select = useCallback(
     (id: string | null) => {
@@ -316,6 +444,40 @@ export default function FocusView() {
   }, []);
   useEffect(() => () => void (errorTimer.current && clearTimeout(errorTimer.current)), []);
 
+  const openTeamworkLauncher = useCallback((defaults?: TeamworkModalDefaults | null, forceGoal = false) => {
+    setTeamworkDefaults(defaults ?? null);
+    setTeamworkForceGoal(forceGoal);
+    setTeamworkModalOpen(true);
+  }, []);
+
+  useEffect(() => {
+    const pending = consumePendingOpenTeamwork();
+    if (pending) {
+      openTeamworkLauncher(
+        {
+          initialPrompt: pending.initialPrompt,
+          skipInterview: pending.skipInterview,
+          project: params.get('project') ?? undefined,
+        },
+        true,
+      );
+    }
+    const onOpen = (event: Event) => {
+      consumePendingOpenTeamwork();
+      const detail = (event as CustomEvent<OpenTeamworkDetail | undefined>).detail;
+      openTeamworkLauncher(
+        {
+          initialPrompt: detail?.initialPrompt,
+          skipInterview: detail?.skipInterview,
+          project: params.get('project') ?? undefined,
+        },
+        true,
+      );
+    };
+    window.addEventListener(OPEN_TEAMWORK_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_TEAMWORK_EVENT, onOpen);
+  }, [openTeamworkLauncher, params]);
+
   const openTerminal = async (thread: FocusThread) => {
     const session = await terminals
       .create({ agent: 'shell', cmd: '@shell', cwd: thread.cwd, projectId: thread.projectName ?? undefined })
@@ -326,6 +488,60 @@ export default function FocusView() {
     }
     window.dispatchEvent(new Event(OPEN_TERMINAL_DOCK_EVENT));
   };
+
+  const handleTeamworkCommand = useCallback(
+    async (command: TeamworkParsedCommand) => {
+      if (!active) return;
+      if (command.kind === 'status') {
+        setInspectorTab('teamwork');
+        setInspectorOpen(true);
+        return;
+      }
+      if (command.kind === 'cancel') {
+        const snap = teamwork.snapshot;
+        if (!snap || !isTeamworkActive(snap.run.status)) {
+          showError('No active teamwork run to cancel in this session.');
+          return;
+        }
+        try {
+          await cancelTeamworkRun(active.id, snap.run.id, { baseUrl: teamwork.baseUrl });
+          await queryClient.invalidateQueries({ queryKey: ['teamwork', active.id] });
+          setInspectorTab('teamwork');
+          setInspectorOpen(true);
+        } catch (cause) {
+          showError(cause instanceof Error ? cause.message : String(cause));
+        }
+        return;
+      }
+      if (!command.prompt) {
+        openTeamworkLauncher({ initialPrompt: '', skipInterview: command.skipInterview }, true);
+        return;
+      }
+      try {
+        const created = await createTeamworkRun(
+          active.id,
+          {
+            prompt: command.prompt,
+            skip_interview: command.skipInterview,
+            execution_policy: mapPermissionModeToExecutionPolicy(active.permissionMode),
+          },
+          { baseUrl: teamwork.baseUrl },
+        );
+        queryClient.setQueryData(['teamwork', active.id], created);
+        void queryClient.invalidateQueries({ queryKey: ['teamwork', active.id] });
+        setInspectorTab('teamwork');
+        setInspectorOpen(true);
+        if (created.run.status === 'interviewing') {
+          setTeamworkForceGoal(false);
+          setTeamworkDefaults(null);
+          setTeamworkModalOpen(true);
+        }
+      } catch (cause) {
+        showError(cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+    [active, openTeamworkLauncher, queryClient, showError, teamwork.baseUrl, teamwork.snapshot],
+  );
 
   const provider = providers.data?.find((entry) => entry.id === active?.provider);
 
@@ -356,12 +572,38 @@ export default function FocusView() {
               provider={provider}
               models={provider?.models ?? []}
               inspectorOpen={inspectorOpen}
-              onToggleInspector={() => setInspectorOpen((open) => !open)}
+              inspectorTab={inspectorTab}
+              teamworkActive={teamworkActive}
+              onToggleInspector={() => {
+                if (inspectorOpen && inspectorTab === 'changes') {
+                  setInspectorOpen(false);
+                } else {
+                  setInspectorTab('changes');
+                  setInspectorOpen(true);
+                }
+              }}
+              onOpenTeamwork={() => {
+                if (teamwork.snapshot) {
+                  if (inspectorOpen && inspectorTab === 'teamwork') {
+                    setInspectorOpen(false);
+                  } else {
+                    setInspectorTab('teamwork');
+                    setInspectorOpen(true);
+                  }
+                } else {
+                  openTeamworkLauncher(null, true);
+                }
+              }}
               onOpenTerminal={() => void openTerminal(active)}
               onError={showError}
               onDeleted={() => select(null)}
             />
-            <Conversation thread={active} provider={provider} onError={showError} />
+            <Conversation
+              thread={active}
+              provider={provider}
+              onError={showError}
+              onTeamworkCommand={(cmd) => void handleTeamworkCommand(cmd)}
+            />
           </>
         ) : requested && !loaded ? (
           <p className={styles.quiet}>Loading sessions…</p>
@@ -382,10 +624,64 @@ export default function FocusView() {
             }}
             defaults={{ project: params.get('project') ?? undefined }}
             onStarted={select}
+            onStartTeamwork={(defaults) =>
+              openTeamworkLauncher(
+                {
+                  initialPrompt: defaults.initialPrompt,
+                  project: defaults.project ?? params.get('project') ?? undefined,
+                  providerId: defaults.providerId,
+                  model: defaults.model,
+                  mode: defaults.mode,
+                },
+                true,
+              )
+            }
           />
         )}
       </div>
-      {active && inspectorOpen ? <Inspector thread={active} onClose={() => setInspectorOpen(false)} /> : null}
+      {active && inspectorOpen ? (
+        <Inspector
+          thread={active}
+          tab={inspectorTab}
+          onTabChange={setInspectorTab}
+          onClose={() => setInspectorOpen(false)}
+          teamworkSnapshot={teamwork.snapshot}
+          teamworkLoading={teamwork.isLoading}
+          teamworkError={teamwork.error}
+          teamworkBaseUrl={teamwork.baseUrl}
+          onStartNewTeamwork={() => openTeamworkLauncher(null, true)}
+          onResumeInterview={() => openTeamworkLauncher(null, false)}
+          onIntegrated={(response) => {
+            setInspectorTab('changes');
+            setInspectorOpen(true);
+            if (response.total_conflicts > 0) {
+              showError(
+                `Integrated ${response.total_proposals} proposal(s) with ${response.total_conflicts} cross-member conflict(s). Review carefully.`,
+              );
+            }
+          }}
+        />
+      ) : null}
+      <TeamworkModal
+        open={teamworkModalOpen}
+        onClose={() => setTeamworkModalOpen(false)}
+        thread={active}
+        snapshot={teamwork.snapshot}
+        baseUrl={teamwork.baseUrl}
+        projects={folders.folders}
+        onChooseFolder={folders.choose}
+        providers={providers.data ?? []}
+        onRefreshProviders={() => {
+          void bridge?.providers({ refresh: true }).then(() => providers.refetch());
+        }}
+        defaults={teamworkDefaults}
+        forceGoalEntry={teamworkForceGoal}
+        onThreadCreated={(id) => select(id)}
+        onLaunched={() => {
+          setInspectorTab('teamwork');
+          setInspectorOpen(true);
+        }}
+      />
     </div>
   );
 }

@@ -212,27 +212,14 @@ fn test_goal_task_state_is_seeded_idempotently_and_recovery_never_replays_runnin
 	_ = store.admit_goal(goal) or { panic(err) }
 	store.db.exec('DROP TABLE goal_task_attempts') or { panic(err) }
 	store.db.exec('DROP TABLE goal_task_states') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 36') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 37') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 38') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 39') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 40') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 41') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 42') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 43') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 44') or { panic(err) }
-	store.db.exec('DELETE FROM schema_migrations WHERE version = 45') or { panic(err) }
+	store.db.exec('DELETE FROM schema_migrations WHERE version >= 36') or { panic(err) }
 	store.close() or { panic(err) }
 
 	store = open_store(path) or { panic(err) }
 	seeded := store.goal_task_state(goal.id, 'prepare') or { panic(err) }
 	assert seeded.status == 'pending'
 	assert seeded.attempt_count == 0
-	for version in [36, 37, 38, 39, 40, 41] {
-		store.db.exec_param_many('DELETE FROM schema_migrations WHERE version = ?', [version.str()]) or {
-			panic(err)
-		}
-	}
+	store.db.exec('DELETE FROM schema_migrations WHERE version >= 36') or { panic(err) }
 	store.close() or { panic(err) }
 	store = open_store(path) or { panic(err) }
 	reseeded := store.goal_task_state(goal.id, 'prepare') or { panic(err) }

@@ -56,7 +56,8 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'workspace.commands.propose', 'workspace.commands.review', 'workspace.commands.approve',
 		'workspace.commands.reject', 'sessions.operations.list', 'sessions.operations.global_list',
 		'sessions.operations.result', 'sessions.operations.trace.atif_v1_8',
-		'sessions.operations.durable_queue', 'sessions.usage.prompt_cache', 'sessions.usage.reasoning']
+		'sessions.operations.durable_queue', 'sessions.teamwork', 'sessions.usage.prompt_cache',
+		'sessions.usage.reasoning']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}

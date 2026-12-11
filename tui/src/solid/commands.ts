@@ -456,6 +456,8 @@ export type LivePaletteHandlers = {
   showLibrary: () => void
   showSkills: () => void
   showErrorDetails: () => void
+  startTeamwork?: () => void
+  showTeamworkStatus?: () => void
   previousUserMessage: () => void
   nextUserMessage: () => void
   lastUserMessage: () => void
@@ -793,6 +795,26 @@ export function buildLivePaletteCommands(handlers: LivePaletteHandlers): Palette
       keywords: ["skills", "agents", "invoke", "$"],
       run: () => handlers.showSkills(),
     },
+    ...(handlers.startTeamwork
+      ? [{
+          id: "veasel.teamwork.start",
+          title: "Start Teamwork (/teamwork)",
+          description: "Launch a multi-agent team with optional scoping interview",
+          group: "agents",
+          keywords: ["teamwork", "team", "swarm", "agents", "multi-agent", "/teamwork"],
+          run: () => handlers.startTeamwork?.(),
+        }]
+      : []),
+    ...(handlers.showTeamworkStatus
+      ? [{
+          id: "veasel.teamwork.status",
+          title: "Teamwork status",
+          description: "Inspect the active Teamwork team, tasks, and live board",
+          group: "agents",
+          keywords: ["teamwork", "team", "status", "board", "/teamwork"],
+          run: () => handlers.showTeamworkStatus?.(),
+        }]
+      : []),
     {
       id: "veasel.session.tab.next",
       title: "Next session tab",

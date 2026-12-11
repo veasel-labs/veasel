@@ -295,6 +295,10 @@ pub struct App {
 	shell_operation_registry    &ShellCommandRegistry
 	goal_verifier_mutex         &sync.Mutex
 	goal_verifier_dispatches    map[string]bool
+	teamwork_mutex              &sync.Mutex
+	teamwork_cancels            map[string]TeamworkCancelEntry
+mut:
+	teamwork_closing bool
 pub:
 	store                 &Store
 	plugin_directory      string
@@ -346,6 +350,8 @@ fn new_app(store &Store, plugin_directory string) &App {
 		}
 		goal_verifier_mutex:         sync.new_mutex()
 		goal_verifier_dispatches:    map[string]bool{}
+		teamwork_mutex:              sync.new_mutex()
+		teamwork_cancels:            map[string]TeamworkCancelEntry{}
 	}
 	// Queued Prefer: respond-async turns survive store reopen; resume workers now.
 	mut mutable_store := store
@@ -581,6 +587,7 @@ fn (app &App) try_plugin_mcp_slot() bool {
 fn (mut app App) close() {
 	app.close_shell_operations()
 	app.cancel_all_turn_operations()
+	app.cancel_all_teamwork_runs()
 	app.wait_for_turn_operations()
 	app.wait_for_shell_operations()
 	mut registry := app.operation_registry
@@ -592,6 +599,8 @@ fn (mut app App) close() {
 	}
 	mut operation_lock := registry.mutex
 	operation_lock.destroy()
+	mut teamwork_lock := app.teamwork_mutex
+	teamwork_lock.destroy()
 	mut slots := app.provider_slots
 	slots.destroy()
 	mut subagent_slots := app.subagent_provider_slots

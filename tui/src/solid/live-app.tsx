@@ -6,6 +6,8 @@ import {
   appendStreamingDelta,
   type ApiSession,
   type ApiSessionOperation,
+  type ApiTeamworkIntegrateResponse,
+  type ApiTeamworkRunSnapshot,
   type SessionTurnCompletion,
   type VeaselApiClient,
 } from "../api-client"
@@ -70,6 +72,18 @@ import { openSubagentDelegateDialog } from "./component/subagent-delegate-dialog
 import { loadDelegateCatalogs } from "./component/subagent-model-catalog"
 import { openSubagentRunsDialog } from "./component/subagent-runs-dialog"
 import { subagentIntegrationReviewTarget, subagentIntegrationSummary, type SubagentRunView } from "./subagent-runs"
+import {
+  openTeamworkInterviewDialog,
+  openTeamworkLaunchDialog,
+  openTeamworkStatusDialog,
+} from "./component/teamwork-dialog"
+import {
+  isTeamworkActiveStatus,
+  teamworkIntegrationReviewTarget,
+  teamworkIntegrationSummary,
+  teamworkSessionTitle,
+  teamworkStatusCue,
+} from "./teamwork"
 import { openUsageDashboardDialog } from "./component/usage-dashboard-dialog"
 import type { ApiGlobalSessionOperation } from "../api-client"
 import { openErrorDetailsDialog } from "./component/error-details-dialog"
@@ -220,6 +234,15 @@ function LiveAppShell(props: LiveAppProps) {
   const [pendingReviewItems, setPendingReviewItems] = createSignal<SolidReviewItem[]>([])
   const [pendingReviewSessionId, setPendingReviewSessionId] = createSignal<string | undefined>()
   const [pendingReviewInventoryError, setPendingReviewInventoryError] = createSignal(false)
+  const [activeTeamwork, setActiveTeamwork] = createSignal<ApiTeamworkRunSnapshot | undefined>()
+  const activeTeamworkCue = createMemo(() =>
+    activeTeamwork()?.run.session_id === activeSessionId() ? teamworkStatusCue(activeTeamwork()) : undefined,
+  )
+  const teamworkRefreshListeners = new Set<(teamId: string) => void>()
+  const subscribeTeamworkRefresh = (listener: (teamId: string) => void) => {
+    teamworkRefreshListeners.add(listener)
+    return () => teamworkRefreshListeners.delete(listener)
+  }
   /** Session ids with background turn completions while another tab is focused. */
   const [unreadSessionIds, setUnreadSessionIds] = createSignal<Record<string, true>>({})
   // Invalidates history reads when navigating, including A -> B -> A.
@@ -1096,6 +1119,218 @@ function LiveAppShell(props: LiveAppProps) {
     }
   }
 
+  const refreshActiveTeamwork = async (sessionId = activeSessionId()) => {
+    if (!sessionId) {
+      setActiveTeamwork(undefined)
+      return
+    }
+    try {
+      const listed = await props.api.listTeamwork(sessionId)
+      if (disposed || activeSessionId() !== sessionId) return
+      setActiveTeamwork(listed.active ?? undefined)
+    } catch {
+      // Best-effort status bar cue; dialog surfaces explicit errors.
+    }
+  }
+
+  const integrateTeamworkResult = async (sessionId: string, result: ApiTeamworkIntegrateResponse) => {
+    await refreshPendingReviews(sessionId)
+    if (sessionId !== activeSessionId()) {
+      toast.info("Team proposals were created in the original conversation; reopen it to review them.", "Teamwork")
+      return
+    }
+    toast.info(teamworkIntegrationSummary(result), "Teamwork")
+    const target = teamworkIntegrationReviewTarget(result)
+    if (target) {
+      await openLiveReviews({ kind: "patch", id: target })
+    } else if (result.total_conflicts > 0) {
+      openDialogAlert(dialog, {
+        title: "Teamwork integration",
+        message: teamworkIntegrationSummary(result),
+        onConfirm: () => setComposerFocused(true),
+      })
+    } else {
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveTeamworkStatusDialogFor = (sessionId: string, snapshot: ApiTeamworkRunSnapshot) => {
+    setComposerFocused(false)
+    setActiveTeamwork(isTeamworkActiveStatus(snapshot.run.status) ? snapshot : undefined)
+    openTeamworkStatusDialog(dialog, {
+      api: props.api,
+      sessionId,
+      initialSnapshot: snapshot,
+      subscribeRefresh: subscribeTeamworkRefresh,
+      onSnapshotChange: (next) => {
+        if (activeSessionId() === sessionId) {
+          setActiveTeamwork(isTeamworkActiveStatus(next.run.status) ? next : undefined)
+        }
+      },
+      onResumeInterview: (next) => {
+        openLiveTeamworkInterview(sessionId, next)
+      },
+      onOpenReviewPanel: (result) => {
+        void integrateTeamworkResult(sessionId, result)
+      },
+      onClose: () => setComposerFocused(true),
+    })
+  }
+
+  const openLiveTeamworkInterview = (sessionId: string, snapshot: ApiTeamworkRunSnapshot) => {
+    setComposerFocused(false)
+    setActiveTeamwork(isTeamworkActiveStatus(snapshot.run.status) ? snapshot : undefined)
+    openTeamworkInterviewDialog(dialog, {
+      api: props.api,
+      sessionId,
+      initialSnapshot: snapshot,
+      subscribeRefresh: subscribeTeamworkRefresh,
+      onSnapshotChange: (next) => {
+        if (activeSessionId() === sessionId) {
+          setActiveTeamwork(isTeamworkActiveStatus(next.run.status) ? next : undefined)
+        }
+      },
+      onTransitionToStatus: (next) => {
+        openLiveTeamworkStatusDialogFor(sessionId, next)
+      },
+      onCancelled: () => {
+        if (activeSessionId() === sessionId) setActiveTeamwork(undefined)
+        toast.info("Teamwork run cancelled.", "Teamwork")
+        setComposerFocused(true)
+      },
+      onClose: () => setComposerFocused(true),
+    })
+  }
+
+  const launchTeamworkInSession = async (sessionId: string, prompt: string, skipInterview: boolean) => {
+    try {
+      const snapshot = await props.api.createTeamwork(sessionId, {
+        request_id: crypto.randomUUID(),
+        prompt,
+        skip_interview: skipInterview,
+        execution_policy: executionPolicyForAgent(executionPolicy()),
+      })
+      if (disposed || activeSessionId() !== sessionId) return
+      setActiveTeamwork(isTeamworkActiveStatus(snapshot.run.status) ? snapshot : undefined)
+      if (snapshot.run.status === "interviewing") {
+        openLiveTeamworkInterview(sessionId, snapshot)
+      } else {
+        openLiveTeamworkStatusDialogFor(sessionId, snapshot)
+      }
+    } catch (error) {
+      openDialogAlert(dialog, {
+        title: "Could not start Teamwork",
+        message: error instanceof Error ? error.message : "The server could not start the teamwork run.",
+        onConfirm: () => setComposerFocused(true),
+      })
+    }
+  }
+
+  const startLiveTeamwork = async (prompt: string, skipInterview: boolean) => {
+    setComposerFocused(false)
+    let sessionId = activeSessionId()
+    if (!sessionId) {
+      const dir = directory()
+      if (!dir) {
+        openDialogAlert(dialog, {
+          title: "Workspace required",
+          message: "Select or open a workspace directory before starting Teamwork.",
+          onConfirm: () => setComposerFocused(true),
+        })
+        return
+      }
+      try {
+        const created = await props.api.createSession(teamworkSessionTitle(prompt), dir)
+        await refreshSessions()
+        await openSession(sessionEntry(created))
+        sessionId = created.id
+      } catch (error) {
+        openDialogAlert(dialog, {
+          title: "Could not create session",
+          message: error instanceof Error ? error.message : "Failed to create a session for Teamwork.",
+          onConfirm: () => setComposerFocused(true),
+        })
+        return
+      }
+    }
+    if (!prompt.trim()) {
+      openTeamworkLaunchDialog(dialog, {
+        initialSkipInterview: skipInterview,
+        onLaunch: ({ prompt: goal, skipInterview: skip }) => {
+          void launchTeamworkInSession(sessionId!, goal, skip)
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+      return
+    }
+    await launchTeamworkInSession(sessionId, prompt.trim(), skipInterview)
+  }
+
+  const openLiveTeamworkStatus = async () => {
+    const sessionId = activeSessionId()
+    if (!sessionId) {
+      openDialogAlert(dialog, {
+        title: "Session required",
+        message: "Open or start a session before inspecting or cancelling a teamwork run.",
+        onConfirm: () => setComposerFocused(true),
+      })
+      return
+    }
+    setComposerFocused(false)
+    try {
+      const listed = await props.api.listTeamwork(sessionId)
+      const snapshot = listed.active
+        ?? (listed.runs[0] ? await props.api.getTeamwork(sessionId, listed.runs[0].id) : undefined)
+      if (!snapshot) {
+        openDialogAlert(dialog, {
+          title: "Teamwork",
+          message: "No teamwork runs in this session yet. Type /teamwork <goal> to start one.",
+          onConfirm: () => setComposerFocused(true),
+        })
+        return
+      }
+      openLiveTeamworkStatusDialogFor(sessionId, snapshot)
+    } catch (error) {
+      openDialogAlert(dialog, {
+        title: "Teamwork status unavailable",
+        message: error instanceof Error ? error.message : "Could not load teamwork status.",
+        onConfirm: () => setComposerFocused(true),
+      })
+    }
+  }
+
+  const cancelLiveTeamwork = async () => {
+    const sessionId = activeSessionId()
+    if (!sessionId) {
+      openDialogAlert(dialog, {
+        title: "Session required",
+        message: "Open or start a session before inspecting or cancelling a teamwork run.",
+        onConfirm: () => setComposerFocused(true),
+      })
+      return
+    }
+    setComposerFocused(false)
+    try {
+      const listed = await props.api.listTeamwork(sessionId)
+      if (!listed.active) {
+        toast.info("No active teamwork run to stop", "Teamwork")
+        setActiveTeamwork(undefined)
+        setComposerFocused(true)
+        return
+      }
+      const cancelled = await props.api.cancelTeamwork(sessionId, listed.active.run.id)
+      setActiveTeamwork(isTeamworkActiveStatus(cancelled.run.status) ? cancelled : undefined)
+      toast.success(`Teamwork · ${cancelled.run.status}`, "Teamwork")
+      setComposerFocused(true)
+    } catch (error) {
+      openDialogAlert(dialog, {
+        title: "Could not stop Teamwork",
+        message: error instanceof Error ? error.message : "Failed to cancel teamwork run.",
+        onConfirm: () => setComposerFocused(true),
+      })
+    }
+  }
+
   const [composerSkills, setComposerSkills] = createSignal<SkillCatalogEntry[]>([])
   const [skillCatalogStatus, setSkillCatalogStatus] = createSignal<string>()
   const [mcpArgumentServers, setMcpArgumentServers] = createSignal<SlashArgument[]>([])
@@ -1663,7 +1898,9 @@ function LiveAppShell(props: LiveAppProps) {
     setHistoryHasOlder(false)
     setStreamingText("")
     setStreaming(false)
+    setActiveTeamwork(undefined)
     setRestoringSessionOperations(session.id)
+    void refreshActiveTeamwork(session.id)
     setStatus(formatBusyStatus("Restoring session activity…"))
     setHomeComposerOpen(false)
     setComposerFocused(true)
@@ -2052,6 +2289,18 @@ function LiveAppShell(props: LiveAppProps) {
       case "delegate":
         dismissHomeComposer()
         void openLiveDelegate(action.task)
+        return
+      case "teamwork-launch":
+        dismissHomeComposer()
+        void startLiveTeamwork(action.prompt, action.skipInterview)
+        return
+      case "teamwork-status":
+        dismissHomeComposer()
+        void openLiveTeamworkStatus()
+        return
+      case "teamwork-cancel":
+        dismissHomeComposer()
+        void cancelLiveTeamwork()
         return
       case "help":
         dismissHomeComposer()
@@ -2802,6 +3051,27 @@ function LiveAppShell(props: LiveAppProps) {
           void finishTurn(sessionId, completion)
           void refreshSessions()
         },
+        onTeamworkEvent: (event) => {
+          const teamId = event.data?.teamwork_id
+          const sessionId = event.session_id
+          if (sessionId && sessionId === activeSessionId() && teamId) {
+            for (const listener of teamworkRefreshListeners) listener(teamId)
+            if (event.type === "teamwork.completed" || event.type === "teamwork.failed" || event.type === "teamwork.cancelled") {
+              setActiveTeamwork(undefined)
+              if (!dialog.open()) {
+                if (event.type === "teamwork.completed") toast.success("Teamwork completed — run /teamwork status to review", "Teamwork")
+                else if (event.type === "teamwork.failed") toast.error("Teamwork failed — run /teamwork status for details", "Teamwork")
+                else toast.info("Teamwork cancelled", "Teamwork")
+              }
+            } else {
+              void props.api.getTeamwork(sessionId, teamId).then((snap) => {
+                if (!disposed && activeSessionId() === sessionId) {
+                  setActiveTeamwork(isTeamworkActiveStatus(snap.run.status) ? snap : undefined)
+                }
+              }).catch(() => {})
+            }
+          }
+        },
         onEvent: () => {
           void refreshSessions()
         },
@@ -2906,6 +3176,12 @@ function LiveAppShell(props: LiveAppProps) {
             onCopy: () => toast.success("Error details copied", "Error"),
             onClose: () => setComposerFocused(true),
           })
+        },
+        startTeamwork: () => {
+          void startLiveTeamwork("", false)
+        },
+        showTeamworkStatus: () => {
+          void openLiveTeamworkStatus()
         },
         previousUserMessage: () => requestMessageNav({ direction: "prev", userOnly: true }),
         nextUserMessage: () => requestMessageNav({ direction: "next", userOnly: true }),
@@ -3151,12 +3427,18 @@ function LiveAppShell(props: LiveAppProps) {
             only the connection dot segment (e.g. "● connected"). */}
         <text fg={colors.localStatus} wrapMode="none">
           {statusNeedsPriority()
-            ? terminalColumns() < 44 ? status().split("·")[0]?.trimEnd() : status()
-            : totalPendingReviews(countsFromReviews(currentPendingReviewItems())) > 0
-            ? `▲ ${totalPendingReviews(countsFromReviews(currentPendingReviewItems()))} pending${terminalColumns() >= 44 ? ` · ${reviewShortcut.label}` : ""}${pendingReviewInventoryError() ? " · refresh failed" : ""}`
-            : pendingReviewInventoryError()
-              ? terminalColumns() < 44 ? "▲ approvals unavailable" : `▲ approvals unavailable · ${reviewShortcut.label}`
-              : terminalColumns() < 44 ? status().split("·")[0]?.trimEnd() : status()}
+            ? terminalColumns() < 44
+              ? status().split("·")[0]?.trimEnd()
+              : activeTeamworkCue() ? `${status()} · ${activeTeamworkCue()}` : status()
+            : activeTeamworkCue()
+              ? totalPendingReviews(countsFromReviews(currentPendingReviewItems())) > 0
+                ? `${activeTeamworkCue()} · ▲ ${totalPendingReviews(countsFromReviews(currentPendingReviewItems()))} pending`
+                : activeTeamworkCue()
+              : totalPendingReviews(countsFromReviews(currentPendingReviewItems())) > 0
+                ? `▲ ${totalPendingReviews(countsFromReviews(currentPendingReviewItems()))} pending${terminalColumns() >= 44 ? ` · ${reviewShortcut.label}` : ""}${pendingReviewInventoryError() ? " · refresh failed" : ""}`
+                : pendingReviewInventoryError()
+                  ? terminalColumns() < 44 ? "▲ approvals unavailable" : `▲ approvals unavailable · ${reviewShortcut.label}`
+                  : terminalColumns() < 44 ? status().split("·")[0]?.trimEnd() : status()}
         </text>
       </box>
 
@@ -3196,6 +3478,7 @@ function LiveAppShell(props: LiveAppProps) {
             setOldestTurnId(undefined)
             setHistoryHasOlder(false)
             setAttachments([])
+            setActiveTeamwork(undefined)
             setHomeComposerOpen(false)
             setComposerFocused(false)
             setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))

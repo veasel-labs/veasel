@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { resolveLiveSlash } from "./live-slash"
+import { slashSuggestions } from "../slash-commands"
 
 describe("resolveLiveSlash", () => {
   test("passes through normal prompts", () => {
@@ -172,5 +173,42 @@ describe("resolveLiveSlash", () => {
       kind: "unknown",
       command: "/not-a-real-command",
     })
+  })
+
+  test("routes /teamwork commands and completes /teamwork arguments", () => {
+    expect(resolveLiveSlash("/teamwork")).toEqual({
+      kind: "teamwork-launch",
+      skipInterview: false,
+      prompt: "",
+    })
+    expect(resolveLiveSlash("/teamwork build auth")).toEqual({
+      kind: "teamwork-launch",
+      skipInterview: false,
+      prompt: "build auth",
+    })
+    expect(resolveLiveSlash("/teamwork --skip-interview")).toEqual({
+      kind: "teamwork-launch",
+      skipInterview: true,
+      prompt: "",
+    })
+    expect(resolveLiveSlash("/teamwork --fast --no-interview ship tests")).toEqual({
+      kind: "teamwork-launch",
+      skipInterview: true,
+      prompt: "ship tests",
+    })
+    expect(resolveLiveSlash("/teamwork status")).toEqual({ kind: "teamwork-status" })
+    expect(resolveLiveSlash("/teamwork cancel")).toEqual({ kind: "teamwork-cancel" })
+    expect(resolveLiveSlash("/teamwork stop")).toEqual({ kind: "teamwork-cancel" })
+    expect(resolveLiveSlash("/teamworker")).toEqual({ kind: "unknown", command: "/teamworker" })
+
+    expect(slashSuggestions("/team").map((item) => item.name)).toEqual(["/teamwork"])
+    expect(slashSuggestions("/teamwork ").map((item) => item.name)).toEqual([
+      "/teamwork status",
+      "/teamwork cancel",
+      "/teamwork stop",
+      "/teamwork --skip-interview",
+      "/teamwork --fast",
+      "/teamwork --no-interview",
+    ])
   })
 })

@@ -70,6 +70,7 @@ session_compaction_test.v
 session_operation_order_test.v
 session_preferences_test.v
 session_turn_failure_test.v
+shadow_checkpoint_test.v
 skills_discovery_test.v
 store_open_test.v
 subagent_child_shell_test.v
@@ -85,3 +86,4 @@ usage_dashboard_test.v
 workspace_git_changes_test.v
 workspace_git_test.v
 workspace_read_identity_test.v
+worktree_pooling_test.v

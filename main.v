@@ -345,6 +345,9 @@ fn command_help(command string) string {
 		'stats' {
 			return headless_stats_help
 		}
+		'checkpoint' {
+			return checkpoint_command_help
+		}
 		else {
 			return ''
 		}
@@ -369,7 +372,7 @@ fn main() {
 		default_port
 	}
 	if command in ['--help', '-h', 'help'] {
-		println('Veasel Code ${product_version}\n\nCommands:\n  veasel         Start or reuse the local V backend, then open the TUI\n  serve          Start the local V backend only\n  tui            Start the TUI, starting the backend if needed\n  run            Run a task non-interactively in a persisted session\n  review         Run deterministic git diff review on workspace changes\n  stats          Summarize local session usage, cache hits, and tool reliability\n  acp            Start Veasel as a stdio JSON-RPC ACP v2 server\n  mcp            List or manage configured MCP servers (user/project scope)\n  plugins        Enable or disable Agent Plugin skill/MCP components\n  config         Show or update local model provider settings\n  worktrees      List, add, remove, lock, unlock, or prune git worktrees\n  skills         List discovered standalone SKILL.md packages\n  goals          Admit, list or show portable goals\n  eval           Inspect, grade, and score ATIF-v1.8 trajectories (pass@k, pass^k)\n  token          Show the API token file path or rotate the API token\n\nOptions:\n  --help, -h       Show this help\n  --version, -v    Show the product version\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR\n\nExamples:\n  veasel\n  veasel serve\n  veasel tui\n  veasel run --prompt "Explain this codebase"\n  veasel review --uncommitted --json\n  veasel stats --json\n  veasel acp\n  veasel mcp list\n  veasel mcp add stdio echo-tools true\n  veasel plugins components list\n  veasel plugins components disable demo mcp local\n  veasel plugins links list\n  veasel config model get\n  veasel config model set --provider meta --max-output-tokens 8192\n  veasel worktrees list\n  veasel skills list\n  veasel eval inspect artifacts/trajectory.json\n  veasel --version')
+		println('Veasel Code ${product_version}\n\nCommands:\n  veasel         Start or reuse the local V backend, then open the TUI\n  serve          Start the local V backend only\n  tui            Start the TUI, starting the backend if needed\n  run            Run a task non-interactively in a persisted session\n  review         Run deterministic git diff review on workspace changes\n  stats          Summarize local session usage, cache hits, and tool reliability\n  acp            Start Veasel as a stdio JSON-RPC ACP v2 server\n  checkpoint     Create, list, restore, or prune isolated shadow git checkpoints\n  mcp            List or manage configured MCP servers (user/project scope)\n  plugins        Enable or disable Agent Plugin skill/MCP components\n  config         Show or update local model provider settings\n  worktrees      List, add, remove, lock, unlock, or prune git worktrees\n  skills         List discovered standalone SKILL.md packages\n  goals          Admit, list or show portable goals\n  eval           Inspect, grade, and score ATIF-v1.8 trajectories (pass@k, pass^k)\n  token          Show the API token file path or rotate the API token\n\nOptions:\n  --help, -h       Show this help\n  --version, -v    Show the product version\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR\n\nExamples:\n  veasel\n  veasel serve\n  veasel tui\n  veasel run --prompt "Explain this codebase"\n  veasel review --uncommitted --json\n  veasel stats --json\n  veasel acp\n  veasel checkpoint create --label "before-refactor"\n  veasel mcp list\n  veasel mcp add stdio echo-tools true\n  veasel plugins components list\n  veasel plugins components disable demo mcp local\n  veasel plugins links list\n  veasel config model get\n  veasel config model set --provider meta --max-output-tokens 8192\n  veasel worktrees list\n  veasel skills list\n  veasel eval inspect artifacts/trajectory.json\n  veasel --version')
 		return
 	}
 	if command in ['--version', '-v', 'version'] {
@@ -421,6 +424,9 @@ fn main() {
 		}
 		'stats' {
 			execute_headless_stats_command(data_dir, args[1..])
+		}
+		'checkpoint' {
+			execute_checkpoint_command(data_dir, args[1..])
 		}
 		else {
 			eprintln('unknown command: ${command}')

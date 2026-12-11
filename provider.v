@@ -2437,6 +2437,27 @@ fn expire_gemini_cached_content(config ModelConfig, name string) ! {
 	}
 }
 
+fn strip_json_schema_additional_properties(raw json2.Any) json2.Any {
+	if raw is map[string]json2.Any {
+		mut cleaned := map[string]json2.Any{}
+		for key, value in raw {
+			if key == 'additionalProperties' {
+				continue
+			}
+			cleaned[key] = strip_json_schema_additional_properties(value)
+		}
+		return json2.Any(cleaned)
+	}
+	if raw is []json2.Any {
+		mut cleaned := []json2.Any{cap: raw.len}
+		for item in raw {
+			cleaned << strip_json_schema_additional_properties(item)
+		}
+		return json2.Any(cleaned)
+	}
+	return raw
+}
+
 fn build_gemini_request(config ModelConfig, messages []ChatMessage, tools []AgentToolDefinition) GeminiRequest {
 	system, conversation := gemini_messages(messages)
 	mut declarations := []GeminiFunctionDeclaration{cap: tools.len}
@@ -2445,7 +2466,7 @@ fn build_gemini_request(config ModelConfig, messages []ChatMessage, tools []Agen
 		declarations << GeminiFunctionDeclaration{
 			name:        tool.name
 			description: tool.description
-			parameters:  tool_parameters_json_reuse(tool, mut scratch)
+			parameters:  strip_json_schema_additional_properties(tool_parameters_json_reuse(tool, mut scratch))
 		}
 	}
 	return GeminiRequest{

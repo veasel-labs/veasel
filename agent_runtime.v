@@ -1103,7 +1103,7 @@ fn workspace_agent_tools() []AgentToolDefinition {
 		AgentToolDefinition{
 			name:           'workspace_read_batch'
 			description:    'Read up to 12 files/ranges in one call (optional hash_anchors).'
-			raw_parameters: '{"type":"object","properties":{"requests":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"line_count":{"type":"integer"},"end_line":{"type":"integer"},"hash_anchors":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["requests"],"additionalProperties":false}'
+			raw_parameters: '{"type":"object","properties":{"requests":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"line_count":{"type":"integer"},"end_line":{"type":"integer"},"hash_anchors":{"type":"boolean"}},"required":["path"]}}},"required":["requests"]}'
 		},
 		AgentToolDefinition{
 			name:        'workspace_search'

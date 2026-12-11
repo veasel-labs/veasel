@@ -806,4 +806,14 @@ fn test_prompt_cache_prefix_stays_byte_identical_across_volatile_context_changes
 	assert json2.encode(req1.system) == json2.encode(req2.system)
 	assert turn1[1].content.contains('<workspace_context')
 	assert turn2[1].content.contains('feat/x')
+
+	gemini_req := build_gemini_request(ModelConfig{ provider: 'gemini', model: 'gemini-fixture' },
+		turn1, [
+			AgentToolDefinition{
+				name:           'raw_tool'
+				description:    'test'
+				raw_parameters: '{"type":"object","properties":{"x":{"type":"object","additionalProperties":false}},"additionalProperties":false}'
+			},
+		])
+	assert !json2.encode(gemini_req).contains('additionalProperties')
 }

@@ -57,13 +57,20 @@ test.describe('vulpi native desktop', () => {
       };
       expect(status.state.url).toBe(status.proxyUrl);
 
+      const parsedProxy = new URL(status.proxyUrl);
+      expect(parsedProxy.protocol).toBe('http:');
+      expect(parsedProxy.hostname).toBe('127.0.0.1');
+      const proxyPort = Number(parsedProxy.port);
+      expect(Number.isInteger(proxyPort) && proxyPort > 0 && proxyPort <= 65535).toBe(true);
+      const loopbackOrigin = `http://127.0.0.1:${proxyPort}`;
+
       // Direct unauthenticated API call to the loopback proxy must fail closed with 403.
-      const unauth = await fetch(`${status.proxyUrl}/v1/health`);
+      const unauth = await fetch(`${loopbackOrigin}/v1/health`);
       expect(unauth.status).toBe(403);
 
       // Navigating via Chromium receives the HttpOnly SameSite=Strict proxy cookie on GET /
       // and loads the live app against the supervised V backend without leaking api-token.
-      await page.goto(`${status.proxyUrl}/#/focus`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${loopbackOrigin}/#/focus`, { waitUntil: 'domcontentloaded' });
       await expect(page.getByRole('navigation', { name: 'Destinations' })).toBeVisible({ timeout: 20_000 });
       const cookies = await page.evaluate(() => document.cookie);
       expect(cookies).not.toContain(env.token);

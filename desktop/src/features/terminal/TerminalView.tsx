@@ -17,7 +17,7 @@ export default function TerminalView() {
         <PageHeader eyebrow="Terminal" title="Terminal" />
         <Panel title="Unavailable in the browser">
           <EmptyState title="Interactive terminals need the Desktop app.">
-            They run through node-pty in the Electron main process. Start Desktop with <code>pnpm dev:electron</code>.
+            They run through the native PTY host in Veasel Desktop. Start Desktop with <code>pnpm dev:desktop</code>.
           </EmptyState>
         </Panel>
       </>

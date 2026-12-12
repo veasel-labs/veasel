@@ -1,0 +1,486 @@
+module main
+
+import crypto.rand
+import os
+import sync
+import time
+import x.json2
+
+pub const max_pty_tail_bytes = 8 * 1024
+pub const max_pty_budget_seconds = 31_536_000
+
+pub type PtyDefaultCwdFn = fn () string
+pub type PtyDataCallbackFn = fn (id string, chunk string)
+pub type PtyExitCallbackFn = fn (id string, exit_code int, exit_reason string)
+
+pub struct PtyCreateOptions {
+pub:
+	agent             string
+	person_id         string
+	agent_session_id  string
+	session_workspace string
+	project_id        string
+	provider          string
+	model             string
+	cmd               string
+	args              []string
+	cwd               string
+	has_max_seconds   bool
+	max_seconds       int
+	cols              int = 120
+	rows              int = 30
+}
+
+pub struct TerminalSessionInfo {
+pub:
+	id                string
+	agent             string
+	person_id         string
+	agent_session_id  string
+	session_workspace string
+	project_id        string
+	provider          string
+	model             string
+	cmd               string
+	args              []string
+	cwd               string
+	has_max_seconds   bool
+	max_seconds       int
+	exit_reason       string
+	cols              int
+	rows              int
+	has_exit_code     bool
+	exit_code         int
+	created_at        string
+}
+
+pub fn (info TerminalSessionInfo) to_json() string {
+	mut fields := []string{}
+	fields << '"id":${json2.encode(info.id)}'
+	fields << '"agent":${json2.encode(info.agent)}'
+	if info.person_id != '' {
+		fields << '"personId":${json2.encode(info.person_id)}'
+	}
+	if info.agent_session_id != '' {
+		fields << '"agentSessionId":${json2.encode(info.agent_session_id)}'
+	}
+	if info.session_workspace != '' {
+		fields << '"sessionWorkspace":${json2.encode(info.session_workspace)}'
+	}
+	if info.project_id != '' {
+		fields << '"projectId":${json2.encode(info.project_id)}'
+	}
+	if info.provider != '' {
+		fields << '"provider":${json2.encode(info.provider)}'
+	}
+	if info.model != '' {
+		fields << '"model":${json2.encode(info.model)}'
+	}
+	fields << '"cmd":${json2.encode(info.cmd)}'
+	mut arg_parts := []string{cap: info.args.len}
+	for a in info.args {
+		arg_parts << json2.encode(a)
+	}
+	fields << '"args":[${arg_parts.join(',')}]'
+	fields << '"cwd":${json2.encode(info.cwd)}'
+	if info.has_max_seconds {
+		fields << '"maxSeconds":${info.max_seconds}'
+	}
+	if info.exit_reason != '' {
+		fields << '"exitReason":${json2.encode(info.exit_reason)}'
+	}
+	fields << '"cols":${info.cols}'
+	fields << '"rows":${info.rows}'
+	exit_code_json := if info.has_exit_code { '${info.exit_code}' } else { 'null' }
+	fields << '"exitCode":${exit_code_json}'
+	fields << '"createdAt":${json2.encode(info.created_at)}'
+	return '{${fields.join(',')}}'
+}
+
+@[heap]
+struct PtySession {
+mut:
+	id                string
+	agent             string
+	person_id         string
+	agent_session_id  string
+	session_workspace string
+	project_id        string
+	provider          string
+	model             string
+	cmd               string
+	args              []string
+	cwd               string
+	has_max_seconds   bool
+	max_seconds       int
+	exit_reason       string
+	cols              int
+	rows              int
+	has_exit_code     bool
+	exit_code         int
+	created_at        string
+	tail              string
+	disposed          bool
+	handle            &NativePtyHandle = unsafe { nil }
+}
+
+fn (s &PtySession) to_info() TerminalSessionInfo {
+	return TerminalSessionInfo{
+		id:                s.id
+		agent:             s.agent
+		person_id:         s.person_id
+		agent_session_id:  s.agent_session_id
+		session_workspace: s.session_workspace
+		project_id:        s.project_id
+		provider:          s.provider
+		model:             s.model
+		cmd:               s.cmd
+		args:              s.args.clone()
+		cwd:               s.cwd
+		has_max_seconds:   s.has_max_seconds
+		max_seconds:       s.max_seconds
+		exit_reason:       s.exit_reason
+		cols:              s.cols
+		rows:              s.rows
+		has_exit_code:     s.has_exit_code
+		exit_code:         s.exit_code
+		created_at:        s.created_at
+	}
+}
+
+pub fn generate_uuid_v4() string {
+	mut b := rand.bytes(16) or {
+		now := u64(time.now().unix_nano())
+		mut fallback := []u8{len: 16}
+		for i in 0 .. 8 {
+			fallback[i] = u8((now >> (i * 8)) & 0xff)
+			fallback[8 + i] = u8(((now ^ u64(0x9e3779b97f4a7c15)) >> (i * 8)) & 0xff)
+		}
+		fallback
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return '${b[0..4].hex()}-${b[4..6].hex()}-${b[6..8].hex()}-${b[8..10].hex()}-${b[10..16].hex()}'
+}
+
+pub fn append_pty_tail(current string, chunk string) string {
+	combined := current + chunk
+	if combined.len <= max_pty_tail_bytes {
+		return combined
+	}
+	mut start := combined.len - max_pty_tail_bytes
+	for start < combined.len && (combined[start] & 0xc0) == 0x80 {
+		start++
+	}
+	return combined[start..]
+}
+
+@[heap]
+pub struct PtyService {
+pub mut:
+	default_cwd_fn PtyDefaultCwdFn = unsafe { nil }
+	home_dir       string
+mut:
+	mu             &sync.Mutex = sync.new_mutex()
+	sessions       map[string]&PtySession
+	data_callbacks []PtyDataCallbackFn
+	exit_callbacks []PtyExitCallbackFn
+}
+
+pub fn new_pty_service(default_cwd_fn PtyDefaultCwdFn, home_dir string) &PtyService {
+	return &PtyService{
+		default_cwd_fn: default_cwd_fn
+		home_dir:       if home_dir != '' { home_dir } else { os.home_dir() }
+	}
+}
+
+pub fn (mut s PtyService) on_data(cb PtyDataCallbackFn) {
+	if cb == unsafe { nil } {
+		return
+	}
+	s.mu.lock()
+	s.data_callbacks << cb
+	s.mu.unlock()
+}
+
+pub fn (mut s PtyService) on_exit(cb PtyExitCallbackFn) {
+	if cb == unsafe { nil } {
+		return
+	}
+	s.mu.lock()
+	s.exit_callbacks << cb
+	s.mu.unlock()
+}
+
+pub fn (s &PtyService) resolve_cwd(requested string) !string {
+	base := if s.default_cwd_fn != unsafe { nil } { s.default_cwd_fn() } else { os.getwd() }
+	trimmed := requested.trim_space()
+	cwd := if trimmed != '' {
+		expanded := expand_home(trimmed, s.home_dir)
+		if os.is_abs_path(expanded) {
+			os.norm_path(expanded)
+		} else {
+			os.norm_path(os.join_path(base, expanded))
+		}
+	} else {
+		base
+	}
+	if !os.is_dir(cwd) {
+		return error('terminal cwd ${cwd} is not an existing directory')
+	}
+	return cwd
+}
+
+pub fn (mut s PtyService) create(opts PtyCreateOptions) !TerminalSessionInfo {
+	if opts.cmd.trim_space() == '' {
+		return error('cmd must be a non-empty string')
+	}
+	if opts.has_max_seconds
+		&& (opts.max_seconds < 1 || opts.max_seconds > max_pty_budget_seconds) {
+		return error('maxSeconds must be an integer between 1 and ${max_pty_budget_seconds}')
+	}
+	cols := if opts.cols > 0 { opts.cols } else { 120 }
+	rows := if opts.rows > 0 { opts.rows } else { 30 }
+	cwd := s.resolve_cwd(opts.cwd)!
+	id := generate_uuid_v4()
+	handle := native_pty_spawn(opts.cmd, opts.args, cwd, cols, rows)!
+	mut sess := &PtySession{
+		id:                id
+		agent:             opts.agent
+		person_id:         opts.person_id
+		agent_session_id:  opts.agent_session_id
+		session_workspace: opts.session_workspace
+		project_id:        opts.project_id
+		provider:          opts.provider
+		model:             opts.model
+		cmd:               opts.cmd
+		args:              opts.args.clone()
+		cwd:               cwd
+		has_max_seconds:   opts.has_max_seconds
+		max_seconds:       opts.max_seconds
+		cols:              cols
+		rows:              rows
+		created_at:        time.utc().format_rfc3339()
+		handle:            handle
+	}
+	s.mu.lock()
+	s.sessions[id] = sess
+	s.mu.unlock()
+	info := sess.to_info()
+	spawn s.pump_pty(mut sess)
+	if opts.has_max_seconds {
+		deadline := time.now().unix_milli() + i64(opts.max_seconds) * 1000
+		spawn s.watch_budget(id, deadline)
+	}
+	return info
+}
+
+pub fn (mut s PtyService) list() []TerminalSessionInfo {
+	s.mu.lock()
+	defer { s.mu.unlock() }
+	mut out := []TerminalSessionInfo{cap: s.sessions.len}
+	for _, sess in s.sessions {
+		out << sess.to_info()
+	}
+	return out
+}
+
+pub fn (mut s PtyService) list_json() string {
+	items := s.list()
+	mut parts := []string{cap: items.len}
+	for item in items {
+		parts << item.to_json()
+	}
+	return '[${parts.join(',')}]'
+}
+
+pub fn (mut s PtyService) tail(id string) string {
+	s.mu.lock()
+	defer { s.mu.unlock() }
+	if sess := s.sessions[id] {
+		return sess.tail
+	}
+	return ''
+}
+
+pub fn (mut s PtyService) write(id string, data string) bool {
+	s.mu.lock()
+	mut sess := s.sessions[id] or {
+		s.mu.unlock()
+		return false
+	}
+	if sess.has_exit_code || sess.disposed || sess.handle == unsafe { nil } {
+		s.mu.unlock()
+		return false
+	}
+	mut h := sess.handle
+	s.mu.unlock()
+	return h.write_bytes(data.bytes())
+}
+
+pub fn (mut s PtyService) resize(id string, cols int, rows int) bool {
+	s.mu.lock()
+	mut sess := s.sessions[id] or {
+		s.mu.unlock()
+		return false
+	}
+	if sess.disposed || sess.handle == unsafe { nil } {
+		s.mu.unlock()
+		return false
+	}
+	sess.cols = cols
+	sess.rows = rows
+	mut h := sess.handle
+	s.mu.unlock()
+	return h.resize(cols, rows)
+}
+
+pub fn (mut s PtyService) signal(id string, sig string) bool {
+	s.mu.lock()
+	mut sess := s.sessions[id] or {
+		s.mu.unlock()
+		return false
+	}
+	if sess.has_exit_code || sess.disposed || sess.handle == unsafe { nil } {
+		s.mu.unlock()
+		return false
+	}
+	if (sig == 'term' || sig == 'kill') && sess.exit_reason != 'time-budget' {
+		sess.exit_reason = 'user-stop'
+	}
+	mut h := sess.handle
+	s.mu.unlock()
+	return h.send_signal(sig)
+}
+
+pub fn (mut s PtyService) close(id string) bool {
+	s.mu.lock()
+	mut sess := s.sessions[id] or {
+		s.mu.unlock()
+		return false
+	}
+	sess.exit_reason = 'user-stop'
+	sess.disposed = true
+	mut h := sess.handle
+	s.sessions.delete(id)
+	s.mu.unlock()
+	if h != unsafe { nil } {
+		h.send_signal('kill')
+		h.close_handle()
+	}
+	return true
+}
+
+pub fn (mut s PtyService) dispose() {
+	s.mu.lock()
+	mut items := []&PtySession{cap: s.sessions.len}
+	for _, mut sess in s.sessions {
+		sess.exit_reason = 'app-shutdown'
+		sess.disposed = true
+		items << sess
+	}
+	s.sessions.clear()
+	s.mu.unlock()
+	for mut sess in items {
+		if sess.handle != unsafe { nil } {
+			sess.handle.send_signal('kill')
+			sess.handle.close_handle()
+		}
+	}
+}
+
+fn (mut s PtyService) pump_pty(mut sess PtySession) {
+	mut buf := []u8{len: 4096}
+	for {
+		s.mu.lock()
+		if sess.disposed || sess.handle == unsafe { nil } {
+			s.mu.unlock()
+			break
+		}
+		mut h := sess.handle
+		s.mu.unlock()
+
+		n := h.read_chunk(mut buf)
+		if n <= 0 {
+			break
+		}
+		chunk := buf[..n].bytestr()
+		s.mu.lock()
+		sess.tail = append_pty_tail(sess.tail, chunk)
+		cbs := s.data_callbacks.clone()
+		sess_id := sess.id
+		s.mu.unlock()
+		for cb in cbs {
+			cb(sess_id, chunk)
+		}
+	}
+
+	s.mu.lock()
+	mut h := sess.handle
+	s.mu.unlock()
+	mut code := -1
+	if h != unsafe { nil } {
+		code = h.wait_exit()
+		h.close_handle()
+	}
+	s.mu.lock()
+	sess.has_exit_code = true
+	sess.exit_code = code
+	sess.handle = unsafe { nil }
+	reason := sess.exit_reason
+	sess_id := sess.id
+	exit_cbs := s.exit_callbacks.clone()
+	s.mu.unlock()
+	for cb in exit_cbs {
+		cb(sess_id, code, reason)
+	}
+}
+
+fn (mut s PtyService) watch_budget(id string, deadline_ms i64) {
+	for {
+		now := time.now().unix_milli()
+		if now >= deadline_ms {
+			break
+		}
+		s.mu.lock()
+		sess := s.sessions[id] or {
+			s.mu.unlock()
+			return
+		}
+		done := sess.has_exit_code || sess.disposed
+		s.mu.unlock()
+		if done {
+			return
+		}
+		time.sleep(200 * time.millisecond)
+	}
+
+	s.mu.lock()
+	mut sess := s.sessions[id] or {
+		s.mu.unlock()
+		return
+	}
+	if sess.has_exit_code || sess.disposed {
+		s.mu.unlock()
+		return
+	}
+	sess.exit_reason = 'time-budget'
+	s.mu.unlock()
+	s.signal(id, 'term')
+
+	kill_deadline := time.now().unix_milli() + 5000
+	for time.now().unix_milli() < kill_deadline {
+		s.mu.lock()
+		cur := s.sessions[id] or {
+			s.mu.unlock()
+			return
+		}
+		done := cur.has_exit_code || cur.disposed
+		s.mu.unlock()
+		if done {
+			return
+		}
+		time.sleep(200 * time.millisecond)
+	}
+	s.signal(id, 'kill')
+}

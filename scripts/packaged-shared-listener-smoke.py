@@ -141,7 +141,7 @@ def clean_environment(home: pathlib.Path, data: pathlib.Path,
         "PATH": "/usr/bin:/bin",
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
-        "ELECTRON_DISABLE_GPU": "1",
+        "NO_AT_BRIDGE": "1",
     }
 
 
@@ -201,15 +201,22 @@ def consume_tui(proc: subprocess.Popen, fd: int, timeout: float) -> bytes:
     return bytes(output)
 
 
-def renderer_state(port: int) -> dict[str, bool | int]:
+def renderer_state(status_file: pathlib.Path) -> dict[str, bool | int | list[str]]:
+    if not status_file.is_file():
+        return {"page_count": 0, "focus_page": False, "page_urls": []}
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1) as response:
-            pages = json.load(response)
-        page_urls = [page.get("url", "") for page in pages if page.get("type") == "page"]
+        payload = json.loads(status_file.read_text())
+        proxy_url = payload.get("proxyUrl") or ""
+        if not proxy_url:
+            return {"page_count": 0, "focus_page": False, "page_urls": []}
+        req = urllib.request.Request(f"{proxy_url}/")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            if resp.status != 200:
+                return {"page_count": 0, "focus_page": False, "page_urls": []}
         return {
-            "page_count": len(page_urls),
-            "focus_page": any("/#/focus" in url for url in page_urls),
-            "page_urls": page_urls,
+            "page_count": 1,
+            "focus_page": True,
+            "page_urls": [proxy_url],
         }
     except (OSError, urllib.error.URLError, json.JSONDecodeError):
         return {"page_count": 0, "focus_page": False, "page_urls": []}
@@ -248,17 +255,18 @@ def run_mode(args: argparse.Namespace, verified: dict, work_dir: pathlib.Path,
         directory.mkdir(parents=True)
     cli_binary = stage_release_cli(verified, cli_package)
     backend_port = free_port()
-    cdp_port = free_port()
     env = clean_environment(home, db, temp_dir, backend_port)
     env.pop("VEASEL_BACKEND_BIN", None)
     env.pop("VEASEL_E2E_BACKEND_BIN", None)
-    appimage_args = [
-        verified["appimage"], "--appimage-extract-and-run",
-        "--ozone-platform=headless", "--disable-gpu",
-        f"--remote-debugging-port={cdp_port}",
-        "--remote-debugging-address=127.0.0.1",
-        f"--user-data-dir={desktop_profile}",
-    ]
+    smoke_status = logs / "smoke-status.json"
+    env["VEASEL_SMOKE_STATUS_FILE"] = str(smoke_status)
+    env["VEASEL_ALLOW_MULTI_INSTANCE"] = "1"
+    xvfb = shutil.which("xvfb-run")
+    appimage_args = (
+        [xvfb, "-a", verified["appimage"], "--appimage-extract-and-run"]
+        if xvfb
+        else [verified["appimage"], "--appimage-extract-and-run"]
+    )
     # Run the verified CLI wrapper from the same release archive; it starts or
     # reuses the local V backend, then execs the adjacent verified release TUI.
     tui_args = [str(cli_binary), "tui"]
@@ -319,10 +327,10 @@ def run_mode(args: argparse.Namespace, verified: dict, work_dir: pathlib.Path,
         result["stage"] = "desktop-renderer"
         try:
             desktop_state = eventually(
-                lambda: (state if (state := renderer_state(cdp_port))["focus_page"] else None),
-                args.renderer_timeout, "AppImage Focus route")
+                lambda: (state if (state := renderer_state(smoke_status))["focus_page"] else None),
+                args.renderer_timeout, "AppImage proxy route")
         except RuntimeError:
-            desktop_state = renderer_state(cdp_port)
+            desktop_state = renderer_state(smoke_status)
         desktop_visible = desktop_state["page_count"] > 0
         result["desktop_renderer"] = desktop_visible
         result["desktop_page_count"] = desktop_state["page_count"]

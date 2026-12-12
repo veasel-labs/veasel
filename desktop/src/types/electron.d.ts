@@ -180,9 +180,13 @@ export type McpSecretMutationResult = { ok: true } | { ok: false; message: strin
 declare global {
   interface Window {
     atk?: AtkBridge;
-    /** Veasel Desktop shell bridge (mirrors electron/preload.ts). */
+    /** Veasel Desktop shell bridge (backed by Vulpi IPC). */
     veaselDesktop?: {
       getBackendUrl: () => Promise<string | null>;
+      openExternal?: (url: string) => Promise<boolean>;
+      clipboardRead?: () => Promise<{ hasText: boolean; text: string }>;
+      clipboardWrite?: (text: string) => Promise<boolean>;
+      notify?: (title: string, body: string) => Promise<boolean>;
     };
   }
 }

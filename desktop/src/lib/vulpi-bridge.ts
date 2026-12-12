@@ -1,0 +1,130 @@
+import { invoke, isBridgeAvailable, listen } from './vulpi-sdk';
+import type {
+  AtkBridge,
+  BackendState,
+  HarnessRecentEntry,
+  HarnessStatus,
+  HarnessSwitchResult,
+  McpSecretMutationResult,
+  McpSecretStatus,
+  PtyCreateOptions,
+  PtyDataEvent,
+  PtyExitEvent,
+  PtySessionInfo,
+} from '../types/electron';
+
+export function parseJsonPayload<T>(payload: unknown): T {
+  if (typeof payload === 'string') {
+    return JSON.parse(payload) as T;
+  }
+  return payload as T;
+}
+
+async function invokeJson<T>(command: string, args?: unknown): Promise<T> {
+  const raw = await invoke<unknown>(command, args);
+  return parseJsonPayload<T>(raw);
+}
+
+export function createVulpiAtkBridge(): AtkBridge {
+  return {
+    backendStatus: () => invokeJson<BackendState | null>('desktop.backend.status'),
+    backendRestart: async () => (await invokeJson<{ ok: boolean }>('desktop.backend.restart')).ok,
+    mcpSecretStatus: () => invokeJson<McpSecretStatus>('desktop.secrets.status'),
+    mcpSecretSet: (name, value) => invokeJson<McpSecretMutationResult>('desktop.secrets.set', { name, value }),
+    mcpSecretRemove: (name) => invokeJson<McpSecretMutationResult>('desktop.secrets.remove', { name }),
+    onBackendState: (listener) =>
+      listen<string | BackendState>('atk:backend-state', (payload) => {
+        try {
+          listener(parseJsonPayload<BackendState>(payload));
+        } catch {
+          // Ignore malformed event payloads across the native boundary.
+        }
+      }),
+    harnessStatus: () => invokeJson<HarnessStatus | null>('desktop.harness.status'),
+    harnessRecent: () => invokeJson<HarnessRecentEntry[]>('desktop.harness.recent'),
+    harnessSet: (path, options) =>
+      invokeJson<HarnessSwitchResult>('desktop.harness.set', options?.create ? { path, create: true } : { path }),
+    harnessChoose: () => invokeJson<HarnessSwitchResult>('desktop.harness.choose'),
+    harnessReset: () => invokeJson<HarnessSwitchResult>('desktop.harness.reset'),
+    projectChooseDirectory: async (defaultPath) =>
+      (await invokeJson<{ path: string | null }>('desktop.dialog.choose_directory', { defaultPath })).path,
+    openPath: async (targetPath) => (await invokeJson<{ ok: boolean }>('desktop.open_path', { path: targetPath })).ok,
+    ptyList: () => invokeJson<PtySessionInfo[]>('desktop.pty.list'),
+    ptyTail: async (id) => (await invokeJson<{ tail: string }>('desktop.pty.tail', { id })).tail,
+    ptyCreate: (options: PtyCreateOptions) => invokeJson<PtySessionInfo | null>('desktop.pty.create', options),
+    ptyWrite: async (id, data) => (await invokeJson<{ ok: boolean }>('desktop.pty.write', { id, data })).ok,
+    ptyResize: async (id, cols, rows) =>
+      (await invokeJson<{ ok: boolean }>('desktop.pty.resize', { id, cols, rows })).ok,
+    ptySignal: async (id, signal) => (await invokeJson<{ ok: boolean }>('desktop.pty.signal', { id, signal })).ok,
+    ptyClose: async (id) => (await invokeJson<{ ok: boolean }>('desktop.pty.close', { id })).ok,
+    onPtyData: (listener) =>
+      listen<string | PtyDataEvent>('atk:pty-data', (payload) => {
+        try {
+          listener(parseJsonPayload<PtyDataEvent>(payload));
+        } catch {
+          // Ignore malformed PTY chunk events.
+        }
+      }),
+    onPtyExit: (listener) =>
+      listen<string | PtyExitEvent>('atk:pty-exit', (payload) => {
+        try {
+          listener(parseJsonPayload<PtyExitEvent>(payload));
+        } catch {
+          // Ignore malformed PTY exit events.
+        }
+      }),
+  };
+}
+
+function isExternalHref(href: string): boolean {
+  const lower = href.trim().toLowerCase();
+  return lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:');
+}
+
+export function installVulpiBridge(): () => void {
+  if (typeof window === 'undefined' || !isBridgeAvailable()) {
+    return () => {};
+  }
+  if (!window.atk) {
+    window.atk = createVulpiAtkBridge();
+  }
+  if (!window.veaselDesktop) {
+    window.veaselDesktop = {
+      getBackendUrl: async () => (await invokeJson<{ url: string | null }>('desktop.backend.url')).url,
+      openExternal: async (url: string) => (await invokeJson<{ ok: boolean }>('desktop.open_external', { url })).ok,
+      clipboardRead: () => invokeJson<{ hasText: boolean; text: string }>('desktop.clipboard.read'),
+      clipboardWrite: async (text: string) =>
+        (await invokeJson<{ ok: boolean }>('desktop.clipboard.write', { text })).ok,
+      notify: async (title: string, body: string) =>
+        (await invokeJson<{ ok: boolean }>('desktop.notify', { title, body })).ok,
+    };
+  }
+
+  const unlistenMenu = listen<string>('menu:action', (actionId) => {
+    const id = typeof actionId === 'string' ? actionId.replace(/^"|"$/g, '') : '';
+    if (id === 'app.restart-backend') {
+      void invokeJson<{ ok: boolean }>('desktop.backend.restart').catch(() => undefined);
+    }
+  });
+
+  const onDocumentClick = (event: MouseEvent) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest('a[href]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href');
+    if (!href || !isExternalHref(href)) return;
+    const isBlank = anchor.getAttribute('target') === '_blank' || anchor.hasAttribute('download');
+    const sameOrigin = href.startsWith(window.location.origin);
+    if (!sameOrigin || isBlank) {
+      event.preventDefault();
+      void invokeJson<{ ok: boolean }>('desktop.open_external', { url: href }).catch(() => undefined);
+    }
+  };
+
+  document.addEventListener('click', onDocumentClick, true);
+  return () => {
+    unlistenMenu();
+    document.removeEventListener('click', onDocumentClick, true);
+  };
+}

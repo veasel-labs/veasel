@@ -1,0 +1,399 @@
+module main
+
+import os
+import sync
+import vulpi.capabilities
+import vulpi.ipc
+import vulpi.plugins.osinfo
+import vulpi.plugins.storage
+import vulpi.webview
+import x.json2
+
+pub const desktop_app_version = '1.47.5'
+
+const embedded_capabilities_json = $embed_file('../capabilities/default.json').to_string()
+
+fn resolve_resources_dir(exe_dir string) string {
+	env_res := os.getenv('VULPI_RESOURCES_DIR').trim_space()
+	if env_res != '' && os.is_dir(env_res) {
+		return env_res
+	}
+	if exe_dir != '' {
+		cands := [
+			os.join_path(exe_dir, 'resources', 'dist'),
+			os.join_path(exe_dir, 'resources'),
+			os.join_path(exe_dir, '..', 'Resources', 'dist'),
+			os.join_path(exe_dir, '..', 'Resources'),
+			os.join_path(exe_dir, '..', 'share', 'veasel-desktop', 'dist'),
+			os.join_path(exe_dir, '..', 'share', 'veasel-desktop', 'resources'),
+		]
+		for c in cands {
+			if os.is_dir(c) {
+				return os.real_path(c)
+			}
+		}
+	}
+	return ''
+}
+
+fn load_desktop_manifest() !capabilities.ManifestConfig {
+	if embedded_capabilities_json.trim_space() != '' {
+		return capabilities.load_manifest_json(embedded_capabilities_json)
+	}
+	disk_path := os.join_path(os.getwd(), 'capabilities', 'default.json')
+	if os.is_file(disk_path) {
+		raw := os.read_file(disk_path)!
+		return capabilities.load_manifest_json(raw)
+	}
+	return error('missing desktop capabilities manifest')
+}
+
+fn build_desktop_permissions(manifest capabilities.ManifestConfig, renderer_origin string) capabilities.PermissionSet {
+	mut perms := capabilities.new_permission_set()
+	for win in manifest.windows {
+		win_id := if win.id != '' { win.id } else { 'main' }
+		for rule in win.allow {
+			if rule.effect == 'deny' || rule.command == '' {
+				continue
+			}
+			mut scopes := []string{cap: rule.scopes.len + 1}
+			scopes << renderer_origin
+			for s in rule.scopes {
+				if s != '' && s !in scopes {
+					scopes << s
+				}
+			}
+			perms.grant(capabilities.Capability{
+				window:  win_id
+				command: rule.command
+				scopes:  scopes
+			})
+		}
+	}
+	return perms
+}
+
+fn desktop_app_menu() []webview.MenuItem {
+	return [
+		webview.MenuItem{
+			kind:     .submenu
+			label:    'Veasel'
+			children: [
+				webview.MenuItem{
+					kind:  .action
+					id:    'app.restart-backend'
+					label: 'Restart Backend'
+				},
+			]
+		},
+	]
+}
+
+fn install_app_menu(mut view webview.WebView, items []webview.MenuItem) {
+	$if linux {
+		if mut view is webview.LinuxWebView {
+			view.set_menu(items) or {}
+		}
+	} $else $if darwin {
+		if mut view is webview.DarwinWebView {
+			view.set_menu(items) or {}
+		}
+	} $else $if windows {
+		if mut view is webview.WindowsWebView {
+			view.set_menu(items) or {}
+		}
+	}
+}
+
+fn emit_to_view_on_main(view_ptr &webview.WebView, closed_mu &sync.Mutex, closed_flag &bool, event string, payload_json string) {
+	if view_ptr == unsafe { nil } {
+		return
+	}
+	webview.dispatch_main(fn [view_ptr, closed_mu, closed_flag, event, payload_json] () {
+		unsafe {
+			closed_mu.lock()
+			is_closed := *closed_flag
+			closed_mu.unlock()
+			if is_closed {
+				return
+			}
+			webview.emit_event(*view_ptr, event, payload_json) or {}
+		}
+	}) or {}
+}
+
+fn print_help() {
+	println('veasel-desktop ${desktop_app_version}')
+	println('Usage: veasel-desktop [--version | --help | --headless-check]')
+}
+
+fn main() {
+	args := os.args[1..]
+	if '--version' in args || '-v' in args {
+		println('veasel-desktop ${desktop_app_version}')
+		return
+	}
+	if '--help' in args || '-h' in args {
+		print_help()
+		return
+	}
+	if '--headless-check' in args {
+		assets := resolve_dist_assets()
+		manifest := load_desktop_manifest() or {
+			eprintln('manifest error: ${err.msg()}')
+			exit(1)
+		}
+		println('{"ok":true,"version":"${desktop_app_version}","assets":${assets.len},"windows":${manifest.windows.len}}')
+		return
+	}
+
+	dirs := osinfo.standard_dirs()
+	user_data_dir := os.join_path(dirs.data_dir, 'veasel-desktop')
+	os.mkdir_all(user_data_dir) or {
+		eprintln('failed to create user data dir ${user_data_dir}: ${err.msg()}')
+		exit(1)
+	}
+
+	mut has_instance_guard := false
+	mut instance_claim := webview.InstanceClaim{}
+	if os.getenv('VEASEL_ALLOW_MULTI_INSTANCE') != '1' {
+		claim := webview.claim_instance(desktop_credential_app_id) or {
+			webview.InstanceClaim{
+				acquired: true
+			}
+		}
+		if !claim.acquired {
+			eprintln('Veasel Desktop is already running.')
+			return
+		}
+		instance_claim = claim
+		has_instance_guard = true
+	}
+	defer {
+		if has_instance_guard {
+			instance_claim.guard.close()
+		}
+	}
+
+	exe_path := os.executable()
+	exe_dir := if exe_path != '' { os.dir(os.real_path(exe_path)) } else { os.getwd() }
+	resources_dir := resolve_resources_dir(exe_dir)
+
+	bounds_dir := os.join_path(user_data_dir, 'window-state')
+	mut has_bounds_store := true
+	os.mkdir_all(bounds_dir) or { has_bounds_store = false }
+	mut bounds_store := storage.new_store(bounds_dir) or {
+		has_bounds_store = false
+		storage.Store{}
+	}
+	mut initial_w := 1440
+	mut initial_h := 900
+	mut has_saved_bounds := false
+	mut saved_bounds := webview.WindowBounds{}
+	if has_bounds_store {
+		if loaded := webview.load_window_bounds(bounds_store, 'main') {
+			saved_bounds = loaded
+			has_saved_bounds = true
+			if loaded.width > 200 {
+				initial_w = loaded.width
+			}
+			if loaded.height > 200 {
+				initial_h = loaded.height
+			}
+		}
+	}
+
+	home_dir := os.home_dir()
+	mut secrets := new_mcp_secret_store(mcp_secret_index_path(user_data_dir), new_vulpi_secret_vault(desktop_credential_app_id))
+	mut h_store := new_harness_store(harness_store_path(user_data_dir))
+	mut harness_ctrl := new_harness_controller(mut h_store, home_dir, user_data_dir)
+
+	dev_url := os.getenv('ATK_DESKTOP_DEV_URL').trim_space()
+	mut proxy := &ProxyServer(unsafe { nil })
+	mut renderer_url := dev_url
+
+	mut closed_mu := sync.new_mutex()
+	mut closed_flag := false
+
+	mut supervisor := &BackendSupervisor(unsafe { nil })
+	supervisor = new_backend_supervisor(BackendSupervisorOptions{
+		user_data_dir:            user_data_dir
+		resources_dir:            resources_dir
+		exe_dir:                  exe_dir
+		working_directory_fn:     fn [mut harness_ctrl] () string {
+			return harness_ctrl.resolve().path
+		}
+		resolve_secrets_fn:       fn [mut secrets] () map[string]string {
+			return secrets.environment()
+		}
+		resolve_cleared_names_fn: fn [mut secrets] () []string {
+			return secrets.managed_names()
+		}
+		resolve_harness_fn:       fn [mut harness_ctrl] () HarnessResolution {
+			return harness_ctrl.resolve()
+		}
+	})
+
+	harness_ctrl.get_supervisor = fn [mut supervisor] () ?HarnessSupervisor {
+		return HarnessSupervisor(supervisor)
+	}
+	harness_ctrl.choose_directory = fn (default_path string) string {
+		_ = default_path
+		res := webview.pick_path(
+			kind:  .folder
+			title: 'Choose harness folder'
+		) or { return '' }
+		if res.cancelled {
+			return ''
+		}
+		return res.path
+	}
+
+	if renderer_url == '' {
+		assets := resolve_dist_assets()
+		if assets.len == 0 || 'index.html' !in assets {
+			eprintln('Renderer dist assets missing (expected dist/index.html or -d vulpi_embedded build)')
+			exit(1)
+		}
+		proxy = start_proxy_server(assets, ProxyServerOptions{
+			auth_fn: fn [mut supervisor] () string {
+				tok := supervisor.api_token()
+				return if tok != '' { 'Bearer ${tok}' } else { '' }
+			}
+		}) or {
+			eprintln('Failed to start loopback renderer proxy: ${err.msg()}')
+			exit(1)
+		}
+		renderer_url = proxy.url
+		supervisor.set_public_proxy_url(proxy.url)
+	} else {
+		supervisor.set_public_proxy_url(dev_url)
+	}
+
+	defer {
+		if proxy != unsafe { nil } {
+			proxy.close()
+		}
+	}
+
+	mut pty_svc := new_pty_service(fn [mut harness_ctrl] () string {
+		return harness_ctrl.resolve().path
+	}, home_dir)
+
+	manifest := load_desktop_manifest() or {
+		eprintln('Failed to load capability manifest: ${err.msg()}')
+		exit(1)
+	}
+	origin := webview.extract_origin(renderer_url)
+	if origin == '' {
+		eprintln('Invalid renderer origin ${renderer_url}')
+		exit(1)
+	}
+	perms := build_desktop_permissions(manifest, origin)
+
+	webview.ensure_display() or {
+		eprintln('Display unavailable: ${err.msg()}')
+		pty_svc.dispose()
+		supervisor.stop()
+		exit(1)
+	}
+
+	mut view_box := webview.create(
+		title:                   'Veasel'
+		url:                     renderer_url
+		width:                   initial_w
+		height:                  initial_h
+		allow_remote_navigation: false
+	) or {
+		eprintln('Failed to create native window: ${err.msg()}')
+		pty_svc.dispose()
+		supervisor.stop()
+		exit(1)
+	}
+
+	if has_saved_bounds {
+		webview.restore_window_bounds(view_box, saved_bounds) or {}
+	}
+	install_app_menu(mut view_box, desktop_app_menu())
+
+	smoke_status_file := os.getenv('VEASEL_SMOKE_STATUS_FILE').trim_space()
+	closed_ptr := unsafe { &closed_flag }
+	view_ptr := &view_box
+	supervisor.options.on_state_fn = fn [mut proxy, mut supervisor, view_ptr, mut closed_mu, closed_ptr, smoke_status_file, dev_url] (state_json string) {
+		if proxy != unsafe { nil } {
+			proxy.set_backend_target(supervisor.direct_url())
+		}
+		if smoke_status_file != '' {
+			pub_url := if proxy != unsafe { nil } { proxy.url } else { dev_url }
+			smoke_payload := '{"proxyUrl":${json2.encode(pub_url)},"state":${state_json}}\n'
+			write_file_atomic(smoke_status_file, smoke_payload) or {}
+		}
+		emit_to_view_on_main(view_ptr, closed_mu, closed_ptr, 'atk:backend-state',
+			state_json)
+	}
+
+	pty_svc.on_data(fn [view_ptr, mut closed_mu, closed_ptr] (id string, chunk string) {
+		payload := '{"id":${json2.encode(id)},"chunk":${json2.encode(chunk)}}'
+		emit_to_view_on_main(view_ptr, closed_mu, closed_ptr, 'atk:pty-data',
+			payload)
+	})
+	pty_svc.on_exit(fn [view_ptr, mut closed_mu, closed_ptr] (id string, exit_code int, exit_reason string) {
+		payload := if exit_reason != '' {
+			'{"id":${json2.encode(id)},"exitCode":${exit_code},"exitReason":${json2.encode(exit_reason)}}'
+		} else {
+			'{"id":${json2.encode(id)},"exitCode":${exit_code}}'
+		}
+		emit_to_view_on_main(view_ptr, closed_mu, closed_ptr, 'atk:pty-exit',
+			payload)
+	})
+
+	mut router := ipc.new_router()
+	mut ipc_ctx := &DesktopIpcContext{
+		supervisor:       supervisor
+		harness:          harness_ctrl
+		secrets:          secrets
+		pty:              pty_svc
+		home_dir:         home_dir
+		proxy_url_fn:     fn [proxy, dev_url] () string {
+			return if proxy != unsafe { nil } { proxy.url } else { dev_url }
+		}
+		choose_dir_fn:    fn (default_path string, title string) string {
+			_ = default_path
+			res := webview.pick_path(
+				kind:  .folder
+				title: if title != '' { title } else { 'Choose an existing project folder' }
+			) or { return '' }
+			return if res.cancelled { '' } else { res.path }
+		}
+		window_bounds_fn: fn [view_ptr] () !webview.WindowBounds {
+			return webview.capture_window_bounds(unsafe { *view_ptr })
+		}
+	}
+	register_desktop_ipc(mut router, mut ipc_ctx)
+
+	webview.attach_view_bridge(mut view_box, mut router, perms, 'main', origin) or {
+		eprintln('Failed to attach IPC bridge: ${err.msg()}')
+		pty_svc.dispose()
+		supervisor.stop()
+		exit(1)
+	}
+
+	spawn supervisor.start()
+
+	webview.run_view(view_box) or {
+		eprintln('Webview run error: ${err.msg()}')
+	}
+
+	closed_mu.lock()
+	closed_flag = true
+	closed_mu.unlock()
+
+	if has_bounds_store {
+		if final_bounds := webview.capture_window_bounds(view_box) {
+			webview.save_window_bounds(bounds_store, 'main', final_bounds) or {}
+		}
+	}
+
+	pty_svc.dispose()
+	supervisor.stop()
+}

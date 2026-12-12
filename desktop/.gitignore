@@ -1,7 +1,9 @@
 node_modules/
 dist/
-dist-electron/
 release/
+target/
+.vulpi/
+src-vulpi/vulpi_assets_gen.v
 test-results/
 playwright-report/
 *.tsbuildinfo

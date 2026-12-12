@@ -21,18 +21,19 @@ export default [
       'tools/',
       '**/*.d.ts',
       '**/*.gen.ts',
-      'dist-electron/',
+      'target/',
+      '.vulpi/',
+      'src-vulpi/',
       'release/',
       'test-results/',
       'playwright-report/',
       '.prettierrc.js',
       'postcss.config.js',
-      'electron/',
     ],
   },
   {
     files: ['**/*.{ts,tsx}'],
-    ignores: ['vite.config.ts', 'vitest.config.ts', 'playwright.config.ts', 'electron/**/*'],
+    ignores: ['vite.config.mts', 'vitest.config.ts', 'playwright.config.ts'],
     languageOptions: {
       ecmaVersion: 2020,
       sourceType: 'module',
@@ -52,7 +53,7 @@ export default [
     },
   },
   {
-    files: ['vite.config.ts', 'vitest.config.ts', 'playwright.config.ts', 'e2e/**/*.ts'],
+    files: ['vite.config.mts', 'vitest.config.ts', 'playwright.config.ts', 'e2e/**/*.ts'],
     languageOptions: {
       ecmaVersion: 2020,
       sourceType: 'module',

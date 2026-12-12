@@ -1,0 +1,145 @@
+module main
+
+import os
+import vulpi.ipc
+import vulpi.webview
+
+struct IpcMemoryTestVault {
+mut:
+	data map[string]string
+}
+
+fn (v IpcMemoryTestVault) probe() (bool, string) {
+	return true, 'Test Keyring'
+}
+
+fn (v IpcMemoryTestVault) get(key string) !webview.CredentialValue {
+	if val := v.data[key] {
+		return webview.CredentialValue{
+			found: true
+			value: val
+		}
+	}
+	return webview.CredentialValue{
+		found: false
+	}
+}
+
+fn (mut v IpcMemoryTestVault) set(key string, value string) ! {
+	v.data[key] = value
+}
+
+fn (mut v IpcMemoryTestVault) delete(key string) ! {
+	v.data.delete(key)
+}
+
+fn dispatch_cmd(mut router ipc.Router, cmd string, payload string) string {
+	res := router.dispatch(ipc.Message{
+		command: cmd
+		payload: payload
+	}) or { panic('command ${cmd} failed: ${err.msg()}') }
+	return res
+}
+
+@[heap]
+struct IpcTestRecorder {
+mut:
+	opened_paths  []string
+	opened_urls   []string
+	notified      []string
+	clipboard_buf string = 'initial'
+}
+
+fn test_ipc_handlers_validation_and_dispatch() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-ipc-test-${os.getpid()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+
+	sample_file := os.join_path(tmp, 'note.md')
+	os.write_file(sample_file, '# hello\n') or { panic(err) }
+
+	mut rec := &IpcTestRecorder{}
+
+	mut pty := new_pty_service(fn [tmp] () string {
+		return tmp
+	}, tmp)
+	defer { pty.dispose() }
+
+	mut h_store := new_harness_store(harness_store_path(tmp))
+	mut h_ctrl := new_harness_controller(mut h_store, tmp, tmp)
+	mut sec := new_mcp_secret_store(mcp_secret_index_path(tmp), IpcMemoryTestVault{})
+
+	mut ctx := &DesktopIpcContext{
+		harness:            h_ctrl
+		secrets:            sec
+		pty:                pty
+		home_dir:           tmp
+		choose_dir_fn:      fn [tmp] (_ string, _ string) string {
+			return tmp
+		}
+		open_path_fn:       fn [mut rec] (p string) bool {
+			rec.opened_paths << p
+			return true
+		}
+		open_external_fn:   fn [mut rec] (u string) bool {
+			rec.opened_urls << u
+			return true
+		}
+		clipboard_read_fn:  fn [rec] () !webview.ClipboardText {
+			return webview.ClipboardText{
+				has_text: rec.clipboard_buf != ''
+				text:     rec.clipboard_buf
+			}
+		}
+		clipboard_write_fn: fn [mut rec] (t string) ! {
+			rec.clipboard_buf = t
+		}
+		notify_fn:          fn [mut rec] (title string, body string) ! {
+			rec.notified << '${title}:${body}'
+		}
+		window_bounds_fn:   fn () !webview.WindowBounds {
+			return webview.WindowBounds{
+				x:      12
+				y:      34
+				width:  1280
+				height: 800
+			}
+		}
+	}
+
+	mut router := ipc.new_router()
+	register_desktop_ipc(mut router, mut ctx)
+
+	// os.info + window.get_state
+	assert dispatch_cmd(mut router, 'os.info', '{}').contains('"os":')
+	assert dispatch_cmd(mut router, 'desktop.window.get_state', '{}') == '{"x":12,"y":34,"width":1280,"height":800}'
+
+	// secrets CRUD
+	assert dispatch_cmd(mut router, 'desktop.secrets.set', '{"name":"MY_KEY","value":"v123"}') == '{"ok":true}'
+	assert dispatch_cmd(mut router, 'desktop.secrets.status', '{}').contains('"MY_KEY"')
+	assert dispatch_cmd(mut router, 'desktop.secrets.remove', '{"name":"MY_KEY"}') == '{"ok":true}'
+
+	// open_external rejects dangerous schemes
+	assert dispatch_cmd(mut router, 'desktop.open_external', '{"url":"javascript:alert(1)"}') == '{"ok":false}'
+	assert dispatch_cmd(mut router, 'desktop.open_external', '{"url":"file:///etc/passwd"}') == '{"ok":false}'
+	assert dispatch_cmd(mut router, 'desktop.open_external', '{"url":"https://veasel.dev/docs"}') == '{"ok":true}'
+	assert rec.opened_urls == ['https://veasel.dev/docs']
+
+	// open_path rejects empty/NUL, allows valid path callback
+	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":""}') == '{"ok":false}'
+	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${sample_file.replace('\\', '\\\\')}"}') == '{"ok":true}'
+	assert rec.opened_paths == [sample_file]
+
+	// dialog + clipboard + notify
+	assert dispatch_cmd(mut router, 'desktop.dialog.choose_directory', '{"defaultPath":"${tmp.replace('\\', '\\\\')}"}').contains('"path":')
+	assert dispatch_cmd(mut router, 'desktop.clipboard.write', '{"text":"copied"}') == '{"ok":true}'
+	assert dispatch_cmd(mut router, 'desktop.clipboard.read', '{}') == '{"hasText":true,"text":"copied"}'
+	assert dispatch_cmd(mut router, 'desktop.notify', '{"title":"Done","body":"Task complete"}') == '{"ok":true}'
+	assert rec.notified == ['Done:Task complete']
+
+	// pty.create validation rejects bad personId / zero cols / missing agent
+	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"","cmd":"sh"}') == 'null'
+	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"sh","cmd":"sh","personId":"../bad"}') == 'null'
+	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"sh","cmd":"sh","cols":0}') == 'null'
+	assert dispatch_cmd(mut router, 'desktop.pty.signal', '{"id":"x","signal":"bad"}') == '{"ok":false}'
+}

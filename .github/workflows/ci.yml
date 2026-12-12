@@ -161,25 +161,39 @@ jobs:
         env:
           V_BUILD_ROOT: ${{ steps.setup-v.outputs.bin-path }}
         run: |
-          vroot="$V_BUILD_ROOT"
+          v_bin="$(command -v v)"
+          vroot="$(dirname "$(readlink -f "$v_bin")")"
+          if [ ! -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh" ]; then
+            vroot="$V_BUILD_ROOT"
+          fi
           test -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
           v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
+          test -f "$vroot/thirdparty/sqlite/sqlite3.c"
       - name: Install V bundled SQLite on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           V_BUILD_ROOT: ${{ steps.setup-v.outputs.bin-path }}
         run: |
-          $vroot = $env:V_BUILD_ROOT
+          $vCmd = Get-Command v -ErrorAction Stop
+          $vItem = Get-Item $vCmd.Source
+          $resolvedTarget = if ($vItem.LinkType) { $vItem.ResolveLinkTarget($true) } else { $null }
+          $vReal = if ($resolvedTarget) { $resolvedTarget.FullName } else { $vItem.FullName }
+          $vroot = Split-Path -Parent $vReal
+          if (-not (Test-Path (Join-Path $vroot 'vlib/db/sqlite/sqlite.c.v'))) {
+            $vroot = $env:V_BUILD_ROOT
+          }
           if (-not $vroot) { throw 'setup-v did not expose its V source root.' }
           if (-not (Test-Path (Join-Path $vroot 'vlib/db/sqlite/sqlite.c.v'))) {
-            throw "V SQLite module is missing from setup-v root: $vroot"
+            throw "V SQLite module is missing from V root: $vroot"
           }
           "V_BUILD_ROOT=$vroot" >> $env:GITHUB_ENV
           $installer = Join-Path $vroot 'vlib/db/sqlite/install_thirdparty_sqlite.vsh'
           if (-not (Test-Path $installer)) { throw "V SQLite installer is missing: $installer" }
           v run $installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sqlite_source = Join-Path $vroot 'thirdparty/sqlite/sqlite3.c'
+          if (-not (Test-Path $sqlite_source)) { throw "V SQLite source was not installed at: $sqlite_source" }
       - name: Verify formatting
         shell: bash
         run: |
@@ -634,9 +648,14 @@ jobs:
         env:
           V_BUILD_ROOT: ${{ steps.setup-v.outputs.bin-path }}
         run: |
-          vroot="$V_BUILD_ROOT"
+          v_bin="$(command -v v)"
+          vroot="$(dirname "$(readlink -f "$v_bin")")"
+          if [ ! -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh" ]; then
+            vroot="$V_BUILD_ROOT"
+          fi
           test -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
           v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
+          test -f "$vroot/thirdparty/sqlite/sqlite3.c"
       - name: Set up Node.js MCP fixtures
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -34,7 +34,15 @@ jobs:
       - name: Install bundled SQLite
         env:
           V_BUILD_ROOT: ${{ steps.setup-v.outputs.bin-path }}
-        run: v run "$V_BUILD_ROOT/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
+        run: |
+          v_bin="$(command -v v)"
+          vroot="$(dirname "$(readlink -f "$v_bin")")"
+          if [ ! -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh" ]; then
+            vroot="$V_BUILD_ROOT"
+          fi
+          test -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
+          v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
+          test -f "$vroot/thirdparty/sqlite/sqlite3.c"
       - name: Build backend
         run: |
           mkdir -p "$RUNNER_TEMP/no-pkgconfig" dist

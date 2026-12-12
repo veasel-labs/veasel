@@ -97,6 +97,24 @@ fn main() {
 				eprintln('deb staging failed: ${err.msg()}')
 				exit(1)
 			}
+			// `materialize_deb_staging` intentionally omits `resources_dir` and maintainer scripts
+			// (unlike private `write_deb_extras`); stage `resources/` into `usr/share/veasel-desktop/dist`
+			// so the bundled backend + catalog are packaged inside the `.deb`.
+			if resources_rel != '' {
+				deb_dist := os.join_path(deb_stage, 'usr', 'share', 'veasel-desktop', 'dist')
+				os.mkdir_all(deb_dist) or { panic(err) }
+				os.cp_all(os.join_path(project_dir, resources_rel), deb_dist, true) or {
+					eprintln('deb resources copy failed: ${err.msg()}')
+					exit(1)
+				}
+			}
+			debian_dir := os.join_path(deb_stage, 'DEBIAN')
+			postinst_path := os.join_path(debian_dir, 'postinst')
+			prerm_path := os.join_path(debian_dir, 'prerm')
+			os.write_file(postinst_path, cfg.deb_postinst_script()) or { panic(err) }
+			os.write_file(prerm_path, cfg.deb_prerm_script()) or { panic(err) }
+			ensure_exec_bit(postinst_path)
+			ensure_exec_bit(prerm_path)
 			ensure_exec_bit(os.join_path(deb_stage, 'usr', 'share', 'veasel-desktop', 'dist',
 				'bin', 'veasel'))
 			if stage_only {

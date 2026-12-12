@@ -815,11 +815,21 @@ jobs:
       - name: Verify Vulpi bundler staging across Linux/macOS/Windows configs
         working-directory: desktop
         run: |
+          stage_probe="$(mktemp -d)"
+          trap 'rm -rf "$stage_probe"' EXIT
+          mkdir -p "$stage_probe/target/release" "$stage_probe/resources/bin/bundled"
+          cp target/release/veasel-desktop "$stage_probe/target/release/veasel-desktop"
+          cp target/release/veasel-desktop "$stage_probe/resources/bin/veasel"
+          printf '{}\n' > "$stage_probe/resources/bin/bundled/catalog.json"
           for fmt in deb appimage dmg nsis; do
             arch=x86_64
             if [ "$fmt" = "dmg" ]; then arch=arm64; fi
-            v -no-parallel run scripts/package_vulpi_bundler.v --project-dir . --version 0.129.0-next.0 --format "$fmt" --arch "$arch" --binary target/release/veasel-desktop --stage-only
+            v -no-parallel run scripts/package_vulpi_bundler.v --project-dir "$stage_probe" --version 0.129.0-next.0 --format "$fmt" --arch "$arch" --binary target/release/veasel-desktop --stage-only
           done
+          test -x "$stage_probe/target/package/deb-stage/usr/share/veasel-desktop/dist/bin/veasel"
+          test -f "$stage_probe/target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/catalog.json"
+          test -x "$stage_probe/target/package/deb-stage/DEBIAN/postinst"
+          test -x "$stage_probe/target/package/AppDir/usr/share/veasel-desktop/dist/bin/veasel"
       - name: Run Playwright renderer + bridge smoke
         working-directory: desktop
         run: |

@@ -63,8 +63,8 @@ test.describe('vulpi native desktop', () => {
 
       // Navigating via Chromium receives the HttpOnly SameSite=Strict proxy cookie on GET /
       // and loads the live app against the supervised V backend without leaking api-token.
-      await page.goto(`${status.proxyUrl}/#/world`, { waitUntil: 'domcontentloaded' });
-      await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 20_000 });
+      await page.goto(`${status.proxyUrl}/#/focus`, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByRole('navigation', { name: 'Destinations' })).toBeVisible({ timeout: 20_000 });
       const cookies = await page.evaluate(() => document.cookie);
       expect(cookies).not.toContain(env.token);
       expect(cookies).not.toContain('__veasel_proxy');

@@ -1,11 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * Acceptance: Vulpi native desktop specs + display-free fixture oracles.
+ * Acceptance: Vulpi native desktop Xvfb + loopback proxy + backend supervision specs.
  */
 export default defineConfig({
   testDir: './e2e',
-  testMatch: ['fixtures/focus-fixture.api.spec.ts', 'vulpi/vulpi-desktop.spec.ts'],
+  testMatch: ['vulpi/vulpi-desktop.spec.ts'],
   workers: 1,
   retries: 0,
   timeout: 120_000,

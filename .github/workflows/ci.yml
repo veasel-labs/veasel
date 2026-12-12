@@ -765,9 +765,25 @@ jobs:
   desktop:
     name: Desktop client
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      VJOBS: 1
+      VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout pinned Vulpi (v0.14.0)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vulpi-apps/vulpi
+          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          path: .ci/vmodules/vulpi
+      - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
+        with:
+          version-file: .v-version
+      - name: Install native GTK/WebKitGTK and Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev xvfb xauth pkg-config
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.22.0
@@ -778,12 +794,30 @@ jobs:
           pnpm --version
       - run: pnpm install --frozen-lockfile
         working-directory: desktop
+      - run: pnpm lint
+        working-directory: desktop
       - run: pnpm type-check
         working-directory: desktop
       - run: pnpm test
         working-directory: desktop
+      - name: Verify Vulpi host formatting and V unit tests
+        working-directory: desktop
+        run: |
+          v -no-parallel fmt -verify src-vulpi/
+          v -no-parallel -stats test src-vulpi/
       - run: pnpm build:all
         working-directory: desktop
+      - name: Verify embedded native desktop binary
+        working-directory: desktop
+        run: |
+          ./target/release/veasel-desktop --version
+          ./target/release/veasel-desktop --headless-check
+      - name: Run Playwright renderer + bridge smoke
+        working-directory: desktop
+        run: |
+          pnpm exec playwright install chromium
+          pnpm exec playwright test --project=renderer e2e/focus-ergonomics.spec.ts e2e/teamwork.spec.ts e2e/vulpi/vulpi-bridge-e2e.spec.ts
+          VEASEL_E2E_APP_PATH=./target/release/veasel-desktop pnpm exec playwright test e2e/vulpi/vulpi-desktop.spec.ts
 
   desktop-package:
     name: Desktop package (Linux)
@@ -798,8 +832,27 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      VJOBS: 1
+      VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout pinned Vulpi (v0.14.0)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vulpi-apps/vulpi
+          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          path: .ci/vmodules/vulpi
+      - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
+        with:
+          version-file: .v-version
+      - name: Install native GTK/WebKitGTK and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config dpkg file
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" -o /tmp/appimagetool.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          (cd /tmp && /tmp/appimagetool.AppImage --appimage-extract && sudo mv squashfs-root /opt/appimagetool && sudo ln -sf /opt/appimagetool/AppRun /usr/local/bin/appimagetool)
       - name: Download the verified Linux backend archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -828,15 +881,14 @@ jobs:
           VEASEL_BACKEND_BIN: ${{ github.workspace }}/backend-bin/veasel
         run: |
           pnpm stage:backend
-          pnpm build:all
+          pnpm build
         working-directory: desktop
-      - name: Package Linux AppImage and DEB at the release version
+      - name: Package Linux AppImage and DEB with Vulpi bundler
         run: |
-          ./node_modules/.bin/electron-builder --linux AppImage deb \
-            -c.extraMetadata.version="${{ needs.release-plan.outputs.version }}"
-          test "$(release/linux-unpacked/resources/bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
-          test -f release/linux-unpacked/resources/bin/bundled/catalog.json
-          test -f release/linux-unpacked/resources/bin/bundled/veasel-essentials/plugin.json
+          pnpm package:vulpi -- --version "${{ needs.release-plan.outputs.version }}"
+          test "$(target/package/deb-stage/usr/share/veasel-desktop/dist/bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
+          test -f target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/catalog.json
+          test -f target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/veasel-essentials/plugin.json
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -860,8 +912,20 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      VJOBS: 1
+      VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout pinned Vulpi (v0.14.0)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vulpi-apps/vulpi
+          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          path: .ci/vmodules/vulpi
+      - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
+        with:
+          version-file: .v-version
       - name: Download the verified macOS backend archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -890,15 +954,16 @@ jobs:
           VEASEL_BACKEND_BIN: ${{ github.workspace }}/backend-bin/veasel
         run: |
           pnpm stage:backend
-          pnpm build:all
+          pnpm build
         working-directory: desktop
-      - name: Package macOS DMG at the release version (unsigned)
+      - name: Package macOS DMG with Vulpi bundler (unsigned)
         run: |
-          ./node_modules/.bin/electron-builder --mac dmg \
-            -c.extraMetadata.version="${{ needs.release-plan.outputs.version }}"
-          test "$(release/mac-arm64/Veasel.app/Contents/Resources/bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
-          test -f release/mac-arm64/Veasel.app/Contents/Resources/bin/bundled/catalog.json
-          test -f release/mac-arm64/Veasel.app/Contents/Resources/bin/bundled/veasel-essentials/plugin.json
+          pnpm package:vulpi -- --version "${{ needs.release-plan.outputs.version }}" --cc clang
+          app_dir="$(find target/package/dmg-stage -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app_dir"
+          test "$("$app_dir/Contents/Resources/dist/bin/veasel" --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
+          test -f "$app_dir/Contents/Resources/dist/bin/bundled/catalog.json"
+          test -f "$app_dir/Contents/Resources/dist/bin/bundled/veasel-essentials/plugin.json"
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -920,8 +985,54 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    env:
+      VJOBS: 1
+      VMODULES: ${{ github.workspace }}\.ci\vmodules
+      WEBVIEW2_VERSION: "1.0.4370.26"
+      WEBVIEW2_NUPKG_SHA256: "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout pinned Vulpi (v0.14.0)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vulpi-apps/vulpi
+          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          path: .ci/vmodules/vulpi
+      - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
+        with:
+          version-file: .v-version
+      - name: Fetch WebView2 SDK and precompile Windows WebView2 shim
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:WEBVIEW2_VERSION
+          $vulpiDir = Join-Path $env:VMODULES 'vulpi'
+          $dest = Join-Path $vulpiDir "webview/thirdparty/webview2/$ver"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          $nupkg = Join-Path $env:RUNNER_TEMP "microsoft.web.webview2.$ver.nupkg"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$ver/microsoft.web.webview2.$ver.nupkg" -OutFile $nupkg
+          $hash = (Get-FileHash $nupkg -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:WEBVIEW2_NUPKG_SHA256) { throw "WebView2 nupkg SHA-256 mismatch: $hash" }
+          $zip = Join-Path $env:RUNNER_TEMP "webview2.$ver.zip"
+          Copy-Item $nupkg $zip
+          Expand-Archive $zip -DestinationPath $dest -Force
+          $inc = Join-Path $dest 'build/native/include'
+          & g++ -std=c++17 -c (Join-Path $vulpiDir 'webview/webview_windows_shim.cpp') -o (Join-Path $vulpiDir 'webview/webview_windows_shim.o') -I $inc
+          if ($LASTEXITCODE -ne 0) { throw 'g++ shim precompile failed' }
+          New-Item -ItemType Directory -Force desktop/target/release | Out-Null
+          Copy-Item (Join-Path $dest 'build/native/x64/WebView2Loader.dll') desktop/target/release/WebView2Loader.dll
+      - name: Ensure NSIS is available
+        shell: pwsh
+        run: |
+          $nsisDir = 'C:\Program Files (x86)\NSIS'
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (Test-Path (Join-Path $nsisDir 'makensis.exe')) {
+              Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+            } else {
+              choco install nsis -y
+              if (Test-Path (Join-Path $nsisDir 'makensis.exe')) { Add-Content -Path $env:GITHUB_PATH -Value $nsisDir }
+            }
+          }
       - name: Download the verified Windows backend archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -951,14 +1062,14 @@ jobs:
           VEASEL_BACKEND_BIN: ${{ github.workspace }}/backend-bin/veasel.exe
         run: |
           pnpm stage:backend
-          pnpm build:all
+          pnpm build
         working-directory: desktop
-      - name: Package Windows NSIS at the release version (unsigned)
+      - name: Package Windows NSIS with Vulpi bundler (unsigned)
         shell: pwsh
         run: |
-          ./node_modules/.bin/electron-builder --win nsis "-c.extraMetadata.version=${{ needs.release-plan.outputs.version }}"
-          if (-not (Test-Path -PathType Leaf release/win-unpacked/resources/bin/bundled/catalog.json)) { throw "bundled catalog missing from Windows package" }
-          if (-not (Test-Path -PathType Leaf release/win-unpacked/resources/bin/bundled/veasel-essentials/plugin.json)) { throw "bundled veasel-essentials missing from Windows package" }
+          pnpm package:vulpi -- --version "${{ needs.release-plan.outputs.version }}" --cc gcc
+          if (-not (Test-Path -PathType Leaf target/package/nsis-stage/resources/dist/bin/bundled/catalog.json)) { throw "bundled catalog missing from Windows package" }
+          if (-not (Test-Path -PathType Leaf target/package/nsis-stage/resources/dist/bin/bundled/veasel-essentials/plugin.json)) { throw "bundled veasel-essentials missing from Windows package" }
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,0 +1,48 @@
+{
+  "app_id": "com.veasel.desktop",
+  "name": "Veasel Desktop",
+  "version": "1.47.5",
+  "windows": [
+    {
+      "id": "main",
+      "title": "Veasel",
+      "width": 1440,
+      "height": 900,
+      "origins": [],
+      "allow": [
+        "os.info",
+        "desktop.backend.url",
+        "desktop.backend.status",
+        "desktop.backend.restart",
+        "desktop.harness.status",
+        "desktop.harness.recent",
+        "desktop.harness.set",
+        "desktop.harness.choose",
+        "desktop.harness.reset",
+        "desktop.secrets.status",
+        "desktop.secrets.set",
+        "desktop.secrets.remove",
+        "desktop.dialog.choose_directory",
+        "desktop.open_path",
+        "desktop.open_external",
+        "desktop.pty.list",
+        "desktop.pty.tail",
+        "desktop.pty.create",
+        "desktop.pty.write",
+        "desktop.pty.resize",
+        "desktop.pty.signal",
+        "desktop.pty.close",
+        "desktop.clipboard.read",
+        "desktop.clipboard.write",
+        "desktop.notify",
+        "desktop.window.get_state"
+      ]
+    }
+  ],
+  "remote": {
+    "allow_remote": false,
+    "allow_insecure_http": false,
+    "navigation_allowlist": [],
+    "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+  }
+}

@@ -812,6 +812,14 @@ jobs:
         run: |
           ./target/release/veasel-desktop --version
           ./target/release/veasel-desktop --headless-check
+      - name: Verify Vulpi bundler staging across Linux/macOS/Windows configs
+        working-directory: desktop
+        run: |
+          for fmt in deb appimage dmg nsis; do
+            arch=x86_64
+            if [ "$fmt" = "dmg" ]; then arch=arm64; fi
+            v -no-parallel run scripts/package_vulpi_bundler.v --project-dir . --version 0.129.0-next.0 --format "$fmt" --arch "$arch" --binary target/release/veasel-desktop --stage-only
+          done
       - name: Run Playwright renderer + bridge smoke
         working-directory: desktop
         run: |

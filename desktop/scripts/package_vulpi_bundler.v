@@ -23,20 +23,13 @@ fn ensure_exec_bit(path string) {
 	}
 }
 
-fn copy_stage_file(src string, dst string) ! {
-	os.mkdir_all(os.dir(dst))!
-	if os.exists(dst) {
-		os.rm(dst)!
-	}
-	os.cp(src, dst)!
-}
-
 fn main() {
 	args := os.args[1..]
 	if args.len == 0 || '--help' in args {
-		println('Usage: package_vulpi_bundler.v --project-dir <dir> --version <ver> --format <deb|appimage|dmg|nsis> [--arch <arch>] [--binary <rel>] [--out-dir <rel>]')
+		println('Usage: package_vulpi_bundler.v --project-dir <dir> --version <ver> --format <deb|appimage|dmg|nsis> [--arch <arch>] [--binary <rel>] [--out-dir <rel>] [--stage-only]')
 		return
 	}
+	stage_only := '--stage-only' in args
 	project_dir := os.abs_path(arg_value(args, '--project-dir', os.getwd()))
 	version := arg_value(args, '--version', '1.47.5')
 	format := arg_value(args, '--format', 'deb')
@@ -53,7 +46,7 @@ fn main() {
 		'x86_64'
 	}
 	arch := arg_value(args, '--arch', default_arch)
-	deb_arch := if arch == 'arm64' || arch == 'aarch64' { 'arm64' } else { 'amd64' }
+	pkg_arch := if arch == 'arm64' || arch == 'aarch64' { 'arm64' } else { 'amd64' }
 
 	icon_rel := if os.is_file(os.join_path(project_dir, 'build', 'icon.png')) {
 		'build/icon.png'
@@ -78,7 +71,7 @@ fn main() {
 		icon:              icon_rel
 		description:       'Veasel Desktop — native graphical client for Veasel Code'
 		webview2_loader:   wv2_loader
-		architecture:      if format == 'deb' { deb_arch } else { arch }
+		architecture:      pkg_arch
 		maintainer:        'ulises-jeremias <https://github.com/veasel-labs/veasel>'
 		bundle_id:         'com.veasel.desktop'
 		app_category:      'Development'
@@ -106,6 +99,10 @@ fn main() {
 			}
 			ensure_exec_bit(os.join_path(deb_stage, 'usr', 'share', 'veasel-desktop', 'dist',
 				'bin', 'veasel'))
+			if stage_only {
+				println(deb_stage)
+				return
+			}
 			dpkg_deb := os.find_abs_path_of_executable('dpkg-deb') or {
 				eprintln('dpkg-deb not found on PATH')
 				exit(1)
@@ -132,6 +129,14 @@ fn main() {
 			}
 			ensure_exec_bit(os.join_path(appdir, 'usr', 'share', 'veasel-desktop', 'dist', 'bin',
 				'veasel'))
+			if stage_only {
+				println(appdir)
+				return
+			}
+			if os.getenv('ARCH') == '' {
+				appimage_arch := if pkg_arch == 'arm64' { 'aarch64' } else { 'x86_64' }
+				os.setenv('ARCH', appimage_arch, false)
+			}
 			tool := os.find_abs_path_of_executable('appimagetool') or {
 				eprintln('appimagetool not found on PATH')
 				exit(1)
@@ -173,6 +178,10 @@ fn main() {
 			}
 			ensure_exec_bit(os.join_path(app_path, 'Contents', 'Resources', 'dist', 'bin',
 				'veasel'))
+			if stage_only {
+				println(dmg_stage)
+				return
+			}
 			hdiutil := os.find_abs_path_of_executable('hdiutil') or {
 				eprintln('hdiutil not found on PATH')
 				exit(1)
@@ -216,6 +225,10 @@ fn main() {
 			}
 			nsi_path := os.join_path(nsis_stage, 'installer.nsi')
 			os.write_file(nsi_path, script) or { panic(err) }
+			if stage_only {
+				println(nsis_stage)
+				return
+			}
 			makensis := os.find_abs_path_of_executable('makensis') or {
 				eprintln('makensis not found on PATH')
 				exit(1)

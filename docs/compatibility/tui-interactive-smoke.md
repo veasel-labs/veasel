@@ -1,7 +1,6 @@
 # TUI interactive smoke — platform matrix
 
 **Harness:** [`scripts/standalone-tui-smoke.py`](../../scripts/standalone-tui-smoke.py)
-**Local keyboard exercise:** [`tui/scripts/exercise-keyboard.py`](../../tui/scripts/exercise-keyboard.py)
 **Study date:** 2026-10-23
 
 ## Scope

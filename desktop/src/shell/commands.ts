@@ -153,6 +153,9 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
 export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string }> = [
   { keys: ['Ctrl', 'K'], action: 'Open the command palette' },
   { keys: ['Alt', 'W'], action: 'Toggle between World and Focus' },
+  { keys: ['Ctrl', 'P'], action: 'Go to file in Code Workbench' },
+  { keys: ['Ctrl', 'S'], action: 'Save active file in Code Workbench' },
+  { keys: ['Ctrl', '`'], action: 'Toggle Terminal / Diagnostics drawer in Code' },
   { keys: ['Ctrl', 'F'], action: 'Find inside active Focus thread' },
   { keys: ['Esc'], action: 'Close the innermost dialog' },
   { keys: ['?'], action: 'Show this shortcut map' },

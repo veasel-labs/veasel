@@ -132,15 +132,44 @@ pub fn is_safe_external_url(raw string) bool {
 	return scheme == 'https' || scheme == 'http' || scheme == 'mailto'
 }
 
-pub fn default_open_local_file(target_path string) bool {
+const blocked_open_path_extensions = ['.sh', '.bash', '.zsh', '.run', '.exe', '.bat', '.cmd', '.ps1',
+	'.vbs', '.vbe', '.js', '.mjs', '.cjs', '.lnk', '.url', '.appimage', '.desktop', '.command',
+	'.pkg', '.dmg', '.msi', '.scr', '.hta', '.wsf', '.com', '.pif']
+
+pub fn has_blocked_open_path_extension(target_path string) bool {
+	cleaned := target_path.trim_space().trim_right('. ')
+	ext := os.file_ext(cleaned).to_lower()
+	return ext != '' && ext in blocked_open_path_extensions
+}
+
+pub fn validate_open_local_path(target_path string) !string {
 	trimmed := target_path.trim_space()
-	if trimmed == '' || trimmed.len > 4096 || trimmed.contains('\0') || !os.is_abs_path(trimmed) {
-		return false
+	if trimmed == '' || trimmed.len > 4096 || trimmed.contains('\0') {
+		return error('path must be non-empty and contain no NUL bytes')
+	}
+	for ch in trimmed {
+		if ch < 0x20 || ch == 0x7f {
+			return error('path must not contain control characters')
+		}
+	}
+	if !os.is_abs_path(trimmed) {
+		return error('path must be absolute')
+	}
+	if has_blocked_open_path_extension(trimmed) {
+		return error('executable or launcher file types cannot be opened via desktop.open_path')
 	}
 	resolved := os.real_path(trimmed)
-	if !os.is_file(resolved) {
-		return false
+	if resolved == '' || resolved.contains('\0') || !os.exists(resolved) || !os.is_file(resolved) {
+		return error('path must resolve to an existing regular file')
 	}
+	if has_blocked_open_path_extension(resolved) {
+		return error('executable or launcher file types cannot be opened via desktop.open_path')
+	}
+	return resolved
+}
+
+pub fn default_open_local_file(target_path string) bool {
+	resolved := validate_open_local_path(target_path) or { return false }
 	return launch_os_opener(resolved)
 }
 
@@ -328,13 +357,14 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 	router.register('desktop.open_path', fn [mut ctx] (msg ipc.Message) !string {
 		m := decode_payload_map(msg.payload)
 		target, has_target := json_str_field(m, 'path')
-		if !has_target || target.trim_space() == '' || target.len > 4096 || target.contains('\0') {
+		if !has_target {
 			return '{"ok":false}'
 		}
+		resolved := validate_open_local_path(target) or { return '{"ok":false}' }
 		ok := if ctx.open_path_fn != unsafe { nil } {
-			ctx.open_path_fn(target)
+			ctx.open_path_fn(resolved)
 		} else {
-			default_open_local_file(target)
+			launch_os_opener(resolved)
 		}
 		return '{"ok":${ok}}'
 	})

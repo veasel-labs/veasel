@@ -1,6 +1,6 @@
 import { useBackend } from '../data/backend';
 import { useLiveStatus, type LiveStatus } from '../data/live';
-import type { BackendState } from '../types/electron';
+import type { BackendState } from '../types/desktop-bridge';
 import { StatusBadge, type Tone } from '../ui';
 import styles from './shell.module.css';
 

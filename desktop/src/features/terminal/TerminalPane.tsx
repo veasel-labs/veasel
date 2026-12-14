@@ -5,7 +5,7 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import { TERMINAL_OPTIONS } from '../../design/terminalTheme';
-import type { PtyExitEvent, PtySessionInfo } from '../../types/electron';
+import type { PtyExitEvent, PtySessionInfo } from '../../types/desktop-bridge';
 import { Button, ConfirmAction, StatusBadge } from '../../ui';
 import { sessionState } from './sessionState';
 import styles from './terminal.module.css';

@@ -240,16 +240,22 @@
   width: 100%;
 }
 
-/* World is the screen: it fills the content area edge-to-edge. */
-.shell[data-destination='/world'] .content {
+/* World and Code are full-bleed viewports: they fill the content area edge-to-edge. */
+.shell[data-destination='/world'] .content,
+.shell[data-destination='/code'] .content {
   padding: 0;
   overflow: hidden;
 }
 
-.shell[data-destination='/world'] .content > * {
+.shell[data-destination='/world'] .content > *,
+.shell[data-destination='/code'] .content > * {
   max-width: none;
   flex: 1;
   min-height: 0;
+}
+
+.shell[data-destination='/mission-control'] .content {
+  padding: var(--space-4) var(--space-5) var(--space-8);
 }
 
 .shell[data-destination='/terminal'] .content {

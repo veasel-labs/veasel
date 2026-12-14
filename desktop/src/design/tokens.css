@@ -1,21 +1,20 @@
 /**
- * Agent Toolkit Desktop design tokens (Cozy Pixel World, ADR-035).
+ * Veasel Desktop design tokens — "Veasel Obsidian" (Dark) & "Veasel Daylight" (Light).
  *
- * Two layers:
- *   1. Primitives (--cw-*): raw palette anchors from docs/desktop/DESIGN.md §5
- *      (valley environment + game-menu chrome). Feature code never reads
- *      these directly.
- *   2. Semantic tokens: surface/text/border/action/status/terminal roles.
- *      Themes (Meadow, Dusk) remap semantic tokens; System resolves to one of
- *      them through [data-theme] set by src/design/theme.ts.
+ * Instrument-grade developer environment palette:
+ *   - Obsidian (default & [data-theme='dusk']): deep obsidian canvas (#0B0D11),
+ *     hairline borders, Signal Amber (#F59E0B) primary accent, Steel Cyan (#38BDF8)
+ *     active-agent semantics.
+ *   - Daylight ([data-theme='meadow']): crisp paper canvas (#F7F8FA), white
+ *     panels, muted slate ink, deep amber (#B45309) accent.
  *
- * Contrast targets: text-primary/secondary/muted >= 4.5:1 on surface-canvas
- * and surface-panel in both themes; status foregrounds >= 4.5:1 on their
- * status background. Brief: docs/desktop/ELECTRON_DESIGN_SYSTEM.md.
+ * Legacy --cw-* primitives are preserved strictly for the World canvas
+ * (src/features/world/world.module.css). IDE chrome and views consume semantic
+ * tokens only.
  */
 
 :root {
-  /* Primitives: valley environment */
+  /* ---------- Legacy World canvas primitives (strictly for /world) ---------- */
   --cw-grass: #5fb454;
   --cw-grass-dark: #4e9c43;
   --cw-foliage: #3e7d3a;
@@ -33,64 +32,47 @@
   --cw-wood-dark: #5e3d22;
   --cw-plaster: #f2e6c9;
   --cw-brick: #b5654a;
+  --cw-menu-950: #0b0d11;
+  --cw-menu-900: #11141b;
+  --cw-menu-850: #141821;
+  --cw-menu-800: #171b24;
+  --cw-menu-700: rgba(226, 232, 240, 0.14);
+  --cw-menu-500: rgba(226, 232, 240, 0.24);
+  --cw-gold: #f59e0b;
+  --cw-gold-strong: #fbbf24;
+  --cw-gold-deep: #b45309;
+  --cw-teal: #38bdf8;
+  --cw-teal-deep: #0284c7;
+  --cw-ivory: #eef2f6;
+  --cw-ivory-dim: #94a3b8;
+  --cw-menu-muted: #64748b;
 
-  /* Primitives: game menu (deep indigo-spruce) */
-  --cw-menu-950: #171a2b;
-  --cw-menu-900: #1d2136;
-  --cw-menu-850: #232842;
-  --cw-menu-800: #2a2f4d;
-  --cw-menu-700: #3a4166;
-  --cw-menu-500: #5a628f;
-  --cw-ivory: #f3edda;
-  --cw-ivory-dim: #d8d0b6;
-  --cw-menu-muted: #b9b4ce;
-  --cw-gold: #f0bd5e;
-  --cw-gold-strong: #ffd97a;
-  --cw-gold-deep: #c99a3f;
-  --cw-teal: #5fd3c6;
-  --cw-teal-deep: #3fa89d;
-  --cw-rose: #e46a5c;
-  --cw-rose-deep: #b84a40;
+  /* ---------- Typography ---------- */
+  --font-sans: 'Inter', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif;
+  --font-body: var(--font-sans);
+  --font-display: var(--font-sans);
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --font-pixel: 'Silkscreen', ui-monospace, monospace;
 
-  /* Primitives: status */
-  --cw-ok: #58c98b;
-  --cw-ok-deep: #2f7d54;
-  --cw-warn: #f2c14e;
-  --cw-warn-deep: #a87f2c;
-  --cw-err: #e4574c;
-  --cw-err-deep: #a33327;
-  --cw-info: #5ab0f2;
-  --cw-info-deep: #2f6ea3;
-  --cw-idle: #9a93a8;
-
-  /* Primitives: terminal */
-  --cw-terminal-bg: #14161f;
-  --cw-terminal-fg: #e6efdf;
-  --cw-terminal-glow: #5fe3d0;
-
-  /* Typography: display (pixel), body (sans), mono (terminal/logs) */
-  --font-display: 'Silkscreen', 'IBM Plex Mono', ui-monospace, monospace;
-  --font-body: 'IBM Plex Sans', system-ui, 'Segoe UI', sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
-
-  /* Display sizes keep pixel type on integer px (Silkscreen grid is 8px). */
-  --text-2xs: 0.6875rem; /* 11px: eyebrows, table headers */
-  --text-xs: 0.75rem; /* 12px: captions, badges */
-  --text-sm: 0.8125rem; /* 13px: dense rows, mono detail */
-  --text-md: 0.875rem; /* 14px: body, controls */
-  --text-lg: 1rem; /* 16px: lead copy, display labels */
-  --text-xl: 1.25rem; /* 20px: panel titles (display) */
-  --text-2xl: 1.5rem; /* 24px: destination titles (display) */
-  --text-3xl: 2rem; /* 32px: rare display moments */
+  --text-2xs: 0.6875rem; /* 11px */
+  --text-xs: 0.75rem; /* 12px */
+  --text-sm: 0.8125rem; /* 13px */
+  --text-md: 0.875rem; /* 14px */
+  --text-lg: 1rem; /* 16px */
+  --text-xl: 1.125rem; /* 18px */
+  --text-2xl: 1.375rem; /* 22px */
+  --text-3xl: 1.75rem; /* 28px */
 
   --leading-tight: 1.25;
-  --leading-snug: 1.35;
-  --leading-normal: 1.5;
+  --leading-snug: 1.4;
+  --leading-normal: 1.55;
+  --tracking-tight: -0.02em;
   --tracking-caps: 0.06em;
 
-  /* Spacing: 4px rhythm */
+  /* ---------- Spacing (4px rhythm) ---------- */
   --space-0-5: 0.125rem;
   --space-1: 0.25rem;
+  --space-1-5: 0.375rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
@@ -100,223 +82,255 @@
   --space-10: 2.5rem;
   --space-12: 3rem;
 
-  /* Pixel-cut menus: square corners; a 2px notch only. */
-  --radius-sm: 2px;
-  --radius-md: 2px;
-  --radius-lg: 2px;
+  /* ---------- Radii ---------- */
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
 
-  /* Geometry */
+  /* ---------- Shell Geometry ---------- */
   --target-min: 2rem; /* 32px minimum interactive target */
-  --row-height: 2.25rem;
-  --hud-height: 3rem;
-  --contextbar-height: 2.5rem;
-  --page-max: 100rem;
+  --row-height: 2.125rem;
+  --rail-width: 2.75rem; /* 44px left icon rail */
+  --topbar-height: 2.25rem; /* 36px unified top command bar */
+  --statusbar-height: 1.5rem; /* 24px engineering status bar */
+  --hud-height: var(--topbar-height);
+  --contextbar-height: 2.25rem;
+  --page-max: 88rem;
 
-  /* Motion */
-  --duration-fast: 120ms;
-  --duration-base: 180ms;
+  /* ---------- Motion ---------- */
+  --duration-fast: 110ms;
+  --duration-base: 160ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
-  /* Layers (dialogs use the native top layer) */
+  /* ---------- Layers ---------- */
   --z-sticky: 10;
   --z-dock: 20;
+  --z-tooltip: 40;
   --z-toast: 60;
 
-  /* Hard pixel shadows — never blurred (DESIGN.md §7). */
-  --shadow-menu: 3px 3px 0 rgba(15, 12, 26, 0.55);
-  --shadow-chip: 2px 2px 0 rgba(15, 12, 26, 0.45);
+  /* ---------- Veasel Obsidian (Dark — default) ---------- */
+  --surface-canvas: #0b0d11;
+  --surface-base: #0b0d11;
+  --surface-panel: #11141b;
+  --surface-raised: #171b24;
+  --surface-sunken: #080a0d;
+  --surface-notice: rgba(245, 158, 11, 0.08);
+  --surface-notice-strong: rgba(245, 158, 11, 0.16);
+  --surface-hover: rgba(226, 232, 240, 0.05);
+  --surface-selected: rgba(245, 158, 11, 0.12);
+  --surface-chrome: #0d1016;
+  --surface-chrome-raised: #11141b;
+  --surface-chrome-selected: #171b24;
+  --surface-overlay: rgba(5, 7, 11, 0.72);
 
-  color-scheme: light;
-  scrollbar-color: var(--cw-wood-light) var(--cw-menu-950);
-  scrollbar-width: auto;
-}
+  --text-primary: #eef2f6;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --text-canvas-primary: #eef2f6;
+  --text-canvas-secondary: #94a3b8;
+  --text-canvas-muted: #64748b;
+  --text-inverse: #0b0d11;
+  --text-on-chrome: #eef2f6;
+  --text-on-chrome-muted: #94a3b8;
+  --text-link: #38bdf8;
 
-/* Keep native scrolling legible while carrying the wood-and-indigo menu frame
-   across long inspectors, nested lists, and dialogs. */
-::-webkit-scrollbar {
-  width: 14px;
-  height: 14px;
-}
+  --border-subtle: rgba(226, 232, 240, 0.08);
+  --border-default: rgba(226, 232, 240, 0.12);
+  --border-control: rgba(226, 232, 240, 0.12);
+  --border-strong: rgba(226, 232, 240, 0.16);
+  --border-chrome: rgba(226, 232, 240, 0.08);
+  --border-notice: rgba(245, 158, 11, 0.32);
 
-::-webkit-scrollbar-track {
-  border-inline: 2px solid var(--cw-menu-800);
-  background: var(--cw-menu-950);
-}
+  --accent-amber: #f59e0b;
+  --accent-amber-hover: #fbbf24;
+  --accent-amber-subtle: rgba(245, 158, 11, 0.12);
+  --accent-cyan: #38bdf8;
+  --accent-cyan-subtle: rgba(56, 189, 248, 0.12);
+  --accent-gold: #f59e0b;
+  --accent-gold-strong: #fbbf24;
+  --accent-gold-on: #0b0d11;
+  --accent-canvas: #fbbf24;
+  --focus-ring: #f59e0b;
+  --focus-halo: rgba(245, 158, 11, 0.24);
 
-::-webkit-scrollbar-thumb {
-  min-height: 2.5rem;
-  border: 3px solid var(--cw-menu-950);
-  background: var(--cw-wood-light);
-  box-shadow: inset 0 0 0 1px var(--cw-wood-dark);
-}
+  --action-primary-bg: #f59e0b;
+  --action-primary-bg-hover: #fbbf24;
+  --action-primary-fg: #0b0d11;
+  --action-secondary-bg: #171b24;
+  --action-secondary-bg-hover: #1e2430;
+  --action-secondary-fg: #eef2f6;
+  --action-danger-bg: #e11d48;
+  --action-danger-bg-hover: #f43f5e;
+  --action-danger-fg: #fff1f2;
 
-::-webkit-scrollbar-thumb:hover {
-  background: var(--cw-gold);
-}
+  --status-ok-fg: #10b981;
+  --status-ok-bg: rgba(16, 185, 129, 0.12);
+  --status-warn-fg: #f59e0b;
+  --status-warn-bg: rgba(245, 158, 11, 0.12);
+  --status-err-fg: #f43f5e;
+  --status-err-bg: rgba(244, 63, 94, 0.12);
+  --status-info-fg: #38bdf8;
+  --status-info-bg: rgba(56, 189, 248, 0.12);
+  --status-idle-fg: #94a3b8;
+  --status-idle-bg: rgba(148, 163, 184, 0.1);
 
-::-webkit-scrollbar-corner {
-  background: var(--cw-menu-950);
-}
+  --shadow-menu: 0 4px 16px rgba(0, 0, 0, 0.36);
+  --shadow-chip: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-raised: 0 12px 32px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.3);
 
-/* Meadow — valley daylight (default). */
-:root,
-:root[data-theme='meadow'] {
-  --surface-canvas: #243a31;
-  --surface-panel: var(--cw-menu-900);
-  --surface-raised: var(--cw-menu-800);
-  --surface-sunken: var(--cw-menu-950);
-  --surface-notice: #33290f;
-  --surface-notice-strong: #4a3b18;
-  --surface-hover: rgba(243, 237, 218, 0.08);
-  --surface-selected: rgba(240, 189, 94, 0.18);
-  --surface-chrome: var(--cw-menu-950);
-  --surface-chrome-raised: var(--cw-menu-900);
-  --surface-chrome-selected: var(--cw-menu-800);
-  --surface-overlay: rgba(15, 12, 26, 0.6);
-
-  --text-primary: var(--cw-ivory);
-  --text-secondary: var(--cw-ivory-dim);
-  --text-muted: var(--cw-menu-muted);
-  /* Inspectors stay readable against a dark forest-green canvas, while the
-     world itself carries the daylight palette. */
-  --text-canvas-primary: var(--cw-ivory);
-  --text-canvas-secondary: var(--cw-ivory-dim);
-  --text-canvas-muted: var(--cw-menu-muted);
-  --accent-canvas: var(--cw-gold-strong);
-  --text-inverse: var(--cw-menu-950);
-  --text-on-chrome: var(--cw-ivory);
-  --text-on-chrome-muted: var(--cw-menu-muted);
-  --text-link: var(--cw-teal);
-
-  --border-subtle: var(--cw-menu-800);
-  --border-default: var(--cw-menu-700);
-  --border-strong: var(--cw-menu-500);
-  --border-chrome: var(--cw-menu-800);
-
-  --accent-gold: var(--cw-gold);
-  --accent-gold-strong: var(--cw-gold-strong);
-  --accent-gold-on: var(--cw-menu-950);
-  --focus-ring: var(--cw-gold-strong);
-  --focus-halo: rgba(240, 189, 94, 0.3);
-
-  --action-primary-bg: var(--cw-gold);
-  --action-primary-bg-hover: var(--cw-gold-strong);
-  --action-primary-fg: var(--cw-menu-950);
-  --action-secondary-bg: var(--cw-menu-800);
-  --action-secondary-bg-hover: var(--cw-menu-700);
-  --action-secondary-fg: var(--cw-ivory);
-  --action-danger-bg: var(--cw-rose-deep);
-  --action-danger-bg-hover: var(--cw-rose);
-  --action-danger-fg: #fff3e8;
-
-  --status-ok-fg: #8fe3b0;
-  --status-ok-bg: #1e3a2a;
-  --status-warn-fg: #ffd97a;
-  --status-warn-bg: #3a2e14;
-  --status-err-fg: #f59a90;
-  --status-err-bg: #421d18;
-  --status-info-fg: #8ecdf7;
-  --status-info-bg: #1a2f44;
-  --status-idle-fg: var(--cw-ivory-dim);
-  --status-idle-bg: var(--cw-menu-800);
-
-  --shadow-panel: var(--shadow-menu);
-  --shadow-raised: 4px 4px 0 rgba(15, 12, 26, 0.65);
-
-  --surface-terminal: var(--cw-terminal-bg);
-  --surface-terminal-chrome: var(--cw-menu-950);
-  --text-terminal: var(--cw-terminal-fg);
-  --text-terminal-muted: #93a08a;
-  --text-terminal-err: #f59a90;
-  --surface-terminal-hover: rgba(230, 239, 223, 0.08);
-  --surface-terminal-err: rgba(228, 87, 76, 0.14);
-  --border-terminal: rgba(230, 239, 223, 0.2);
-  --accent-terminal: var(--cw-terminal-glow);
-
-  /* World backdrop behind the map (forest depth). */
-  --world-outside: #2c4a28;
-  --world-outside-interior: #36272f;
-  --world-plaque-fg: var(--cw-ivory);
-  --world-plaque-bg: rgba(23, 26, 43, 0.88);
-  --world-plaque-border: var(--cw-menu-500);
-
-  color-scheme: dark;
-}
-
-/* Dusk — deliberate evening valley, glowing windows. */
-:root[data-theme='dusk'] {
-  --surface-canvas: #10121f;
-  --surface-panel: var(--cw-menu-900);
-  --surface-raised: var(--cw-menu-800);
-  --surface-sunken: #12152a;
-  --surface-notice: #2e2510;
-  --surface-notice-strong: #443517;
-  --surface-hover: rgba(243, 237, 218, 0.07);
-  --surface-selected: rgba(255, 217, 122, 0.2);
-  --surface-chrome: #0d0f1a;
-  --surface-chrome-raised: var(--cw-menu-950);
-  --surface-chrome-selected: var(--cw-menu-900);
-  --surface-overlay: rgba(4, 5, 12, 0.72);
-
-  --text-primary: var(--cw-ivory);
-  --text-secondary: var(--cw-ivory-dim);
-  --text-muted: var(--cw-menu-muted);
-  /* Dusk canvas is dark; canvas text mirrors the menu text ramp. */
-  --text-canvas-primary: var(--cw-ivory);
-  --text-canvas-secondary: var(--cw-ivory-dim);
-  --text-canvas-muted: var(--cw-menu-muted);
-  --accent-canvas: var(--cw-gold-strong);
-  --text-inverse: var(--cw-menu-950);
-  --text-on-chrome: var(--cw-ivory);
-  --text-on-chrome-muted: var(--cw-menu-muted);
-  --text-link: var(--cw-teal);
-
-  --border-subtle: var(--cw-menu-850);
-  --border-default: var(--cw-menu-700);
-  --border-strong: var(--cw-menu-500);
-  --border-chrome: var(--cw-menu-900);
-
-  --accent-gold: var(--cw-gold-strong);
-  --accent-gold-strong: #ffe6a3;
-  --accent-gold-on: var(--cw-menu-950);
-  --focus-ring: var(--cw-gold-strong);
-  --focus-halo: rgba(255, 217, 122, 0.32);
-
-  --action-primary-bg: var(--cw-gold-strong);
-  --action-primary-bg-hover: #ffe6a3;
-  --action-primary-fg: var(--cw-menu-950);
-  --action-secondary-bg: var(--cw-menu-800);
-  --action-secondary-bg-hover: var(--cw-menu-700);
-  --action-secondary-fg: var(--cw-ivory);
-  --action-danger-bg: var(--cw-rose-deep);
-  --action-danger-bg-hover: var(--cw-rose);
-  --action-danger-fg: #fff3e8;
-
-  --status-ok-fg: #8fe3b0;
-  --status-ok-bg: #16281e;
-  --status-warn-fg: #ffd97a;
-  --status-warn-bg: #2c2310;
-  --status-err-fg: #f59a90;
-  --status-err-bg: #331511;
-  --status-info-fg: #8ecdf7;
-  --status-info-bg: #14263a;
-  --status-idle-fg: var(--cw-ivory-dim);
-  --status-idle-bg: var(--cw-menu-900);
-
-  --shadow-panel: var(--shadow-menu);
-  --shadow-raised: 4px 4px 0 rgba(0, 0, 0, 0.7);
-
-  --surface-terminal: #0d0f17;
-  --surface-terminal-chrome: #0d0f1a;
+  --surface-terminal: #090b0f;
+  --surface-terminal-chrome: #0d1016;
+  --text-terminal: #e2e8f0;
+  --text-terminal-muted: #64748b;
+  --text-terminal-err: #fb7185;
+  --surface-terminal-hover: rgba(226, 232, 240, 0.06);
+  --surface-terminal-err: rgba(244, 63, 94, 0.14);
+  --border-terminal: rgba(226, 232, 240, 0.1);
+  --accent-terminal: #10b981;
 
   --world-outside: #182818;
   --world-outside-interior: #2b202a;
-  --world-plaque-fg: var(--cw-ivory);
-  --world-plaque-bg: rgba(13, 15, 26, 0.92);
-  --world-plaque-border: var(--cw-menu-500);
+  --world-plaque-fg: #eef2f6;
+  --world-plaque-bg: rgba(11, 13, 17, 0.92);
+  --world-plaque-border: rgba(226, 232, 240, 0.2);
+
+  --scrollbar-thumb: rgba(148, 163, 184, 0.2);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.38);
+  --scrollbar-track: transparent;
 
   color-scheme: dark;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
 }
+
+/* Explicit Dusk selector mirrors Obsidian dark tokens */
+:root[data-theme='dusk'] {
+  color-scheme: dark;
+}
+
+/* ---------- Veasel Daylight (Light theme) ---------- */
+:root[data-theme='meadow'] {
+  --surface-canvas: #f7f8fa;
+  --surface-base: #f7f8fa;
+  --surface-panel: #ffffff;
+  --surface-raised: #f1f5f9;
+  --surface-sunken: #eef2f6;
+  --surface-notice: rgba(180, 83, 9, 0.07);
+  --surface-notice-strong: rgba(180, 83, 9, 0.14);
+  --surface-hover: rgba(15, 23, 42, 0.045);
+  --surface-selected: rgba(180, 83, 9, 0.1);
+  --surface-chrome: #ffffff;
+  --surface-chrome-raised: #f7f8fa;
+  --surface-chrome-selected: #eef2f6;
+  --surface-overlay: rgba(15, 23, 42, 0.42);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-canvas-primary: #0f172a;
+  --text-canvas-secondary: #475569;
+  --text-canvas-muted: #64748b;
+  --text-inverse: #ffffff;
+  --text-on-chrome: #0f172a;
+  --text-on-chrome-muted: #475569;
+  --text-link: #0284c7;
+
+  --border-subtle: #e2e8f0;
+  --border-default: #cbd5e1;
+  --border-control: #cbd5e1;
+  --border-strong: #94a3b8;
+  --border-chrome: #e2e8f0;
+  --border-notice: rgba(180, 83, 9, 0.3);
+
+  --accent-amber: #b45309;
+  --accent-amber-hover: #d97706;
+  --accent-amber-subtle: rgba(180, 83, 9, 0.1);
+  --accent-cyan: #0284c7;
+  --accent-cyan-subtle: rgba(2, 132, 199, 0.1);
+  --accent-gold: #b45309;
+  --accent-gold-strong: #d97706;
+  --accent-gold-on: #ffffff;
+  --accent-canvas: #b45309;
+  --focus-ring: #b45309;
+  --focus-halo: rgba(180, 83, 9, 0.22);
+
+  --action-primary-bg: #b45309;
+  --action-primary-bg-hover: #d97706;
+  --action-primary-fg: #ffffff;
+  --action-secondary-bg: #ffffff;
+  --action-secondary-bg-hover: #f1f5f9;
+  --action-secondary-fg: #0f172a;
+  --action-danger-bg: #e11d48;
+  --action-danger-bg-hover: #be123c;
+  --action-danger-fg: #ffffff;
+
+  --status-ok-fg: #059669;
+  --status-ok-bg: rgba(5, 150, 105, 0.1);
+  --status-warn-fg: #b45309;
+  --status-warn-bg: rgba(180, 83, 9, 0.1);
+  --status-err-fg: #e11d48;
+  --status-err-bg: rgba(225, 29, 72, 0.1);
+  --status-info-fg: #0284c7;
+  --status-info-bg: rgba(2, 132, 199, 0.1);
+  --status-idle-fg: #475569;
+  --status-idle-bg: rgba(71, 85, 105, 0.1);
+
+  --shadow-menu: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --shadow-chip: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-raised: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
+
+  --surface-terminal: #0f131a;
+  --surface-terminal-chrome: #161b24;
+  --text-terminal: #e2e8f0;
+  --text-terminal-muted: #94a3b8;
+  --text-terminal-err: #fb7185;
+  --surface-terminal-hover: rgba(226, 232, 240, 0.08);
+  --surface-terminal-err: rgba(244, 63, 94, 0.16);
+  --border-terminal: rgba(226, 232, 240, 0.12);
+  --accent-terminal: #10b981;
+
+  --world-outside: #2c4a28;
+  --world-outside-interior: #36272f;
+  --world-plaque-fg: #eef2f6;
+  --world-plaque-bg: rgba(15, 23, 42, 0.9);
+  --world-plaque-border: rgba(226, 232, 240, 0.25);
+
+  --scrollbar-thumb: rgba(100, 116, 139, 0.26);
+  --scrollbar-thumb-hover: rgba(100, 116, 139, 0.48);
+  --scrollbar-track: transparent;
+
+  color-scheme: light;
+}
+
+/* ---------- Sleek Scrollbars ---------- */
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+  min-height: 2rem;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---------- Base Reset & Typography ---------- */
 
 *,
 *::before,
@@ -337,7 +351,9 @@ body {
   font-family: var(--font-body);
   font-size: var(--text-md);
   line-height: var(--leading-normal);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   font-kerning: normal;
 }
 
@@ -345,8 +361,8 @@ h1,
 h2,
 h3 {
   font-family: var(--font-display);
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-weight: 600;
+  letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
   margin: 0;
   color: var(--text-primary);
@@ -376,8 +392,13 @@ samp {
   font-family: var(--font-mono);
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 ::selection {
   background: var(--surface-selected);
+  color: var(--text-primary);
 }
 
 :focus-visible {

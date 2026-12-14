@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusStore } from '../data/focus';
 import type { FocusBridge } from '../types/focus';
@@ -130,5 +131,27 @@ describe('Shell routing for #/library', () => {
     render(<Shell />);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+  });
+
+  it('renders the top command bar, live agent ribbon, theme toggle, and engineering status bar', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '#/focus';
+    render(<Shell />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    // Command palette trigger in Top Command Bar
+    expect(screen.getByRole('button', { name: /Search commands, sessions/i })).toBeInTheDocument();
+
+    // Engineering status bar at bottom
+    const statusBar = screen.getByRole('contentinfo', { name: 'Status bar' });
+    expect(statusBar).toHaveTextContent('Connected');
+    expect(statusBar).toHaveTextContent('veasel 1.0.0');
+
+    // Theme toggle switches between Obsidian (dusk) and Daylight (meadow)
+    const themeToggle = screen.getByRole('button', { name: /Switch to (Daylight light|Obsidian dark) theme/i });
+    const initialTheme = document.documentElement.dataset.theme;
+    await user.click(themeToggle);
+    expect(document.documentElement.dataset.theme).not.toBe(initialTheme);
   });
 });

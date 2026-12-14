@@ -1,90 +1,268 @@
 import { QueryClientContext } from '@tanstack/react-query';
 import { Suspense, useContext, useEffect } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { useFocusOperations, FocusProvider } from '../data/focus';
-import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
-import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
-import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { useBackend, useHealth } from '../data/backend';
-import { useVeaselFocusStore } from '../data/veasel-focus';
+import { FocusProvider, useFocusOperations } from '../data/focus';
 import { LiveProvider } from '../data/live';
 import { TerminalProvider } from '../data/terminal';
-import { DestinationBoundary, LoadingState, PixelIcon, ReceiptsProvider, type PixelIconName } from '../ui';
+import { useVeaselFocusStore } from '../data/veasel-focus';
+import { setThemePreference, useAppearance } from '../design/theme';
+import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
+import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
+import {
+  DestinationBoundary,
+  LoadingState,
+  ReceiptsProvider,
+  VeaselMark,
+  VectorIcon,
+  type VectorIconName,
+} from '../ui';
+import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { DESTINATIONS } from './destinations';
 import { HOME_PATH } from './home';
-import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
+import { useSessionContext } from './useSessionContext';
 
-function NavCount({ path }: { path: string }) {
-  const { counts } = useOptionalFleetAttention();
-  if ((path !== '/focus' && path !== '/mission-control') || counts.needs_you <= 0) return null;
-  return (
-    <span
-      className={styles.navCount}
-      title={`${counts.needs_you} session${counts.needs_you === 1 ? '' : 's'} need you`}
-    >
-      {counts.needs_you}
-    </span>
-  );
-}
+type HealthTone = 'ok' | 'warn' | 'err' | 'idle';
 
-function destinationIcon(path: string): PixelIconName {
+function destinationVectorIcon(path: string): VectorIconName {
   if (path === '/code') return 'code';
-  if (path === '/mission-control') return 'operations';
+  if (path === '/mission-control') return 'mission';
   if (path === '/world') return 'world';
-  if (path === '/providers') return 'projects';
+  if (path === '/providers') return 'providers';
   if (path === '/library') return 'library';
   if (path === '/terminal') return 'terminal';
   return 'focus';
 }
 
-function Hud() {
-  const location = useLocation();
+function workspaceBasename(path: string | undefined | null): string {
+  if (!path) return 'Veasel';
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed || 'Veasel';
+}
+
+function useBackendHealthIndicator(): { tone: HealthTone; label: string; version: string | null } {
   const { backend } = useBackend();
   const health = useHealth();
-  const { href } = useSessionContext();
   const version = health.data?.version ?? backend?.version ?? null;
+
+  if (backend && (backend.status === 'crashed' || backend.status === 'failed' || backend.status === 'stopped')) {
+    return { tone: 'err', label: backend.status === 'stopped' ? 'Stopped' : 'Down', version };
+  }
+  if (backend?.status === 'starting') {
+    return { tone: 'warn', label: 'Starting', version };
+  }
+  if (health.isError) {
+    return { tone: 'err', label: 'Offline', version };
+  }
+  if (health.data || backend?.status === 'ready') {
+    return { tone: 'ok', label: 'Connected', version };
+  }
+  return { tone: 'idle', label: 'Connecting', version };
+}
+
+function NavBadge({ path }: { path: string }) {
+  const { counts } = useOptionalFleetAttention();
+  if ((path !== '/focus' && path !== '/mission-control') || counts.needs_you <= 0) return null;
   return (
-    <nav className={styles.hud} aria-label="Destinations">
-      <div className={styles.brand}>
-        <span className={styles.brandMark} aria-hidden="true">
-          V
-        </span>
-        <span className={styles.brandName}>Veasel</span>
-        <span className={styles.brandTagline}>workshop</span>
-      </div>
-      <ul className={styles.navList}>
-        {DESTINATIONS.map((destination) => (
-          <li key={destination.path}>
-            <Link
-              to={href(destination.path)}
-              className={`${styles.navLink}${location.pathname === destination.path ? ' active' : ''}`}
-              title={destination.question}
-              aria-current={location.pathname === destination.path ? 'page' : undefined}
-            >
-              <span className={styles.navIcon} aria-hidden="true">
-                <PixelIcon name={destinationIcon(destination.path)} size={12} />
+    <span
+      className={styles.railBadge}
+      title={`${counts.needs_you} session${counts.needs_you === 1 ? '' : 's'} need you`}
+      aria-label={`${counts.needs_you} need you`}
+    >
+      {counts.needs_you > 9 ? '9+' : counts.needs_you}
+    </span>
+  );
+}
+
+function TopBar() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { backend } = useBackend();
+  const { context, href } = useSessionContext();
+  const { counts, nextUrgentThread } = useOptionalFleetAttention();
+  const { resolvedTheme } = useAppearance();
+  const health = useBackendHealthIndicator();
+
+  const workspacePath = context.workspace || backend?.harness?.path || '';
+  const workspaceLabel = workspaceBasename(workspacePath);
+  const currentDest = DESTINATIONS.find((d) => d.path === location.pathname);
+  const isDark = resolvedTheme === 'dusk';
+
+  const handleAgentRibbonClick = () => {
+    if (nextUrgentThread) {
+      saveLastFocusThreadId(nextUrgentThread.id);
+      navigate(href('/focus', { thread: nextUrgentThread.id }));
+      return;
+    }
+    navigate(href('/focus'));
+  };
+
+  const toggleTheme = () => {
+    setThemePreference(isDark ? 'meadow' : 'dusk');
+  };
+
+  return (
+    <header className={styles.topBar}>
+      <div className={styles.topBarLeft}>
+        <div className={styles.contextPill} title={workspacePath || 'Veasel workspace'}>
+          <VectorIcon name="git-branch" size={13} className={styles.contextPillIcon} />
+          <span className={styles.contextPillName}>{workspaceLabel}</span>
+          {currentDest ? (
+            <>
+              <span className={styles.contextPillSep} aria-hidden="true">
+                /
               </span>
-              <span>{destination.label}</span>
-              <NavCount path={destination.path} />
-            </Link>
-          </li>
-        ))}
-      </ul>
-      <div className={styles.hudStatus}>
+              <span className={styles.contextPillRoute}>{currentDest.label}</span>
+            </>
+          ) : null}
+        </div>
+      </div>
+
+      <div className={styles.topBarCenter}>
         <button
           type="button"
-          className={styles.hudCommand}
+          className={styles.commandTrigger}
           onClick={openCommandPalette}
           aria-haspopup="dialog"
           title="Open commands & session breadcrumbs (Ctrl+K)"
         >
-          <span>Commands</span>
+          <VectorIcon name="search" size={13} className={styles.commandTriggerIcon} />
+          <span className={styles.commandTriggerLabel}>Search commands, sessions…</span>
           <kbd className={styles.hudKbd}>Ctrl+K</kbd>
         </button>
-        <p className={styles.version}>{version ? `veasel ${version}` : 'Veasel'}</p>
       </div>
+
+      <div className={styles.topBarRight}>
+        <button
+          type="button"
+          className={styles.agentRibbon}
+          onClick={handleAgentRibbonClick}
+          data-attention={counts.needs_you > 0 ? 'needs-you' : counts.working > 0 ? 'working' : 'idle'}
+          title={
+            counts.needs_you > 0
+              ? `${counts.needs_you} waiting for you · ${counts.working} active`
+              : `${counts.working} active agent${counts.working === 1 ? '' : 's'}`
+          }
+        >
+          {counts.working > 0 ? (
+            <span className={styles.agentMetric} data-tone="active">
+              <span className={styles.dot} data-tone="active" aria-hidden="true" />
+              <span>{counts.working} active</span>
+            </span>
+          ) : null}
+          {counts.needs_you > 0 ? (
+            <span className={styles.agentMetric} data-tone="warn">
+              <span className={styles.dot} data-tone="warn" aria-hidden="true" />
+              <span>{counts.needs_you} pending</span>
+            </span>
+          ) : null}
+          {counts.working === 0 && counts.needs_you === 0 ? (
+            <span className={styles.agentMetric} data-tone="idle">
+              <span className={styles.dot} data-tone="idle" aria-hidden="true" />
+              <span>0 active</span>
+            </span>
+          ) : null}
+        </button>
+
+        <span
+          className={styles.healthPill}
+          role="status"
+          aria-live="polite"
+          title={`Backend: ${health.label}${health.version ? ` (veasel ${health.version})` : ''}`}
+        >
+          <span className={styles.dot} data-tone={health.tone} aria-hidden="true" />
+          <span className={styles.healthLabel}>{health.label}</span>
+        </span>
+
+        <button
+          type="button"
+          className={styles.iconButton}
+          onClick={toggleTheme}
+          aria-label={isDark ? 'Switch to Daylight light theme' : 'Switch to Obsidian dark theme'}
+          title={isDark ? 'Switch to Daylight light theme' : 'Switch to Obsidian dark theme'}
+        >
+          <VectorIcon name={isDark ? 'sun' : 'moon'} size={15} />
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function LeftRail() {
+  const location = useLocation();
+  const { href } = useSessionContext();
+
+  return (
+    <nav className={styles.rail} aria-label="Destinations">
+      <div className={styles.railBrand} title="Veasel">
+        <VeaselMark size={20} />
+      </div>
+      <ul className={styles.railList}>
+        {DESTINATIONS.map((destination) => {
+          const isActive = location.pathname === destination.path;
+          return (
+            <li key={destination.path} className={styles.railItem}>
+              <Link
+                to={href(destination.path)}
+                className={`${styles.railLink}${isActive ? ' active' : ''}`}
+                title={`${destination.label} — ${destination.question}`}
+                data-tooltip={destination.label}
+                aria-current={isActive ? 'page' : undefined}
+              >
+                <span className={styles.railIcon} aria-hidden="true">
+                  <VectorIcon name={destinationVectorIcon(destination.path)} size={16} />
+                </span>
+                <span className={styles.srOnly}>{destination.label}</span>
+                <NavBadge path={destination.path} />
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
     </nav>
+  );
+}
+
+function StatusBar() {
+  const location = useLocation();
+  const { backend } = useBackend();
+  const { context } = useSessionContext();
+  const { counts } = useOptionalFleetAttention();
+  const health = useBackendHealthIndicator();
+  const workspacePath = context.workspace || backend?.harness?.path || '';
+  const currentDest = DESTINATIONS.find((d) => d.path === location.pathname);
+
+  return (
+    <footer className={styles.statusBar} aria-label="Status bar">
+      <div className={styles.statusBarLeft}>
+        <span className={styles.statusSegment}>
+          <span className={styles.dot} data-tone={health.tone} aria-hidden="true" />
+          <span>{health.label}</span>
+        </span>
+        {health.version ? <span className={styles.statusSegmentMono}>{`veasel ${health.version}`}</span> : null}
+        <span className={styles.statusSep} aria-hidden="true" />
+        <span className={styles.statusSegment}>{currentDest?.label ?? location.pathname}</span>
+        {workspacePath ? (
+          <>
+            <span className={styles.statusSep} aria-hidden="true" />
+            <span className={styles.statusPath} title={workspacePath}>
+              {workspacePath}
+            </span>
+          </>
+        ) : null}
+      </div>
+
+      <div className={styles.statusBarRight}>
+        <span className={styles.statusSegmentMono}>{`${counts.all} session${counts.all === 1 ? '' : 's'}`}</span>
+        <span className={styles.statusSep} aria-hidden="true" />
+        <button type="button" className={styles.statusHintButton} onClick={openCommandPalette}>
+          <span>Ctrl+K</span>
+          <span className={styles.statusHintText}>Commands</span>
+        </button>
+      </div>
+    </footer>
   );
 }
 
@@ -155,28 +333,32 @@ function ShellFrame() {
       <a className={styles.skipLink} href="#main">
         Skip to content
       </a>
-      <Hud />
-      <div className={styles.main}>
-        <main id="main" className={styles.content} tabIndex={-1}>
-          <Routes>
-            <Route path="/" element={<RedirectTo path={HOME_PATH} />} />
-            {DESTINATIONS.map(({ path, label, component: Destination }) => (
-              <Route
-                key={path}
-                path={path}
-                element={
-                  <DestinationBoundary name={label}>
-                    <Suspense fallback={<LoadingState label={`Opening ${label}`} />}>
-                      <Destination />
-                    </Suspense>
-                  </DestinationBoundary>
-                }
-              />
-            ))}
-            <Route path="*" element={<RedirectTo path={HOME_PATH} />} />
-          </Routes>
-        </main>
+      <TopBar />
+      <div className={styles.workspace}>
+        <LeftRail />
+        <div className={styles.main}>
+          <main id="main" className={styles.content} tabIndex={-1}>
+            <Routes>
+              <Route path="/" element={<RedirectTo path={HOME_PATH} />} />
+              {DESTINATIONS.map(({ path, label, component: Destination }) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={
+                    <DestinationBoundary name={label}>
+                      <Suspense fallback={<LoadingState label={`Opening ${label}`} />}>
+                        <Destination />
+                      </Suspense>
+                    </DestinationBoundary>
+                  }
+                />
+              ))}
+              <Route path="*" element={<RedirectTo path={HOME_PATH} />} />
+            </Routes>
+          </main>
+        </div>
       </div>
+      <StatusBar />
       <CommandPalette />
       {queryClient ? <FocusOperationsSync /> : null}
     </div>

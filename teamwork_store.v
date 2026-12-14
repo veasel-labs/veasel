@@ -367,6 +367,7 @@ fn (mut store Store) create_teamwork_run(session_id string, request_id string, g
 	})!
 	snapshot := store.get_teamwork_snapshot_unlocked(session_id, team_id)!
 	store.db.commit()!
+	store.notify_events_published()
 	return snapshot, true
 }
 
@@ -397,6 +398,7 @@ fn (mut store Store) append_teamwork_board_post(team_id string, session_id strin
 	post := store.append_teamwork_board_post_unlocked(team_id, session_id, author, kind, body,
 		refs)!
 	store.db.commit()!
+	store.notify_events_published()
 	return post
 }
 
@@ -428,6 +430,7 @@ fn (mut store Store) record_teamwork_interview_round(team_id string, session_id 
 		teamwork_phase:  'Scoping Interview'
 	})!
 	store.db.commit()!
+	store.notify_events_published()
 	return true
 }
 
@@ -449,6 +452,7 @@ fn (mut store Store) record_teamwork_interview_error(team_id string, session_id 
 		error:           bounded
 	})!
 	store.db.commit()!
+	store.notify_events_published()
 	return true
 }
 
@@ -516,6 +520,7 @@ fn (mut store Store) submit_teamwork_interview_answers(session_id string, team_i
 	}
 	snapshot := store.get_teamwork_snapshot_unlocked(session_id, team_id)!
 	store.db.commit()!
+	store.notify_events_published()
 	return snapshot, next_generating
 }
 
@@ -584,6 +589,7 @@ fn (mut store Store) transition_teamwork_interview_to_planning(session_id string
 	})!
 	snapshot := store.get_teamwork_snapshot_unlocked(session_id, team_id)!
 	store.db.commit()!
+	store.notify_events_published()
 	return snapshot
 }
 
@@ -618,6 +624,7 @@ fn (mut store Store) request_teamwork_cancellation(session_id string, team_id st
 		})!
 		snapshot := store.get_teamwork_snapshot_unlocked(session_id, team_id)!
 		store.db.commit()!
+		store.notify_events_published()
 		return snapshot, false, []string{}
 	}
 	_ = store.db.exec_param_many('UPDATE teamwork_runs SET cancel_requested = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
@@ -637,6 +644,7 @@ fn (mut store Store) request_teamwork_cancellation(session_id string, team_id st
 	})!
 	snapshot := store.get_teamwork_snapshot_unlocked(session_id, team_id)!
 	store.db.commit()!
+	store.notify_events_published()
 	return snapshot, false, subagent_ids
 }
 
@@ -669,6 +677,7 @@ fn (mut store Store) upsert_teamwork_member(team_id string, session_id string, n
 	rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at FROM teamwork_members WHERE id = ?',
 		[member_id])!
 	store.db.commit()!
+	store.notify_events_published()
 	return teamwork_member_from_row(rows[0])
 }
 
@@ -690,6 +699,7 @@ fn (mut store Store) update_teamwork_member_state(team_id string, session_id str
 		teamwork_task_id: task_id
 	})!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 fn (mut store Store) persist_teamwork_plan(team_id string, session_id string, headline string,
@@ -742,6 +752,7 @@ fn (mut store Store) persist_teamwork_plan(team_id string, session_id string, he
 		teamwork_phase:  'Executing'
 	})!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 fn (mut store Store) update_teamwork_phase(team_id string, session_id string, status string,
@@ -758,6 +769,7 @@ fn (mut store Store) update_teamwork_phase(team_id string, session_id string, st
 		teamwork_phase:  phase_label
 	})!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 fn (mut store Store) update_teamwork_task_state(team_id string, session_id string, task_id string,
@@ -775,6 +787,7 @@ fn (mut store Store) update_teamwork_task_state(team_id string, session_id strin
 		teamwork_member:  member_name
 	})!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 fn (mut store Store) finish_teamwork_run(team_id string, session_id string, status string,
@@ -821,6 +834,7 @@ fn (mut store Store) finish_teamwork_run(team_id string, session_id string, stat
 		error:           bounded_error
 	})!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 fn (mut store Store) total_subagent_run_count(parent_session_id string) int {

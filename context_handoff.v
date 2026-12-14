@@ -238,6 +238,7 @@ fn (mut store Store) record_context_handoff_artifact(artifact ContextHandoffArti
 		store.db.rollback() or {}
 		return error('unable to commit context handoff artifact')
 	}
+	store.notify_events_published()
 	store.prune_session_events_unlocked(artifact.session_id)
 }
 
@@ -705,6 +706,7 @@ fn (mut store Store) seed_handoff_session_message(source_id string, target_id st
 		store.db.rollback() or {}
 		return error('unable to commit handoff session')
 	}
+	store.notify_events_published()
 	store.prune_session_events_unlocked(source_id)
 	store.prune_session_events_unlocked(target_id)
 	return seeded_id

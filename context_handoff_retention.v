@@ -186,6 +186,7 @@ fn (mut store Store) persist_context_handoff_artifact(artifact ContextHandoffArt
 		store.db.rollback() or {}
 		return error('unable to commit context handoff artifact')
 	}
+	store.notify_events_published()
 	store.prune_session_events_unlocked(artifact.session_id)
 }
 

@@ -214,6 +214,7 @@ fn (mut store Store) create_subagent_run_with_cancel_reason(parent_session_id st
 		store.db.rollback() or {}
 		return error('unable to commit child agent run')
 	}
+	store.notify_events_published()
 	if initial_cancel_reason.len > 0 {
 		return store.get_subagent_run_unlocked(run_id)
 	}
@@ -415,6 +416,7 @@ fn (mut store Store) claim_subagent_outcome(run_id string) !SubagentRun {
 		store.db.rollback() or {}
 		return error('unable to commit parent child outcome delivery')
 	}
+	store.notify_events_published()
 	return store.get_subagent_run_unlocked(run_id)
 }
 
@@ -523,6 +525,7 @@ fn (mut store Store) ensure_subagent_parent_operation(session_id string) !string
 		store.db.rollback() or {}
 		return error('unable to commit manual delegation group')
 	}
+	store.notify_events_published()
 	return operation_id
 }
 

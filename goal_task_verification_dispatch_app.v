@@ -373,6 +373,7 @@ fn (mut store Store) mark_goal_task_verification_uncertain(goal_id string, task_
 		])!
 	}
 	store.db.commit()!
+	store.notify_events_published()
 	return true
 }
 

@@ -16,6 +16,7 @@ editor_buffer_test.v
 editor_transaction_test.v
 eval_otlp_test.v
 eval_test.v
+event_bus_test.v
 execution_policy_test.v
 extension_manifest_test.v
 extension_protocol_test.v

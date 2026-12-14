@@ -47,22 +47,22 @@
   position: relative;
   gap: var(--space-2);
   padding: var(--space-3);
-  border: 1px solid var(--cw-gold-deep);
-  border-inline-start: 4px solid var(--cw-gold);
+  border: 1px solid var(--border-notice);
+  border-inline-start: 3px solid var(--accent-amber);
+  border-radius: var(--radius-md);
   background: var(--surface-notice);
-  box-shadow: var(--shadow-chip);
+  box-shadow: var(--shadow-panel);
 }
 
 .connectionState :global([data-tone='err'])::before {
   content: '◆';
-  color: var(--accent-gold);
-  font-family: var(--font-display);
+  color: var(--accent-amber);
   font-size: var(--text-xs);
   line-height: 1;
 }
 
 .connectionState :global([data-tone='err']) button {
-  border-color: var(--cw-gold-deep);
+  border-color: var(--border-notice);
 }
 
 .serverAction {

@@ -31,3 +31,4 @@ export { CommandReport, envelopeFields, QueryView } from './QueryView';
 export { AppErrorBoundary, DestinationBoundary } from './ErrorBoundary';
 export { jobTone, selfcheckTone } from './tones';
 export { PixelIcon, type PixelIconName } from './PixelIcon';
+export { VectorIcon, VeaselMark, type VectorIconName } from './VectorIcon';

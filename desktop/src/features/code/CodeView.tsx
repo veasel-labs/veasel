@@ -1,0 +1,934 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
+import { useFocusThreads } from '../../data/focus';
+import { useTerminalSessions } from '../../data/terminal';
+import { useSessionContext } from '../../shell/useSessionContext';
+import { Button, PixelIcon, StatusBadge, useReceipts } from '../../ui';
+import { NewSessionDialog } from '../terminal/NewSessionDialog';
+import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
+import {
+  fetchLspDiagnostics,
+  fetchSessionGitChanges,
+  fetchSessionGitDiff,
+  listSessionWorkspaceFiles,
+  probeEditorCapabilities,
+  readSessionWorkspaceFile,
+  saveSessionWorkspaceFile,
+  type EditorCapabilities,
+  type GitChangeEntry,
+  type LspDiagnosticItem,
+} from './codeApi';
+import { CodeEditorSurface, GitDiffSurface } from './CodeEditorSurface';
+import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge, type FileTreeNode } from './fileTree';
+import styles from './code.module.css';
+
+interface OpenBufferTab {
+  path: string;
+  content: string;
+  savedContent: string;
+  loading: boolean;
+  error: string | null;
+}
+
+type DrawerTab = 'terminal' | 'diagnostics';
+
+interface DiffState {
+  path: string;
+  staged: boolean;
+  diff: string;
+  truncated: boolean;
+  loading: boolean;
+  error: string | null;
+}
+
+function TreeBranch({
+  nodes,
+  depth,
+  expandedDirs,
+  activePath,
+  onToggleDir,
+  onOpenFile,
+}: {
+  nodes: readonly FileTreeNode[];
+  depth: number;
+  expandedDirs: ReadonlySet<string>;
+  activePath: string | null;
+  onToggleDir: (dirPath: string) => void;
+  onOpenFile: (filePath: string) => void;
+}) {
+  return (
+    <>
+      {nodes.map((node) => {
+        if (node.kind === 'dir') {
+          const expanded = expandedDirs.has(node.path);
+          return (
+            <div key={node.path}>
+              <button
+                type="button"
+                className={styles.treeRow}
+                style={{ paddingInlineStart: `${0.5 + depth * 0.75}rem` }}
+                aria-expanded={expanded}
+                onClick={() => onToggleDir(node.path)}
+              >
+                <span className={styles.treeChevron} aria-hidden="true">
+                  {expanded ? '▾' : '▸'}
+                </span>
+                <span className={styles.treeName}>{node.name}</span>
+                {node.hasDirtyChild ? <span className={styles.dirDot} title="Contains modified files" /> : null}
+              </button>
+              {expanded ? (
+                <TreeBranch
+                  nodes={node.children}
+                  depth={depth + 1}
+                  expandedDirs={expandedDirs}
+                  activePath={activePath}
+                  onToggleDir={onToggleDir}
+                  onOpenFile={onOpenFile}
+                />
+              ) : null}
+            </div>
+          );
+        }
+
+        return (
+          <button
+            key={node.path}
+            type="button"
+            className={styles.treeRow}
+            data-active={activePath === node.path}
+            style={{ paddingInlineStart: `${1.375 + depth * 0.75}rem` }}
+            title={node.path}
+            onClick={() => onOpenFile(node.path)}
+          >
+            <span className={styles.treeName}>{node.name}</span>
+            {node.gitStatus ? (
+              <span className={styles.gitBadge} data-status={node.gitStatus}>
+                {node.gitStatus}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+export default function CodeView() {
+  const { threads, loaded: threadsLoaded } = useFocusThreads();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { href } = useSessionContext();
+  const { push: pushReceipt } = useReceipts();
+  const terminal = useTerminalSessions();
+
+  const requestedSession = searchParams.get('session') ?? searchParams.get('thread');
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(requestedSession);
+
+  useEffect(() => {
+    if (requestedSession && threads.some((t) => t.id === requestedSession)) {
+      setSelectedSessionId(requestedSession);
+      return;
+    }
+    if (!selectedSessionId || !threads.some((t) => t.id === selectedSessionId)) {
+      setSelectedSessionId(threads[0]?.id ?? null);
+    }
+  }, [requestedSession, selectedSessionId, threads]);
+
+  const activeThread = useMemo(
+    () => threads.find((t) => t.id === selectedSessionId) ?? null,
+    [selectedSessionId, threads],
+  );
+
+  const [capabilities, setCapabilities] = useState<EditorCapabilities>({
+    editor: false,
+    lsp: false,
+    checked: false,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void probeEditorCapabilities().then((caps) => {
+      if (active) setCapabilities(caps);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Workspace file list & git changes
+  const [files, setFiles] = useState<string[]>([]);
+  const [filesTruncated, setFilesTruncated] = useState(false);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [gitBranch, setGitBranch] = useState('');
+  const [gitChanges, setGitChanges] = useState<GitChangeEntry[]>([]);
+
+  // Explorer UI state
+  const [explorerQuery, setExplorerQuery] = useState('');
+  const [explorerMode, setExplorerMode] = useState<'all' | 'changed'>('all');
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
+
+  // Multi-tab editor state
+  const [tabs, setTabs] = useState<OpenBufferTab[]>([]);
+  const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+
+  // Diff viewer state
+  const [diffMode, setDiffMode] = useState(false);
+  const [diffStaged, setDiffStaged] = useState(false);
+  const [diffState, setDiffState] = useState<DiffState | null>(null);
+
+  // Quick-open (Ctrl+P)
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [quickOpenQuery, setQuickOpenQuery] = useState('');
+  const [quickOpenIndex, setQuickOpenIndex] = useState(0);
+  const quickOpenInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Bottom drawer (Terminal / Diagnostics)
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('diagnostics');
+  const [lspDiagnostics, setLspDiagnostics] = useState<LspDiagnosticItem[]>([]);
+  const [workbenchNotices, setWorkbenchNotices] = useState<string[]>([]);
+
+  const changesByPath = useMemo(() => {
+    const map = new Map<string, GitChangeEntry>();
+    for (const change of gitChanges) {
+      map.set(change.path.replace(/\\/g, '/'), change);
+    }
+    return map;
+  }, [gitChanges]);
+
+  const loadWorkspace = useCallback(
+    async (sessionId: string) => {
+      setFilesLoading(true);
+      setFilesError(null);
+      try {
+        const [fileList, changes] = await Promise.all([
+          listSessionWorkspaceFiles(sessionId, capabilities),
+          fetchSessionGitChanges(sessionId).catch(() => ({ branch: '', changes: [], truncated: false })),
+        ]);
+        setFiles(fileList.files);
+        setFilesTruncated(fileList.truncated);
+        setGitBranch(changes.branch);
+        setGitChanges(changes.changes);
+        // Auto-expand top-level directories for immediate orientation.
+        const topDirs = new Set<string>();
+        for (const f of fileList.files) {
+          const slash = f.indexOf('/');
+          if (slash > 0 && topDirs.size < 6) topDirs.add(f.slice(0, slash));
+        }
+        setExpandedDirs(topDirs);
+      } catch (err) {
+        setFiles([]);
+        setFilesError(err instanceof Error ? err.message : 'Unable to load workspace files.');
+      } finally {
+        setFilesLoading(false);
+      }
+    },
+    [capabilities],
+  );
+
+  // Reload workspace when active session changes.
+  useEffect(() => {
+    setTabs([]);
+    setActiveTabPath(null);
+    setDiffMode(false);
+    setDiffState(null);
+    setLspDiagnostics([]);
+    setWorkbenchNotices([]);
+    if (!selectedSessionId) return;
+    void loadWorkspace(selectedSessionId);
+  }, [loadWorkspace, selectedSessionId]);
+
+  const openFile = useCallback(
+    async (filePath: string) => {
+      if (!selectedSessionId) return;
+      setActiveTabPath(filePath);
+      setCursor({ line: 1, col: 1 });
+      const existing = tabs.find((t) => t.path === filePath);
+      if (existing && !existing.error) {
+        if (!changesByPath.has(filePath)) setDiffMode(false);
+        return;
+      }
+
+      setTabs((prev) => {
+        const without = prev.filter((t) => t.path !== filePath);
+        return [...without, { path: filePath, content: '', savedContent: '', loading: true, error: null }];
+      });
+
+      try {
+        const result = await readSessionWorkspaceFile(selectedSessionId, filePath, capabilities);
+        setTabs((prev) =>
+          prev.map((tab) =>
+            tab.path === filePath
+              ? { path: filePath, content: result.content, savedContent: result.content, loading: false, error: null }
+              : tab,
+          ),
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to read file.';
+        setTabs((prev) => prev.map((tab) => (tab.path === filePath ? { ...tab, loading: false, error: msg } : tab)));
+      }
+    },
+    [capabilities, changesByPath, selectedSessionId, tabs],
+  );
+
+  const activeTab = useMemo(() => tabs.find((tab) => tab.path === activeTabPath) ?? null, [activeTabPath, tabs]);
+
+  const activeTabDirty = Boolean(activeTab && !activeTab.loading && activeTab.content !== activeTab.savedContent);
+  const activeTabGitChange = activeTab ? changesByPath.get(activeTab.path) : undefined;
+  const activeLanguage = activeTab ? detectLanguage(activeTab.path) : 'Plain Text';
+
+  // Fetch Git diff when diff mode is enabled on a modified file.
+  useEffect(() => {
+    if (!diffMode || !selectedSessionId || !activeTabPath) {
+      setDiffState(null);
+      return;
+    }
+    let cancelled = false;
+    setDiffState({ path: activeTabPath, staged: diffStaged, diff: '', truncated: false, loading: true, error: null });
+    void fetchSessionGitDiff(selectedSessionId, activeTabPath, diffStaged)
+      .then((res) => {
+        if (!cancelled) {
+          setDiffState({
+            path: res.path,
+            staged: res.staged,
+            diff: res.diff,
+            truncated: res.truncated,
+            loading: false,
+            error: null,
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDiffState({
+            path: activeTabPath,
+            staged: diffStaged,
+            diff: '',
+            truncated: false,
+            loading: false,
+            error: err instanceof Error ? err.message : 'Unable to load diff.',
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTabPath, diffMode, diffStaged, selectedSessionId]);
+
+  // Fetch LSP diagnostics when backend advertises `/v1/lsp/*`.
+  useEffect(() => {
+    if (!selectedSessionId || !capabilities.lsp) return;
+    let cancelled = false;
+    void fetchLspDiagnostics(selectedSessionId, activeTabPath, capabilities).then((res) => {
+      if (!cancelled) setLspDiagnostics(res.items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTabPath, capabilities, selectedSessionId]);
+
+  const handleSave = useCallback(async () => {
+    if (!selectedSessionId || !activeTab || activeTab.loading || !activeTabDirty || saving) return;
+    setSaving(true);
+    try {
+      const saved = await saveSessionWorkspaceFile(selectedSessionId, activeTab.path, activeTab.content, capabilities);
+      setTabs((prev) => prev.map((tab) => (tab.path === activeTab.path ? { ...tab, savedContent: tab.content } : tab)));
+      pushReceipt({
+        tone: 'ok',
+        title: `Saved ${activeTab.path}`,
+        detail: saved.mode === 'editor' ? 'Written via /v1/editor/file' : 'Applied atomically via workspace edit',
+      });
+      // Refresh git changes after save.
+      const updatedChanges = await fetchSessionGitChanges(selectedSessionId).catch(() => null);
+      if (updatedChanges) {
+        setGitBranch(updatedChanges.branch);
+        setGitChanges(updatedChanges.changes);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save file.';
+      setWorkbenchNotices((prev) => [`Save failed (${activeTab.path}): ${msg}`, ...prev].slice(0, 12));
+      pushReceipt({ tone: 'err', title: `Could not save ${activeTab.path}`, detail: msg });
+    } finally {
+      setSaving(false);
+    }
+  }, [activeTab, activeTabDirty, capabilities, pushReceipt, saving, selectedSessionId]);
+
+  const closeTab = useCallback(
+    (filePath: string) => {
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.path === filePath);
+        const next = prev.filter((t) => t.path !== filePath);
+        if (activeTabPath === filePath) {
+          const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+          setActiveTabPath(fallback?.path ?? null);
+          if (!fallback) setDiffMode(false);
+        }
+        return next;
+      });
+    },
+    [activeTabPath],
+  );
+
+  // Global keyboard shortcuts for Code Workbench: Ctrl+P (Quick Open), Ctrl+S (Save), Ctrl+` (Drawer)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
+        event.preventDefault();
+        setQuickOpenVisible((open) => !open);
+        setQuickOpenQuery('');
+        setQuickOpenIndex(0);
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void handleSave();
+        return;
+      }
+      if (mod && event.key === '`') {
+        event.preventDefault();
+        setDrawerOpen((open) => !open);
+        return;
+      }
+      if (event.key === 'Escape' && quickOpenVisible) {
+        event.preventDefault();
+        setQuickOpenVisible(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSave, quickOpenVisible]);
+
+  useEffect(() => {
+    if (quickOpenVisible) {
+      requestAnimationFrame(() => quickOpenInputRef.current?.focus());
+    }
+  }, [quickOpenVisible]);
+
+  const visibleFiles = useMemo(() => {
+    const base = explorerMode === 'changed' ? gitChanges.map((c) => c.path) : files;
+    const q = explorerQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((p) => p.toLowerCase().includes(q));
+  }, [explorerMode, explorerQuery, files, gitChanges]);
+
+  const treeNodes = useMemo(() => buildFileTree(visibleFiles, changesByPath), [changesByPath, visibleFiles]);
+
+  const quickOpenMatches = useMemo(() => filterQuickOpenFiles(files, quickOpenQuery, 50), [files, quickOpenQuery]);
+
+  const toggleDir = useCallback((dirPath: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  }, []);
+
+  const handleSessionChange = (nextId: string) => {
+    setSelectedSessionId(nextId);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('session', nextId);
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  if (threadsLoaded && threads.length === 0) {
+    return (
+      <section className={styles.workbench} aria-label="Code Workbench">
+        <div className={styles.editorPlaceholder}>
+          <h1>Code Workbench</h1>
+          <p>
+            No active Veasel sessions found. Create a session in Focus to bind a workspace directory for file browsing,
+            editing, and Git diff inspection.
+          </p>
+          <Button variant="primary" onClick={() => navigate(href('/focus'))}>
+            Open Focus
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className={styles.workbench} aria-label="Code Workbench">
+      {/* Top workbench bar */}
+      <header className={styles.topBar}>
+        <div className={styles.topBarGroup}>
+          <h1 className={styles.explorerTitle}>Code</h1>
+          <select
+            aria-label="Active workspace session"
+            className={styles.sessionSelect}
+            value={selectedSessionId ?? ''}
+            onChange={(e) => handleSessionChange(e.target.value)}
+          >
+            {threads.map((thread) => (
+              <option key={thread.id} value={thread.id}>
+                {thread.title || thread.cwd || thread.id}
+              </option>
+            ))}
+          </select>
+          {activeThread?.cwd ? (
+            <span className={styles.workspacePath} title={activeThread.cwd}>
+              {activeThread.cwd}
+            </span>
+          ) : null}
+          {gitBranch ? (
+            <span className={styles.branchChip} title={`Git branch ${gitBranch}`}>
+              <PixelIcon name="branch" size={12} />
+              <span>{gitBranch}</span>
+              {gitChanges.length > 0 ? <span>({gitChanges.length})</span> : null}
+            </span>
+          ) : null}
+        </div>
+        <div className={styles.topBarGroup}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setQuickOpenVisible(true);
+              setQuickOpenQuery('');
+              setQuickOpenIndex(0);
+            }}
+            title="Go to file (Ctrl+P)"
+          >
+            <span>Go to File</span>
+            <kbd className={styles.kbdHint}>Ctrl+P</kbd>
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setDrawerOpen((open) => !open)}
+            title="Toggle bottom drawer (Ctrl+`)"
+          >
+            {drawerOpen ? 'Hide Drawer' : 'Terminal / Diagnostics'}
+          </Button>
+          {selectedSessionId ? (
+            <Button size="sm" variant="ghost" onClick={() => navigate(href('/focus', { thread: selectedSessionId }))}>
+              Open in Focus
+            </Button>
+          ) : null}
+        </div>
+      </header>
+
+      {/* Main split: Explorer + Editor */}
+      <div className={styles.bodySplit}>
+        <aside className={styles.explorer} aria-label="Workspace file explorer">
+          <div className={styles.explorerHeader}>
+            <span className={styles.explorerTitle}>
+              Explorer {files.length > 0 ? `(${files.length}${filesTruncated ? '+' : ''})` : ''}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!selectedSessionId || filesLoading}
+              onClick={() => selectedSessionId && void loadWorkspace(selectedSessionId)}
+              title="Refresh workspace files and git status"
+            >
+              Refresh
+            </Button>
+          </div>
+          <div className={styles.explorerFilterBar}>
+            <input
+              type="search"
+              className={styles.explorerSearch}
+              aria-label="Filter workspace files"
+              placeholder="Filter files…"
+              value={explorerQuery}
+              onChange={(e) => setExplorerQuery(e.target.value)}
+            />
+            <div className={styles.explorerModes} role="group" aria-label="Explorer filter mode">
+              <button
+                type="button"
+                className={styles.modeBtn}
+                data-active={explorerMode === 'all'}
+                onClick={() => setExplorerMode('all')}
+              >
+                All ({files.length})
+              </button>
+              <button
+                type="button"
+                className={styles.modeBtn}
+                data-active={explorerMode === 'changed'}
+                onClick={() => setExplorerMode('changed')}
+              >
+                Changed ({gitChanges.length})
+              </button>
+            </div>
+          </div>
+
+          <div className={styles.treeScroll} role="tree" aria-label="Files">
+            {filesLoading ? (
+              <p className={styles.explorerEmpty}>Loading workspace files…</p>
+            ) : filesError ? (
+              <p className={styles.explorerEmpty}>Unable to load files: {filesError}</p>
+            ) : treeNodes.length === 0 ? (
+              <p className={styles.explorerEmpty}>
+                {explorerMode === 'changed'
+                  ? 'Working tree is clean — no modified Git files.'
+                  : 'No matching files in this workspace.'}
+              </p>
+            ) : (
+              <TreeBranch
+                nodes={treeNodes}
+                depth={0}
+                expandedDirs={expandedDirs}
+                activePath={activeTabPath}
+                onToggleDir={toggleDir}
+                onOpenFile={(filePath) => void openFile(filePath)}
+              />
+            )}
+          </div>
+        </aside>
+
+        {/* Editor & Bottom Drawer Column */}
+        <div className={styles.editorColumn}>
+          {/* Multi-tab bar */}
+          <div className={styles.tabBar} role="tablist" aria-label="Open files">
+            {tabs.map((tab) => {
+              const name = tab.path.includes('/') ? tab.path.slice(tab.path.lastIndexOf('/') + 1) : tab.path;
+              const isDirty = !tab.loading && tab.content !== tab.savedContent;
+              const badge = gitStatusBadge(changesByPath.get(tab.path));
+              return (
+                <div
+                  key={tab.path}
+                  role="tab"
+                  aria-selected={tab.path === activeTabPath}
+                  tabIndex={0}
+                  className={styles.tabItem}
+                  data-active={tab.path === activeTabPath}
+                  title={tab.path}
+                  onClick={() => setActiveTabPath(tab.path)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setActiveTabPath(tab.path);
+                    }
+                  }}
+                >
+                  {isDirty ? <span className={styles.dirtyDot} aria-label="Unsaved changes" /> : null}
+                  <span>{name}</span>
+                  {badge ? (
+                    <span className={styles.gitBadge} data-status={badge}>
+                      {badge}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={styles.tabClose}
+                    aria-label={`Close ${name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeTab(tab.path);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Active buffer toolbar */}
+          {activeTab ? (
+            <div className={styles.editorToolbar}>
+              <span className={styles.breadcrumb} title={activeTab.path}>
+                {activeTab.path}
+              </span>
+              <div className={styles.toolbarActions}>
+                <StatusBadge tone="idle" label={activeLanguage} />
+                {activeTabGitChange ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant={diffMode ? 'primary' : 'secondary'}
+                      onClick={() => setDiffMode((m) => !m)}
+                    >
+                      {diffMode ? 'Show Editor' : 'Git Diff'}
+                    </Button>
+                    {diffMode ? (
+                      <Button size="sm" variant="ghost" onClick={() => setDiffStaged((s) => !s)}>
+                        {diffStaged ? 'Staged' : 'Working Tree'}
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null}
+                {activeTabDirty ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      setTabs((prev) =>
+                        prev.map((t) => (t.path === activeTab.path ? { ...t, content: t.savedContent } : t)),
+                      )
+                    }
+                  >
+                    Revert
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!activeTabDirty || activeTab.loading}
+                  busy={saving}
+                  busyLabel="Saving…"
+                  onClick={() => void handleSave()}
+                  title="Save file (Ctrl+S)"
+                >
+                  Save
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Editor / Diff Host */}
+          <div className={styles.editorHost}>
+            {!activeTab ? (
+              <div className={styles.editorPlaceholder}>
+                <p>Select a file from the Explorer or press Ctrl+P to jump straight to any file.</p>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setQuickOpenVisible(true);
+                    setQuickOpenQuery('');
+                    setQuickOpenIndex(0);
+                  }}
+                >
+                  Go to File (Ctrl+P)
+                </Button>
+              </div>
+            ) : activeTab.loading ? (
+              <div className={styles.editorPlaceholder}>Reading {activeTab.path}…</div>
+            ) : activeTab.error ? (
+              <div className={styles.editorPlaceholder}>Unable to open file: {activeTab.error}</div>
+            ) : diffMode ? (
+              <GitDiffSurface
+                path={activeTab.path}
+                diff={diffState?.diff ?? ''}
+                staged={diffStaged}
+                truncated={diffState?.truncated}
+                loading={diffState?.loading}
+                error={diffState?.error}
+              />
+            ) : (
+              <CodeEditorSurface
+                path={activeTab.path}
+                content={activeTab.content}
+                language={activeLanguage}
+                onChange={(nextContent) =>
+                  setTabs((prev) => prev.map((t) => (t.path === activeTab.path ? { ...t, content: nextContent } : t)))
+                }
+                onCursorChange={(line, col) => setCursor({ line, col })}
+                onSave={() => void handleSave()}
+              />
+            )}
+          </div>
+
+          {/* Collapsible Bottom Drawer: Terminal + Diagnostics */}
+          <aside className={styles.drawer} data-open={drawerOpen} aria-label="Workbench drawer">
+            <div className={styles.drawerBar}>
+              <div className={styles.drawerTabs} role="tablist" aria-label="Drawer panels">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === 'diagnostics'}
+                  className={styles.drawerTab}
+                  data-active={drawerOpen && drawerTab === 'diagnostics'}
+                  onClick={() => {
+                    setDrawerTab('diagnostics');
+                    setDrawerOpen(true);
+                  }}
+                >
+                  Diagnostics ({lspDiagnostics.length + workbenchNotices.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === 'terminal'}
+                  className={styles.drawerTab}
+                  data-active={drawerOpen && drawerTab === 'terminal'}
+                  onClick={() => {
+                    setDrawerTab('terminal');
+                    setDrawerOpen(true);
+                  }}
+                >
+                  Terminal ({terminal.sessions.length})
+                </button>
+              </div>
+              <Button size="sm" variant="ghost" onClick={() => setDrawerOpen((o) => !o)}>
+                {drawerOpen ? 'Collapse' : 'Expand'}
+              </Button>
+            </div>
+
+            {drawerOpen ? (
+              <div className={styles.drawerBody}>
+                {drawerTab === 'terminal' ? (
+                  terminal.available ? (
+                    <div className={styles.terminalWrap}>
+                      <div className={styles.terminalSubBar}>
+                        <TerminalTabs />
+                        <Button size="sm" variant="ghost" onClick={() => terminal.setCreating(true)}>
+                          New terminal
+                        </Button>
+                      </div>
+                      <div className={styles.terminalHostBox}>
+                        {terminal.sessions.length > 0 ? (
+                          <TerminalHost />
+                        ) : (
+                          <div className={styles.editorPlaceholder}>
+                            <p>No active PTY terminal session.</p>
+                            <Button size="sm" variant="secondary" onClick={() => terminal.setCreating(true)}>
+                              Start terminal
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className={styles.editorPlaceholder}>
+                      Local PTY terminals require the native Vulpi desktop bridge.
+                    </div>
+                  )
+                ) : (
+                  <div className={styles.diagnosticsList}>
+                    {lspDiagnostics.map((item, idx) => (
+                      <div key={`${item.path}-${item.line}-${idx}`} className={styles.diagnosticRow}>
+                        <StatusBadge
+                          tone={item.severity === 'error' ? 'err' : item.severity === 'warning' ? 'warn' : 'info'}
+                          label={item.severity}
+                        />
+                        <span>
+                          {item.path}:{item.line}:{item.column}
+                        </span>
+                        <span>{item.message}</span>
+                      </div>
+                    ))}
+                    {workbenchNotices.map((notice, idx) => (
+                      <div key={`notice-${idx}`} className={styles.diagnosticRow}>
+                        <StatusBadge tone="warn" label="workbench" />
+                        <span>{notice}</span>
+                      </div>
+                    ))}
+                    {lspDiagnostics.length === 0 && workbenchNotices.length === 0 ? (
+                      <p className={styles.explorerEmpty}>
+                        {capabilities.lsp
+                          ? 'No diagnostics reported by /v1/lsp/diagnostics.'
+                          : 'No workbench errors. Backend LSP (/v1/lsp/*) is not active on this server yet — diagnostics will populate automatically when enabled.'}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </aside>
+
+          {/* Status Bar */}
+          <footer className={styles.statusBar}>
+            <div className={styles.statusGroup}>
+              <span>{capabilities.editor ? 'API: /v1/editor' : 'API: /v1/sessions/workspace'}</span>
+              <span>{capabilities.lsp ? 'LSP: connected' : 'LSP: standby'}</span>
+              {activeTabDirty ? <span>Unsaved</span> : null}
+            </div>
+            <div className={styles.statusGroup}>
+              {activeTab ? (
+                <>
+                  <span>
+                    Ln {cursor.line}, Col {cursor.col}
+                  </span>
+                  <span>{activeTab.content.split('\n').length} lines</span>
+                  <span>{activeLanguage}</span>
+                  <span>UTF-8</span>
+                </>
+              ) : (
+                <span>Ready</span>
+              )}
+            </div>
+          </footer>
+        </div>
+      </div>
+
+      {/* Ctrl+P Go-to-File Quick Switcher */}
+      {quickOpenVisible ? (
+        <div className={styles.quickOpenBackdrop} role="dialog" aria-modal="true" aria-label="Go to file">
+          <button
+            type="button"
+            className={styles.quickOpenDismiss}
+            aria-label="Close file switcher"
+            onClick={() => setQuickOpenVisible(false)}
+          />
+          <div className={styles.quickOpenDialog}>
+            <input
+              ref={quickOpenInputRef}
+              type="text"
+              className={styles.quickOpenInput}
+              aria-label="Search workspace files by name or path"
+              placeholder="Type a file name or path to open…"
+              value={quickOpenQuery}
+              onChange={(e) => {
+                setQuickOpenQuery(e.target.value);
+                setQuickOpenIndex(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setQuickOpenIndex((i) => Math.min(i + 1, Math.max(0, quickOpenMatches.length - 1)));
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setQuickOpenIndex((i) => Math.max(0, i - 1));
+                } else if (e.key === 'Enter' && quickOpenMatches[quickOpenIndex]) {
+                  e.preventDefault();
+                  const chosen = quickOpenMatches[quickOpenIndex];
+                  setQuickOpenVisible(false);
+                  void openFile(chosen.path);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setQuickOpenVisible(false);
+                }
+              }}
+            />
+            <div className={styles.quickOpenList} role="listbox" aria-label="Matching workspace files">
+              {quickOpenMatches.length === 0 ? (
+                <p className={styles.explorerEmpty}>No files match &ldquo;{quickOpenQuery}&rdquo;.</p>
+              ) : (
+                quickOpenMatches.map((match, idx) => {
+                  const badge = gitStatusBadge(changesByPath.get(match.path));
+                  return (
+                    <button
+                      key={match.path}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === quickOpenIndex}
+                      className={styles.quickOpenItem}
+                      data-selected={idx === quickOpenIndex}
+                      onMouseEnter={() => setQuickOpenIndex(idx)}
+                      onClick={() => {
+                        setQuickOpenVisible(false);
+                        void openFile(match.path);
+                      }}
+                    >
+                      <span>{match.name}</span>
+                      <span className={styles.quickOpenDir}>
+                        {match.dir || '.'}{' '}
+                        {badge ? (
+                          <span className={styles.gitBadge} data-status={badge}>
+                            {badge}
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <NewSessionDialog />
+    </section>
+  );
+}

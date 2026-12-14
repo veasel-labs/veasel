@@ -343,7 +343,8 @@ fn agent_tool_allows_parallel_readonly(name string) bool {
 // is broader than parallel safety: skill reads and subagent runs stay serial.
 fn agent_tool_is_readonly_exploration(name string) bool {
 	return agent_tool_allows_parallel_readonly(name)
-		|| name in ['subagent_run', 'agent_skill_load', 'agent_skill_read_resource']
+		|| name in ['workspace_diagnostics', 'subagent_run', 'agent_skill_load',
+			'agent_skill_read_resource']
 }
 
 fn agent_tool_readonly_run_end(calls []ProviderToolCall, start int) int {
@@ -1113,6 +1114,16 @@ fn workspace_agent_tools() []AgentToolDefinition {
 					'query': ToolParameter{ type: 'string' }
 				}
 				required:   ['query']
+			}
+		},
+		AgentToolDefinition{
+			name:        'workspace_diagnostics'
+			description: 'Get compiler/type diagnostics from the persistent LSP sidecar (optional relative path; omit for cached workspace diagnostics).'
+			parameters:  ToolParameters{
+				properties: {
+					'path': ToolParameter{ type: 'string' }
+				}
+				required:   []string{}
 			}
 		},
 		AgentToolDefinition{
@@ -2003,7 +2014,7 @@ fn agent_tool_target_argument(call ProviderToolCall, mcp_bindings map[string]Plu
 			string_tool_argument(fields, 'command') or { '' }
 		}
 		'workspace_read_file', 'workspace_propose_file_edit', 'workspace_propose_file_content',
-		'workspace_list_files' {
+		'workspace_list_files', 'workspace_diagnostics' {
 			string_tool_argument(fields, 'path') or { '' }
 		}
 		else {
@@ -2592,6 +2603,26 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 				return encode_agent_tool_error('The workspace search query is invalid.')
 			}
 			json2.encode[WorkspaceSearchResult](search)
+		}
+		'workspace_diagnostics' {
+			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
+				return encode_agent_tool_error('Tool arguments must be a JSON object.')
+			}
+			if tool_arguments.len > 1 {
+				return encode_agent_tool_error('Unexpected tool argument.')
+			}
+			path := if tool_arguments.len == 0 {
+				''
+			} else {
+				string_tool_argument(tool_arguments, 'path') or {
+					return encode_agent_tool_error('The workspace file path must be a string.')
+				}
+			}
+			mut lsp := app.lsp_manager
+			diags := lsp.diagnostics(root, path) or {
+				return encode_agent_tool_error('Workspace diagnostics failed: ${err.msg()}')
+			}
+			json2.encode[LSPDiagnosticsResponse](diags)
 		}
 		'workspace_propose_file_edit', 'workspace_propose_file_content' {
 			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {

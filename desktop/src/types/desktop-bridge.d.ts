@@ -1,4 +1,4 @@
-/** Narrow typed Electron bridge (mirrors electron/preload.ts). */
+/** Narrow typed desktop shell bridge (backed by Vulpi IPC in desktop/src-vulpi/). */
 
 export type BackendStatus = 'starting' | 'ready' | 'version-mismatch' | 'crashed' | 'stopped' | 'failed';
 
@@ -25,7 +25,7 @@ export interface RejectedBackendBinary extends BackendBinaryInfo {
   reason: string;
 }
 
-/** Cause behind a non-ready status (see electron/backend.ts for each meaning). */
+/** Cause behind a non-ready status (see desktop/src-vulpi/backend_supervisor.v for each meaning). */
 export type BackendProblem =
   | 'no-backend'
   | 'binary-rejected'
@@ -167,6 +167,9 @@ export interface AtkBridge {
   onPtyData: (listener: (event: PtyDataEvent) => void) => Unsubscribe;
   onPtyExit: (listener: (event: PtyExitEvent) => void) => Unsubscribe;
 }
+
+/** Preferred alias for the Vulpi desktop IPC bridge (`window.atk`). */
+export type VeaselDesktopBridge = AtkBridge;
 
 export interface McpSecretStatus {
   available: boolean;

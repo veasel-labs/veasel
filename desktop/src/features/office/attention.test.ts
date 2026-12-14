@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Job, SelfcheckResponse } from '../../lib/api';
-import type { BackendState } from '../../types/electron';
+import type { BackendState } from '../../types/desktop-bridge';
 import {
   attentionVacancy,
   collectAttention,

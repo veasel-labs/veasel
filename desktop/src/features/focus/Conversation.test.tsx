@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusProvider, FocusStore } from '../../data/focus';
-import type { AtkBridge } from '../../types/electron';
+import type { AtkBridge } from '../../types/desktop-bridge';
 import type { FocusBridge, FocusEvent, FocusEventBody, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Conversation } from './Conversation';
 import { resetPromptStashForTest } from './promptStashStore';

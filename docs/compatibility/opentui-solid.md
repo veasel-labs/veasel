@@ -69,8 +69,8 @@ pinned **0.5.17** until a deliberate upgrade; that upgrade is now accepted:
   (loopback `api-client.ts`, session home, SSE deltas, MODEL SETTINGS).
   The standalone CLI entry handles `--help` and `--version` without loading the
   API client or Solid UI graph; interactive launches import the application.
-  Standalone `build:standalone` defaults to Solid; `--classic` builds the
-  retired imperative shell at `src/classic-main.ts`.
+  Standalone `build:standalone` compiles the Solid entry at `src/entry.ts`
+  (the retired imperative shell `src/classic-main.ts` has been removed).
 - Solid UI modules under `tui/src/solid/` with Veasel mint chrome (no OpenCode branding)
 - Standalone Solid compile uses `createSolidTransformPlugin()` from `@opentui/solid/bun-plugin`
 - Component tests via `testRender` + `captureCharFrame` at 80×30

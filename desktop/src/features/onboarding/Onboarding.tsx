@@ -5,7 +5,7 @@ import { ApiClient, requireOk } from '../../lib/api';
 import { HOME_PATH } from '../../shell/home';
 import { withContext } from '../../shell/sessionContext';
 import { useSessionContext } from '../../shell/useSessionContext';
-import type { HarnessSwitchResult } from '../../types/electron';
+import type { HarnessSwitchResult } from '../../types/desktop-bridge';
 import {
   Button,
   ButtonRow,

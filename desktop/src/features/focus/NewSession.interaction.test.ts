@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FocusBridge, FocusProviderStatus, FocusThread } from '../../types/focus';
-import type { AtkBridge } from '../../types/electron';
+import type { AtkBridge } from '../../types/desktop-bridge';
 import { NewSession } from './NewSession';
 
 const provider: FocusProviderStatus = {

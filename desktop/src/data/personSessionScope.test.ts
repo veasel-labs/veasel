@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PtySessionInfo } from '../types/electron';
+import type { PtySessionInfo } from '../types/desktop-bridge';
 import { activePersonSessionsForWorkspace, selectActivePersonSession } from './personSessionScope';
 
 function session(

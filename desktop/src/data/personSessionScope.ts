@@ -1,4 +1,4 @@
-import type { PtySessionInfo } from '../types/electron';
+import type { PtySessionInfo } from '../types/desktop-bridge';
 
 /** Active Person PTYs are workspace-owned; IDs alone are not globally unique. */
 export function activePersonSessionsForWorkspace(

@@ -85,6 +85,8 @@ fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, ve
 		spec.launch_blocked_reason
 	} else if spec.protocol == 'unknown' {
 		'${spec.name} protocol is not verified; refusing to launch'
+	} else if !provider_cli_protocol_wired(spec.protocol) {
+		'${spec.name} is experimental (discovery/adapter-only): protocol ${spec.protocol} is not yet wired for Veasel session turns'
 	} else if spec.permission_modes.len == 0 {
 		'${spec.name} has no verified permission mode; refusing to launch'
 	} else {

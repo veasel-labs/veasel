@@ -8,8 +8,12 @@ fn test_provider_cli_registry_is_truthful() {
 		assert spec.binary_names.len > 0
 		assert spec.version_args.len > 0
 		assert spec.status in ['verified', 'experimental', 'blocked']
-		if spec.id != 'cursor-agent' {
+		if spec.id !in ['cursor-agent', 'pi'] {
 			assert spec.permission_modes.len > 0
+		}
+		if spec.id == 'pi' {
+			assert !spec.supports_approvals
+			assert spec.permission_modes.len == 0
 		}
 		if spec.id == 'claude-code' {
 			assert spec.auth_status_args == ['auth', 'status', '--json']

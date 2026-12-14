@@ -56,6 +56,7 @@ provider_cli_cancel_test.v
 provider_cli_claude_test.v
 provider_cli_codex_session_test.v
 provider_cli_codex_test.v
+provider_cli_external_test.v
 provider_cli_muse_session_test.v
 provider_cli_opencode_session_test.v
 provider_cli_opencode_test.v

@@ -241,11 +241,20 @@ pub fn qwen_cli_args(prompt string, permission_mode string, model string) ![]str
 	return args
 }
 
-// external_harness_args validates launchability/permission mode via the
-// fail-closed registry and builds the argv for any supported external harness.
+// external_harness_args validates the descriptor and permission mode against
+// the fail-closed registry and builds the argv for any supported external
+// harness adapter.
 pub fn external_harness_args(harness_id string, binary string, prompt string,
 	permission_mode string, model string, resume_session_id string) ![]string {
-	spec := validate_provider_cli_launch(harness_id, permission_mode)!
+	spec := provider_cli_by_id(harness_id) or {
+		return error('unknown installed-CLI provider: ${harness_id}')
+	}
+	if spec.launch_blocked_reason.len > 0 {
+		return error(spec.launch_blocked_reason)
+	}
+	if permission_mode !in spec.permission_modes {
+		return error('${spec.name} does not support permission mode "${permission_mode}"')
+	}
 	return match spec.id {
 		'gemini-cli' { gemini_cli_args(prompt, permission_mode, model, resume_session_id)! }
 		'copilot-cli' { copilot_cli_args(binary, prompt, permission_mode, model)! }

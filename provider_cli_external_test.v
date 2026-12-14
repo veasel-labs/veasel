@@ -15,7 +15,20 @@ fn test_external_harness_registry_descriptors_and_capabilities() {
 		assert spec.version_args == ['--version']
 		assert spec.status == 'experimental'
 		assert !spec.session_resume_verified
-		assert 'ask' in spec.permission_modes
+		assert !provider_cli_protocol_wired(spec.protocol)
+		if id == 'pi' {
+			assert spec.permission_modes.len == 0
+		} else {
+			assert 'ask' in spec.permission_modes
+		}
+		status := provider_cli_status_from_probe(spec, '/usr/local/bin/${spec.exec}', '1.0.0',
+			true)
+		assert !status.launchable
+		assert status.launch_reason.contains('experimental')
+		assert !provider_cli_is_ready(status)
+		if _ := validate_provider_cli_launch(id, 'ask') {
+			panic('experimental unwired harness ${id} must fail closed on session launch')
+		}
 	}
 
 	gemini := provider_cli_by_id('gemini-cli') or { panic('missing gemini-cli') }
@@ -103,7 +116,8 @@ fn test_external_harness_discovery_and_status_capability_reporting() {
 	assert status.supports_mcp
 	assert status.supports_approvals
 	assert status.status == 'experimental'
-	assert status.launchable
+	assert !status.launchable
+	assert status.launch_reason.contains('experimental')
 
 	claude := provider_cli_by_id('claude-code') or { panic('missing claude-code') }
 	claude_status := provider_cli_status_from_probe(claude, '/usr/bin/claude', '2.1.330', false)
@@ -181,6 +195,9 @@ fn test_external_harness_argv_construction_and_fail_closed_modes() {
 	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--approval-mode', 'plan']
 	if _ := external_harness_args('aider', 'aider', 'Hello', 'plan', '', '') {
 		panic('aider must reject unsupported permission mode plan')
+	}
+	if _ := external_harness_args('pi', 'pi', 'Hello', 'ask', '', '') {
+		panic('pi has supports_approvals=false and must reject permission mode ask')
 	}
 	if _ := external_harness_args('cursor-agent', 'cursor-agent', 'Hello', 'ask', '', '') {
 		panic('blocked cursor-agent must fail closed')

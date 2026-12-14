@@ -170,7 +170,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			version_args:            ['--version']
 			protocol:                'pi-json' // `pi --mode json -p ...`
 			auth_probe_path:         '~/.pi/agent/auth.json'
-			permission_modes:        ['ask', 'bypass']
+			permission_modes:        [] // headless `--mode json` exposes no interactive approval control
 			session_resume_verified: false
 			supports_streaming_json: true
 			supports_session_resume: true
@@ -288,9 +288,15 @@ pub fn provider_cli_by_id(id string) ?ProviderCliSpec {
 	return none
 }
 
+// provider_cli_protocol_wired reports whether a CLI protocol is wired into
+// Veasel's session turn runner (`provider_cli_session.v`).
+pub fn provider_cli_protocol_wired(protocol string) bool {
+	return protocol in ['stream-json', 'app-server', 'acp']
+}
+
 // validate_provider_cli_launch is the #638 pre-launch gate: unknown
-// provider, unverified protocol, or an unsupported permission mode all
-// fail closed with a reason the caller can surface verbatim.
+// provider, unverified or unwired protocol, or an unsupported permission mode
+// all fail closed with a reason the caller can surface verbatim.
 pub fn validate_provider_cli_launch(id string, permission_mode string) !ProviderCliSpec {
 	spec := provider_cli_by_id(id) or {
 		return error('unknown installed-CLI provider: ${id}')
@@ -300,6 +306,9 @@ pub fn validate_provider_cli_launch(id string, permission_mode string) !Provider
 	}
 	if spec.launch_blocked_reason.len > 0 {
 		return error(spec.launch_blocked_reason)
+	}
+	if !provider_cli_protocol_wired(spec.protocol) {
+		return error('${spec.name} is experimental (discovery/adapter-only): protocol ${spec.protocol} is not yet wired for Veasel session turns')
 	}
 	if permission_mode !in spec.permission_modes {
 		return error('${spec.name} does not support permission mode "${permission_mode}"')

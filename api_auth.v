@@ -532,3 +532,219 @@ fn (mut m MobileAuthState) clear_pairing_failures(key string) {
 	m.rate_entries.delete(key)
 	m.mu.unlock()
 }
+
+const worker_token_env = 'VEASEL_WORKER_TOKEN'
+const worker_token_prefix = 'vwk_'
+const default_worker_token_ttl_seconds = 900
+const max_worker_tokens_retained = 1024
+
+pub struct WorkerTokenClaims {
+pub:
+	token_id            string
+	session_id          string
+	parent_session_id   string
+	teamwork_run_id     string
+	worker_id           string
+	allowed_mcp_servers []string
+	expires_at          i64
+}
+
+struct StoredWorkerToken {
+	digest []u8
+	claims WorkerTokenClaims
+mut:
+	revoked bool
+}
+
+// Process-wide verifier for short-lived, worker-scoped VEASEL_WORKER_TOKEN
+// credentials. Enforces bounded lifetimes, constant-time digest checks,
+// explicit server allowlists, and least-privilege HTTP endpoint ACLs.
+@[heap]
+struct WorkerAuthState {
+mut:
+	mu     sync.RwMutex
+	tokens map[string]StoredWorkerToken
+}
+
+const worker_auth = &WorkerAuthState{}
+
+fn worker_auth_state() &WorkerAuthState {
+	return unsafe { worker_auth }
+}
+
+fn (mut w WorkerAuthState) reset() {
+	w.mu.lock()
+	w.tokens = map[string]StoredWorkerToken{}
+	w.mu.unlock()
+}
+
+fn (mut w WorkerAuthState) mint(session_id string, parent_session_id string, teamwork_run_id string,
+	worker_id string, allowed_mcp_servers []string, ttl_seconds int) !(string, WorkerTokenClaims) {
+	return w.mint_at(session_id, parent_session_id, teamwork_run_id, worker_id,
+		allowed_mcp_servers, ttl_seconds, time.now().unix())
+}
+
+fn (mut w WorkerAuthState) mint_at(session_id string, parent_session_id string,
+	teamwork_run_id string, worker_id string, allowed_mcp_servers []string, ttl_seconds int,
+	now_unix i64) !(string, WorkerTokenClaims) {
+	if worker_id.trim_space().len == 0 {
+		return error('worker_id is required to mint worker token')
+	}
+	raw_secret := rand.bytes(32)!
+	token := '${worker_token_prefix}${raw_secret.hex()}'
+	token_id := rand.bytes(16)!.hex()
+	ttl := if ttl_seconds > 0 && ttl_seconds <= 86_400 {
+		ttl_seconds
+	} else {
+		default_worker_token_ttl_seconds
+	}
+	mut clean_servers := []string{cap: allowed_mcp_servers.len}
+	for s in allowed_mcp_servers {
+		trimmed := s.trim_space()
+		if trimmed.len > 0 && trimmed !in clean_servers {
+			clean_servers << trimmed
+		}
+	}
+	claims := WorkerTokenClaims{
+		token_id:            token_id
+		session_id:          session_id.trim_space()
+		parent_session_id:   parent_session_id.trim_space()
+		teamwork_run_id:     teamwork_run_id.trim_space()
+		worker_id:           worker_id.trim_space()
+		allowed_mcp_servers: clean_servers
+		expires_at:          now_unix + ttl
+	}
+	digest := token_digest(token)
+	w.mu.lock()
+	if w.tokens.len >= max_worker_tokens_retained {
+		mut stale := []string{}
+		for k, v in w.tokens {
+			if v.revoked || v.claims.expires_at <= now_unix {
+				stale << k
+			}
+		}
+		for k in stale {
+			w.tokens.delete(k)
+		}
+		if w.tokens.len >= max_worker_tokens_retained {
+			w.tokens.clear()
+		}
+	}
+	w.tokens[token_id] = StoredWorkerToken{
+		digest: digest
+		claims: claims
+	}
+	w.mu.unlock()
+	return token, claims
+}
+
+fn (mut w WorkerAuthState) verify(candidate string) (bool, WorkerTokenClaims) {
+	return w.verify_at(candidate, time.now().unix())
+}
+
+fn (mut w WorkerAuthState) verify_at(candidate string, now_unix i64) (bool, WorkerTokenClaims) {
+	if !candidate.starts_with(worker_token_prefix) || candidate.len > api_token_env_max_len {
+		return false, WorkerTokenClaims{}
+	}
+	candidate_digest := token_digest(candidate)
+	w.mu.rlock()
+	defer {
+		w.mu.runlock()
+	}
+	mut matched := false
+	mut matched_entry := StoredWorkerToken{}
+	for _, entry in w.tokens {
+		if subtle.constant_time_compare(entry.digest, candidate_digest) == 1 {
+			matched = true
+			matched_entry = entry
+		}
+	}
+	if !matched || matched_entry.revoked || matched_entry.claims.expires_at <= now_unix {
+		return false, WorkerTokenClaims{}
+	}
+	return true, matched_entry.claims
+}
+
+fn (mut w WorkerAuthState) revoke(token_id string) {
+	if token_id.len == 0 {
+		return
+	}
+	w.mu.lock()
+	if mut entry := w.tokens[token_id] {
+		entry.revoked = true
+		w.tokens[token_id] = entry
+	}
+	w.mu.unlock()
+}
+
+fn (mut w WorkerAuthState) revoke_for_session(session_id string) {
+	if session_id.len == 0 {
+		return
+	}
+	w.mu.lock()
+	for id, mut entry in w.tokens {
+		if entry.claims.session_id == session_id {
+			entry.revoked = true
+			w.tokens[id] = entry
+		}
+	}
+	w.mu.unlock()
+}
+
+fn (mut w WorkerAuthState) verify_server_access(candidate string, server_key string) !WorkerTokenClaims {
+	ok, claims := w.verify(candidate)
+	if !ok {
+		return error('worker token is invalid, expired, or revoked')
+	}
+	norm_key := server_key.trim_space()
+	if norm_key.len == 0 || norm_key !in claims.allowed_mcp_servers {
+		return error("worker MCP access denied: server '${norm_key}' is not in parent's approved MCP allowlist")
+	}
+	return claims
+}
+
+fn is_worker_token_allowed_route(method http.Method, raw_url string, claims WorkerTokenClaims) bool {
+	path := request_path(raw_url)
+	if method == .get && path == '/v1/health' {
+		return true
+	}
+	if path == '/v1/tasks' && method == .get {
+		return true
+	}
+	if method == .get && path in ['/v1/tasks/ready', '/v1/tasks/graph'] {
+		return true
+	}
+	if method == .post && path.starts_with('/v1/tasks/') {
+		rest := path['/v1/tasks/'.len..]
+		slash := rest.index('/') or { return false }
+		task_id := rest[..slash]
+		action := rest[slash + 1..]
+		if task_id.len > 0 && action in ['claim', 'heartbeat', 'block', 'done'] {
+			return true
+		}
+		return false
+	}
+	if path == '/v1/locks/symbols' && method in [.get, .post, .delete] {
+		return true
+	}
+	if path.starts_with('/v1/sessions/') && claims.session_id.len > 0 {
+		rest := path['/v1/sessions/'.len..]
+		slash := rest.index('/') or { return false }
+		sid := rest[..slash]
+		sub := rest[slash + 1..]
+		if sid != claims.session_id {
+			return false
+		}
+		if sub == 'workspace/edits' && method in [.get, .post] {
+			return true
+		}
+		if sub == 'workspace/files' && method == .get {
+			return true
+		}
+		if sub in ['workspace/read', 'workspace/search'] && method == .post {
+			return true
+		}
+		return false
+	}
+	return false
+}

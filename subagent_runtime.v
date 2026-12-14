@@ -30,12 +30,13 @@ struct SubagentToolResult {
 // has not started yet. Goal verification uses this boundary to persist the
 // reviewer run and bind it to the exact verification fence before launch.
 struct PreparedSubagentTask {
-	run               SubagentRun
-	task              string
-	profile           SubagentProfile
-	model_config      ModelConfig
-	parent_policy     ExecutionPolicyTurn
-	child_tool_policy AgentToolPolicy
+	run                SubagentRun
+	task               string
+	profile            SubagentProfile
+	model_config       ModelConfig
+	parent_policy      ExecutionPolicyTurn
+	child_tool_policy  AgentToolPolicy
+	worker_attribution WorkerAttributionContext
 }
 
 // truncate_utf8_bytes caps output by storage bytes without splitting a rune.
@@ -260,6 +261,15 @@ fn (app &App) delegate_subagent_task_with_policy(parent_session_id string, paren
 fn (app &App) prepare_subagent_task_with_policy(parent_session_id string, parent_operation_id string,
 	request_id string, agent_id string, task string, target_provider string, target_model string,
 	parent_policy ExecutionPolicyTurn, parent_tool_policy AgentToolPolicy) !PreparedSubagentTask {
+	return app.prepare_subagent_task_with_attribution(parent_session_id, parent_operation_id,
+		request_id, agent_id, task, target_provider, target_model, parent_policy,
+		parent_tool_policy, '', '')
+}
+
+fn (app &App) prepare_subagent_task_with_attribution(parent_session_id string,
+	parent_operation_id string, request_id string, agent_id string, task string,
+	target_provider string, target_model string, parent_policy ExecutionPolicyTurn,
+	parent_tool_policy AgentToolPolicy, teamwork_run_id string, worker_id string) !PreparedSubagentTask {
 	if task.trim_space().len == 0 || task.len > 8192 {
 		return error('child task must contain 1 to 8192 bytes')
 	}
@@ -323,13 +333,42 @@ fn (app &App) prepare_subagent_task_with_policy(parent_session_id string, parent
 			config.permission_mode = 'ask'
 		}
 	}
+	mut allowed_mcp := []string{}
+	if !parent_policy.isolated {
+		parent_servers := store.session_plugin_mcp_servers(parent_session_id) or {
+			[]SessionPluginMCPServer{}
+		}
+		for s in parent_servers {
+			allowed_mcp << canonical_mcp_server_key(s.plugin_name, s.server_name)
+		}
+	}
+	effective_worker_id := if worker_id.trim_space().len > 0 {
+		worker_id.trim_space()
+	} else {
+		'${agent_id}-${run.id[..8]}'
+	}
+	mut wa := worker_auth_state()
+	worker_token, claims := wa.mint(run.child_session_id, parent_session_id,
+		teamwork_run_id.trim_space(), effective_worker_id, allowed_mcp,
+		default_worker_token_ttl_seconds)!
+	config.worker_token = worker_token
 	return PreparedSubagentTask{
-		run:               run
-		task:              task
-		profile:           profile
-		model_config:      config
-		parent_policy:     parent_policy
-		child_tool_policy: intersect_subagent_tool_policy(profile.tool_policy(), parent_tool_policy)
+		run:                run
+		task:               task
+		profile:            profile
+		model_config:       config
+		parent_policy:      parent_policy
+		child_tool_policy:  intersect_subagent_tool_policy(profile.tool_policy(), parent_tool_policy)
+		worker_attribution: WorkerAttributionContext{
+			active:              true
+			worker_token:        worker_token
+			worker_token_id:     claims.token_id
+			session_id:          run.child_session_id
+			parent_session_id:   parent_session_id
+			teamwork_run_id:     teamwork_run_id.trim_space()
+			worker_id:           effective_worker_id
+			allowed_mcp_servers: allowed_mcp
+		}
 	}
 }
 
@@ -340,8 +379,11 @@ fn (app &App) launch_prepared_subagent_task(prepared PreparedSubagentTask) !Suba
 	mut store := app.store
 	mut run := store.get_subagent_run(prepared.run.id)!
 	if run.status == 'queued' {
-		app.launch_subagent_worker(run, prepared.task, prepared.profile, prepared.model_config,
-			prepared.parent_policy, prepared.child_tool_policy) or {
+		app.launch_subagent_worker_with_attribution(run, prepared.task, prepared.profile,
+			prepared.model_config, prepared.parent_policy, prepared.child_tool_policy,
+			prepared.worker_attribution) or {
+			mut wa := worker_auth_state()
+			wa.revoke(prepared.worker_attribution.worker_token_id)
 			current := store.get_subagent_run(run.id)!
 			if current.status == 'queued' {
 				failed := store.fail_queued_subagent_run(run.id, truncate_utf8_bytes(err.msg(),
@@ -388,6 +430,13 @@ fn (app &App) cancel_subagent_run(parent_session_id string, run_id string) !Suba
 
 fn (app &App) launch_subagent_worker(run SubagentRun, task string, profile SubagentProfile,
 	model_config ModelConfig, parent_policy ExecutionPolicyTurn, child_tool_policy AgentToolPolicy) ! {
+	app.launch_subagent_worker_with_attribution(run, task, profile, model_config, parent_policy,
+		child_tool_policy, WorkerAttributionContext{})!
+}
+
+fn (app &App) launch_subagent_worker_with_attribution(run SubagentRun, task string,
+	profile SubagentProfile, model_config ModelConfig, parent_policy ExecutionPolicyTurn,
+	child_tool_policy AgentToolPolicy, worker_attribution WorkerAttributionContext) ! {
 	if run.status != 'queued' || run.child_operation_id.len == 0 {
 		return error('child run cannot be started from its current state')
 	}
@@ -410,8 +459,10 @@ fn (app &App) launch_subagent_worker(run SubagentRun, task string, profile Subag
 	spawn fn (app &App, run_id string, operation_id string, mut turn_ctx vcontext.Context,
 		cancel vcontext.CancelFn, request_deadline time.Time, session Session, task string,
 		profile SubagentProfile, model_config ModelConfig, parent_policy ExecutionPolicyTurn,
-		child_tool_policy AgentToolPolicy) {
+		child_tool_policy AgentToolPolicy, worker_attribution WorkerAttributionContext) {
 		defer {
+			mut wa := worker_auth_state()
+			wa.revoke(worker_attribution.worker_token_id)
 			app.finish_turn_operation(operation_id)
 			cancel()
 		}
@@ -440,8 +491,9 @@ fn (app &App) launch_subagent_worker(run SubagentRun, task string, profile Subag
 			_ = <-watch_done
 			stop_watch.close()
 		}
-		result := app.run_subagent_session(mut turn_ctx, session, operation_id, request_deadline,
-			task, profile, model_config, parent_policy, child_tool_policy) or {
+		result := app.run_subagent_session_with_attribution(mut turn_ctx, session, operation_id,
+			request_deadline, task, profile, model_config, parent_policy, child_tool_policy,
+			worker_attribution) or {
 			mut store := app.store
 			current := store.get_subagent_run(run_id) or {
 				eprintln('veasel: unable to inspect interrupted child ${run_id} (${err.msg()})')
@@ -483,7 +535,7 @@ fn (app &App) launch_subagent_worker(run SubagentRun, task string, profile Subag
 		app.reconcile_goal_task_verifier_run(claimed.id)
 		app.cleanup_delivered_subagent_workspace(claimed.id)
 	}(app, started.id, operation_id, mut turn_ctx, cancel, request_deadline, child_session, task,
-		profile, model_config, parent_policy, child_tool_policy)
+		profile, model_config, parent_policy, child_tool_policy, worker_attribution)
 }
 
 // Serialize removal with user turns and workspace approvals for the child
@@ -541,6 +593,15 @@ fn (app &App) run_subagent_session(mut turn_ctx vcontext.Context, session Sessio
 	operation_id string, request_deadline time.Time, task string, profile SubagentProfile,
 	model_config ModelConfig, parent_policy ExecutionPolicyTurn,
 	child_tool_policy AgentToolPolicy) !string {
+	return app.run_subagent_session_with_attribution(mut turn_ctx, session, operation_id,
+		request_deadline, task, profile, model_config, parent_policy, child_tool_policy,
+		WorkerAttributionContext{})
+}
+
+fn (app &App) run_subagent_session_with_attribution(mut turn_ctx vcontext.Context, session Session,
+	operation_id string, request_deadline time.Time, task string, profile SubagentProfile,
+	model_config ModelConfig, parent_policy ExecutionPolicyTurn,
+	child_tool_policy AgentToolPolicy, worker_attribution WorkerAttributionContext) !string {
 	// Installed-CLI children run in the CLI's own tool plane: Veasel's
 	// workspace tools are not callable there, so the brief must authorize
 	// the CLI's native tools inside the child workspace instead of naming
@@ -556,7 +617,8 @@ fn (app &App) run_subagent_session(mut turn_ctx vcontext.Context, session Sessio
 		content: task
 	}]
 	mut skill_context := SessionSkillContext{
-		tool_policy: child_tool_policy
+		tool_policy:        child_tool_policy
+		worker_attribution: worker_attribution
 	}
 	mut trace_steps := []ATIFStep{}
 	// Preserve the parent execution mode and interactivity exactly. A child can

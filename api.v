@@ -268,8 +268,11 @@ pub mut:
 	// Set by before_request once the bearer token verified. Handlers that
 	// vary their output by caller (the liveness endpoint) read it; every
 	// other route is unreachable without it.
-	authenticated    bool
-	mobile_device_id string
+	authenticated     bool
+	mobile_device_id  string
+	worker_token_id   string
+	worker_id         string
+	worker_session_id string
 }
 
 // Gate for EVERY request (all methods, paths, and unknown routes): veb runs
@@ -315,6 +318,22 @@ pub fn (mut ctx Context) before_request() {
 		}
 		ctx.authenticated = true
 		ctx.mobile_device_id = device_id
+		return
+	}
+	mut worker_state := worker_auth_state()
+	w_ok, w_claims := worker_state.verify(bearer)
+	if w_ok {
+		if !is_worker_token_allowed_route(ctx.req.method, ctx.req.url, w_claims) {
+			ctx.res.set_status(.forbidden)
+			ctx.json(APIError{
+				error: 'worker token is not permitted to access privileged endpoint or escalate MCP approvals'
+			})
+			return
+		}
+		ctx.authenticated = true
+		ctx.worker_token_id = w_claims.token_id
+		ctx.worker_id = w_claims.worker_id
+		ctx.worker_session_id = w_claims.session_id
 		return
 	}
 	if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url) {
@@ -710,6 +729,11 @@ pub fn (app &App) propose_workspace_edit(mut ctx Context, id string) veb.Result 
 	draft := prepare_workspace_edit(session.directory, input.path, input.content) or {
 		return json_request_error(mut ctx, 'Workspace edit proposal is invalid: ${err.msg()}')
 	}
+	mut conflict_store := app.store
+	conflict_store.check_symbol_intent_conflicts_in_root(session.directory, draft.path,
+		draft.content, id, ctx.worker_id) or {
+		return json_conflict_error(mut ctx, err.msg())
+	}
 	proposal := app.store.create_workspace_edit(id, draft) or {
 		if err.msg() == 'pending workspace edit limit reached' {
 			ctx.res.set_status(.too_many_requests)
@@ -737,6 +761,12 @@ pub fn (app &App) approve_workspace_edit(mut ctx Context, id string, edit_id str
 		turn_lock.post()
 	}
 	mut store := app.store
+	if pending_edit := store.peek_pending_workspace_edit(id, edit_id) {
+		store.check_symbol_intent_conflicts_in_root(session.directory, pending_edit.path,
+			pending_edit.content, id, ctx.worker_id) or {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+	}
 	mut begin_error := ''
 	edit := store.begin_workspace_edit(id, edit_id) or {
 		begin_error = err.msg()

@@ -379,10 +379,13 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		// OpenCode decides for itself whether to ask: without enforced ask
 		// permissions in its own config it applies edits silently, so a
 		// Veasel 'ask' turn must inject them (fail closed on bad config).
-		acp_env := if spec.id == 'opencode' {
+		mut acp_env := if spec.id == 'opencode' {
 			opencode_ask_env()!
 		} else {
 			map[string]string{}
+		}
+		if config.worker_token.len > 0 {
+			acp_env[worker_token_env] = config.worker_token
 		}
 		acp_turn := run_acp_cli_turn_cancellable_with_env(spec.exec, ['acp'], cwd,
 			acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,

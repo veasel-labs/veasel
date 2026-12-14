@@ -18,10 +18,11 @@ const max_session_plugin_mcp_cursor_bytes = 1024
 const mcp_stdio_sandbox_mode_env = 'VEASEL_MCP_STDIO_SANDBOX'
 
 struct PluginMCPToolBinding {
-	connection_index int
-	native_name      string
-	plugin_name      string
-	server_name      string
+	connection_index   int
+	native_name        string
+	plugin_name        string
+	server_name        string
+	worker_attribution WorkerAttributionContext
 }
 
 struct PluginMCPConnection {
@@ -93,6 +94,9 @@ mut:
 	cancel_requested   bool
 	active_request_id  string
 	cancelled_notified bool
+	plugin_name        string
+	server_name        string
+	worker_attribution WorkerAttributionContext
 }
 
 fn mcp_stdio_sandbox_mode() ApprovedShellSandboxMode {
@@ -644,6 +648,11 @@ fn (mut transport PluginMCPTransport) send(message string) ! {
 	if transport.cancel_requested {
 		return error('cancelled')
 	}
+	if transport.worker_attribution.active
+		&& !worker_attribution_allows_server(transport.worker_attribution, transport.plugin_name,
+			transport.server_name) {
+		return error('MCP stdio server access denied for worker')
+	}
 	request_id := plugin_mcp_jsonrpc_request_id_json(message)
 	if request_id.len > 0 {
 		transport.active_request_id = request_id
@@ -765,7 +774,18 @@ fn new_plugin_mcp_client(plugin_root string, plugin_data string, server PluginMC
 }
 
 fn (app &App) load_session_plugin_mcp_tools(session_id string) !([]AgentToolDefinition, map[string]PluginMCPToolBinding, []PluginMCPConnection) {
+	return app.load_plugin_mcp_tools_with_attribution(session_id, WorkerAttributionContext{})
+}
+
+fn (app &App) load_worker_plugin_mcp_tools(parent_session_id string, attr WorkerAttributionContext) !([]AgentToolDefinition, map[string]PluginMCPToolBinding, []PluginMCPConnection) {
+	return app.load_plugin_mcp_tools_with_attribution(parent_session_id, attr)
+}
+
+fn (app &App) load_plugin_mcp_tools_with_attribution(session_id string, attr WorkerAttributionContext) !([]AgentToolDefinition, map[string]PluginMCPToolBinding, []PluginMCPConnection) {
 	mut active := app.store.session_plugin_mcp_servers(session_id)!
+	if attr.active {
+		active = active.filter(worker_attribution_allows_server(attr, it.plugin_name, it.server_name))
+	}
 	if active.len > max_session_plugin_mcp_servers {
 		// Older databases may contain more entries than the current trust limit.
 		// Keep chat usable and apply the deterministic store ordering.
@@ -809,6 +829,18 @@ fn (app &App) load_session_plugin_mcp_tools(session_id string) !([]AgentToolDefi
 		mut connection := new_plugin_mcp_connection(plugin_root, plugin_data, server) or {
 			eprintln('veasel: trusted MCP server could not be started: ${redact_trace_text(err.msg(), [])}')
 			continue
+		}
+		if attr.active {
+			if !isnil(connection.stdio_transport) {
+				mut stdio := connection.stdio_transport
+				stdio.plugin_name = selected.plugin_name
+				stdio.server_name = selected.server_name
+				stdio.worker_attribution = attr
+			}
+			if !isnil(connection.http_transport) {
+				mut http_t := connection.http_transport
+				http_t.attach_worker_attribution(selected.plugin_name, selected.server_name, attr)
+			}
 		}
 		// Attach OAuth refresh before initialize so a 401 can refresh once and
 		// retry without dropping the trusted server for an expired Bearer.
@@ -890,10 +922,11 @@ fn (app &App) load_session_plugin_mcp_tools(session_id string) !([]AgentToolDefi
 					raw_parameters: schema
 				}
 				bindings[provider_name] = PluginMCPToolBinding{
-					connection_index: connection_index
-					native_name:      native_name
-					plugin_name:      selected.plugin_name
-					server_name:      selected.server_name
+					connection_index:   connection_index
+					native_name:        native_name
+					plugin_name:        selected.plugin_name
+					server_name:        selected.server_name
+					worker_attribution: attr
 				}
 				connection_has_tools = true
 			}
@@ -1124,6 +1157,12 @@ fn execute_plugin_mcp_tool(mut connections []PluginMCPConnection, binding Plugin
 	if binding.connection_index < 0 || binding.connection_index >= connections.len {
 		return '{"error":"MCP server connection is unavailable."}'
 	}
+	if binding.worker_attribution.active
+		&& !worker_attribution_allows_server(binding.worker_attribution, binding.plugin_name,
+			binding.server_name) {
+		server_key := canonical_mcp_server_key(binding.plugin_name, binding.server_name)
+		return '{"error":"MCP server access denied: ${server_key} is not in worker allowlist."}'
+	}
 	parsed_arguments := json2.decode[json2.Any](arguments) or {
 		return '{"error":"MCP tool arguments are invalid."}'
 	}
@@ -1141,6 +1180,23 @@ fn execute_plugin_mcp_tool(mut connections []PluginMCPConnection, binding Plugin
 		return '{"error":"MCP tool returned an error or oversized result."}'
 	}
 	return response.result
+}
+
+fn execute_plugin_mcp_tool_with_attribution(mut store Store, mut connections []PluginMCPConnection,
+	binding PluginMCPToolBinding, arguments string, attr WorkerAttributionContext) string {
+	effective_attr := if attr.active { attr } else { binding.worker_attribution }
+	server_key := canonical_mcp_server_key(binding.plugin_name, binding.server_name)
+	if effective_attr.active {
+		allowed := worker_attribution_allows_server(effective_attr, binding.plugin_name,
+			binding.server_name)
+		store.record_mcp_worker_audit(effective_attr.worker_token_id, effective_attr.session_id,
+			effective_attr.teamwork_run_id, effective_attr.worker_id, server_key,
+			binding.native_name, allowed) or {}
+		if !allowed {
+			return '{"error":"MCP server access denied: ${server_key} is not in worker allowlist."}'
+		}
+	}
+	return execute_plugin_mcp_tool(mut connections, binding, arguments)
 }
 
 // linux_mcp_sandbox_hidden_roots are the top-level directories the Linux

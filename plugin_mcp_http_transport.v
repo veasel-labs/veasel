@@ -38,6 +38,9 @@ mut:
 	has_resource_metadata              bool
 	last_authorization_server_metadata MCPAuthorizationServerMetadata
 	has_authorization_server_metadata  bool
+	plugin_name                        string
+	server_name                        string
+	worker_attribution                 WorkerAttributionContext
 }
 
 fn new_plugin_mcp_http_transport(server PluginMCPServer) !&PluginMCPHTTPTransport {
@@ -64,6 +67,13 @@ fn (mut transport PluginMCPHTTPTransport) attach_oauth_refresh(credential string
 	transport.credential = credential
 	transport.oauth_refresh = refresh
 	transport.mcp_credentials = credentials
+}
+
+fn (mut transport PluginMCPHTTPTransport) attach_worker_attribution(plugin_name string,
+	server_name string, attr WorkerAttributionContext) {
+	transport.plugin_name = plugin_name
+	transport.server_name = server_name
+	transport.worker_attribution = attr
 }
 
 fn (mut transport PluginMCPHTTPTransport) try_refresh_oauth_credential() bool {
@@ -198,8 +208,21 @@ fn (mut transport PluginMCPHTTPTransport) send_with_auth_refresh(message string,
 		transport.emit_cancelled_notification()
 		return error('cancelled')
 	}
+	if transport.worker_attribution.active
+		&& !worker_attribution_allows_server(transport.worker_attribution, transport.plugin_name,
+			transport.server_name) {
+		return error('MCP HTTP server access denied for worker')
+	}
 	mut header := http.new_header()
 	header.add_custom_map(plugin_mcp_http_user_headers(transport.headers))!
+	if transport.worker_attribution.active {
+		if valid_plugin_mcp_http_header_value(transport.worker_attribution.worker_id) {
+			header.set_custom('X-Veasel-Worker-Id', transport.worker_attribution.worker_id)!
+		}
+		if valid_plugin_mcp_http_header_value(transport.worker_attribution.worker_token_id) {
+			header.set_custom('X-Veasel-Worker-Token-Id', transport.worker_attribution.worker_token_id)!
+		}
+	}
 	header.set(.content_type, 'application/json')
 	header.set(.accept, 'application/json, text/event-stream')
 	if transport.session_id.len > 0 {

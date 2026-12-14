@@ -633,6 +633,12 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 				store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
 					sub_run.status, 'Finished (${sub_run.status})', sub_run.id, t.id, sub_run.provider,
 					sub_run.model, note, sub_run.error) or {}
+				if t.role == 'implementer' {
+					_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
+						session_id: session.id
+						worker_id:  t.assigned_member
+					}) or { 0 }
+				}
 				post_kind := if task_terminal == 'completed' {
 					if t.role == 'reviewer' { 'review' } else { 'done' }
 				} else {
@@ -759,12 +765,42 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 					cap_err) or {}
 				return
 			}
+			if t.role == 'implementer' && t.owned_paths.len > 0 {
+				acquire_teamwork_worker_symbol_locks(mut store, session.id, session.directory,
+					t.assigned_member, t.owned_paths) or {
+					if err.msg().starts_with('symbol_intent_conflict:') && active_count > 0 {
+						// Intra-team active lock: serialize cleanly until the owning worker finishes.
+						continue
+					}
+					failed_count++
+					err_text := truncate_utf8_bytes(err.msg(), 1024)
+					store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed', '',
+						err_text, t.assigned_member) or {}
+					store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+						'failed', 'Symbol lock conflict', '', t.id, config.provider, config.model,
+						'', err_text) or {}
+					current_tasks[i] = TeamworkTask{
+						...t
+						status: 'failed'
+						note:   err_text
+					}
+					status_by_id[t.id] = 'failed'
+					continue
+				}
+			}
 			brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
 				task_summaries)
 			req_id := 'tw-${initial_run.id}-${t.seq}'
 			// Pass resolved provider/model explicitly so both CLI and session preferences propagate cleanly.
-			prepared := app.prepare_subagent_task_with_policy(session.id, '', req_id, t.role,
-				brief, config.provider, config.model, policy, AgentToolPolicy{}) or {
+			prepared := app.prepare_subagent_task_with_attribution(session.id, '', req_id, t.role,
+				brief, config.provider, config.model, policy, AgentToolPolicy{}, initial_run.id,
+				t.assigned_member) or {
+				if t.role == 'implementer' {
+					_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
+						session_id: session.id
+						worker_id:  t.assigned_member
+					}) or { 0 }
+				}
 				failed_count++
 				err_text := truncate_utf8_bytes(err.msg(), 1024)
 				store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed', '',
@@ -784,6 +820,12 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 				continue
 			}
 			launched := app.launch_prepared_subagent_task(prepared) or {
+				if t.role == 'implementer' {
+					_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
+						session_id: session.id
+						worker_id:  t.assigned_member
+					}) or { 0 }
+				}
 				failed_count++
 				err_text := truncate_utf8_bytes(err.msg(), 1024)
 				store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed',
@@ -862,6 +904,12 @@ fn (app &App) cancel_teamwork_active_workers(mut tasks []TeamworkTask, team_id s
 		t := tasks[i]
 		if t.status in ['running', 'verifying'] && t.subagent_run_id.len > 0 {
 			_ = app.cancel_subagent_run(session_id, t.subagent_run_id) or { SubagentRun{} }
+			if t.role == 'implementer' {
+				_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
+					session_id: session_id
+					worker_id:  t.assigned_member
+				}) or { 0 }
+			}
 			store.update_teamwork_task_state(team_id, session_id, t.id, 'cancelled',
 				t.subagent_run_id, 'Cancelled by teamwork stop.', t.assigned_member) or {}
 			store.update_teamwork_member_state(team_id, session_id, t.assigned_member,
@@ -1225,11 +1273,47 @@ fn teamwork_owned_paths_conflict(a []string, b []string) bool {
 	return false
 }
 
+fn teamwork_split_path_symbol(raw string) (string, string) {
+	trimmed := raw.trim_space().replace('\\', '/').trim_left('./').trim_right('/')
+	if idx := trimmed.index('#') {
+		return trimmed[..idx].trim_right('/'), trimmed[idx + 1..].trim_space()
+	}
+	return trimmed, ''
+}
+
+fn acquire_teamwork_worker_symbol_locks(mut store Store, session_id string, root string,
+	worker_id string, owned_paths []string) ! {
+	mut acquired := []string{}
+	for raw in owned_paths {
+		path, sym := teamwork_split_path_symbol(raw)
+		if path.len == 0 || path in ['.', '*', '**'] {
+			continue
+		}
+		target_sym := if sym.len > 0 { sym } else { '*' }
+		sym_lock := store.acquire_symbol_intent_lock_in_root(root, SymbolLockAcquireInput{
+			session_id:    session_id
+			worker_id:     worker_id
+			path:          path
+			symbol_name:   target_sym
+			lease_seconds: default_symbol_lock_lease_seconds
+		}) or {
+			for id in acquired {
+				_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{ id: id }) or { 0 }
+			}
+			return err
+		}
+		acquired << sym_lock.id
+	}
+}
+
 fn teamwork_paths_overlap(raw_a string, raw_b string) bool {
-	a := raw_a.trim_space().replace('\\', '/').trim_left('./').trim_right('/')
-	b := raw_b.trim_space().replace('\\', '/').trim_left('./').trim_right('/')
+	a, sym_a := teamwork_split_path_symbol(raw_a)
+	b, sym_b := teamwork_split_path_symbol(raw_b)
 	if a.len == 0 || b.len == 0 || a in ['.', '*', '**'] || b in ['.', '*', '**'] {
 		return true
+	}
+	if a == b && sym_a.len > 0 && sym_b.len > 0 && sym_a != sym_b {
+		return false
 	}
 	return a == b || a.starts_with('${b}/') || b.starts_with('${a}/')
 }

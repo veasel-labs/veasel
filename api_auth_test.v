@@ -436,6 +436,17 @@ fn test_every_declared_route_rejects_unauthenticated_requests_and_runs_no_handle
 	assert 'GET /v1/goals/canary/tasks' in routes
 	assert 'POST /v1/goals/canary/tasks/canary/start' in routes
 	assert 'POST /v1/goals/canary/tasks/canary/accept' in routes
+	assert 'GET /v1/tasks' in routes
+	assert 'POST /v1/tasks' in routes
+	assert 'GET /v1/tasks/ready' in routes
+	assert 'GET /v1/tasks/graph' in routes
+	assert 'POST /v1/tasks/canary/claim' in routes
+	assert 'POST /v1/tasks/canary/heartbeat' in routes
+	assert 'POST /v1/tasks/canary/block' in routes
+	assert 'POST /v1/tasks/canary/done' in routes
+	assert 'GET /v1/locks/symbols' in routes
+	assert 'POST /v1/locks/symbols' in routes
+	assert 'DELETE /v1/locks/symbols' in routes
 	admission_rows := store.admitted_goals() or { panic(err) }
 	assert admission_rows.len == 0
 	auth_test_goal_round_trip(port, token)

@@ -695,7 +695,8 @@ mut:
 	turn_facts &TurnFacts = unsafe { nil }
 	// Reports why an installed-CLI turn must stop (operation cancel or
 	// deadline). nil outside installed-CLI session turns.
-	cli_cancel CliCancelFn = unsafe { nil }
+	cli_cancel   CliCancelFn = unsafe { nil }
+	worker_token string
 }
 
 fn fetch_provider_models(config ModelConfig) ![]ModelCatalogEntry {

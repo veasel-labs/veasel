@@ -1298,6 +1298,9 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	installed_cli_provider := provider_cli_by_id(provider_config.provider) != none
 	active_mcp_servers := if policy.isolated {
 		[]SessionPluginMCPServer{}
+	} else if skill_context.worker_attribution.active {
+		app.store.session_plugin_mcp_servers(skill_context.worker_attribution.parent_session_id)!.filter(worker_attribution_allows_server(skill_context.worker_attribution,
+			it.plugin_name, it.server_name))
 	} else {
 		app.store.session_plugin_mcp_servers(session_id)!
 	}
@@ -1316,6 +1319,9 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	}
 	mcp_tools, mcp_bindings, mut mcp_connections := if policy.isolated {
 		[]AgentToolDefinition{}, map[string]PluginMCPToolBinding{}, []PluginMCPConnection{}
+	} else if skill_context.worker_attribution.active {
+		app.load_worker_plugin_mcp_tools(skill_context.worker_attribution.parent_session_id,
+			skill_context.worker_attribution)!
 	} else {
 		app.load_session_plugin_mcp_tools(session_id)!
 	}
@@ -2099,8 +2105,10 @@ fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontex
 			}
 			.allow {
 				if policy.allow_mcp || policy.allow_rules.len > 0 {
-					return execute_plugin_mcp_tool(mut mcp_connections, binding,
-						call.function.arguments)
+					mut audit_store := app.store
+					return execute_plugin_mcp_tool_with_attribution(mut audit_store,
+						mut mcp_connections, binding, call.function.arguments,
+						skill_context.worker_attribution)
 				}
 				return encode_agent_tool_error('MCP tools cannot auto-apply under the current policy; they remain approval-gated.')
 			}
@@ -2236,6 +2244,10 @@ fn execute_autonomous_workspace_agent_tool(app &App, mut turn_ctx vcontext.Conte
 			return encode_agent_tool_error('The workspace edit is invalid or unavailable: ${err.msg()}')
 		}
 		mut store := app.store
+		store.check_symbol_intent_conflicts_in_root(root, draft.path, draft.content, session_id,
+			'') or {
+			return encode_agent_tool_error(err.msg())
+		}
 		proposal := store.create_workspace_edit(session_id, draft) or {
 			return encode_agent_tool_error('The workspace edit could not be saved.')
 		}
@@ -2368,7 +2380,8 @@ fn (app &App) execute_plugin_mcp_tool_with_approval(mut turn_ctx vcontext.Contex
 				} else {
 					cancel_done <- 1
 				}
-				result := execute_plugin_mcp_tool(mut mcp_connections, binding, arguments)
+				result := execute_plugin_mcp_tool_with_attribution(mut store, mut mcp_connections,
+					binding, arguments, binding.worker_attribution)
 				_ = cancel_done.try_push(1) // ignore .not_ready/.closed; watcher may have exited
 				if context_error := turn_context_error(mut turn_ctx) {
 					if context_error == 'cancelled' {
@@ -2722,6 +2735,10 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 				return encode_agent_tool_error('The workspace edit is invalid or unavailable: ${err.msg()}')
 			}
 			mut store := app.store
+			store.check_symbol_intent_conflicts_in_root(root, draft.path, draft.content,
+				session_id, '') or {
+				return encode_agent_tool_error(err.msg())
+			}
 			proposal := store.create_workspace_edit(session_id, draft) or {
 				return encode_agent_tool_error('The workspace edit could not be saved for review.')
 			}

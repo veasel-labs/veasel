@@ -12,10 +12,14 @@ context_handoff_runtime_test.v
 context_handoff_test.v
 cost_schedule_test.v
 cross_provider_subagent_acceptance_test.v
+editor_buffer_test.v
+editor_transaction_test.v
 eval_otlp_test.v
 eval_test.v
 event_bus_test.v
 execution_policy_test.v
+extension_manifest_test.v
+extension_protocol_test.v
 goal_capabilities_test.v
 goal_dispatch_test.v
 goal_repository_identity_test.v
@@ -57,6 +61,7 @@ provider_cli_cancel_test.v
 provider_cli_claude_test.v
 provider_cli_codex_session_test.v
 provider_cli_codex_test.v
+provider_cli_external_test.v
 provider_cli_muse_session_test.v
 provider_cli_opencode_session_test.v
 provider_cli_opencode_test.v

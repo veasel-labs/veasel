@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveStatus } from '../data/live';
 import type { LiveSnapshot } from '../lib/live/jobStreams';
-import type { BackendState } from '../types/electron';
+import type { BackendState } from '../types/desktop-bridge';
 import { indicatorState } from './LiveIndicator';
 
 const IDLE: LiveSnapshot = { state: 'idle', streams: 0, nextRetryAt: null };

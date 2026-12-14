@@ -11,7 +11,7 @@ import type {
   PtyDataEvent,
   PtyExitEvent,
   PtySessionInfo,
-} from '../types/electron';
+} from '../types/desktop-bridge';
 
 export function parseJsonPayload<T>(payload: unknown): T {
   if (typeof payload === 'string') {

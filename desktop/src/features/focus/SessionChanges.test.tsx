@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FocusProvider, FocusStore } from '../../data/focus';
-import type { AtkBridge } from '../../types/electron';
+import type { AtkBridge } from '../../types/desktop-bridge';
 import type { FocusBridge } from '../../types/focus';
 import { buildSplitDiffRows, parseDiffHunks, resolveSessionFilePath } from './diffFileActions';
 import { SessionChanges } from './SessionChanges';

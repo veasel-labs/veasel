@@ -1,0 +1,379 @@
+module main
+
+fn test_external_harness_registry_descriptors_and_capabilities() {
+	expected := {
+		'gemini-cli':  ['gemini']
+		'copilot-cli': ['copilot', 'gh']
+		'pi':          ['pi']
+		'goose':       ['goose']
+		'aider':       ['aider']
+		'qwen-code':   ['qwen']
+	}
+	for id, binaries in expected {
+		spec := provider_cli_by_id(id) or { panic('missing external harness spec: ${id}') }
+		assert spec.binary_names == binaries
+		assert spec.version_args == ['--version']
+		assert spec.status == 'experimental'
+		assert !spec.session_resume_verified
+		assert !provider_cli_protocol_wired(spec.protocol)
+		if id == 'pi' {
+			assert spec.permission_modes.len == 0
+		} else {
+			assert 'ask' in spec.permission_modes
+		}
+		status := provider_cli_status_from_probe(spec, '/usr/local/bin/${spec.exec}', '1.0.0',
+			true)
+		assert !status.launchable
+		assert status.launch_reason.contains('experimental')
+		assert !provider_cli_is_ready(status)
+		if _ := validate_provider_cli_launch(id, 'ask') {
+			panic('experimental unwired harness ${id} must fail closed on session launch')
+		}
+	}
+
+	gemini := provider_cli_by_id('gemini-cli') or { panic('missing gemini-cli') }
+	assert gemini.supports_streaming_json
+	assert gemini.supports_session_resume
+	assert gemini.supports_mcp
+	assert gemini.supports_approvals
+	assert gemini.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
+
+	copilot := provider_cli_by_id('copilot-cli') or { panic('missing copilot-cli') }
+	assert !copilot.supports_streaming_json
+	assert !copilot.supports_session_resume
+	assert copilot.supports_mcp
+	assert copilot.supports_approvals
+
+	pi_spec := provider_cli_by_id('pi') or { panic('missing pi') }
+	assert pi_spec.supports_streaming_json
+	assert pi_spec.supports_session_resume
+	assert !pi_spec.supports_mcp
+	assert !pi_spec.supports_approvals
+
+	goose := provider_cli_by_id('goose') or { panic('missing goose') }
+	assert goose.supports_streaming_json
+	assert goose.supports_session_resume
+	assert goose.supports_mcp
+	assert goose.supports_approvals
+
+	aider := provider_cli_by_id('aider') or { panic('missing aider') }
+	assert !aider.supports_streaming_json
+	assert !aider.supports_session_resume
+	assert !aider.supports_mcp
+	assert aider.supports_approvals
+
+	qwen := provider_cli_by_id('qwen-code') or { panic('missing qwen-code') }
+	assert qwen.supports_streaming_json
+	assert !qwen.supports_session_resume
+	assert qwen.supports_mcp
+	assert qwen.supports_approvals
+}
+
+fn test_external_harness_discovery_and_status_capability_reporting() {
+	copilot := provider_cli_by_id('copilot-cli') or { panic('missing copilot-cli') }
+
+	// Prefers standalone `copilot` when present.
+	bin1, path1 := provider_cli_resolve_binary(copilot, fn (name string) ?string {
+		if name == 'copilot' {
+			return '/usr/local/bin/copilot'
+		}
+		if name == 'gh' {
+			return '/usr/bin/gh'
+		}
+		return none
+	})
+	assert bin1 == 'copilot'
+	assert path1 == '/usr/local/bin/copilot'
+
+	// Falls back to `gh` when standalone `copilot` is absent.
+	bin2, path2 := provider_cli_resolve_binary(copilot, fn (name string) ?string {
+		if name == 'gh' {
+			return '/usr/bin/gh'
+		}
+		return none
+	})
+	assert bin2 == 'gh'
+	assert path2 == '/usr/bin/gh'
+
+	// Returns empty when neither binary is present.
+	bin3, path3 := provider_cli_resolve_binary(copilot, fn (_ string) ?string {
+		return none
+	})
+	assert bin3 == ''
+	assert path3 == ''
+
+	// Status snapshot exposes honest capability matrix fields.
+	gemini := provider_cli_by_id('gemini-cli') or { panic('missing gemini-cli') }
+	status := provider_cli_status_from_probe(gemini, '/usr/local/bin/gemini', '0.1.22', true)
+	assert status.installed
+	assert status.version == '0.1.22'
+	assert status.binary_names == ['gemini']
+	assert status.version_args == ['--version']
+	assert status.auth_check.len == 0
+	assert status.auth_state == 'probe-present'
+	assert status.supports_streaming_json
+	assert status.supports_session_resume
+	assert status.supports_mcp
+	assert status.supports_approvals
+	assert status.status == 'experimental'
+	assert !status.launchable
+	assert status.launch_reason.contains('experimental')
+
+	claude := provider_cli_by_id('claude-code') or { panic('missing claude-code') }
+	claude_status := provider_cli_status_from_probe(claude, '/usr/bin/claude', '2.1.330', false)
+	assert claude_status.auth_check == ['auth', 'status', '--json']
+	assert claude_status.status == 'verified'
+	assert claude_status.supports_streaming_json
+	assert claude_status.supports_approvals
+}
+
+fn test_external_harness_argv_construction_and_fail_closed_modes() {
+	// Gemini CLI
+	g_ask := gemini_cli_args('Fix the bug', 'ask', 'gemini-2.5-pro', 'sess_123') or { panic(err) }
+	assert g_ask == ['-p', 'Fix the bug', '--output-format', 'stream-json', '--approval-mode',
+		'default', '--model', 'gemini-2.5-pro', '--resume', 'sess_123']
+	g_edit := gemini_cli_args('Fix', 'accept-edits', 'default', '') or { panic(err) }
+	assert g_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--approval-mode', 'auto_edit']
+	g_plan := gemini_cli_args('Plan it', 'plan', '', '') or { panic(err) }
+	assert g_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--approval-mode', 'plan']
+	g_yolo := gemini_cli_args('Ship it', 'bypass', '', '') or { panic(err) }
+	assert g_yolo == ['-p', 'Ship it', '--output-format', 'stream-json', '--yolo']
+	// Unknown permission mode fails closed to default approval mode.
+	g_unknown := gemini_cli_args('Check', 'totally-unknown', '', '') or { panic(err) }
+	assert g_unknown == ['-p', 'Check', '--output-format', 'stream-json', '--approval-mode', 'default']
+
+	// GitHub Copilot CLI (standalone vs `gh copilot`)
+	c_ask := copilot_cli_args('copilot', 'Explain git rebase', 'ask', 'gpt-5') or { panic(err) }
+	assert c_ask == ['-p', 'Explain git rebase', '--model', 'gpt-5']
+	c_bypass := copilot_cli_args('copilot', 'Run tests', 'bypass', '') or { panic(err) }
+	assert c_bypass == ['-p', 'Run tests', '--allow-all-tools']
+	c_gh := copilot_cli_args('gh', 'Explain', 'ask', '') or { panic(err) }
+	assert c_gh == ['copilot', '-p', 'Explain']
+
+	// Pi
+	pi_args := pi_cli_args('Refactor parser', 'anthropic/claude-sonnet-4', 'pi-sess-1') or {
+		panic(err)
+	}
+	assert pi_args == ['--mode', 'json', '-p', 'Refactor parser', '--model', 'anthropic/claude-sonnet-4',
+		'--session', 'pi-sess-1']
+
+	// Goose
+	goose_fresh := goose_cli_args('Audit deps', '') or { panic(err) }
+	assert goose_fresh == ['run', '--text', 'Audit deps', '--output-format', 'stream-json',
+		'--no-session']
+	goose_resume := goose_cli_args('Continue', 'goose_run_7') or { panic(err) }
+	assert goose_resume == ['run', '--text', 'Continue', '--output-format', 'stream-json', '--name',
+		'goose_run_7', '--resume']
+	assert goose_cli_env('ask') == {
+		'GOOSE_MODE': 'approve'
+	}
+	assert goose_cli_env('bypass') == {
+		'GOOSE_MODE': 'auto'
+	}
+	assert goose_cli_env('unknown-mode') == {
+		'GOOSE_MODE': 'approve'
+	}
+
+	// Aider
+	aider_ask := aider_cli_args('Add tests', 'ask', 'sonnet') or { panic(err) }
+	assert aider_ask == ['--message', 'Add tests', '--no-auto-commits', '--no-stream', '--no-yes-always',
+		'--model', 'sonnet']
+	aider_bypass := aider_cli_args('Add tests', 'bypass', '') or { panic(err) }
+	assert aider_bypass == ['--message', 'Add tests', '--no-auto-commits', '--no-stream', '--yes-always']
+
+	// Qwen Code
+	qwen_ask := qwen_cli_args('Write docs', 'ask', 'qwen3-coder:latest') or { panic(err) }
+	assert qwen_ask == ['-p', 'Write docs', '--output-format', 'stream-json', '--model',
+		'qwen3-coder:latest']
+	qwen_bypass := qwen_cli_args('Write docs', 'bypass', '') or { panic(err) }
+	assert qwen_bypass == ['-p', 'Write docs', '--output-format', 'stream-json', '--yolo']
+
+	// Unified dispatcher enforces registry permission-mode gate.
+	dispatched := external_harness_args('gemini-cli', 'gemini', 'Hello', 'plan', '', '') or {
+		panic(err)
+	}
+	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--approval-mode', 'plan']
+	if _ := external_harness_args('aider', 'aider', 'Hello', 'plan', '', '') {
+		panic('aider must reject unsupported permission mode plan')
+	}
+	if _ := external_harness_args('pi', 'pi', 'Hello', 'ask', '', '') {
+		panic('pi has supports_approvals=false and must reject permission mode ask')
+	}
+	if _ := external_harness_args('cursor-agent', 'cursor-agent', 'Hello', 'ask', '', '') {
+		panic('blocked cursor-agent must fail closed')
+	}
+	if _ := external_harness_args('unknown-cli', 'unknown', 'Hello', 'ask', '', '') {
+		panic('unknown harness must fail closed')
+	}
+}
+
+fn test_external_harness_shell_injection_safety() {
+	// Shell metacharacters in prompts stay isolated inside a single argv slot.
+	hostile_prompt := 'fix \$(rm -rf /); `id` | cat /etc/passwd && echo "pwned"'
+	g_args := gemini_cli_args(hostile_prompt, 'ask', '', '') or { panic(err) }
+	assert g_args[0] == '-p'
+	assert g_args[1] == hostile_prompt
+	assert g_args.len == 6
+
+	a_args := aider_cli_args(hostile_prompt, 'ask', '') or { panic(err) }
+	assert a_args[0] == '--message'
+	assert a_args[1] == hostile_prompt
+
+	// Embedded NUL bytes and empty prompts are rejected across all harnesses.
+	if _ := gemini_cli_args('hello\0world', 'ask', '', '') {
+		panic('gemini_cli_args must reject NUL byte in prompt')
+	}
+	if _ := copilot_cli_args('copilot', '   ', 'ask', '') {
+		panic('copilot_cli_args must reject whitespace-only prompt')
+	}
+	if _ := pi_cli_args('hello\0', '', '') {
+		panic('pi_cli_args must reject NUL byte in prompt')
+	}
+	if _ := goose_cli_args('', '') {
+		panic('goose_cli_args must reject empty prompt')
+	}
+	if _ := aider_cli_args('hi\0there', 'ask', '') {
+		panic('aider_cli_args must reject NUL byte in prompt')
+	}
+	if _ := qwen_cli_args('\t\n', 'ask', '') {
+		panic('qwen_cli_args must reject empty prompt')
+	}
+
+	// Flag/command injection in model IDs and session IDs fails closed.
+	unsafe_models := [
+		'--yolo',
+		'gpt-5; rm -rf /',
+		'model \$(whoami)',
+		'model`id`',
+		'model|cat',
+	]
+	for bad_model in unsafe_models {
+		assert !is_safe_cli_model_id(bad_model)
+		if _ := gemini_cli_args('ok', 'ask', bad_model, '') {
+			panic('gemini must reject unsafe model: ${bad_model}')
+		}
+		if _ := copilot_cli_args('copilot', 'ok', 'ask', bad_model) {
+			panic('copilot must reject unsafe model: ${bad_model}')
+		}
+		if _ := pi_cli_args('ok', bad_model, '') {
+			panic('pi must reject unsafe model: ${bad_model}')
+		}
+		if _ := aider_cli_args('ok', 'ask', bad_model) {
+			panic('aider must reject unsafe model: ${bad_model}')
+		}
+		if _ := qwen_cli_args('ok', 'ask', bad_model) {
+			panic('qwen must reject unsafe model: ${bad_model}')
+		}
+	}
+
+	unsafe_sessions := ['--exec=sh', '../escape', 'sess;id', 'a b']
+	for bad_session in unsafe_sessions {
+		if _ := gemini_cli_args('ok', 'ask', '', bad_session) {
+			panic('gemini must reject unsafe session id: ${bad_session}')
+		}
+		if _ := pi_cli_args('ok', '', bad_session) {
+			panic('pi must reject unsafe session id: ${bad_session}')
+		}
+		if _ := goose_cli_args('ok', bad_session) {
+			panic('goose must reject unsafe session id: ${bad_session}')
+		}
+	}
+}
+
+fn test_external_harness_output_parsing_gemini_pi_goose_qwen() {
+	// Gemini CLI NDJSON stream
+	gemini_stdout := [
+		'{"type":"init","session_id":"gem-sess-1","model":"gemini-2.5-pro"}',
+		'not-json-noise',
+		'{"type":"message","role":"assistant","content":"Hello ","delta":true}',
+		'{"type":"message","role":"assistant","content":"Gemini!","delta":true}',
+		'{"type":"tool_use","tool_id":"t1","tool_name":"read_file"}',
+		'{"type":"tool_result","tool_id":"t1","status":"success"}',
+		'{"type":"result","status":"success","stats":{"input_tokens":120,"output_tokens":45,"cached":30}}',
+	].join('\n')
+	gem_out := reduce_external_harness_output('gemini-cli', gemini_stdout, '', 0)
+	assert gem_out.outcome == 'completed'
+	assert gem_out.session_id == 'gem-sess-1'
+	assert gem_out.model == 'gemini-2.5-pro'
+	assert gem_out.text == 'Hello Gemini!'
+	assert gem_out.usage_reported
+	assert gem_out.usage.input_tokens == 120
+	assert gem_out.usage.output_tokens == 45
+	assert gem_out.usage.cache_read_tokens == 30
+	assert gem_out.usage.cache_reported
+
+	// Pi JSONL stream
+	pi_stdout := [
+		'{"type":"session","id":"pi-99"}',
+		'{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Pi "}}',
+		'{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"works"}}',
+		'{"type":"tool_execution_start","toolCallId":"call_1","toolName":"bash"}',
+		'{"type":"tool_execution_end","toolCallId":"call_1","isError":false}',
+		'{"type":"message_end","message":{"role":"assistant","model":"claude-sonnet-4","content":[{"type":"text","text":"Pi works"}],"usage":{"input":80,"output":20,"cacheRead":10}}}',
+		'{"type":"agent_end","messages":[]}',
+	].join('\n')
+	pi_out := reduce_external_harness_output('pi', pi_stdout, '', 0)
+	assert pi_out.outcome == 'completed'
+	assert pi_out.session_id == 'pi-99'
+	assert pi_out.model == 'claude-sonnet-4'
+	assert pi_out.text == 'Pi works'
+	assert pi_out.usage_reported
+	assert pi_out.usage.input_tokens == 80
+	assert pi_out.usage.output_tokens == 20
+	assert pi_out.usage.cache_read_tokens == 10
+
+	// Goose stream-json
+	goose_stdout := [
+		'{"type":"message","message":{"role":"assistant","content":[{"type":"toolRequest","id":"tr_1","toolCall":{"value":{"name":"developer__shell"}}}]}}',
+		'{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"All checks passed."}]}}',
+		'{"type":"complete","total_tokens":500}',
+	].join('\n')
+	goose_out := reduce_external_harness_output('goose', goose_stdout, '', 0)
+	assert goose_out.outcome == 'completed'
+	assert goose_out.text == 'All checks passed.'
+	assert goose_out.events.len == 3
+	assert goose_out.events[0].kind == 'tool_use'
+	assert goose_out.events[0].tool_name == 'developer__shell'
+
+	// Qwen Code stream-json
+	qwen_stdout := [
+		'{"type":"system","subtype":"init","session_id":"qwen-42","model":"qwen3-coder"}',
+		'{"type":"assistant","message":{"content":[{"type":"text","text":"Done refactoring."}]}}',
+		'{"type":"result","subtype":"success","result":"Done refactoring.","usage":{"input_tokens":200,"output_tokens":50}}',
+	].join('\n')
+	qwen_out := reduce_external_harness_output('qwen-code', qwen_stdout, '', 0)
+	assert qwen_out.outcome == 'completed'
+	assert qwen_out.session_id == 'qwen-42'
+	assert qwen_out.model == 'qwen3-coder'
+	assert qwen_out.text == 'Done refactoring.'
+	assert qwen_out.usage_reported
+	assert qwen_out.usage.input_tokens == 200
+	assert qwen_out.usage.output_tokens == 50
+
+	// Error handling on non-zero exit / error frames
+	qwen_err := reduce_external_harness_output('qwen-code', '{"type":"result","subtype":"error","result":"rate limit"}',
+		'', 1)
+	assert qwen_err.outcome == 'failed'
+	assert qwen_err.text == 'rate limit'
+}
+
+fn test_external_harness_output_parsing_copilot_and_aider() {
+	copilot_ok := reduce_external_harness_output('copilot-cli', '\x1b[32mUse git rebase -i HEAD~3\x1b[0m\n',
+		'', 0)
+	assert copilot_ok.outcome == 'completed'
+	assert copilot_ok.text == 'Use git rebase -i HEAD~3'
+
+	copilot_fail := reduce_external_harness_output('copilot-cli', '', '\x1b[31mNot authenticated\x1b[0m\n',
+		1)
+	assert copilot_fail.outcome == 'failed'
+	assert copilot_fail.text == 'Not authenticated'
+
+	aider_ok := reduce_external_harness_output('aider', '\x1b[1mApplied edit to main.v\x1b[0m\n',
+		'', 0)
+	assert aider_ok.outcome == 'completed'
+	assert aider_ok.text == 'Applied edit to main.v'
+
+	aider_fail := reduce_external_harness_output('aider', '', 'API key missing\n', 2)
+	assert aider_fail.outcome == 'failed'
+	assert aider_fail.text == 'API key missing'
+}

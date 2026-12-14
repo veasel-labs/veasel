@@ -17,7 +17,7 @@ import styles from './shell.module.css';
 
 function NavCount({ path }: { path: string }) {
   const { counts } = useOptionalFleetAttention();
-  if (path !== '/focus' || counts.needs_you <= 0) return null;
+  if ((path !== '/focus' && path !== '/mission-control') || counts.needs_you <= 0) return null;
   return (
     <span
       className={styles.navCount}
@@ -29,6 +29,8 @@ function NavCount({ path }: { path: string }) {
 }
 
 function destinationIcon(path: string): PixelIconName {
+  if (path === '/code') return 'code';
+  if (path === '/mission-control') return 'operations';
   if (path === '/world') return 'world';
   if (path === '/providers') return 'projects';
   if (path === '/library') return 'library';

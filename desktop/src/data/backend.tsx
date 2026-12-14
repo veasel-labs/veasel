@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ApiClient, ApiError } from '../lib/api';
 import { createQueryClient, resolveBackendUrl } from '../lib/query/client';
 import { qk } from '../lib/query/keys';
-import type { BackendState } from '../types/electron';
+import type { BackendState } from '../types/desktop-bridge';
 
 interface BackendContextValue {
   client: ApiClient | null;

@@ -10,7 +10,7 @@ pub const max_recent_harnesses = 8
 pub const max_harness_path_length = 4096
 pub const harness_override_vars = ['AGENT_TOOLKIT_WORKSPACE', 'HARNESS_DIR']
 
-// HarnessResolution mirrors `HarnessResolution` in `desktop/src/types/electron.d.ts`.
+// HarnessResolution mirrors `HarnessResolution` in `desktop/src/types/desktop-bridge.d.ts`.
 pub struct HarnessResolution {
 pub:
 	path         string

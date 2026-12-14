@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BackendState, HarnessResolution } from '../../types/electron';
+import type { BackendState, HarnessResolution } from '../../types/desktop-bridge';
 import { backendIsReady, harnessIsChosen, harnessNeedsCreate } from './steps';
 
 const harness = (source: HarnessResolution['source']): HarnessResolution => ({

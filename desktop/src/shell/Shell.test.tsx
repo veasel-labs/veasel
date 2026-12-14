@@ -148,10 +148,13 @@ describe('Shell routing for #/library', () => {
     expect(statusBar).toHaveTextContent('Connected');
     expect(statusBar).toHaveTextContent('veasel 1.0.0');
 
-    // Theme toggle switches between Obsidian (dusk) and Daylight (meadow)
+    // Theme toggle round-trips between Obsidian (dusk) and Daylight (meadow)
     const themeToggle = screen.getByRole('button', { name: /Switch to (Daylight light|Obsidian dark) theme/i });
-    const initialTheme = document.documentElement.dataset.theme;
+    const firstExpected = document.documentElement.dataset.theme === 'dusk' ? 'meadow' : 'dusk';
+    const secondExpected = firstExpected === 'dusk' ? 'meadow' : 'dusk';
     await user.click(themeToggle);
-    expect(document.documentElement.dataset.theme).not.toBe(initialTheme);
+    expect(document.documentElement.dataset.theme).toBe(firstExpected);
+    await user.click(themeToggle);
+    expect(document.documentElement.dataset.theme).toBe(secondExpected);
   });
 });

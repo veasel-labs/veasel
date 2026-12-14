@@ -45,7 +45,7 @@
   --cw-teal-deep: #0284c7;
   --cw-ivory: #eef2f6;
   --cw-ivory-dim: #94a3b8;
-  --cw-menu-muted: #64748b;
+  --cw-menu-muted: #8a99ad;
 
   /* ---------- Typography ---------- */
   --font-sans: 'Inter', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif;
@@ -126,10 +126,10 @@
 
   --text-primary: #eef2f6;
   --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-muted: #8a99ad;
   --text-canvas-primary: #eef2f6;
   --text-canvas-secondary: #94a3b8;
-  --text-canvas-muted: #64748b;
+  --text-canvas-muted: #8a99ad;
   --text-inverse: #0b0d11;
   --text-on-chrome: #eef2f6;
   --text-on-chrome-muted: #94a3b8;
@@ -160,8 +160,8 @@
   --action-secondary-bg: #171b24;
   --action-secondary-bg-hover: #1e2430;
   --action-secondary-fg: #eef2f6;
-  --action-danger-bg: #e11d48;
-  --action-danger-bg-hover: #f43f5e;
+  --action-danger-bg: #be123c;
+  --action-danger-bg-hover: #9f1239;
   --action-danger-fg: #fff1f2;
 
   --status-ok-fg: #10b981;
@@ -183,7 +183,7 @@
   --surface-terminal: #090b0f;
   --surface-terminal-chrome: #0d1016;
   --text-terminal: #e2e8f0;
-  --text-terminal-muted: #64748b;
+  --text-terminal-muted: #8a99ad;
   --text-terminal-err: #fb7185;
   --surface-terminal-hover: rgba(226, 232, 240, 0.06);
   --surface-terminal-err: rgba(244, 63, 94, 0.14);
@@ -228,14 +228,14 @@
 
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #475569;
   --text-canvas-primary: #0f172a;
   --text-canvas-secondary: #475569;
-  --text-canvas-muted: #64748b;
+  --text-canvas-muted: #475569;
   --text-inverse: #ffffff;
   --text-on-chrome: #0f172a;
   --text-on-chrome-muted: #475569;
-  --text-link: #0284c7;
+  --text-link: #0369a1;
 
   --border-subtle: #e2e8f0;
   --border-default: #cbd5e1;
@@ -245,35 +245,35 @@
   --border-notice: rgba(180, 83, 9, 0.3);
 
   --accent-amber: #b45309;
-  --accent-amber-hover: #d97706;
+  --accent-amber-hover: #92400e;
   --accent-amber-subtle: rgba(180, 83, 9, 0.1);
-  --accent-cyan: #0284c7;
-  --accent-cyan-subtle: rgba(2, 132, 199, 0.1);
+  --accent-cyan: #0369a1;
+  --accent-cyan-subtle: rgba(3, 105, 161, 0.1);
   --accent-gold: #b45309;
-  --accent-gold-strong: #d97706;
+  --accent-gold-strong: #92400e;
   --accent-gold-on: #ffffff;
   --accent-canvas: #b45309;
   --focus-ring: #b45309;
   --focus-halo: rgba(180, 83, 9, 0.22);
 
   --action-primary-bg: #b45309;
-  --action-primary-bg-hover: #d97706;
+  --action-primary-bg-hover: #92400e;
   --action-primary-fg: #ffffff;
   --action-secondary-bg: #ffffff;
   --action-secondary-bg-hover: #f1f5f9;
   --action-secondary-fg: #0f172a;
-  --action-danger-bg: #e11d48;
-  --action-danger-bg-hover: #be123c;
+  --action-danger-bg: #be123c;
+  --action-danger-bg-hover: #9f1239;
   --action-danger-fg: #ffffff;
 
-  --status-ok-fg: #059669;
-  --status-ok-bg: rgba(5, 150, 105, 0.1);
-  --status-warn-fg: #b45309;
+  --status-ok-fg: #047857;
+  --status-ok-bg: rgba(4, 120, 87, 0.1);
+  --status-warn-fg: #92400e;
   --status-warn-bg: rgba(180, 83, 9, 0.1);
-  --status-err-fg: #e11d48;
-  --status-err-bg: rgba(225, 29, 72, 0.1);
-  --status-info-fg: #0284c7;
-  --status-info-bg: rgba(2, 132, 199, 0.1);
+  --status-err-fg: #be123c;
+  --status-err-bg: rgba(190, 18, 60, 0.1);
+  --status-info-fg: #0369a1;
+  --status-info-bg: rgba(3, 105, 161, 0.1);
   --status-idle-fg: #475569;
   --status-idle-bg: rgba(71, 85, 105, 0.1);
 

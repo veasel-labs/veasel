@@ -207,7 +207,7 @@ function LeftRail() {
               <Link
                 to={href(destination.path)}
                 className={`${styles.railLink}${isActive ? ' active' : ''}`}
-                title={`${destination.label} — ${destination.question}`}
+                aria-label={`${destination.label} — ${destination.question}`}
                 data-tooltip={destination.label}
                 aria-current={isActive ? 'page' : undefined}
               >

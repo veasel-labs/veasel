@@ -3,6 +3,7 @@
 # ci.yml, this list, nor excluded-v-tests.txt.
 acp_client_test.v
 acp_server_test.v
+agent_batch_tools_test.v
 agent_token_budget_api_test.v
 agent_token_budget_test.v
 api_auth_acl_test.v
@@ -51,6 +52,7 @@ mcp_oauth_tokens_test.v
 mcp_stdio_fail_closed_test.v
 model_context_test.v
 model_credential_binding_test.v
+model_role_router_test.v
 orchestration_worktree_acceptance_test.v
 platform_validation_test.v
 plugins_components_test.v

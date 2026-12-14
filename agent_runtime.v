@@ -255,33 +255,36 @@ fn agent_code_change_tools_for_progress(tools []AgentToolDefinition, explicit_re
 	}
 	if followthrough_retried && workspace_read_count == 0 {
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'workspace_search'])
+			'batch_read_tools', 'workspace_search'])
 	}
 	if workspace_read_count > 0 && workspace_search_performed && workspace_read_after_search {
 		// A first successful read may be an unrelated file or a bounded excerpt.
 		// Keep focused search and read available so the model can locate the target
 		// without reopening broad directory enumeration or gaining shell access.
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'workspace_search', 'workspace_propose_file_edit', 'workspace_propose_file_content'])
+			'batch_read_tools', 'workspace_search', 'workspace_propose_file_edit',
+			'workspace_propose_file_content'])
 	}
 	if workspace_read_count > 0 {
 		// Require a matching focused search and a subsequent read before edits are
 		// available; a one-file opportunistic edit is not enough context.
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'workspace_search'])
+			'batch_read_tools', 'workspace_search'])
 	}
 	if followthrough_retried {
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'workspace_search', 'workspace_propose_file_edit', 'workspace_propose_file_content'])
+			'batch_read_tools', 'workspace_search', 'workspace_propose_file_edit',
+			'workspace_propose_file_content'])
 	}
-	return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch', 'workspace_search'])
+	return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch', 'batch_read_tools',
+		'workspace_search'])
 }
 
 fn agent_code_change_tools_after_edit_failures(tools []AgentToolDefinition, explicit_request bool,
 	failed_edit_proposals int) []AgentToolDefinition {
 	if explicit_request && failed_edit_proposals > max_agent_code_change_edit_recovery_attempts {
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'workspace_search'])
+			'batch_read_tools', 'workspace_search'])
 	}
 	return tools
 }
@@ -340,10 +343,10 @@ fn agent_tool_allows_parallel_readonly(name string) bool {
 }
 
 // Count all built-in read-only exploration toward the code-change nudge. This
-// is broader than parallel safety: skill reads and subagent runs stay serial.
+// is broader than parallel safety: skill reads, batch_read_tools, and subagent runs stay serial.
 fn agent_tool_is_readonly_exploration(name string) bool {
 	return agent_tool_allows_parallel_readonly(name)
-		|| name in ['workspace_diagnostics', 'subagent_run', 'agent_skill_load',
+		|| name in ['batch_read_tools', 'workspace_diagnostics', 'subagent_run', 'agent_skill_load',
 			'agent_skill_read_resource', mcp_lazy_tool_describe_name, mcp_lazy_tool_search_name]
 }
 
@@ -1118,6 +1121,7 @@ fn workspace_agent_tools() []AgentToolDefinition {
 			description:    'Read up to 12 files/ranges in one call (optional hash_anchors).'
 			raw_parameters: '{"type":"object","properties":{"requests":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"line_count":{"type":"integer"},"end_line":{"type":"integer"},"hash_anchors":{"type":"boolean"}},"required":["path"]}}},"required":["requests"]}'
 		},
+		batch_read_tools_definition(),
 		AgentToolDefinition{
 			name:        'workspace_search'
 			description: 'Search workspace files for a literal phrase or up to 4 ranked terms (query <=256 B).'
@@ -1375,6 +1379,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	mut acceptance_review_tool_rounds := 0
 	mut read_only_tool_calls := 0
 	mut exploration_nudged := false
+	role_router_cfg := model_role_router_config_from_env()
 	for round in 0 .. max_agent_turn_rounds {
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
@@ -1421,11 +1426,26 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		} else {
 			on_text_delta
 		}
+		round_model_override := if !installed_cli_provider && model_config_override == none
+			&& role_router_cfg.has_any_override() {
+			routed_cfg, _ := route_model_config_for_turn(provider_config, role_router_cfg,
+				ModelRoleTurnContext{
+					messages:            messages
+					round:               round
+					code_change_request: code_change_request
+					edit_phase_active:   edit_proposal_attempted || workspace_effect_applied
+					has_tool_results:    tool_calls > 0
+					acceptance_review:   acceptance_review_started
+				})
+			?ModelConfig(routed_cfg)
+		} else {
+			model_config_override
+		}
 		output := app.complete_agent_with_model_override(mut turn_ctx, session_id, messages, turn_tools,
 			code_change_request && (!edit_proposal_attempted || (verification_required
 				&& workspace_effect_applied && !verification_succeeded && !verification_failed)),
 			stream_text_delta, request_deadline,
-			provider_pool, model_config_override) or {
+			provider_pool, round_model_override) or {
 			if buffer_provider_text && buffered_text.len > 0
 				&& !agent_discard_buffered_text_on_provider_error(code_change_request) {
 				on_text_delta(buffered_text) or { return err }
@@ -2110,6 +2130,9 @@ fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontex
 			app.record_mcp_lazy_hydrated_tools(session_id, newly_hydrated)
 		}
 		return result
+	}
+	if call.function.name == 'batch_read_tools' {
+		return execute_batch_read_tools_call(root, call, policy, skill_context.tool_policy)
 	}
 	if call.function.name == 'agent_skill_load' {
 		if policy.isolated {

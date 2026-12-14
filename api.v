@@ -154,6 +154,15 @@ pub:
 	query string
 }
 
+struct LSPPositionInput {
+pub:
+	session_id string @[json: 'session_id'; omitempty]
+	directory  string @[omitempty]
+	path       string
+	line       int
+	character  int
+}
+
 struct WorkspaceRepositoryMapResponse {
 pub:
 	text                  string
@@ -320,6 +329,7 @@ pub:
 	allow_autonomous      bool
 	allow_auto_edit       bool
 	turn_facts            &TurnFactsRegistry
+	lsp_manager           &LSPManager
 }
 
 fn new_app(store &Store, plugin_directory string) &App {
@@ -342,6 +352,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 			|| os.getenv('VEASEL_ALLOW_AUTONOMOUS_EXECUTION') == '1'
 		session_turn_locks:          session_turn_locks
 		turn_facts:                  new_turn_facts_registry()
+		lsp_manager:                 new_lsp_manager()
 		repository_map_symbol_cache: new_repository_map_symbol_cache()
 		operation_registry:          &TurnOperationRegistry{
 			mutex:            sync.new_mutex()
@@ -600,6 +611,8 @@ fn (mut app App) close() {
 	app.cancel_all_teamwork_runs()
 	app.wait_for_turn_operations()
 	app.wait_for_shell_operations()
+	mut lsp := app.lsp_manager
+	lsp.close()
 	mut registry := app.operation_registry
 	mut workers := registry.provider_workers
 	workers.wait()
@@ -1000,6 +1013,115 @@ pub fn (app &App) get_workspace_repository_map(mut ctx Context, id string) veb.R
 		untrusted:             true
 		ranked_paths:          result.ranked_paths
 	})
+}
+
+fn (app &App) resolve_lsp_workspace_root(session_id string, directory string) !(string, bool) {
+	sid := session_id.trim_space()
+	if sid.len > 0 {
+		session := app.store.get_session(sid) or { return error('session not found') }
+		return session.directory, false
+	}
+	dir := directory.trim_space()
+	if dir.len == 0 {
+		return '', false
+	}
+	if !os.is_dir(dir) {
+		return error('workspace directory does not exist')
+	}
+	return os.real_path(dir), false
+}
+
+@['/v1/lsp/status'; get]
+pub fn (app &App) get_lsp_status(mut ctx Context) veb.Result {
+	session_id := ctx.query['session_id'] or { '' }
+	directory := ctx.query['directory'] or { '' }
+	root, _ := app.resolve_lsp_workspace_root(session_id, directory) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut lsp := app.lsp_manager
+	return ctx.json(lsp.status(root))
+}
+
+@['/v1/lsp/diagnostics'; get]
+pub fn (app &App) get_lsp_diagnostics(mut ctx Context) veb.Result {
+	session_id := ctx.query['session_id'] or { '' }
+	directory := ctx.query['directory'] or { '' }
+	path := ctx.query['path'] or { '' }
+	root, _ := app.resolve_lsp_workspace_root(session_id, directory) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	if root.len == 0 {
+		return json_request_error(mut ctx, 'session_id or directory is required')
+	}
+	mut lsp := app.lsp_manager
+	result := lsp.diagnostics(root, path) or { return json_request_error(mut ctx, err.msg()) }
+	return ctx.json(result)
+}
+
+@['/v1/lsp/hover'; post]
+pub fn (app &App) post_lsp_hover(mut ctx Context) veb.Result {
+	input := json2.decode[LSPPositionInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Request body must be valid JSON')
+	}
+	root, _ := app.resolve_lsp_workspace_root(input.session_id, input.directory) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	if root.len == 0 {
+		return json_request_error(mut ctx, 'session_id or directory is required')
+	}
+	if input.path.trim_space().len == 0 {
+		return json_request_error(mut ctx, 'path is required')
+	}
+	mut lsp := app.lsp_manager
+	result := lsp.hover(root, input.path, input.line, input.character) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/lsp/definition'; post]
+pub fn (app &App) post_lsp_definition(mut ctx Context) veb.Result {
+	input := json2.decode[LSPPositionInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Request body must be valid JSON')
+	}
+	root, _ := app.resolve_lsp_workspace_root(input.session_id, input.directory) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	if root.len == 0 {
+		return json_request_error(mut ctx, 'session_id or directory is required')
+	}
+	if input.path.trim_space().len == 0 {
+		return json_request_error(mut ctx, 'path is required')
+	}
+	mut lsp := app.lsp_manager
+	result := lsp.definition(root, input.path, input.line, input.character) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
 }
 
 @['/v1/plugins'; get]

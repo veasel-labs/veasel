@@ -12,6 +12,8 @@ context_handoff_runtime_test.v
 context_handoff_test.v
 cost_schedule_test.v
 cross_provider_subagent_acceptance_test.v
+editor_buffer_test.v
+editor_transaction_test.v
 eval_otlp_test.v
 eval_test.v
 execution_policy_test.v

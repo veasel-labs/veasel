@@ -304,6 +304,7 @@ pub struct App {
 	teamwork_mutex              &sync.Mutex
 	teamwork_cancels            map[string]TeamworkCancelEntry
 	cli_provider_cache          &ProviderCliStatusCache
+	editor_manager              &EditorSessionManager
 mut:
 	teamwork_closing bool
 pub:
@@ -360,6 +361,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 		teamwork_mutex:              sync.new_mutex()
 		teamwork_cancels:            map[string]TeamworkCancelEntry{}
 		cli_provider_cache:          new_provider_cli_status_cache()
+		editor_manager:              new_editor_session_manager()
 	}
 	// Queued Prefer: respond-async turns survive store reopen; resume workers now.
 	mut mutable_store := store
@@ -2903,4 +2905,234 @@ fn stream_events(mut ctx Context, store &Store, start_after int) {
 		time.sleep(250 * time.millisecond)
 	}
 	stream.close()
+}
+
+// --- Native Code Editor Engine HTTP API ---
+
+const max_editor_edit_request_bytes = 2_097_152
+
+struct EditorOpenInput {
+pub:
+	session_id string @[json: 'session_id']
+	path       string
+	start_line int @[json: 'start_line'; omitempty]
+	end_line   int @[json: 'end_line'; omitempty]
+}
+
+struct EditorBufferIDInput {
+pub:
+	buffer_id string @[json: 'buffer_id']
+}
+
+struct EditorEditInput {
+pub:
+	buffer_id        string @[json: 'buffer_id']
+	expected_version ?u64   @[json: 'expected_version']
+	edits            []TextEdit
+	selections       []SelectionRange @[omitempty]
+	primary          int              @[omitempty]
+}
+
+struct EditorSaveInput {
+pub:
+	buffer_id string @[json: 'buffer_id']
+	force     bool   @[omitempty]
+}
+
+struct EditorCloseResult {
+pub:
+	closed    bool
+	buffer_id string @[json: 'buffer_id']
+}
+
+@['/v1/editor/open'; post]
+pub fn (app &App) editor_open(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 8_192 {
+		return json_request_error(mut ctx, 'Editor open request exceeds the size limit')
+	}
+	input := json2.decode[EditorOpenInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with session_id and path fields')
+	}
+	session_id := input.session_id.trim_space()
+	if session_id.len == 0 {
+		return json_request_error(mut ctx, 'session_id is required')
+	}
+	session := app.store.get_session(session_id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	mut mgr := app.editor_manager
+	snapshot := mgr.open_buffer(session.id, session.directory, input.path, input.start_line,
+		input.end_line) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(snapshot)
+}
+
+@['/v1/editor/buffer'; get]
+pub fn (app &App) editor_get_buffer(mut ctx Context) veb.Result {
+	buffer_id := ctx.query['buffer_id'] or { '' }.trim_space()
+	if buffer_id.len == 0 {
+		return json_request_error(mut ctx, 'buffer_id query parameter is required')
+	}
+	start_line := strconv.atoi(ctx.query['start_line'] or { '0' }) or {
+		return json_request_error(mut ctx, 'start_line must be an integer')
+	}
+	end_line := strconv.atoi(ctx.query['end_line'] or { '0' }) or {
+		return json_request_error(mut ctx, 'end_line must be an integer')
+	}
+	mut mgr := app.editor_manager
+	snapshot := mgr.get_buffer(buffer_id, start_line, end_line) or {
+		if err.msg() == 'editor buffer not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(snapshot)
+}
+
+@['/v1/editor/edit'; post]
+pub fn (app &App) editor_edit(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_editor_edit_request_bytes {
+		return json_request_error(mut ctx, 'Editor edit request exceeds the 2 MiB limit')
+	}
+	input := json2.decode[EditorEditInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with buffer_id and edits fields')
+	}
+	buffer_id := input.buffer_id.trim_space()
+	if buffer_id.len == 0 {
+		return json_request_error(mut ctx, 'buffer_id is required')
+	}
+	sel := if input.selections.len > 0 {
+		s := new_selection(input.selections, input.primary) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		?Selection(s)
+	} else {
+		?Selection(none)
+	}
+	mut mgr := app.editor_manager
+	result := mgr.apply_edits(buffer_id, input.expected_version, input.edits, sel) or {
+		if err.msg() == 'editor buffer not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		if err.msg().starts_with('editor_version_conflict:') {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/editor/undo'; post]
+pub fn (app &App) editor_undo(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 4_096 {
+		return json_request_error(mut ctx, 'Editor undo request exceeds the size limit')
+	}
+	input := json2.decode[EditorBufferIDInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with a buffer_id field')
+	}
+	buffer_id := input.buffer_id.trim_space()
+	if buffer_id.len == 0 {
+		return json_request_error(mut ctx, 'buffer_id is required')
+	}
+	mut mgr := app.editor_manager
+	result := mgr.undo(buffer_id) or {
+		if err.msg() == 'editor buffer not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/editor/redo'; post]
+pub fn (app &App) editor_redo(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 4_096 {
+		return json_request_error(mut ctx, 'Editor redo request exceeds the size limit')
+	}
+	input := json2.decode[EditorBufferIDInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with a buffer_id field')
+	}
+	buffer_id := input.buffer_id.trim_space()
+	if buffer_id.len == 0 {
+		return json_request_error(mut ctx, 'buffer_id is required')
+	}
+	mut mgr := app.editor_manager
+	result := mgr.redo(buffer_id) or {
+		if err.msg() == 'editor buffer not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/editor/save'; post]
+pub fn (app &App) editor_save(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 4_096 {
+		return json_request_error(mut ctx, 'Editor save request exceeds the size limit')
+	}
+	input := json2.decode[EditorSaveInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with a buffer_id field')
+	}
+	buffer_id := input.buffer_id.trim_space()
+	if buffer_id.len == 0 {
+		return json_request_error(mut ctx, 'buffer_id is required')
+	}
+	mut mgr := app.editor_manager
+	result := mgr.save(buffer_id, input.force) or {
+		if err.msg() == 'editor buffer not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		if err.msg().starts_with('editor_external_modification:') {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/editor/buffer'; delete]
+pub fn (app &App) editor_close_buffer(mut ctx Context) veb.Result {
+	mut buffer_id := ctx.query['buffer_id'] or { '' }.trim_space()
+	if buffer_id.len == 0 && ctx.req.data.len > 0 && ctx.req.data.len <= 4_096 {
+		if input := json2.decode[EditorBufferIDInput](ctx.req.data) {
+			buffer_id = input.buffer_id.trim_space()
+		}
+	}
+	if buffer_id.len == 0 {
+		return json_request_error(mut ctx, 'buffer_id is required')
+	}
+	mut mgr := app.editor_manager
+	mgr.close_buffer(buffer_id) or {
+		if err.msg() == 'editor buffer not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(EditorCloseResult{
+		closed:    true
+		buffer_id: buffer_id
+	})
 }

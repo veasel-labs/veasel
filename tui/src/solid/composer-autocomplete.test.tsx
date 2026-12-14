@@ -309,7 +309,8 @@ describe("SolidComposer autocomplete", () => {
     await setup.renderOnce()
 
     const frame = setup.captureCharFrame()
-    expect(frame).toContain("❯")
+    expect(frame).toContain("›")
+    expect(frame).toContain("╭")
     expect(frame).toContain("◆ claude-sonnet")
     expect(frame).toContain("accept-edits")
     expect(frame).toContain("coder")

@@ -16,8 +16,10 @@ import {
 import { scrollOffsetFromBottom, transcriptBelowCue, transcriptSegmentLines } from "../transcript-scroll"
 import { prefersReducedMotion, streamingCursorForMotion } from "../reduced-motion"
 import {
-  activityItemLine,
+  activityCollapsedSummary,
   activityToggleShortcut,
+  activityToolGlyph,
+  formatToolDuration,
   isGroupExpanded,
   latestActivityGroupId,
   projectTranscriptBlocks,
@@ -27,6 +29,7 @@ import {
   type ToolCallItem,
   type TranscriptBlock,
 } from "./activity-group"
+import { diffRenderableTheme } from "../diff-view"
 import {
   blockMountWeight,
   blocksAfter,
@@ -134,15 +137,39 @@ function SegmentSpan(props: { segment: TranscriptSegment }) {
   )
 }
 
+function lineDiffBg(line: TranscriptSegment[], colors: Theme): string | undefined {
+  const firstTone = line.find((segment) => segment.text.trim().length > 0)?.tone
+  if (firstTone === "diffAdd") return diffRenderableTheme(colors).addedBg
+  if (firstTone === "diffRemove") return diffRenderableTheme(colors).removedBg
+  return undefined
+}
+
 function SegmentLines(props: { segments: TranscriptSegment[] }) {
+  const colors = useSolidTheme()
   const lines = createMemo(() => transcriptSegmentLines(props.segments))
   return (
     <For each={lines()}>
-      {(line) => (
-        <text width="100%" wrapMode="word">
-          <For each={line}>{(segment) => <SegmentSpan segment={segment} />}</For>
-        </text>
-      )}
+      {(line) => {
+        const bg = () => lineDiffBg(line, colors)
+        return (
+          <Show
+            when={bg()}
+            fallback={
+              <text width="100%" wrapMode="word">
+                <For each={line}>{(segment) => <SegmentSpan segment={segment} />}</For>
+              </text>
+            }
+          >
+            {(diffBg) => (
+              <box width="100%" backgroundColor={diffBg()}>
+                <text width="100%" wrapMode="word">
+                  <For each={line}>{(segment) => <SegmentSpan segment={segment} />}</For>
+                </text>
+              </box>
+            )}
+          </Show>
+        )
+      }}
     </For>
   )
 }
@@ -204,38 +231,65 @@ function ActivityGroupView(props: {
 }) {
   const colors = useSolidTheme()
   const summary = createMemo(() => summarizeActivityGroup(props.block.items))
-  const noun = () => (summary().count === 1 ? "tool" : "tools")
+  const collapsedText = createMemo(() => activityCollapsedSummary(props.block.items))
   const disclosure = () => (props.expanded ? "▾" : "▸")
-  const statusTail = createMemo(() => {
-    const current = summary()
-    if (current.status === "running") {
-      return ` · ◌ busy · ${current.count} ${noun()} · ${current.statusWord}`
-    }
-    if (current.status === "error") {
-      const failed = current.errorCount === 1 ? "1 failed" : `${current.errorCount} failed`
-      return ` · ✖ ${failed} · ${current.count} ${noun()} · ${current.statusWord}`
-    }
-    return ` · ${current.count} ${noun()} · ${current.statusWord}`
-  })
+  const railColor = () => {
+    const status = summary().status
+    if (status === "error") return colors.statusError
+    if (status === "running") return colors.localStatus
+    return colors.panelBorder
+  }
   return (
     <box flexDirection="column" width="100%" marginTop={0} marginBottom={1}>
-      <box flexDirection="row" width="100%" onMouseUp={() => props.onToggle()}>
+      <box
+        flexDirection="row"
+        width="100%"
+        paddingLeft={1}
+        onMouseUp={() => props.onToggle()}
+      >
         <text wrapMode="none">
-          <span style={{ fg: colors.brand }}>
-            <strong>{`${disclosure()} activity`}</strong>
+          <span style={{ fg: colors.muted }}>{`${disclosure()} `}</span>
+          <span style={{ fg: statusFg(summary().status, colors) }}>
+            {collapsedText()}
           </span>
-          <span style={{ fg: statusFg(summary().status, colors) }}>{statusTail()}</span>
           <span style={{ fg: colors.muted }}>{`  (${activityToggleShortcut.label})`}</span>
         </text>
       </box>
       <Show when={props.expanded}>
-        <For each={props.block.items}>
-          {(item) => (
-            <text wrapMode="none">
-              <span style={{ fg: statusFg(item.status, colors) }}>{activityItemLine(item)}</span>
-            </text>
-          )}
-        </For>
+        <box
+          flexDirection="column"
+          width="100%"
+          border={["left"]}
+          borderColor={railColor()}
+          paddingLeft={1}
+          marginLeft={1}
+        >
+          <For each={props.block.items}>
+            {(item) => {
+              const duration = () => formatToolDuration(item.durationMs)
+              return (
+                <text wrapMode="none">
+                  <span style={{ fg: statusFg(item.status, colors) }}>
+                    {`${activityToolGlyph(item.status)} `}
+                  </span>
+                  <Show when={item.status === "running"}>
+                    <span style={{ fg: colors.localStatus }}>{"running  "}</span>
+                  </Show>
+                  <Show when={item.status === "error"}>
+                    <span style={{ fg: colors.statusError }}>{"error  "}</span>
+                  </Show>
+                  <span style={{ fg: colors.body }}>
+                    <strong>{item.name}</strong>
+                  </span>
+                  <span style={{ fg: colors.meta }}>{`  ${item.detail}`}</span>
+                  <Show when={duration()}>
+                    <span style={{ fg: colors.muted }}>{`  ${duration()}`}</span>
+                  </Show>
+                </text>
+              )
+            }}
+          </For>
+        </box>
       </Show>
     </box>
   )
@@ -252,19 +306,24 @@ function ThinkingBlockView(props: {
     <box flexDirection="column" width="100%" marginTop={0} marginBottom={0}>
       <box flexDirection="row" width="100%" onMouseUp={() => props.onToggle()}>
         <text wrapMode="none">
-          <span style={{ fg: colors.muted }}>
+          <span style={{ fg: colors.localStatus }}>
             <strong>{props.expanded ? "▾ thinking" : "▸ thinking"}</strong>
-            {`  (${thinkingToggleShortcut.label})`}
           </span>
+          <span style={{ fg: colors.muted }}>{`  (${thinkingToggleShortcut.label})`}</span>
         </text>
       </box>
       <Show when={props.expanded}>
-        <text wrapMode="word">
-          <span style={{ fg: colors.muted }}>
-            {"  "}
-            {props.text}
-          </span>
-        </text>
+        <box
+          width="100%"
+          border={["left"]}
+          borderColor={colors.panelBorder}
+          paddingLeft={1}
+          marginLeft={1}
+        >
+          <text wrapMode="word">
+            <span style={{ fg: colors.muted }}>{props.text}</span>
+          </text>
+        </box>
       </Show>
     </box>
   )
@@ -310,7 +369,7 @@ function MessageBlockView(props: {
       flexShrink={0}
       border={isUser() ? ["left"] : []}
       borderColor={colors.brand}
-      backgroundColor={isUser() ? colors.inputBg : colors.shellBg}
+      backgroundColor={isUser() ? colors.panelBg : colors.shellBg}
       paddingLeft={1}
       paddingRight={isUser() ? 1 : 0}
       marginBottom={1}

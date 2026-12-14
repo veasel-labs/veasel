@@ -423,7 +423,7 @@ def run_tui_conpty(
         close(output_write)
 
         home_markers = (
-            (b"VEASEL CODE", b"your local workspace", b"/connect")
+            ("◆ VEASEL".encode(), b"local workspace", b"/connect")
             if first_run
             else (b"connected", b"SESSIONS", b"VEASEL")
         )

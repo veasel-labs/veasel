@@ -150,6 +150,7 @@ function DialogBackdrop(props: ParentProps<{ onDismiss: () => void; size?: Dialo
         flexDirection="column"
         backgroundColor={colors.panelBg}
         border
+        borderStyle="rounded"
         borderColor={colors.headerBorder}
         paddingTop={geometry().paddingY}
         paddingBottom={geometry().paddingY}

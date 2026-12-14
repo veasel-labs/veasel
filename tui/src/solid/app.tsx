@@ -11,6 +11,11 @@ import {
   type TranscriptVerbosity,
 } from "./transcript-verbosity"
 import { HomeSplash } from "./component/home-splash"
+import {
+  PrecisionHeader,
+  headerStatusColor,
+  truncateHeaderStatus,
+} from "./component/precision-header"
 import { useSolidTheme, useSolidThemeState, SolidThemeProvider } from "./theme"
 import {
   buildPaletteCommands,
@@ -79,22 +84,7 @@ import {
 import { defaultThemeId, resolveTheme, type Theme } from "../themes"
 import type { ActiveReview } from "../active-review"
 
-/** Strictly cap right-hand header status so it never collides with `VEASEL / CODE`. */
-export function truncateHeaderStatus(text: string, columns: number, leftWidth: number): string {
-  const singleLine = text.replace(/[\r\n]+/g, " ").trim()
-  const max = Math.max(8, columns - leftWidth - 4)
-  if (singleLine.length <= max) return singleLine
-  return `${singleLine.slice(0, max - 1).trimEnd()}…`
-}
-
-/** Map leading status glyphs to semantic header colors. */
-export function headerStatusColor(text: string, colors: Theme): string {
-  const trimmed = text.trimStart()
-  if (trimmed.startsWith("✖")) return colors.statusError
-  if (trimmed.startsWith("▲")) return colors.statusWarn
-  if (/^[◌◍○]/.test(trimmed)) return colors.brand
-  return colors.localStatus
-}
+export { truncateHeaderStatus, headerStatusColor }
 
 export type SolidAppProps = {
   status?: string
@@ -210,12 +200,6 @@ function AppShell(props: SolidAppProps) {
     const pending = pendingStatusForReviews(reviews())
     if (pending) return pending
     return props.status ?? "LOCAL · Solid shell"
-  })
-  const showInline = () => inlineMode() && terminalColumns() >= 56
-  const headerLeftWidth = () => (showInline() ? 22 : 13)
-  const headerStatusText = createMemo(() => {
-    const raw = /^[●▲✖◌◍○]/.test(status()) ? status() : `● ${status()}`
-    return truncateHeaderStatus(raw, terminalColumns(), headerLeftWidth())
   })
 
   const openReviews = () => {
@@ -590,32 +574,12 @@ function AppShell(props: SolidAppProps) {
       flexDirection="column"
       backgroundColor={colors.shellBg}
     >
-      <box
-        width="100%"
-        height={1}
-        flexShrink={0}
-        flexDirection="row"
-        justifyContent="space-between"
-        alignItems="center"
-        gap={2}
-        backgroundColor={colors.headerBg}
-        paddingLeft={1}
-        paddingRight={1}
-      >
-        <text flexShrink={0} wrapMode="none">
-          <span style={{ fg: colors.brand }}><strong>VEASEL</strong></span>
-          <span style={{ fg: colors.muted }}> / </span>
-          <span style={{ fg: colors.headerTitle }}>CODE</span>
-          <Show when={showInline()}>
-            <span style={{ fg: colors.muted }}> · inline</span>
-          </Show>
-        </text>
-        <box flexShrink={1} overflow="hidden">
-          <text fg={headerStatusColor(headerStatusText(), colors)} wrapMode="none">
-            {headerStatusText()}
-          </text>
-        </box>
-      </box>
+      <PrecisionHeader
+        directory={directory()}
+        modelBadge={`${activeModel().providerID}/${activeModel().modelID}`}
+        inlineMode={inlineMode()}
+        status={status()}
+      />
 
       <Show
         when={messages().length > 0 || props.streaming}
@@ -637,22 +601,20 @@ function AppShell(props: SolidAppProps) {
       >
         <box
           width="100%"
-          height={3}
+          height={1}
           flexShrink={0}
           flexDirection="row"
           alignItems="center"
           backgroundColor={colors.panelBg}
-          border
-          borderColor={colors.panelBorder}
           paddingLeft={1}
           paddingRight={1}
         >
-          <text fg={colors.muted} wrapMode="none">SESSION </text>
-          <text fg={colors.body} wrapMode="none">{sessionTitle()}</text>
-          <text fg={colors.muted} wrapMode="none">
-            {" "}
-            · {paletteShortcut.label} commands · {activityToggleShortcut.label} activity ·{" "}
-            {reviewShortcut.label} reviews
+          <text wrapMode="none">
+            <span style={{ fg: colors.brand }}>● </span>
+            <span style={{ fg: colors.body }}><strong>{sessionTitle()}</strong></span>
+            <span style={{ fg: colors.muted }}>
+              {`  ·  ${paletteShortcut.label} commands · ${activityToggleShortcut.label} activity · ${reviewShortcut.label} reviews`}
+            </span>
           </text>
         </box>
 

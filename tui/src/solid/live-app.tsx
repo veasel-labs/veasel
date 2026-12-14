@@ -26,7 +26,7 @@ import { formatProviderConnectionError } from "../settings-errors"
 import { homeFooterHintForWidth, sessionFooterForMode } from "../footer-hints"
 import { pathMentionAt } from "../path-autocomplete"
 import { skillMentionAt } from "../skill-autocomplete"
-import { headerStatusColor, truncateHeaderStatus } from "./app"
+import { PrecisionHeader } from "./component/precision-header"
 import {
   isBuiltinThemeId,
   resolveTheme,
@@ -3604,8 +3604,6 @@ function LiveAppShell(props: LiveAppProps) {
     turnController?.abort()
   })
 
-  const showInline = () => inlineMode() && terminalColumns() >= 56
-  const headerLeftWidth = () => (showInline() ? 22 : 13)
   const rawHeaderStatus = createMemo(() => {
     const pendingCount = totalPendingReviews(countsFromReviews(currentPendingReviewItems()))
     const teamworkCue = activeTeamworkCue()
@@ -3624,9 +3622,6 @@ function LiveAppShell(props: LiveAppProps) {
     }
     return terminalColumns() < 44 ? (status().split("·")[0]?.trimEnd() ?? status()) : status()
   })
-  const headerStatusText = createMemo(() =>
-    truncateHeaderStatus(rawHeaderStatus(), terminalColumns(), headerLeftWidth()),
-  )
   const sessionFooterText = createMemo(() => {
     const cols = terminalColumns()
     const pendingCount = totalPendingReviews(countsFromReviews(currentPendingReviewItems()))
@@ -3655,32 +3650,12 @@ function LiveAppShell(props: LiveAppProps) {
       flexDirection="column"
       backgroundColor={colors.shellBg}
     >
-      <box
-        width="100%"
-        height={1}
-        flexShrink={0}
-        flexDirection="row"
-        justifyContent="space-between"
-        alignItems="center"
-        gap={2}
-        backgroundColor={colors.headerBg}
-        paddingLeft={1}
-        paddingRight={1}
-      >
-        <text flexShrink={0} wrapMode="none">
-          <span style={{ fg: colors.brand }}><strong>VEASEL</strong></span>
-          <span style={{ fg: colors.muted }}> / </span>
-          <span style={{ fg: colors.headerTitle }}>CODE</span>
-          <Show when={showInline()}>
-            <span style={{ fg: colors.muted }}> · inline</span>
-          </Show>
-        </text>
-        <box flexShrink={1} overflow="hidden">
-          <text fg={headerStatusColor(headerStatusText(), colors)} wrapMode="none">
-            {headerStatusText()}
-          </text>
-        </box>
-      </box>
+      <PrecisionHeader
+        directory={directory()}
+        modelBadge={activeModelPill()}
+        inlineMode={inlineMode()}
+        status={rawHeaderStatus()}
+      />
 
       <Show
         when={inSession()}

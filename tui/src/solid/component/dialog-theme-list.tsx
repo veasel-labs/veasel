@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { themes, type BuiltinThemeId } from "../../themes"
+import { defaultThemeId, themes, type BuiltinThemeId } from "../../themes"
 import { DialogSelect, openDialogSelect } from "../ui/dialog-select"
 import { useDialog } from "../ui/dialog"
 
@@ -21,8 +21,9 @@ export function DialogThemeList(props: DialogThemeListProps) {
       options={builtinIds.map((id) => ({
         title: id,
         value: id,
+        description: themes[id].description,
         category: "Builtin",
-        searchText: id === "mint" ? "default veasel" : id,
+        searchText: id === defaultThemeId ? `default veasel ${id}` : id,
       }))}
       onSelect={(option) => props.onSelect?.(option.value)}
     />
@@ -42,8 +43,9 @@ export function openDialogThemeList(
     options: builtinIds.map((id) => ({
       title: id,
       value: id,
+      description: themes[id].description,
       category: "Builtin",
-      searchText: id === "mint" ? "default veasel" : id,
+      searchText: id === defaultThemeId ? `default veasel ${id}` : id,
     })),
     onMove: (option) => props.onPreview?.(option.value),
     onSelect: (option) => {

@@ -62,10 +62,10 @@ export type TranscriptInput = {
 
 // Spoken role words stay in the plain-text transcript so roles remain clear
 // without color (and when the row is copied). Brand lives in the header.
-export const userLabel = "● you"
-export const assistantLabel = "◆ assistant"
-export const systemLabel = "○ system"
-export const toolLabel = "▸ tool"
+export const userLabel = "▸ You"
+export const assistantLabel = "◆ Veasel"
+export const systemLabel = "○ System"
+export const toolLabel = "⚙ Tool"
 export const streamingCursor = "█"
 
 type TurnKind = "user" | "assistant" | "system" | "tool"

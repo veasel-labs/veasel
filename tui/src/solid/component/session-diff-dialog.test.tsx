@@ -70,7 +70,7 @@ test("session diff highlights filetype syntax with the themed diff style", async
     await setup.renderOnce()
     // The keyword token must carry the themed keyword color, proving the
     // themed style reached the DiffRenderable's code blocks.
-    const keyword = RGBA.fromHex(themes.mint.brand)
+    const keyword = RGBA.fromHex(themes.obsidian.brand)
     await setup.waitFor(() =>
       setup
         .captureSpans()

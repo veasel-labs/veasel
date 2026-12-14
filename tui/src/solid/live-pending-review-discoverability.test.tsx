@@ -247,7 +247,7 @@ test("LiveApp exposes pending shell reviews and approves only through the review
     let settledHeader = ""
     for (let attempt = 0; attempt < 120; attempt++) {
       await setup.renderOnce()
-      settledHeader = setup.captureCharFrame().split("\n").find((line) => line.includes("VEASEL / CODE")) ?? ""
+      settledHeader = setup.captureCharFrame().split("\n").find((line) => line.includes("◆ VEASEL")) ?? ""
       if (settledHeader.includes("connected") && !settledHeader.includes("pending")) break
       await Bun.sleep(5)
     }
@@ -289,7 +289,7 @@ test("compact LiveApp opens a newly pending review without hiding the review sho
     await until(setup, "▲ 1 pending")
     const frame = setup.captureCharFrame()
     expect(frame).toContain("Ctrl+R reviews")
-    const statusLine = frame.split("\n").find((line) => line.includes("VEASEL / CODE"))
+    const statusLine = frame.split("\n").find((line) => line.includes("◆ VEASEL"))
     expect(statusLine).toContain("▲ 1 pending")
   } finally {
     setup.renderer.destroy()

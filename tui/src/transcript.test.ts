@@ -27,7 +27,7 @@ describe("transcriptSegments", () => {
     expect(segments).toContainEqual({ text: assistantLabel, tone: "assistantLabel" })
     expect(segments).toContainEqual({ text: "  The Windows job times out.", tone: "assistantText" })
     expect(transcriptPlainText(segments)).toBe(
-      "fix tests\n/work/app\n\n● you\n  Why does CI fail?\n\n◆ assistant\n  The Windows job times out.",
+      "fix tests\n/work/app\n\n▸ You\n  Why does CI fail?\n\n◆ Veasel\n  The Windows job times out.",
     )
   })
 
@@ -38,7 +38,7 @@ describe("transcriptSegments", () => {
       streamingText: "Reading",
       streaming: true,
     }))
-    expect(text).toBe(`● you  ·  sending\n  add a test\n\n◆ assistant  ·  streaming…\n  Reading${streamingCursor}`)
+    expect(text).toBe(`▸ You  ·  sending\n  add a test\n\n◆ Veasel  ·  streaming…\n  Reading${streamingCursor}`)
   })
 
   test("keeps the streaming label when Markdown owns the live body", () => {
@@ -48,7 +48,7 @@ describe("transcriptSegments", () => {
       streaming: true,
       streamingBodyMode: "external",
     }))
-    expect(text).toBe("◆ assistant  ·  streaming…\n")
+    expect(text).toBe("◆ Veasel  ·  streaming…\n")
     expect(text).not.toContain("# Heading")
   })
 
@@ -63,7 +63,7 @@ describe("transcriptSegments", () => {
       assistantBodyMode: "external-latest",
     }))
     expect(text).toContain("  older reply")
-    expect(text).toContain("◆ assistant\n")
+    expect(text).toContain("◆ Veasel\n")
     expect(text).not.toContain("# Done")
     expect(text).not.toContain("shipped")
   })
@@ -74,7 +74,7 @@ describe("transcriptSegments", () => {
       streamingText: "",
       streaming: true,
     }))
-    expect(text).toBe(`◆ assistant  ·  streaming…\n  ${streamingCursor}`)
+    expect(text).toBe(`◆ Veasel  ·  streaming…\n  ${streamingCursor}`)
   })
 
   test("accepts an override streaming cursor for reduced-motion frames", () => {
@@ -84,13 +84,13 @@ describe("transcriptSegments", () => {
       streaming: true,
       streamingCursor: "·",
     }))
-    expect(text).toBe("◆ assistant  ·  streaming…\n  hi·")
+    expect(text).toBe("◆ Veasel  ·  streaming…\n  hi·")
   })
 
   test("labels an interrupted response as partial without a cursor", () => {
     const segments = transcriptSegments({ messages: [], streamingText: "half", streaming: false })
     expect(segments).toContainEqual({ text: "  ·  partial response", tone: "status" })
-    expect(transcriptPlainText(segments)).toBe("◆ assistant  ·  partial response\n  half")
+    expect(transcriptPlainText(segments)).toBe("◆ Veasel  ·  partial response\n  half")
   })
 
   test("shows the empty-state hint and the older-history hint", () => {
@@ -152,7 +152,7 @@ describe("transcriptSegments", () => {
     const text = transcriptPlainText(transcriptSegments({
       messages: [{ role: "assistant", content }],
     }))
-    expect(text).toBe(`◆ assistant\n  Before\n  \`\`\`ts\n  const n = 1\n  \`\`\`\n  After`)
+    expect(text).toBe(`◆ Veasel\n  Before\n  \`\`\`ts\n  const n = 1\n  \`\`\`\n  After`)
     expect(transcriptSegments({
       messages: [{ role: "assistant", content }],
     })).toContainEqual({ text: "ts", tone: "codeLang" })
@@ -180,7 +180,7 @@ describe("transcriptSegments", () => {
     ])
     expect(transcriptPlainText(transcriptSegments({
       messages: [{ role: "assistant", content }],
-    }))).toBe(`◆ assistant\n  ${content}`)
+    }))).toBe(`◆ Veasel\n  ${content}`)
   })
 
   test("tones list markers and markdown links in streamed prose", () => {
@@ -225,6 +225,6 @@ describe("transcriptSegments", () => {
     const text = transcriptPlainText(transcriptSegments({
       messages: [{ role: "assistant", content: "line one\nline two" }],
     }))
-    expect(text).toBe("◆ assistant\n  line one\n  line two")
+    expect(text).toBe("◆ Veasel\n  line one\n  line two")
   })
 })

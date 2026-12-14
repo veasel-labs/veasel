@@ -24,7 +24,7 @@ const ThemeContext = createContext<SolidThemeState>()
 export function SolidThemeProvider(props: ParentProps<{ initialTheme?: ThemeId }>) {
   const saved = props.initialTheme ?? loadThemeId()
   const [themeId, setThemeId] = createSignal<ThemeId>(isThemeId(saved) ? saved : defaultThemeId)
-  const colors = new Proxy(themes.mint, {
+  const colors = new Proxy(themes[defaultThemeId], {
     get(_target, key: keyof Theme) {
       return resolveTheme(themeId())[key]
     },
@@ -49,12 +49,12 @@ export function useSolidThemeState(): SolidThemeState {
 
 /** Standalone component fixtures retain the default theme without shared global state. */
 export function useSolidTheme(): Theme {
-  return useContext(ThemeContext)?.colors ?? themes.mint
+  return useContext(ThemeContext)?.colors ?? themes[defaultThemeId]
 }
 
 // Map transcript tones to semantic theme colors — same pairing as classic-main.ts
 // buildTranscriptStyles, so Solid and imperative paths stay visually aligned.
-export function solidToneFg(tone: TranscriptTone, theme: Theme = themes.mint): string {
+export function solidToneFg(tone: TranscriptTone, theme: Theme = themes[defaultThemeId]): string {
   switch (tone) {
     case "title":
       return theme.title

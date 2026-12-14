@@ -230,7 +230,7 @@ describe("Solid transcript scrollbox", () => {
 
     const frame = setup.captureCharFrame()
     expect(frame).toContain("VEASEL")
-    expect(frame).toContain("▸ activity · 2 tools · done  (Ctrl+G)")
+    expect(frame).toContain("▸ ✓ 2 tools · read, grep  (Ctrl+G)")
     // Collapsed by default when done — item details stay hidden.
     expect(frame).not.toContain("summarizeActivityGroup")
     expect(frame).toContain("grouped above")
@@ -272,7 +272,7 @@ describe("Solid transcript scrollbox", () => {
     const frame = setup.captureCharFrame()
     expect(frame).toContain("unique-expand-marker")
     expect(frame).toContain("shell")
-    expect(frame).toMatch(/▾ activity|activity/)
+    expect(frame).toContain("▾ ✓ 2 tools")
   })
 
   test("running groups start expanded with busy status", async () => {
@@ -296,9 +296,9 @@ describe("Solid transcript scrollbox", () => {
     await setup.renderOnce()
 
     const frame = setup.captureCharFrame()
-    expect(frame).toContain("running")
+    expect(frame).toContain("● running")
+    expect(frame).toContain("read")
     expect(frame).toContain("live-file.v")
-    expect(frame).toContain("busy")
   })
 
   test("quiet verbosity hides tools and thinking fences", async () => {

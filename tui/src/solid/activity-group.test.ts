@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  activityCollapsedSummary,
   activityGroupHeader,
   activityGroupStatus,
   activityItemLine,
@@ -93,14 +94,19 @@ describe("activity grouping helpers", () => {
 
   test("header and item lines stay readable without color", () => {
     const items = [
-      toolCallFromMessage({ role: "tool", content: "read: src/main.v", toolName: "read", toolStatus: "done" }, 0),
+      toolCallFromMessage(
+        { role: "tool", content: "read: src/main.v", toolName: "read", toolStatus: "done", durationMs: 12 },
+        0,
+      ),
       toolCallFromMessage({ role: "tool", content: "grep: foo", toolName: "grep", toolStatus: "done" }, 1),
     ]
     expect(activityGroupHeader(items, false)).toMatch(/^▸ activity/)
     expect(activityGroupHeader(items, true)).toMatch(/^▾ activity/)
-    expect(activityItemLine(items[0]!)).toContain("read")
-    expect(activityItemLine(items[0]!)).toContain("done")
+    expect(activityItemLine(items[0]!)).toContain("✓ read")
     expect(activityItemLine(items[0]!)).toContain("src/main.v")
+    expect(activityItemLine(items[0]!)).toContain("(12ms)")
+    expect(activityCollapsedSummary([items[0]!])).toBe("✓ read  src/main.v  (12ms)")
+    expect(activityCollapsedSummary(items)).toBe("✓ 2 tools · read, grep")
   })
 
   test("toggle and default disclosure prefer open while running", () => {

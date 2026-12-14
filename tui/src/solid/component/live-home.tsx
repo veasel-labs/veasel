@@ -102,7 +102,7 @@ export function LiveHome(props: LiveHomeProps) {
               </For>
             </box>
           </Show>
-          <text fg={colors.muted} minHeight={1}>VEASEL CODE{"\n"}your local workspace</text>
+          <text fg={colors.muted} minHeight={1}>◆ VEASEL{"\n"}local workspace</text>
         </box>
 
         <PaneResizeHandle resize={resize} />

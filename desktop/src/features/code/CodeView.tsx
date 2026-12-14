@@ -7,14 +7,22 @@ import { Button, PixelIcon, StatusBadge, useReceipts } from '../../ui';
 import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
 import {
+  activateExtensionHost,
+  executeExtensionCommand,
+  fetchExtensionHostStatus,
+  fetchExtensionsCatalog,
   fetchLspDiagnostics,
   fetchSessionGitChanges,
   fetchSessionGitDiff,
   listSessionWorkspaceFiles,
   probeEditorCapabilities,
   readSessionWorkspaceFile,
+  restartExtensionHost,
   saveSessionWorkspaceFile,
+  stopExtensionHost,
   type EditorCapabilities,
+  type ExtensionCatalogEntry,
+  type ExtensionHostStatus,
   type GitChangeEntry,
   type LspDiagnosticItem,
 } from './codeApi';
@@ -33,7 +41,7 @@ interface OpenBufferTab {
   error: string | null;
 }
 
-type DrawerTab = 'terminal' | 'diagnostics';
+type DrawerTab = 'terminal' | 'diagnostics' | 'extensions';
 
 interface DiffState {
   path: string;
@@ -188,11 +196,16 @@ export default function CodeView() {
   const [quickOpenIndex, setQuickOpenIndex] = useState(0);
   const quickOpenInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Bottom drawer (Terminal / Diagnostics)
+  // Bottom drawer (Terminal / Diagnostics / Extensions)
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('diagnostics');
   const [lspDiagnostics, setLspDiagnostics] = useState<LspDiagnosticItem[]>([]);
   const [workbenchNotices, setWorkbenchNotices] = useState<string[]>([]);
+  const [extHostStatus, setExtHostStatus] = useState<ExtensionHostStatus | null>(null);
+  const [extCatalog, setExtCatalog] = useState<ExtensionCatalogEntry[]>([]);
+  const [extBusy, setExtBusy] = useState(false);
+  const [extCommandInput, setExtCommandInput] = useState('');
+  const [extLastOutput, setExtLastOutput] = useState<string | null>(null);
 
   const changesByPath = useMemo(() => {
     const map = new Map<string, GitChangeEntry>();
@@ -231,6 +244,28 @@ export default function CodeView() {
     },
     [capabilities],
   );
+
+  const refreshExtensions = useCallback(async () => {
+    if (!capabilities.extensionsHost) return;
+    try {
+      const [hostStatus, catalog] = await Promise.all([
+        fetchExtensionHostStatus(capabilities),
+        fetchExtensionsCatalog().catch(() => null),
+      ]);
+      if (catalog?.extensions) {
+        setExtCatalog(catalog.extensions);
+        setExtHostStatus(hostStatus ?? catalog.host_status ?? null);
+      } else {
+        setExtHostStatus(hostStatus);
+      }
+    } catch {
+      // Keep previous state on transient poll errors.
+    }
+  }, [capabilities]);
+
+  useEffect(() => {
+    void refreshExtensions();
+  }, [refreshExtensions]);
 
   // Reload workspace when active session changes.
   useEffect(() => {
@@ -278,12 +313,15 @@ export default function CodeView() {
               : tab,
           ),
         );
+        if (capabilities.extensionsHost) {
+          void refreshExtensions();
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to read file.';
         setTabs((prev) => prev.map((tab) => (tab.path === filePath ? { ...tab, loading: false, error: msg } : tab)));
       }
     },
-    [capabilities, changesByPath, selectedSessionId, tabs],
+    [capabilities, changesByPath, refreshExtensions, selectedSessionId, tabs],
   );
 
   const activeTab = useMemo(() => tabs.find((tab) => tab.path === activeTabPath) ?? null, [activeTabPath, tabs]);
@@ -341,6 +379,87 @@ export default function CodeView() {
       cancelled = true;
     };
   }, [activeTabPath, capabilities, selectedSessionId]);
+
+  const handleActivateExtension = useCallback(
+    async (extensionId: string) => {
+      setExtBusy(true);
+      try {
+        const res = await activateExtensionHost({ extensionId, sessionId: selectedSessionId });
+        pushReceipt({
+          tone: 'ok',
+          title: `Activated ${extensionId}`,
+          detail: `Runtime: ${res.runtime} (${res.state})`,
+        });
+        await refreshExtensions();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to activate extension.';
+        setWorkbenchNotices((prev) => [`Extension activation failed (${extensionId}): ${msg}`, ...prev].slice(0, 12));
+        pushReceipt({ tone: 'err', title: `Activation failed: ${extensionId}`, detail: msg });
+      } finally {
+        setExtBusy(false);
+      }
+    },
+    [pushReceipt, refreshExtensions, selectedSessionId],
+  );
+
+  const handleRunExtensionCommand = useCallback(
+    async (commandId: string) => {
+      const cmd = commandId.trim();
+      if (!cmd) return;
+      setExtBusy(true);
+      try {
+        const res = await executeExtensionCommand(cmd, [], selectedSessionId);
+        setExtLastOutput(`${res.command} -> ${res.result_json ?? 'ok'}`);
+        pushReceipt({
+          tone: 'ok',
+          title: `Executed ${res.command}`,
+          detail: res.result_json ?? `Runtime: ${res.runtime}`,
+        });
+        await refreshExtensions();
+        if (selectedSessionId && capabilities.lsp) {
+          const diagRes = await fetchLspDiagnostics(selectedSessionId, activeTabPath, capabilities);
+          setLspDiagnostics(diagRes.items);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Command execution failed.';
+        setExtLastOutput(`${cmd} -> error: ${msg}`);
+        pushReceipt({ tone: 'err', title: `Command failed: ${cmd}`, detail: msg });
+      } finally {
+        setExtBusy(false);
+      }
+    },
+    [activeTabPath, capabilities, pushReceipt, refreshExtensions, selectedSessionId],
+  );
+
+  const handleRestartExthost = useCallback(async () => {
+    setExtBusy(true);
+    try {
+      const status = await restartExtensionHost(selectedSessionId);
+      setExtHostStatus(status);
+      pushReceipt({ tone: 'ok', title: 'Extension host restarted', detail: `${status.runtime} (PID ${status.pid})` });
+      await refreshExtensions();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to restart extension host.';
+      pushReceipt({ tone: 'err', title: 'Extension host restart failed', detail: msg });
+    } finally {
+      setExtBusy(false);
+    }
+  }, [pushReceipt, refreshExtensions, selectedSessionId]);
+
+  const handleStopExthost = useCallback(async () => {
+    setExtBusy(true);
+    try {
+      const status = await stopExtensionHost();
+      setExtHostStatus(status);
+      pushReceipt({ tone: 'ok', title: 'Extension host stopped', detail: status.state });
+      await refreshExtensions();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to stop extension host.';
+      pushReceipt({ tone: 'err', title: 'Extension host stop failed', detail: msg });
+    } finally {
+      setExtBusy(false);
+    }
+  }, [pushReceipt, refreshExtensions]);
 
   const handleSave = useCallback(async () => {
     if (!selectedSessionId || !activeTab || activeTab.loading || !activeTabDirty || saving) return;
@@ -789,6 +908,19 @@ export default function CodeView() {
                 >
                   Terminal ({terminal.sessions.length})
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === 'extensions'}
+                  className={styles.drawerTab}
+                  data-active={drawerOpen && drawerTab === 'extensions'}
+                  onClick={() => {
+                    setDrawerTab('extensions');
+                    setDrawerOpen(true);
+                  }}
+                >
+                  Extensions ({extHostStatus?.activated_ids.length ?? 0}/{extCatalog.length})
+                </button>
               </div>
               <Button size="sm" variant="ghost" onClick={() => setDrawerOpen((o) => !o)}>
                 {drawerOpen ? 'Collapse' : 'Expand'}
@@ -824,6 +956,134 @@ export default function CodeView() {
                       Local PTY terminals require the native Vulpi desktop bridge.
                     </div>
                   )
+                ) : drawerTab === 'extensions' ? (
+                  <div className={styles.extensionsPanel}>
+                    <div className={styles.extensionsHeader}>
+                      <div className={styles.extensionsMeta}>
+                        <StatusBadge
+                          tone={
+                            extHostStatus?.state === 'running'
+                              ? 'ok'
+                              : extHostStatus?.state === 'error'
+                                ? 'err'
+                                : 'idle'
+                          }
+                          label={
+                            extHostStatus
+                              ? `${extHostStatus.runtime} · ${extHostStatus.state}${extHostStatus.pid > 0 ? ` (${extHostStatus.pid})` : ''}`
+                              : capabilities.extensionsHost
+                                ? 'standby'
+                                : 'unavailable'
+                          }
+                        />
+                        {extHostStatus?.last_error ? (
+                          <span className={styles.extensionsError}>{extHostStatus.last_error}</span>
+                        ) : null}
+                      </div>
+                      <div className={styles.toolbarActions}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={!capabilities.extensionsHost || extBusy}
+                          onClick={() => void handleRestartExthost()}
+                        >
+                          Restart Host
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!capabilities.extensionsHost || extBusy || extHostStatus?.state !== 'running'}
+                          onClick={() => void handleStopExthost()}
+                        >
+                          Stop Host
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className={styles.extensionsCommandBar}>
+                      <input
+                        type="text"
+                        className={styles.explorerSearch}
+                        aria-label="Extension command ID"
+                        placeholder="Execute extension command ID…"
+                        value={extCommandInput}
+                        onChange={(e) => setExtCommandInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleRunExtensionCommand(extCommandInput);
+                          }
+                        }}
+                      />
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={!capabilities.extensionsHost || extBusy || !extCommandInput.trim()}
+                        onClick={() => void handleRunExtensionCommand(extCommandInput)}
+                      >
+                        Run Command
+                      </Button>
+                    </div>
+
+                    {extLastOutput ? <div className={styles.extensionsOutput}>{extLastOutput}</div> : null}
+
+                    {extHostStatus && extHostStatus.commands.length > 0 ? (
+                      <div className={styles.extensionsCommandChips}>
+                        {extHostStatus.commands.slice(0, 12).map((cmd) => (
+                          <Button
+                            key={cmd.command}
+                            size="sm"
+                            variant="ghost"
+                            disabled={extBusy}
+                            onClick={() => void handleRunExtensionCommand(cmd.command)}
+                            title={cmd.extension_id ? `${cmd.command} (${cmd.extension_id})` : cmd.command}
+                          >
+                            {cmd.title || cmd.command}
+                          </Button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {extCatalog.length === 0 ? (
+                      <p className={styles.explorerEmpty}>
+                        No VS Code extensions discovered in configured extension directories.
+                      </p>
+                    ) : (
+                      <div className={styles.diagnosticsList}>
+                        {extCatalog.map((ext) => {
+                          const isActivated = extHostStatus?.activated_ids.includes(ext.id) ?? false;
+                          return (
+                            <div key={ext.id} className={styles.diagnosticRow}>
+                              <StatusBadge
+                                tone={
+                                  isActivated
+                                    ? 'ok'
+                                    : ext.compatibility === 'incompatible' ||
+                                        ext.compatibility === 'unsupported_webview'
+                                      ? 'warn'
+                                      : 'idle'
+                                }
+                                label={isActivated ? 'active' : ext.compatibility}
+                              />
+                              <span>
+                                {ext.display_name || ext.id} ({ext.version})
+                              </span>
+                              {ext.compatibility === 'requires_exthost' && !isActivated ? (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={extBusy}
+                                  onClick={() => void handleActivateExtension(ext.id)}
+                                >
+                                  Activate
+                                </Button>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div className={styles.diagnosticsList}>
                     {lspDiagnostics.map((item, idx) => (
@@ -862,6 +1122,13 @@ export default function CodeView() {
             <div className={styles.statusGroup}>
               <span>{capabilities.editor ? 'API: /v1/editor' : 'API: /v1/sessions/workspace'}</span>
               <span>{capabilities.lsp ? 'LSP: connected' : 'LSP: standby'}</span>
+              <span>
+                {extHostStatus
+                  ? `ExtHost: ${extHostStatus.runtime} (${extHostStatus.state})`
+                  : capabilities.extensionsHost
+                    ? 'ExtHost: standby'
+                    : 'ExtHost: off'}
+              </span>
               {activeTabDirty ? <span>Unsaved</span> : null}
             </div>
             <div className={styles.statusGroup}>

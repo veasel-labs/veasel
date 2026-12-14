@@ -1,0 +1,37 @@
+{
+  "name": "veasel-smoke-ext",
+  "publisher": "veasel",
+  "displayName": "Veasel Smoke Extension",
+  "description": "Offline test fixture extension for Veasel extension host.",
+  "version": "1.0.0",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:typescript",
+    "onCommand:veasel.smoke.ping",
+    "onCommand:veasel.smoke.checkEnv",
+    "onCommand:veasel.smoke.pushDiag",
+    "onCommand:veasel.smoke.slowCancellable"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "veasel.smoke.ping",
+        "title": "Smoke Ping",
+        "category": "Veasel"
+      },
+      {
+        "command": "veasel.smoke.checkEnv",
+        "title": "Check Env",
+        "category": "Veasel"
+      },
+      {
+        "command": "veasel.smoke.pushDiag",
+        "title": "Push Diagnostic",
+        "category": "Veasel"
+      }
+    ]
+  }
+}

@@ -330,6 +330,7 @@ pub:
 	allow_auto_edit       bool
 	turn_facts            &TurnFactsRegistry
 	lsp_manager           &LSPManager
+	extension_host        &ExtensionHostManager
 	mcp_lazy_sessions     &MCPLazySessionRegistry
 }
 
@@ -338,6 +339,12 @@ fn new_app(store &Store, plugin_directory string) &App {
 	for _ in 0 .. session_turn_lock_stripes {
 		session_turn_locks << sync.new_semaphore_init(1)
 	}
+	exthost_data_dir := if store.path != ':memory:' && store.path.len > 0 {
+		os.dir(store.path)
+	} else {
+		os.dir(os.real_path(plugin_directory))
+	}
+	editor_mgr := new_editor_session_manager()
 	app := &App{
 		store:                       store
 		plugin_directory:            plugin_directory
@@ -354,6 +361,8 @@ fn new_app(store &Store, plugin_directory string) &App {
 		session_turn_locks:          session_turn_locks
 		turn_facts:                  new_turn_facts_registry()
 		lsp_manager:                 new_lsp_manager()
+		extension_host:              new_extension_host_manager(exthost_data_dir, plugin_directory,
+			editor_mgr)
 		mcp_lazy_sessions:           new_mcp_lazy_session_registry()
 		repository_map_symbol_cache: new_repository_map_symbol_cache()
 		operation_registry:          &TurnOperationRegistry{
@@ -374,7 +383,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 		teamwork_mutex:              sync.new_mutex()
 		teamwork_cancels:            map[string]TeamworkCancelEntry{}
 		cli_provider_cache:          new_provider_cli_status_cache()
-		editor_manager:              new_editor_session_manager()
+		editor_manager:              editor_mgr
 	}
 	// Queued Prefer: respond-async turns survive store reopen; resume workers now.
 	mut mutable_store := store
@@ -615,6 +624,8 @@ fn (mut app App) close() {
 	app.wait_for_shell_operations()
 	mut lsp := app.lsp_manager
 	lsp.close()
+	mut exthost := app.extension_host
+	exthost.close()
 	mut registry := app.operation_registry
 	mut workers := registry.provider_workers
 	workers.wait()
@@ -1079,7 +1090,26 @@ pub fn (app &App) get_lsp_diagnostics(mut ctx Context) veb.Result {
 	}
 	mut lsp := app.lsp_manager
 	result := lsp.diagnostics(root, path) or { return json_request_error(mut ctx, err.msg()) }
-	return ctx.json(result)
+	mut exthost := app.extension_host
+	ext_diags := exthost.diagnostics_for_workspace(root, path)
+	if ext_diags.len == 0 {
+		return ctx.json(result)
+	}
+	mut combined := result.diagnostics.clone()
+	combined << ext_diags
+	return ctx.json(LSPDiagnosticsResponse{
+		workspace_root: result.workspace_root
+		path:           result.path
+		language_id:    result.language_id
+		server_name:    if result.server_name.len > 0 {
+			result.server_name
+		} else {
+			'extension-host'
+		}
+		available:      true
+		note:           result.note
+		diagnostics:    combined
+	})
 }
 
 @['/v1/lsp/hover'; post]
@@ -1446,8 +1476,140 @@ pub fn (app &App) list_discovered_skills(mut ctx Context) veb.Result {
 
 @['/v1/extensions'; get]
 pub fn (app &App) list_extensions(mut ctx Context) veb.Result {
-	catalog := scan_extension_roots(default_extension_roots(app.plugin_directory))
-	return ctx.json(catalog)
+	mut exthost := app.extension_host
+	catalog := exthost.scan_catalog()
+	host_status := exthost.status()
+	return ctx.json(ExtensionCatalogWithHost{
+		extensions:    catalog.extensions
+		roots:         catalog.roots
+		diagnostics:   catalog.diagnostics
+		host_status:   host_status
+		activated_ids: host_status.activated_ids
+	})
+}
+
+@['/v1/extensions/host'; get]
+pub fn (app &App) get_extension_host(mut ctx Context) veb.Result {
+	mut exthost := app.extension_host
+	return ctx.json(exthost.status())
+}
+
+@['/v1/extensions/activate'; post]
+pub fn (app &App) activate_extension_host(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 8_192 {
+		return json_request_error(mut ctx, 'Extension activation request exceeds the size limit')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Request body must be valid JSON')
+	}
+	session_id := json_string_field(fields, 'session_id')
+	directory := json_string_field(fields, 'directory')
+	mut workspace_root := ''
+	if session_id.len > 0 || directory.len > 0 {
+		workspace_root, _ = app.resolve_lsp_workspace_root(session_id, directory) or {
+			if err.msg() == 'session not found' {
+				ctx.res.set_status(.not_found)
+				return ctx.json(APIError{
+					error: 'session not found'
+				})
+			}
+			return json_request_error(mut ctx, err.msg())
+		}
+	}
+	event := json_string_field(fields, 'event')
+	extension_id := json_string_field(fields, 'extension_id')
+	mut exthost := app.extension_host
+	if event.len > 0 {
+		res := exthost.activate_by_event(event, workspace_root) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return ctx.json(res)
+	}
+	if extension_id.len > 0 {
+		res := exthost.activate_extension(extension_id, workspace_root) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return ctx.json(res)
+	}
+	return json_request_error(mut ctx, 'event or extension_id is required')
+}
+
+@['/v1/extensions/commands/execute'; post]
+pub fn (app &App) execute_extension_command(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 65_536 {
+		return json_request_error(mut ctx, 'Extension command request exceeds the size limit')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Request body must be valid JSON')
+	}
+	command := json_string_field(fields, 'command')
+	if command.len == 0 {
+		return json_request_error(mut ctx, 'command is required')
+	}
+	session_id := json_string_field(fields, 'session_id')
+	directory := json_string_field(fields, 'directory')
+	mut workspace_root := ''
+	if session_id.len > 0 || directory.len > 0 {
+		workspace_root, _ = app.resolve_lsp_workspace_root(session_id, directory) or {
+			if err.msg() == 'session not found' {
+				ctx.res.set_status(.not_found)
+				return ctx.json(APIError{
+					error: 'session not found'
+				})
+			}
+			return json_request_error(mut ctx, err.msg())
+		}
+	}
+	mut args_json := '[]'
+	if args_val := fields['args'] {
+		if args_val !is []json2.Any {
+			return json_request_error(mut ctx, 'args must be a JSON array')
+		}
+		args_json = json2.encode(args_val)
+	}
+	mut exthost := app.extension_host
+	res := exthost.execute_command(command, args_json, workspace_root) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/extensions/host/restart'; post]
+pub fn (app &App) restart_extension_host(mut ctx Context) veb.Result {
+	mut workspace_root := ''
+	if ctx.req.data.trim_space().len > 0 {
+		if ctx.req.data.len > 8_192 {
+			return json_request_error(mut ctx, 'Extension host restart request exceeds the size limit')
+		}
+		fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+			return json_request_error(mut ctx, 'Request body must be valid JSON')
+		}
+		session_id := json_string_field(fields, 'session_id')
+		directory := json_string_field(fields, 'directory')
+		if session_id.len > 0 || directory.len > 0 {
+			workspace_root, _ = app.resolve_lsp_workspace_root(session_id, directory) or {
+				if err.msg() == 'session not found' {
+					ctx.res.set_status(.not_found)
+					return ctx.json(APIError{
+						error: 'session not found'
+					})
+				}
+				return json_request_error(mut ctx, err.msg())
+			}
+		}
+	}
+	mut exthost := app.extension_host
+	status := exthost.restart(workspace_root) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(status)
+}
+
+@['/v1/extensions/host/stop'; post]
+pub fn (app &App) stop_extension_host(mut ctx Context) veb.Result {
+	mut exthost := app.extension_host
+	exthost.stop()
+	return ctx.json(exthost.status())
 }
 
 @['/v1/sessions/:id/skills'; get]
@@ -3264,6 +3426,14 @@ pub fn (app &App) editor_open(mut ctx Context) veb.Result {
 		input.end_line) or {
 		return json_request_error(mut ctx, err.msg())
 	}
+	mut exthost := app.extension_host
+	abs_path := os.join_path(session.directory, snapshot.path)
+	full_text := if snapshot.start_line == 0 && snapshot.end_line >= snapshot.line_count {
+		snapshot.lines.join('\n')
+	} else {
+		read_editor_text_file(abs_path) or { snapshot.lines.join('\n') }
+	}
+	exthost.notify_document_opened(session.directory, abs_path, full_text, snapshot.version)
 	return ctx.json(snapshot)
 }
 
@@ -3324,6 +3494,15 @@ pub fn (app &App) editor_edit(mut ctx Context) veb.Result {
 			return json_conflict_error(mut ctx, err.msg())
 		}
 		return json_request_error(mut ctx, err.msg())
+	}
+	mut exthost := app.extension_host
+	if exthost.is_running() {
+		if snap := mgr.get_buffer(buffer_id, 0, max_editor_viewport_lines) {
+			if session := app.store.get_session(snap.session_id) {
+				exthost.notify_document_changed(os.join_path(session.directory, snap.path),
+					snap.lines.join('\n'), snap.version, snap.dirty)
+			}
+		}
 	}
 	return ctx.json(result)
 }
@@ -3403,6 +3582,14 @@ pub fn (app &App) editor_save(mut ctx Context) veb.Result {
 		}
 		return json_request_error(mut ctx, err.msg())
 	}
+	mut exthost := app.extension_host
+	if exthost.is_running() {
+		if snap := mgr.get_buffer(buffer_id, 0, 1) {
+			if session := app.store.get_session(snap.session_id) {
+				exthost.notify_document_saved(os.join_path(session.directory, snap.path))
+			}
+		}
+	}
 	return ctx.json(result)
 }
 
@@ -3418,6 +3605,15 @@ pub fn (app &App) editor_close_buffer(mut ctx Context) veb.Result {
 		return json_request_error(mut ctx, 'buffer_id is required')
 	}
 	mut mgr := app.editor_manager
+	mut closed_abs_path := ''
+	mut exthost := app.extension_host
+	if exthost.is_running() {
+		if snap := mgr.get_buffer(buffer_id, 0, 1) {
+			if session := app.store.get_session(snap.session_id) {
+				closed_abs_path = os.join_path(session.directory, snap.path)
+			}
+		}
+	}
 	mgr.close_buffer(buffer_id) or {
 		if err.msg() == 'editor buffer not found' {
 			ctx.res.set_status(.not_found)
@@ -3426,6 +3622,9 @@ pub fn (app &App) editor_close_buffer(mut ctx Context) veb.Result {
 			})
 		}
 		return json_server_error(mut ctx, err.msg())
+	}
+	if closed_abs_path.len > 0 {
+		exthost.notify_document_closed(closed_abs_path)
 	}
 	return ctx.json(EditorCloseResult{
 		closed:    true

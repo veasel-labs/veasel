@@ -356,7 +356,7 @@ expect_status 403 -H 'Host: attacker.example' "$api/v1/health"
 
 # Caller authentication: only the minimal liveness probe is anonymous.
 [[ "$(anon_curl -sS "$api/v1/health")" == '{"healthy":true,"auth":"bearer","protocol":1}' ]] || fail 'anonymous health must be minimal liveness plus the auth capability only'
-for anon_path in /v1/sessions /v1/capabilities /v1/events /v1/config/model /v1/mcp-servers /v1/plugins; do
+for anon_path in /v1/sessions /v1/capabilities /v1/events /v1/config/model /v1/mcp-servers /v1/plugins /v1/extensions /v1/extensions/host; do
 	anon_status="$(anon_curl -sS -o "$work_dir/response" -w '%{http_code}' "$api$anon_path")" || fail "anonymous request failed: $anon_path"
 	[[ "$anon_status" == 401 ]] || fail "anonymous $anon_path returned HTTP $anon_status instead of 401"
 done
@@ -372,6 +372,11 @@ curl -fsS "$api/v1/capabilities" >"$work_dir/capabilities"
 grep -Fq 'sessions.create' "$work_dir/capabilities" || fail 'session capability is missing'
 grep -Fq 'sessions.skills' "$work_dir/capabilities" || fail 'session skill capability is missing'
 grep -Fq 'workspace.search' "$work_dir/capabilities" || fail 'workspace search capability is missing'
+grep -Fq 'extensions.host' "$work_dir/capabilities" || fail 'extensions.host capability is missing'
+curl -fsS "$api/v1/extensions/host" >"$work_dir/exthost.json"
+grep -Fq '"state":"' "$work_dir/exthost.json" || fail 'extension host status response is missing state'
+curl -fsS "$api/v1/extensions" >"$work_dir/extensions.json"
+grep -Fq '"host_status":' "$work_dir/extensions.json" || fail 'extensions catalog is missing host_status'
 curl -fsS "$api/v1/plugins" >"$work_dir/plugins.json"
 grep -Fq 'review-tools' "$work_dir/plugins.json" || fail 'plugin catalog is missing the fixture plugin'
 grep -Fq 'Review code changes carefully.' "$work_dir/plugins.json" || fail 'plugin catalog is missing skill metadata'

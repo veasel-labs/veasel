@@ -1,6 +1,7 @@
 module main
 
 import encoding.utf8
+import os
 import strings
 
 // Native V Copy-on-Write (CoW) AVL Rope with SumTree-style monoid summaries.
@@ -957,4 +958,40 @@ pub fn (mut b TextBuffer) replace(start_byte int, end_byte int, new_text string)
 	b.rope = after_insert
 	b.version++
 	b.dirty = true
+}
+
+// editor_language_id_for_path maps a file path to a VS Code / LSP language ID.
+pub fn editor_language_id_for_path(path string) string {
+	lower_base := os.base(path).to_lower()
+	match lower_base {
+		'dockerfile' { return 'dockerfile' }
+		'makefile', 'gnumakefile' { return 'makefile' }
+		'v.mod' { return 'v' }
+		'package.json', 'tsconfig.json' { return 'json' }
+		else {}
+	}
+	dot := lower_base.last_index('.') or { return 'plaintext' }
+	ext := lower_base[dot..]
+	return match ext {
+		'.v', '.vv', '.vsh' { 'v' }
+		'.ts', '.mts', '.cts' { 'typescript' }
+		'.tsx' { 'typescriptreact' }
+		'.js', '.mjs', '.cjs' { 'javascript' }
+		'.jsx' { 'javascriptreact' }
+		'.py', '.pyi' { 'python' }
+		'.rs' { 'rust' }
+		'.go' { 'go' }
+		'.c', '.h' { 'c' }
+		'.cc', '.cpp', '.cxx', '.hpp', '.hh' { 'cpp' }
+		'.json', '.jsonc' { 'json' }
+		'.md', '.markdown' { 'markdown' }
+		'.yaml', '.yml' { 'yaml' }
+		'.toml' { 'toml' }
+		'.css' { 'css' }
+		'.scss' { 'scss' }
+		'.html', '.htm' { 'html' }
+		'.sh', '.bash', '.zsh' { 'shellscript' }
+		'.sql' { 'sql' }
+		else { 'plaintext' }
+	}
 }

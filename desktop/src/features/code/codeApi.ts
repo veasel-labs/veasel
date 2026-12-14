@@ -3,7 +3,81 @@ import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
 export interface EditorCapabilities {
   editor: boolean;
   lsp: boolean;
+  extensionsHost?: boolean;
   checked: boolean;
+}
+
+export interface ExtensionHostActivatedInfo {
+  id: string;
+  version: string;
+  code_loading_ms: number;
+  activate_ms: number;
+  failed: boolean;
+  error?: string;
+}
+
+export interface ExtensionHostCommandInfo {
+  command: string;
+  extension_id?: string;
+  title?: string;
+  registered: boolean;
+}
+
+export interface ExtensionHostNotice {
+  severity: string;
+  message: string;
+  created_at: string;
+}
+
+export interface ExtensionHostStatus {
+  available: boolean;
+  runtime: string;
+  runtime_mode: string;
+  runtime_path?: string;
+  state: string;
+  pid: number;
+  last_error?: string;
+  loaded_count: number;
+  activated: ExtensionHostActivatedInfo[];
+  activated_ids: string[];
+  commands: ExtensionHostCommandInfo[];
+  diagnostics_count: number;
+  notices: ExtensionHostNotice[];
+}
+
+export interface ExtensionCatalogEntry {
+  id: string;
+  name: string;
+  publisher: string;
+  display_name: string;
+  description: string;
+  version: string;
+  compatibility: string;
+  activation_events: string[];
+  source: string;
+}
+
+export interface ExtensionCatalogResponse {
+  extensions: ExtensionCatalogEntry[];
+  host_status?: ExtensionHostStatus;
+  activated_ids: string[];
+}
+
+export interface ExtensionCommandResult {
+  command: string;
+  executed: boolean;
+  result_json?: string;
+  runtime: string;
+}
+
+export interface ExtensionActivationResult {
+  event?: string;
+  extension_id?: string;
+  activated: string[];
+  activated_ids: string[];
+  deduplicated: boolean;
+  runtime: string;
+  state: string;
 }
 
 export interface WorkspaceFileList {
@@ -195,7 +269,17 @@ export async function probeEditorCapabilities(fetcher: typeof fetch = fetch): Pr
       (typeof featureObj?.lsp === 'object' && featureObj.lsp !== null) ||
       endpoints?.some((e) => typeof e === 'string' && e.startsWith('/v1/lsp')),
     );
-    return { editor: hasEditor, lsp: hasLsp, checked: true };
+    const hasExtensionsHost = Boolean(
+      featureList?.includes('extensions.host') ||
+      featureObj?.['extensions.host'] === true ||
+      endpoints?.some((e) => typeof e === 'string' && e.startsWith('/v1/extensions/host')),
+    );
+    return {
+      editor: hasEditor,
+      lsp: hasLsp,
+      ...(hasExtensionsHost ? { extensionsHost: true } : {}),
+      checked: true,
+    };
   } catch {
     return { ...DEFAULT_CAPABILITIES, checked: true };
   }
@@ -433,4 +517,89 @@ export async function fetchLspDiagnostics(
   } catch {
     return { available: false, items: [] };
   }
+}
+
+export async function fetchExtensionHostStatus(
+  capabilities: EditorCapabilities = DEFAULT_CAPABILITIES,
+  fetcher: typeof fetch = fetch,
+): Promise<ExtensionHostStatus | null> {
+  if (!capabilities.extensionsHost) {
+    return null;
+  }
+  try {
+    return await veaselRequest<ExtensionHostStatus>('/v1/extensions/host', {}, fetcher);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchExtensionsCatalog(fetcher: typeof fetch = fetch): Promise<ExtensionCatalogResponse> {
+  const raw = await veaselRequest<Partial<ExtensionCatalogResponse>>('/v1/extensions', {}, fetcher);
+  return {
+    extensions: Array.isArray(raw?.extensions) ? raw.extensions : [],
+    host_status: raw?.host_status,
+    activated_ids: Array.isArray(raw?.activated_ids) ? raw.activated_ids : [],
+  };
+}
+
+export async function activateExtensionHost(
+  options: { event?: string; extensionId?: string; sessionId?: string | null },
+  fetcher: typeof fetch = fetch,
+): Promise<ExtensionActivationResult> {
+  const payload: Record<string, unknown> = {};
+  if (options.event) payload.event = options.event;
+  if (options.extensionId) payload.extension_id = options.extensionId;
+  if (options.sessionId) payload.session_id = options.sessionId;
+  return await veaselRequest<ExtensionActivationResult>(
+    '/v1/extensions/activate',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    fetcher,
+  );
+}
+
+export async function executeExtensionCommand(
+  command: string,
+  args: unknown[] = [],
+  sessionId: string | null = null,
+  fetcher: typeof fetch = fetch,
+): Promise<ExtensionCommandResult> {
+  const payload: Record<string, unknown> = { command, args };
+  if (sessionId) payload.session_id = sessionId;
+  return await veaselRequest<ExtensionCommandResult>(
+    '/v1/extensions/commands/execute',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    fetcher,
+  );
+}
+
+export async function restartExtensionHost(
+  sessionId: string | null = null,
+  fetcher: typeof fetch = fetch,
+): Promise<ExtensionHostStatus> {
+  const payload = sessionId ? { session_id: sessionId } : {};
+  return await veaselRequest<ExtensionHostStatus>(
+    '/v1/extensions/host/restart',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    fetcher,
+  );
+}
+
+export async function stopExtensionHost(fetcher: typeof fetch = fetch): Promise<ExtensionHostStatus> {
+  return await veaselRequest<ExtensionHostStatus>(
+    '/v1/extensions/host/stop',
+    {
+      method: 'POST',
+      body: '{}',
+    },
+    fetcher,
+  );
 }

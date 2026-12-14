@@ -95,21 +95,83 @@ curl() {
 	fi
 }
 
+is_pid_running() {
+	local pid="$1"
+	kill -0 "$pid" 2>/dev/null || return 1
+	local state
+	state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || return 1
+	[[ -n "$state" && "${state:0:1}" != "Z" ]]
+}
+
+stop_pid() {
+	local pid="${1:-}"
+	[[ -n "$pid" ]] || return 0
+	kill "$pid" 2>/dev/null || true
+	local attempt
+	for ((attempt = 0; attempt < 100; attempt++)); do
+		if ! is_pid_running "$pid"; then
+			break
+		fi
+		sleep 0.05
+	done
+	if is_pid_running "$pid"; then
+		kill -9 "$pid" 2>/dev/null || true
+		for ((attempt = 0; attempt < 40; attempt++)); do
+			if ! is_pid_running "$pid"; then
+				break
+			fi
+			sleep 0.05
+		done
+	fi
+	wait "$pid" 2>/dev/null || true
+}
+
+wait_for_data_dir_unlock() {
+	local lock_file="${1:-$work_dir/data/backend.lock}"
+	[[ -e "$lock_file" ]] || return 0
+	python3 - "$lock_file" <<'PY'
+import fcntl
+import sys
+import time
+
+path = sys.argv[1]
+deadline = time.monotonic() + 5.0
+while True:
+    with open(path, "a+b") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            sys.exit(0)
+        except BlockingIOError:
+            pass
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.05)
+PY
+}
+
+stop_server() {
+	if [[ -n "$server_pid" ]]; then
+		local pid="$server_pid"
+		server_pid=""
+		stop_pid "$pid"
+	fi
+	wait_for_data_dir_unlock "$work_dir/data/backend.lock" \
+		|| fail 'previous backend did not release data directory lock'
+}
+
 cleanup() {
 	if [[ -n "$provider_pid" ]]; then
-		kill "$provider_pid" 2>/dev/null || true
-		wait "$provider_pid" 2>/dev/null || true
+		stop_pid "$provider_pid"
 	fi
 	if [[ -n "$server_pid" ]]; then
-		kill "$server_pid" 2>/dev/null || true
-		wait "$server_pid" 2>/dev/null || true
+		stop_pid "$server_pid"
 	fi
 	if [[ -n "$cold_server_pid" ]]; then
-		kill "$cold_server_pid" 2>/dev/null || true
+		stop_pid "$cold_server_pid"
 	fi
 	if [[ -n "$autonomous_server_pid" ]]; then
-		kill "$autonomous_server_pid" 2>/dev/null || true
-		wait "$autonomous_server_pid" 2>/dev/null || true
+		stop_pid "$autonomous_server_pid"
 	fi
 	if [[ -n "${VEASEL_KEEP_SMOKE_DIR:-}" ]]; then
 		printf 'Keeping smoke artifacts in %s\n' "$work_dir" >&2
@@ -218,6 +280,9 @@ wait_for_turn_completion() {
 }
 
 start_server() {
+	if [[ -n "$server_pid" ]]; then
+		stop_server
+	fi
 	# Reusing one port across every restart can collide with a lingering
 	# listener from the previous server, so take a fresh ephemeral port
 	# unless the caller pinned one explicitly.
@@ -433,9 +498,7 @@ timeout 2s curl -NsS -H "$(auth_header)" -H 'Last-Event-ID: 0' "$api/v1/events" 
 grep -Fq 'event: session.created' "$work_dir/events" || fail 'SSE did not replay the creation event'
 grep -Fq "$session_id" "$work_dir/events" || fail 'SSE event has the wrong session id'
 
-kill "$server_pid"
-wait "$server_pid" 2>/dev/null || true
-server_pid=""
+stop_server
 start_server
 curl -fsS "$api/v1/sessions/$session_id" >"$work_dir/recovered"
 grep -Fq '"title":"API smoke"' "$work_dir/recovered" || fail 'session did not survive a server restart'
@@ -496,9 +559,7 @@ module fixture
 
 // workspace-search-sentinel
 EOF
-	kill "$server_pid"
-	wait "$server_pid" 2>/dev/null || true
-	server_pid=""
+	stop_server
 	start_server "$provider"
 	curl -fsS "$api/v1/capabilities" >"$work_dir/configured-capabilities"
 	grep -Fq 'chat.complete' "$work_dir/configured-capabilities" || fail "$provider chat capability is missing"
@@ -960,9 +1021,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
 }
 EOF
-kill "$server_pid"
-wait "$server_pid" 2>/dev/null || true
-server_pid=""
+stop_server
 start_server openai-compatible
 expect_status 400 -H 'content-type: application/json' \
 	-d '{"plugin_name":"review-tools","server_name":"effect","trusted":true}' \
@@ -1069,9 +1128,7 @@ expect_status 200 -H 'content-type: application/json' \
 	"$api/v1/sessions/$session_id/skills"
 [[ "$(cat "$work_dir/response")" == '[]' ]] || fail 'skill disable did not clear the session selection'
 
-kill "$server_pid"
-wait "$server_pid" 2>/dev/null || true
-server_pid=""
+stop_server
 start_server openai-compatible redirect
 expect_status 502 -H 'content-type: application/json' \
 	-d '{"messages":[{"role":"user","content":"Say hello"}]}' "$api/v1/chat/completions"
@@ -1090,9 +1147,7 @@ grep -Fq '"secret_store":"file"' "$work_dir/response" || fail 'settings response
 ! grep -Fq 'smoke-only-model-key' "$work_dir/response" || fail 'settings API exposed the saved API key'
 [[ "$(stat -c '%a' "$work_dir/data/model-settings.json")" == '600' ]] || fail 'model settings file is not owner-only'
 grep -Fq 'smoke-only-model-key' "$work_dir/data/model-settings.json" || fail 'saved model key was not persisted'
-kill "$server_pid"
-wait "$server_pid" 2>/dev/null || true
-server_pid=""
+stop_server
 start_server openai-compatible redirect
 curl -fsS "$api/v1/config/model" >"$work_dir/model-settings-after"
 python3 - "$work_dir/model-settings-after" <<'PY'
@@ -1139,9 +1194,7 @@ grep -Fq 'smoke-only-model-key' "$work_dir/data/model-settings.json" || fail 'mo
 ! grep -Fq 'smoke-only-model-key' "$work_dir/server.log" || fail 'server logs exposed the model API key'
 
 printf 'Smoke: key save is refused without a keychain and without the file opt-in\n'
-kill "$server_pid"
-wait "$server_pid" 2>/dev/null || true
-server_pid=""
+stop_server
 refusal_port="$(free_port)"
 refusal_api="http://127.0.0.1:${refusal_port}"
 smoke_token_file="$work_dir/refusal-data/api-token"

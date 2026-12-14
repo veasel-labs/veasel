@@ -813,6 +813,41 @@ fn test_backend_start_refuses_a_data_directory_owned_by_another_backend() {
 	second.release()
 }
 
+fn test_backend_lock_is_not_inherited_by_child_processes() {
+	$if !windows {
+		root := os.join_path(os.temp_dir(), 'veasel-owner-cloexec-${uuid.new_v4().str()}')
+		os.mkdir_all(root) or { panic(err) }
+		defer { os.rmdir_all(root) or {} }
+		lock_path := os.join_path(root, 'backend.lock')
+		ready_path := os.join_path(root, 'child.ready')
+		mut first := new_subagent_preparation_lock(lock_path) or { panic(err) }
+		assert first.try_acquire()
+		mut child := os.new_process('/bin/sh')
+		child.set_args(['-c', 'touch "\$1" && sleep 5', 'sh', ready_path])
+		child.run()
+		defer {
+			child.signal_kill()
+			child.wait()
+			child.close()
+		}
+		// Wait until the child has completed execve('/bin/sh') and started
+		// executing shell commands so O_CLOEXEC/FD_CLOEXEC has taken effect.
+		deadline := time.now().add(2 * time.second)
+		for !os.exists(ready_path) && time.now() < deadline {
+			time.sleep(10 * time.millisecond)
+		}
+		assert os.exists(ready_path)
+		// Simulate an abrupt parent exit (e.g. SIGTERM) where defer release()
+		// does not run and only the OS closes the parent's file descriptor.
+		// Without O_CLOEXEC, the still-running child keeps the flock alive.
+		C.close(first.fd)
+		first.fd = -1
+		mut second := new_subagent_preparation_lock(lock_path) or { panic(err) }
+		assert second.try_acquire()
+		second.release()
+	}
+}
+
 fn test_backend_health_probe_and_ensure_reuses_healthy_listener() {
 	assert !backend_is_healthy(1)
 	mut fixture := &BackendHealthFixture{}

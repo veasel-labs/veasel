@@ -73,6 +73,19 @@ fn batch_read_tool_target_arg(canonical_tool string, args map[string]json2.Any) 
 	}
 }
 
+fn batch_read_tool_skill_policy_allows(tool_policy AgentToolPolicy, raw_tool string, canonical_tool string) bool {
+	if !tool_policy.restricted {
+		return true
+	}
+	if tool_policy.allows(canonical_tool) {
+		return true
+	}
+	if raw_tool != canonical_tool && tool_policy.allows(raw_tool) {
+		return true
+	}
+	return false
+}
+
 fn batch_read_tool_policy_allows(policy ExecutionPolicyTurn, raw_tool string, canonical_tool string, target_arg string) bool {
 	// Fail-closed: only explicit 'read' class tools may ever pass.
 	if execution_tool_class(canonical_tool) != 'read' {
@@ -180,6 +193,15 @@ fn execute_batch_read_tools(root string, calls []BatchReadToolCall, policy Execu
 // executing any of them, enforces execution_policy on every sub-call, caps total
 // output bytes at a UTF-8 safe boundary, and records per-call elapsed timing.
 fn execute_batch_read_tools_with_limit(root string, calls []BatchReadToolCall, policy ExecutionPolicyTurn, max_total_bytes int) !BatchReadToolsResult {
+	return execute_batch_read_tools_with_policies(root, calls, policy, AgentToolPolicy{},
+		max_total_bytes)
+}
+
+// execute_batch_read_tools_with_policies validates all sub-calls fail-closed before
+// executing any of them, enforces both AgentToolPolicy and ExecutionPolicyTurn on
+// every sub-call, caps total output bytes at a UTF-8 safe boundary, and records
+// per-call elapsed timing.
+fn execute_batch_read_tools_with_policies(root string, calls []BatchReadToolCall, policy ExecutionPolicyTurn, tool_policy AgentToolPolicy, max_total_bytes int) !BatchReadToolsResult {
 	if calls.len == 0 || calls.len > max_batch_read_tools_calls {
 		return error('batch_read_tools requires 1 to ${max_batch_read_tools_calls} calls')
 	}
@@ -211,6 +233,17 @@ fn execute_batch_read_tools_with_limit(root string, calls []BatchReadToolCall, p
 	for i, call in calls {
 		canonical := canonical_names[i]
 		call_started := time.now()
+		if !batch_read_tool_skill_policy_allows(tool_policy, call.tool, canonical) {
+			failed++
+			results << BatchReadToolEntryResult{
+				id:         call.id
+				tool:       call.tool
+				ok:         false
+				error:      'Tool `${call.tool}` is not available under the active Agent Skill tool restrictions.'
+				elapsed_ms: time.since(call_started).milliseconds()
+			}
+			continue
+		}
 		target_arg := batch_read_tool_target_arg(canonical, call.arguments)
 		if !batch_read_tool_policy_allows(policy, call.tool, canonical, target_arg) {
 			failed++
@@ -340,12 +373,11 @@ fn parse_batch_read_tools_arguments(raw_arguments string) !([]BatchReadToolCall,
 	return calls, max_bytes
 }
 
-fn execute_batch_read_tools_call(root string, call ProviderToolCall, policy ExecutionPolicyTurn) string {
+fn execute_batch_read_tools_call(root string, call ProviderToolCall, policy ExecutionPolicyTurn, tool_policy AgentToolPolicy) string {
 	calls, max_bytes := parse_batch_read_tools_arguments(call.function.arguments) or {
 		return encode_agent_tool_error(err.msg())
 	}
-	result := execute_batch_read_tools_with_limit(root, calls, policy, max_bytes) or {
-		return encode_agent_tool_error(err.msg())
-	}
+	result := execute_batch_read_tools_with_policies(root, calls, policy, tool_policy,
+		max_bytes) or { return encode_agent_tool_error(err.msg()) }
 	return json2.encode[BatchReadToolsResult](result)
 }

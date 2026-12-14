@@ -1228,8 +1228,8 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 	definitions := workspace_agent_tools()
 	assert definitions.map(it.name) == ['workspace_list_files', 'workspace_read_file',
 		'workspace_read_batch', 'batch_read_tools', 'workspace_search', 'workspace_diagnostics',
-		'subagent_run', 'subagent_wait', 'workspace_propose_file_edit',
-		'workspace_propose_file_content', 'workspace_propose_shell_command']
+		'subagent_run', 'subagent_wait', 'workspace_propose_file_edit', 'workspace_propose_file_content',
+		'workspace_propose_shell_command']
 	edit_definition := definitions.filter(it.name == 'workspace_propose_file_edit')[0]
 	assert edit_definition.description.contains('old_text')
 	assert 'old_text' in edit_definition.parameters.properties

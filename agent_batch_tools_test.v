@@ -58,7 +58,7 @@ fn test_batch_read_tools_executes_multi_call_batch_in_one_turn() {
 			arguments: '{"calls":[{"id":"c1","tool":"workspace_list","arguments":{}},{"id":"c2","tool":"workspace_read","arguments":{"path":"src/hello.v"}},{"id":"c3","tool":"workspace_search","arguments":{"query":"hello-batch-sentinel"}},{"id":"c4","tool":"workspace_git_status","arguments":{}},{"id":"c5","tool":"workspace_git_diff","arguments":{"path":"README.md"}}]}'
 		}
 	}
-	raw := execute_batch_read_tools_call(root, call, policy)
+	raw := execute_batch_read_tools_call(root, call, policy, AgentToolPolicy{})
 	decoded := json2.decode[BatchReadToolsResult](raw) or { panic(err) }
 	assert decoded.total_calls == 5
 	assert decoded.succeeded_calls == 5
@@ -265,4 +265,50 @@ fn test_batch_read_tools_caps_total_output_bytes_cleanly() {
 	assert !res.results[1].ok
 	assert res.results[1].truncated
 	assert res.results[1].error.contains('byte budget exceeded')
+}
+
+fn test_batch_read_tools_enforces_skill_tool_policy_allowlist_and_serial_dispatch() {
+	// batch_read_tools must stay on the serial execution path (which enforces policy),
+	// while still counting toward read-only exploration budgets.
+	assert !agent_tool_allows_parallel_readonly('batch_read_tools')
+	assert agent_tool_is_readonly_exploration('batch_read_tools')
+
+	root := make_batch_tools_test_repo('skillpolicy')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	policy := ExecutionPolicyTurn{
+		mode:        .ask
+		interactive: false
+	}
+	restricted_skill_policy := AgentToolPolicy{
+		restricted:    true
+		allowed_tools: {
+			'batch_read_tools':    true
+			'workspace_read_file': true
+		}
+	}
+	call := ProviderToolCall{
+		id:       'call_batch_restricted'
+		function: ProviderFunctionCall{
+			name:      'batch_read_tools'
+			arguments: '{"calls":[{"id":"r_ok","tool":"workspace_read","arguments":{"path":"README.md"}},{"id":"s_denied","tool":"workspace_search","arguments":{"query":"hello-batch-sentinel"}},{"id":"g_denied","tool":"workspace_git_status","arguments":{}}]}'
+		}
+	}
+	raw := execute_batch_read_tools_call(root, call, policy, restricted_skill_policy)
+	decoded := json2.decode[BatchReadToolsResult](raw) or { panic(err) }
+	assert decoded.total_calls == 3
+	assert decoded.succeeded_calls == 1
+	assert decoded.failed_calls == 2
+
+	assert decoded.results[0].ok
+	assert decoded.results[0].output.contains('Batch Tools Repo')
+
+	assert !decoded.results[1].ok
+	assert decoded.results[1].output == ''
+	assert decoded.results[1].error.contains('Agent Skill tool restrictions')
+
+	assert !decoded.results[2].ok
+	assert decoded.results[2].output == ''
+	assert decoded.results[2].error.contains('Agent Skill tool restrictions')
 }

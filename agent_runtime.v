@@ -339,14 +339,14 @@ const plugin_mcp_approval_poll_interval = 250 * time.millisecond
 // parallelize.
 fn agent_tool_allows_parallel_readonly(name string) bool {
 	return name in ['workspace_list_files', 'workspace_read_file', 'workspace_read_batch',
-		'batch_read_tools', 'workspace_search']
+		'workspace_search']
 }
 
 // Count all built-in read-only exploration toward the code-change nudge. This
-// is broader than parallel safety: skill reads and subagent runs stay serial.
+// is broader than parallel safety: skill reads, batch_read_tools, and subagent runs stay serial.
 fn agent_tool_is_readonly_exploration(name string) bool {
 	return agent_tool_allows_parallel_readonly(name)
-		|| name in ['workspace_diagnostics', 'subagent_run', 'agent_skill_load',
+		|| name in ['batch_read_tools', 'workspace_diagnostics', 'subagent_run', 'agent_skill_load',
 			'agent_skill_read_resource', mcp_lazy_tool_describe_name, mcp_lazy_tool_search_name]
 }
 
@@ -1426,7 +1426,8 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		} else {
 			on_text_delta
 		}
-		round_model_override := if !installed_cli_provider && role_router_cfg.has_any_override() {
+		round_model_override := if !installed_cli_provider && model_config_override == none
+			&& role_router_cfg.has_any_override() {
 			routed_cfg, _ := route_model_config_for_turn(provider_config, role_router_cfg,
 				ModelRoleTurnContext{
 					messages:            messages
@@ -2131,7 +2132,7 @@ fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontex
 		return result
 	}
 	if call.function.name == 'batch_read_tools' {
-		return execute_batch_read_tools_call(root, call, policy)
+		return execute_batch_read_tools_call(root, call, policy, skill_context.tool_policy)
 	}
 	if call.function.name == 'agent_skill_load' {
 		if policy.isolated {

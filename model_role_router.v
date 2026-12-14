@@ -216,7 +216,8 @@ fn classify_model_role(ctx ModelRoleTurnContext) (ModelRole, string) {
 	if ctx.edit_phase_active {
 		return .editor, 'edit_phase_active'
 	}
-	if ctx.has_tool_results || model_role_has_recent_tool_followup(ctx.messages) {
+	if ctx.code_change_request
+		&& (ctx.has_tool_results || model_role_has_recent_tool_followup(ctx.messages)) {
 		return .editor, 'tool_followup'
 	}
 	latest := model_role_latest_user_text(ctx.messages).to_lower()

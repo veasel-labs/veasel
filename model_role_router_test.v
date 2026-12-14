@@ -73,23 +73,45 @@ fn test_model_role_router_routes_edits_and_tool_followups_to_editor_model() {
 	assert !edit_decision.fallback_used
 	assert edit_routed.model == 'claude-haiku-4-5'
 
-	// Tool-followup turn after a planning prompt routes to editor_model.
+	// Tool-followup on a code-change turn routes to editor_model.
 	followup_routed, followup_decision := route_model_config_for_turn(primary, cfg, ModelRoleTurnContext{
-		messages: [
+		messages:            [
 			ChatMessage{
 				role:    'user'
-				content: 'Analyze this module.'
+				content: 'Analyze this module and fix the bug.'
 			},
 			ChatMessage{
 				role:    'tool'
 				content: '{"files":["a.v"]}'
 			},
 		]
-		round:    1
+		round:               1
+		code_change_request: true
 	})
 	assert followup_decision.role == .editor
 	assert followup_decision.reason == 'tool_followup'
 	assert followup_routed.model == 'claude-haiku-4-5'
+
+	// Read-only architecture/review turn with tool results stays on architect_model.
+	readonly_arch_routed, readonly_arch_decision := route_model_config_for_turn(primary, cfg,
+		ModelRoleTurnContext{
+			messages:            [
+				ChatMessage{
+					role:    'user'
+					content: 'Analyze this module architecture and review tradeoffs.'
+				},
+				ChatMessage{
+					role:    'tool'
+					content: '{"files":["a.v"]}'
+				},
+			]
+			round:               1
+			code_change_request: false
+			has_tool_results:    true
+		})
+	assert readonly_arch_decision.role == .architect
+	assert readonly_arch_decision.reason == 'architect_prompt'
+	assert readonly_arch_routed.model == 'claude-opus-4-6'
 
 	// Active edit phase routes to editor_model.
 	phase_routed, phase_decision := route_model_config_for_turn(primary, cfg, ModelRoleTurnContext{
@@ -156,13 +178,14 @@ fn test_model_role_router_falls_back_gracefully_when_unconfigured() {
 	assert !partial_arch_dec.fallback_used
 
 	partial_ed, partial_ed_dec := route_model_config_for_turn(primary, partial_cfg, ModelRoleTurnContext{
-		messages:         [
+		messages:            [
 			ChatMessage{
 				role:    'user'
 				content: 'Patch main.v'
 			},
 		]
-		has_tool_results: true
+		code_change_request: true
+		has_tool_results:    true
 	})
 	assert partial_ed.model == primary.model
 	assert partial_ed_dec.role == .editor

@@ -1,0 +1,1250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Veasel Mobile Triage</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #121722;
+    --surface-2: #1a2130;
+    --border: #263044;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --teal: #2dd4bf;
+    --teal-bg: rgba(45, 212, 191, 0.14);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.14);
+    --red: #f87171;
+    --red-bg: rgba(248, 113, 113, 0.14);
+    --green: #34d399;
+    --green-bg: rgba(52, 211, 153, 0.14);
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  body {
+    min-height: 100vh;
+    padding: 12px 12px 72px;
+    max-width: 720px;
+    margin: 0 auto;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 12px;
+  }
+  .brand {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .brand h1 {
+    font-size: 16px;
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+  .crypto-badge {
+    font-size: 11px;
+    color: var(--teal);
+    font-family: var(--mono);
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .pill.needs { color: var(--amber); background: var(--amber-bg); border-color: rgba(245,158,11,0.35); }
+  .pill.ok { color: var(--green); background: var(--green-bg); border-color: rgba(52,211,153,0.35); }
+  .pill.err { color: var(--red); background: var(--red-bg); border-color: rgba(248,113,113,0.35); }
+  button {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 10px 14px;
+    min-height: 44px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.primary { background: var(--teal); color: #052e2b; border-color: var(--teal); }
+  button.approve { background: var(--green-bg); color: var(--green); border-color: rgba(52,211,153,0.45); }
+  button.reject { background: var(--red-bg); color: var(--red); border-color: rgba(248,113,113,0.45); }
+  button.compact { min-height: 36px; padding: 6px 10px; font-size: 12px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .item {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+  .item:last-child { margin-bottom: 0; }
+  .item-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .item-title {
+    font-size: 14px;
+    font-weight: 600;
+    word-break: break-word;
+  }
+  .item-meta {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+    word-break: break-word;
+  }
+  pre.diff {
+    margin: 8px 0;
+    padding: 10px;
+    background: #070a0f;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.45;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 240px;
+  }
+  .actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+  }
+  .actions button { flex: 1; min-width: 110px; }
+  label {
+    display: block;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  input, textarea, select {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: #070a0f;
+    color: var(--text);
+    font-size: 14px;
+    font-family: var(--sans);
+    margin-bottom: 10px;
+  }
+  textarea { min-height: 76px; resize: vertical; }
+  .status-banner {
+    padding: 10px 12px;
+    border-radius: 10px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    display: none;
+  }
+  .status-banner.show { display: block; }
+  .status-banner.info { background: var(--teal-bg); color: var(--teal); border: 1px solid rgba(45,212,191,0.35); }
+  .status-banner.error { background: var(--red-bg); color: var(--red); border: 1px solid rgba(248,113,113,0.35); }
+  .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+  .hidden { display: none !important; }
+  .member-chip {
+    display: inline-block;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    margin: 2px 4px 2px 0;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Veasel Mobile Triage</h1>
+      <span id="cryptoBadge" class="crypto-badge">E2E P-256 initializing...</span>
+    </div>
+    <div class="header-actions">
+      <span id="needsBadge" class="pill">0 needs you</span>
+      <button id="devicesToggleBtn" class="compact hidden" type="button">Devices</button>
+      <button id="refreshBtn" class="compact hidden" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <div id="statusBanner" class="status-banner" role="status"></div>
+
+  <section id="pairView" class="card">
+    <h2>Pair Device (E2E P-256)</h2>
+    <p class="item-meta" style="margin-bottom:12px;">
+      Scan the QR code from <code>veasel serve --pair-qr</code> or enter the one-time pairing code and server public key below.
+    </p>
+    <form id="pairForm">
+      <label for="pairCodeInput">One-time pairing code</label>
+      <input id="pairCodeInput" type="text" autocomplete="off" spellcheck="false" required placeholder="Paste pairing code">
+      <label for="serverPubInput">Server P-256 public key</label>
+      <input id="serverPubInput" type="text" autocomplete="off" spellcheck="false" required placeholder="Base64url uncompressed P-256 key">
+      <label for="deviceLabelInput">Device label</label>
+      <input id="deviceLabelInput" type="text" maxlength="80" value="Mobile Browser" placeholder="e.g. Pixel 9">
+      <button id="pairSubmitBtn" class="primary" type="submit" style="width:100%;">Complete E2E Pairing</button>
+    </form>
+  </section>
+
+  <main id="triageView" class="hidden">
+    <section id="devicesCard" class="card hidden">
+      <h2>Paired Devices</h2>
+      <div id="devicesList" class="empty">Loading devices...</div>
+      <div class="actions" style="margin-top:12px;">
+        <button id="localUnpairBtn" class="reject compact" type="button">Unpair This Browser</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Needs You</h2>
+      <div id="approvalsList" class="empty">No pending approvals.</div>
+    </section>
+
+    <section class="card">
+      <h2>Teamwork Status</h2>
+      <div id="teamworkList" class="empty">No active teamwork runs.</div>
+    </section>
+
+    <section class="card">
+      <h2>Sessions &amp; Quick Reply</h2>
+      <div id="sessionsList" class="empty">No sessions available.</div>
+      <form id="replyForm" style="margin-top:12px;">
+        <label for="replySessionSelect">Target session</label>
+        <select id="replySessionSelect"></select>
+        <label for="replyText">Reply / instruction</label>
+        <textarea id="replyText" placeholder="Send encrypted reply to session..."></textarea>
+        <div class="actions">
+          <button id="replySendBtn" class="primary" type="submit">Send Encrypted Reply</button>
+          <button id="emergencyStopBtn" class="reject" type="button">Emergency Stop</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+<script>
+(function() {
+  'use strict';
+  var STORAGE_KEY = 'veasel_mobile_e2e_v1';
+
+  function b64uEncode(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function b64uDecode(str) {
+    var s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4 !== 0) s += '=';
+    var bin = atob(s);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function utf8Encode(str) {
+    return new TextEncoder().encode(str);
+  }
+
+  function utf8Decode(bytes) {
+    return new TextDecoder().decode(bytes);
+  }
+
+  function concatBytes(a, b) {
+    var out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
+  }
+
+  // --- Self-contained Pure-JS P-256 ECDH + SHA-256 + HKDF + AES-256-GCM fallback ---
+  var P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+  var P256_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+  var P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+  var P256_GX = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n;
+  var P256_GY = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n;
+
+  function modP(x) {
+    var r = x % P256_P;
+    return r >= 0n ? r : r + P256_P;
+  }
+
+  function powMod(base, exp, mod) {
+    var res = 1n;
+    var b = base % mod;
+    if (b < 0n) b += mod;
+    var e = exp;
+    while (e > 0n) {
+      if ((e & 1n) === 1n) res = (res * b) % mod;
+      e >>= 1n;
+      b = (b * b) % mod;
+    }
+    return res;
+  }
+
+  function invModP(x) {
+    return powMod(modP(x), P256_P - 2n, P256_P);
+  }
+
+  function jDouble(pt) {
+    var X1 = pt[0], Y1 = pt[1], Z1 = pt[2];
+    if (Z1 === 0n || Y1 === 0n) return [0n, 1n, 0n];
+    var Z1sq = modP(Z1 * Z1);
+    var M = modP(3n * modP(X1 - Z1sq) * modP(X1 + Z1sq));
+    var Y1sq = modP(Y1 * Y1);
+    var S = modP(4n * X1 * Y1sq);
+    var X3 = modP(M * M - 2n * S);
+    var Y1_4 = modP(Y1sq * Y1sq);
+    var Y3 = modP(M * modP(S - X3) - 8n * Y1_4);
+    var Z3 = modP(2n * Y1 * Z1);
+    return [X3, Y3, Z3];
+  }
+
+  function jAdd(p1, p2) {
+    var X1 = p1[0], Y1 = p1[1], Z1 = p1[2];
+    var X2 = p2[0], Y2 = p2[1], Z2 = p2[2];
+    if (Z1 === 0n) return p2;
+    if (Z2 === 0n) return p1;
+    var Z1sq = modP(Z1 * Z1);
+    var Z2sq = modP(Z2 * Z2);
+    var U1 = modP(X1 * Z2sq);
+    var U2 = modP(X2 * Z1sq);
+    var S1 = modP(Y1 * modP(Z2 * Z2sq));
+    var S2 = modP(Y2 * modP(Z1 * Z1sq));
+    if (U1 === U2) {
+      if (S1 !== S2) return [0n, 1n, 0n];
+      return jDouble(p1);
+    }
+    var H = modP(U2 - U1);
+    var R = modP(S2 - S1);
+    var H2 = modP(H * H);
+    var H3 = modP(H * H2);
+    var U1H2 = modP(U1 * H2);
+    var X3 = modP(R * R - H3 - 2n * U1H2);
+    var Y3 = modP(R * modP(U1H2 - X3) - S1 * H3);
+    var Z3 = modP(H * Z1 * Z2);
+    return [X3, Y3, Z3];
+  }
+
+  function scalarMul(k, ax, ay) {
+    var R = [0n, 1n, 0n];
+    var Q = [ax, ay, 1n];
+    for (var i = 255; i >= 0; i--) {
+      R = jDouble(R);
+      if (((k >> BigInt(i)) & 1n) === 1n) {
+        R = jAdd(R, Q);
+      }
+    }
+    var Z = R[2];
+    if (Z === 0n) throw new Error('Point at infinity');
+    var zInv = invModP(Z);
+    var zInv2 = modP(zInv * zInv);
+    var zInv3 = modP(zInv2 * zInv);
+    return [modP(R[0] * zInv2), modP(R[1] * zInv3)];
+  }
+
+  function bytesToBigInt(bytes) {
+    var v = 0n;
+    for (var i = 0; i < bytes.length; i++) {
+      v = (v << 8n) | BigInt(bytes[i]);
+    }
+    return v;
+  }
+
+  function bigIntToBytes32(v) {
+    var out = new Uint8Array(32);
+    var x = v;
+    for (var i = 31; i >= 0; i--) {
+      out[i] = Number(x & 0xffn);
+      x >>= 8n;
+    }
+    return out;
+  }
+
+  function parseP256Point(bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.length !== 65 || bytes[0] !== 0x04) {
+      throw new Error('Invalid P-256 uncompressed point');
+    }
+    var x = bytesToBigInt(bytes.subarray(1, 33));
+    var y = bytesToBigInt(bytes.subarray(33, 65));
+    if (x >= P256_P || y >= P256_P) throw new Error('Point coordinate out of field');
+    var lhs = modP(y * y);
+    var rhs = modP(modP(x * x * x) - 3n * x + P256_B);
+    if (lhs !== rhs) throw new Error('Point is not on P-256 curve');
+    return [x, y];
+  }
+
+  function pureJsGenerateP256() {
+    var d = 0n;
+    var seed = new Uint8Array(32);
+    while (d <= 0n || d >= P256_N) {
+      crypto.getRandomValues(seed);
+      d = bytesToBigInt(seed);
+    }
+    var pt = scalarMul(d, P256_GX, P256_GY);
+    var pub = new Uint8Array(65);
+    pub[0] = 0x04;
+    pub.set(bigIntToBytes32(pt[0]), 1);
+    pub.set(bigIntToBytes32(pt[1]), 33);
+    return { privSeed: seed, pubBytes: pub };
+  }
+
+  function pureJsP256Ecdh(privSeed, peerPubBytes) {
+    var d = bytesToBigInt(privSeed);
+    if (d <= 0n || d >= P256_N) throw new Error('Invalid P-256 private scalar');
+    var peer = parseP256Point(peerPubBytes);
+    var shared = scalarMul(d, peer[0], peer[1]);
+    return bigIntToBytes32(shared[0]);
+  }
+
+  // SHA-256
+  var SHA256_K = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ]);
+
+  function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+
+  function sha256(msg) {
+    var len = msg.length;
+    var bitLenHi = Math.floor((len * 8) / 0x100000000);
+    var bitLenLo = (len * 8) >>> 0;
+    var paddedLen = Math.ceil((len + 9) / 64) * 64;
+    var buf = new Uint8Array(paddedLen);
+    buf.set(msg);
+    buf[len] = 0x80;
+    var dv = new DataView(buf.buffer);
+    dv.setUint32(paddedLen - 8, bitLenHi, false);
+    dv.setUint32(paddedLen - 4, bitLenLo, false);
+
+    var h = new Uint32Array([
+      0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+      0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+    ]);
+    var w = new Uint32Array(64);
+    for (var off = 0; off < paddedLen; off += 64) {
+      for (var i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+      for (var i = 16; i < 64; i++) {
+        var s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        var s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+      for (var i = 0; i < 64; i++) {
+        var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        var ch = (e & f) ^ ((~e) & g);
+        var temp1 = (hh + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var temp2 = (S0 + maj) >>> 0;
+        hh = g; g = f; f = e; e = (d + temp1) >>> 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+      }
+      h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0;
+      h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+      h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0;
+      h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
+    }
+    var out = new Uint8Array(32);
+    var odv = new DataView(out.buffer);
+    for (var i = 0; i < 8; i++) odv.setUint32(i * 4, h[i], false);
+    return out;
+  }
+
+  function hmacSha256(key, data) {
+    var k = key.length > 64 ? sha256(key) : key;
+    var ipad = new Uint8Array(64);
+    var opad = new Uint8Array(64);
+    ipad.fill(0x36);
+    opad.fill(0x5c);
+    for (var i = 0; i < k.length; i++) {
+      ipad[i] ^= k[i];
+      opad[i] ^= k[i];
+    }
+    var inner = sha256(concatBytes(ipad, data));
+    return sha256(concatBytes(opad, inner));
+  }
+
+  function hkdfSha256(ikm, salt, infoBytes, length) {
+    var effectiveSalt = (salt && salt.length > 0) ? salt : new Uint8Array(32);
+    var prk = hmacSha256(effectiveSalt, ikm);
+    var out = new Uint8Array(length);
+    var t = new Uint8Array(0);
+    var offset = 0;
+    var counter = 1;
+    while (offset < length) {
+      var input = new Uint8Array(t.length + infoBytes.length + 1);
+      input.set(t, 0);
+      input.set(infoBytes, t.length);
+      input[input.length - 1] = counter++;
+      t = hmacSha256(prk, input);
+      var take = Math.min(t.length, length - offset);
+      out.set(t.subarray(0, take), offset);
+      offset += take;
+    }
+    return out;
+  }
+
+  // AES-256 + GCM
+  var AES_SBOX = new Uint8Array([
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+  ]);
+  var AES_RCON = [0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36];
+
+  function aes256ExpandKey(key) {
+    var rk = new Uint32Array(60);
+    var dv = new DataView(key.buffer, key.byteOffset, 32);
+    for (var i = 0; i < 8; i++) rk[i] = dv.getUint32(i * 4, false);
+    for (var i = 8; i < 60; i++) {
+      var temp = rk[i - 1];
+      if (i % 8 === 0) {
+        temp = ((AES_SBOX[(temp >>> 16) & 0xff] << 24) |
+                (AES_SBOX[(temp >>> 8) & 0xff] << 16) |
+                (AES_SBOX[temp & 0xff] << 8) |
+                AES_SBOX[(temp >>> 24) & 0xff]) >>> 0;
+        temp = (temp ^ (AES_RCON[(i / 8) - 1] << 24)) >>> 0;
+      } else if (i % 8 === 4) {
+        temp = ((AES_SBOX[(temp >>> 24) & 0xff] << 24) |
+                (AES_SBOX[(temp >>> 16) & 0xff] << 16) |
+                (AES_SBOX[(temp >>> 8) & 0xff] << 8) |
+                AES_SBOX[temp & 0xff]) >>> 0;
+      }
+      rk[i] = (rk[i - 8] ^ temp) >>> 0;
+    }
+    return rk;
+  }
+
+  function xtime(b) {
+    return ((b << 1) ^ ((b & 0x80) ? 0x1b : 0)) & 0xff;
+  }
+
+  function aes256EncryptBlock(rk, input) {
+    var s = new Uint8Array(input);
+    function addRoundKey(r) {
+      for (var c = 0; c < 4; c++) {
+        var w = rk[r * 4 + c];
+        s[c * 4] ^= (w >>> 24) & 0xff;
+        s[c * 4 + 1] ^= (w >>> 16) & 0xff;
+        s[c * 4 + 2] ^= (w >>> 8) & 0xff;
+        s[c * 4 + 3] ^= w & 0xff;
+      }
+    }
+    addRoundKey(0);
+    for (var r = 1; r <= 14; r++) {
+      for (var i = 0; i < 16; i++) s[i] = AES_SBOX[s[i]];
+      var t1 = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t1;
+      var t2 = s[2]; s[2] = s[10]; s[10] = t2;
+      var t6 = s[6]; s[6] = s[14]; s[14] = t6;
+      var t15 = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t15;
+      if (r < 14) {
+        for (var c = 0; c < 4; c++) {
+          var o = c * 4;
+          var a0 = s[o], a1 = s[o + 1], a2 = s[o + 2], a3 = s[o + 3];
+          var tmp = a0 ^ a1 ^ a2 ^ a3;
+          s[o] ^= tmp ^ xtime(a0 ^ a1);
+          s[o + 1] ^= tmp ^ xtime(a1 ^ a2);
+          s[o + 2] ^= tmp ^ xtime(a2 ^ a3);
+          s[o + 3] ^= tmp ^ xtime(a3 ^ a0);
+        }
+      }
+      addRoundKey(r);
+    }
+    return s;
+  }
+
+  function gfMul128(x, y) {
+    var z = new Uint8Array(16);
+    var v = new Uint8Array(y);
+    for (var i = 0; i < 128; i++) {
+      var bit = (x[i >> 3] >> (7 - (i & 7))) & 1;
+      var mask = bit ? 0xff : 0x00;
+      for (var j = 0; j < 16; j++) z[j] ^= v[j] & mask;
+      var lsb = v[15] & 1;
+      for (var j = 15; j > 0; j--) v[j] = (v[j] >> 1) | ((v[j - 1] & 1) << 7);
+      v[0] >>= 1;
+      if (lsb) v[0] ^= 0xe1;
+    }
+    return z;
+  }
+
+  function ghash(H, aad, ct) {
+    var acc = new Uint8Array(16);
+    function feed(data) {
+      for (var off = 0; off < data.length; off += 16) {
+        var end = Math.min(off + 16, data.length);
+        for (var j = 0; j < end - off; j++) acc[j] ^= data[off + j];
+        acc = gfMul128(acc, H);
+      }
+    }
+    feed(aad);
+    feed(ct);
+    var lenBlk = new Uint8Array(16);
+    var dv = new DataView(lenBlk.buffer);
+    dv.setUint32(0, Math.floor((aad.length * 8) / 0x100000000), false);
+    dv.setUint32(4, (aad.length * 8) >>> 0, false);
+    dv.setUint32(8, Math.floor((ct.length * 8) / 0x100000000), false);
+    dv.setUint32(12, (ct.length * 8) >>> 0, false);
+    for (var j = 0; j < 16; j++) acc[j] ^= lenBlk[j];
+    return gfMul128(acc, H);
+  }
+
+  function inc32(ctr) {
+    var out = new Uint8Array(ctr);
+    var dv = new DataView(out.buffer);
+    dv.setUint32(12, (dv.getUint32(12, false) + 1) >>> 0, false);
+    return out;
+  }
+
+  function gctr(rk, icb, input) {
+    if (input.length === 0) return new Uint8Array(0);
+    var out = new Uint8Array(input.length);
+    var ctr = new Uint8Array(icb);
+    for (var off = 0; off < input.length; off += 16) {
+      var ks = aes256EncryptBlock(rk, ctr);
+      var n = Math.min(16, input.length - off);
+      for (var j = 0; j < n; j++) out[off + j] = input[off + j] ^ ks[j];
+      ctr = inc32(ctr);
+    }
+    return out;
+  }
+
+  function pureJsAesGcmEncrypt(key, nonce, aad, plaintext) {
+    var rk = aes256ExpandKey(key);
+    var H = aes256EncryptBlock(rk, new Uint8Array(16));
+    var j0 = new Uint8Array(16);
+    j0.set(nonce, 0);
+    j0[15] = 1;
+    var ct = gctr(rk, inc32(j0), plaintext);
+    var s = ghash(H, aad, ct);
+    var tag = gctr(rk, j0, s);
+    return concatBytes(ct, tag);
+  }
+
+  function pureJsAesGcmDecrypt(key, nonce, aad, ctWithTag) {
+    if (ctWithTag.length < 16) throw new Error('Ciphertext shorter than GCM tag');
+    var ct = ctWithTag.subarray(0, ctWithTag.length - 16);
+    var tag = ctWithTag.subarray(ctWithTag.length - 16);
+    var rk = aes256ExpandKey(key);
+    var H = aes256EncryptBlock(rk, new Uint8Array(16));
+    var j0 = new Uint8Array(16);
+    j0.set(nonce, 0);
+    j0[15] = 1;
+    var s = ghash(H, aad, ct);
+    var expected = gctr(rk, j0, s);
+    var diff = 0;
+    for (var i = 0; i < 16; i++) diff |= expected[i] ^ tag[i];
+    if (diff !== 0) throw new Error('AES-GCM tag verification failed');
+    return gctr(rk, inc32(j0), ct);
+  }
+
+  var useWebCrypto = Boolean(
+    window.isSecureContext &&
+    window.crypto &&
+    window.crypto.subtle &&
+    !window.__VEASEL_FORCE_PURE_JS_CRYPTO
+  );
+
+  async function generateKeyPair() {
+    if (useWebCrypto) {
+      var kp = await window.crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits']
+      );
+      var rawPub = new Uint8Array(await window.crypto.subtle.exportKey('raw', kp.publicKey));
+      var jwk = await window.crypto.subtle.exportKey('jwk', kp.privateKey);
+      return {
+        privSeedB64u: jwk.d,
+        pubB64u: b64uEncode(rawPub),
+        jwkPriv: jwk
+      };
+    }
+    var pair = pureJsGenerateP256();
+    return {
+      privSeedB64u: b64uEncode(pair.privSeed),
+      pubB64u: b64uEncode(pair.pubBytes),
+      jwkPriv: null
+    };
+  }
+
+  async function deriveAesKeyBits(session, purpose, saltBytes) {
+    var peerPubBytes = b64uDecode(session.serverPubKey);
+    var infoBytes = utf8Encode('veasel-mobile-e2e-v1|' + purpose);
+    if (useWebCrypto && session.jwkPriv) {
+      var privKey = await window.crypto.subtle.importKey(
+        'jwk',
+        session.jwkPriv,
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        ['deriveBits']
+      );
+      var pubKey = await window.crypto.subtle.importKey(
+        'raw',
+        peerPubBytes,
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        []
+      );
+      var sharedBits = await window.crypto.subtle.deriveBits(
+        { name: 'ECDH', public: pubKey },
+        privKey,
+        256
+      );
+      var hkdfKey = await window.crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+      return await window.crypto.subtle.deriveKey(
+        { name: 'HKDF', hash: 'SHA-256', salt: saltBytes, info: infoBytes },
+        hkdfKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    }
+    var privSeed = b64uDecode(session.privSeedB64u);
+    var shared = pureJsP256Ecdh(privSeed, peerPubBytes);
+    return hkdfSha256(shared, saltBytes, infoBytes, 32);
+  }
+
+  async function e2eEncrypt(session, purpose, plaintextObj) {
+    var salt = new Uint8Array(16);
+    var nonce = new Uint8Array(12);
+    crypto.getRandomValues(salt);
+    crypto.getRandomValues(nonce);
+    var aad = utf8Encode('veasel-mobile-e2e-v1:' + purpose + ':' + session.deviceId);
+    var pt = utf8Encode(JSON.stringify(plaintextObj));
+    var keyOrKeyObj = await deriveAesKeyBits(session, purpose, salt);
+    var ctBytes;
+    if (useWebCrypto && session.jwkPriv) {
+      var buf = await window.crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv: nonce, additionalData: aad, tagLength: 128 },
+        keyOrKeyObj,
+        pt
+      );
+      ctBytes = new Uint8Array(buf);
+    } else {
+      ctBytes = pureJsAesGcmEncrypt(keyOrKeyObj, nonce, aad, pt);
+    }
+    return {
+      v: 1,
+      device_id: session.deviceId,
+      salt: b64uEncode(salt),
+      nonce: b64uEncode(nonce),
+      ciphertext: b64uEncode(ctBytes)
+    };
+  }
+
+  async function e2eDecrypt(session, purpose, env) {
+    var salt = b64uDecode(env.salt);
+    var nonce = b64uDecode(env.nonce);
+    var ct = b64uDecode(env.ciphertext);
+    var aad = utf8Encode('veasel-mobile-e2e-v1:' + purpose + ':' + env.device_id);
+    var keyOrKeyObj = await deriveAesKeyBits(session, purpose, salt);
+    var ptBytes;
+    if (useWebCrypto && session.jwkPriv) {
+      var buf = await window.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: nonce, additionalData: aad, tagLength: 128 },
+        keyOrKeyObj,
+        ct
+      );
+      ptBytes = new Uint8Array(buf);
+    } else {
+      ptBytes = pureJsAesGcmDecrypt(keyOrKeyObj, nonce, aad, ct);
+    }
+    return JSON.parse(utf8Decode(ptBytes));
+  }
+
+  // --- UI State & Rendering ---
+  var cryptoBadge = document.getElementById('cryptoBadge');
+  var needsBadge = document.getElementById('needsBadge');
+  var statusBanner = document.getElementById('statusBanner');
+  var pairView = document.getElementById('pairView');
+  var triageView = document.getElementById('triageView');
+  var devicesCard = document.getElementById('devicesCard');
+  var devicesToggleBtn = document.getElementById('devicesToggleBtn');
+  var refreshBtn = document.getElementById('refreshBtn');
+
+  cryptoBadge.textContent = useWebCrypto ? 'E2E WebCrypto P-256' : 'E2E Pure-JS P-256';
+
+  function showStatus(msg, isError) {
+    statusBanner.textContent = msg;
+    statusBanner.className = 'status-banner show ' + (isError ? 'error' : 'info');
+  }
+
+  function clearStatus() {
+    statusBanner.className = 'status-banner';
+    statusBanner.textContent = '';
+  }
+
+  function loadSession() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function saveSession(s) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+  }
+
+  function clearSession() {
+    localStorage.removeItem(STORAGE_KEY);
+  }
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function apiFetch(path, opts) {
+    var session = loadSession();
+    var headers = Object.assign({}, (opts && opts.headers) || {});
+    if (session && session.deviceToken) {
+      headers['Authorization'] = 'Bearer ' + session.deviceToken;
+    }
+    var res = await fetch(path, Object.assign({}, opts || {}, { headers: headers }));
+    if (res.status === 401) {
+      clearSession();
+      devicesCard.classList.add('hidden');
+      renderAuthMode();
+      var authErr = new Error('Device credential was revoked or expired (HTTP 401)');
+      authErr.isAuthExpired = true;
+      throw authErr;
+    }
+    return res;
+  }
+
+  async function completePairing(code, serverPubKey, label) {
+    clearStatus();
+    var kp = await generateKeyPair();
+    var res = await fetch('/v1/mobile/pair/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: code.trim(),
+        client_pubkey: kp.pubB64u,
+        label: (label || 'Mobile Browser').trim()
+      })
+    });
+    var body = await res.json();
+    if (!res.ok) {
+      throw new Error(body.error || ('Pairing failed (HTTP ' + res.status + ')'));
+    }
+    var tempSession = {
+      deviceId: body.device_id,
+      serverPubKey: body.server_pubkey || serverPubKey.trim(),
+      privSeedB64u: kp.privSeedB64u,
+      pubB64u: kp.pubB64u,
+      jwkPriv: kp.jwkPriv
+    };
+    var creds = await e2eDecrypt(tempSession, 'pair', body.encrypted_credentials);
+    tempSession.deviceToken = creds.device_token;
+    saveSession(tempSession);
+    showStatus('Paired securely with E2E encryption.', false);
+    renderAuthMode();
+    await refreshTriage();
+  }
+
+  async function sendEncryptedAction(actionObj) {
+    var session = loadSession();
+    if (!session) throw new Error('Not paired');
+    var env = await e2eEncrypt(session, 'req', actionObj);
+    var res = await apiFetch('/v1/mobile/encrypted', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(env)
+    });
+    var body = await res.json();
+    if (!res.ok) {
+      throw new Error(body.error || ('Action failed (HTTP ' + res.status + ')'));
+    }
+    return await e2eDecrypt(session, 'resp', body);
+  }
+
+  async function refreshTriage() {
+    var session = loadSession();
+    if (!session) return;
+    try {
+      var res = await apiFetch('/v1/mobile/triage?encrypted=1');
+      var body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.error || ('Triage failed (HTTP ' + res.status + ')'));
+      }
+      var snap = await e2eDecrypt(session, 'resp', body.encrypted);
+      renderTriage(snap);
+    } catch (err) {
+      showStatus(err.message || String(err), true);
+    }
+  }
+
+  function renderTriage(snap) {
+    var count = Number(snap.needs_you_count || 0);
+    needsBadge.textContent = count + ' needs you';
+    needsBadge.className = 'pill ' + (count > 0 ? 'needs' : 'ok');
+
+    var approvalsEl = document.getElementById('approvalsList');
+    var items = [];
+
+    (snap.pending_workspace_edits || []).forEach(function(e) {
+      items.push(
+        '<div class="item" data-kind="edit" data-id="' + esc(e.id) + '">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">Edit: ' + esc(e.path) + '</div>' +
+            '<div class="item-meta">Session: ' + esc(e.session_title || e.session_id) + '</div>' +
+          '</div><span class="pill needs">Edit</span></div>' +
+          '<pre class="diff">' + esc(e.diff || '') + '</pre>' +
+          '<div class="actions">' +
+            '<button class="approve" data-act="approve_edit" data-sid="' + esc(e.session_id) + '" data-tid="' + esc(e.id) + '" type="button">Approve Edit</button>' +
+            '<button class="reject" data-act="reject_edit" data-sid="' + esc(e.session_id) + '" data-tid="' + esc(e.id) + '" type="button">Reject</button>' +
+          '</div>' +
+        '</div>'
+      );
+    });
+
+    (snap.pending_shell_commands || []).forEach(function(c) {
+      items.push(
+        '<div class="item" data-kind="shell" data-id="' + esc(c.id) + '">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">Shell Command</div>' +
+            '<div class="item-meta">' + esc(c.session_title || c.session_id) + ' &bull; cwd: ' + esc(c.cwd) + '</div>' +
+          '</div><span class="pill needs">Shell</span></div>' +
+          '<pre class="diff">' + esc(c.command) + '</pre>' +
+          '<div class="actions">' +
+            '<button class="approve" data-act="approve_shell" data-sid="' + esc(c.session_id) + '" data-tid="' + esc(c.id) + '" type="button">Approve Shell</button>' +
+            '<button class="reject" data-act="reject_shell" data-sid="' + esc(c.session_id) + '" data-tid="' + esc(c.id) + '" type="button">Reject</button>' +
+          '</div>' +
+        '</div>'
+      );
+    });
+
+    (snap.pending_cli_approvals || []).forEach(function(a) {
+      items.push(
+        '<div class="item" data-kind="cli" data-id="' + esc(a.id) + '">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">CLI Tool: ' + esc(a.tool_name) + '</div>' +
+            '<div class="item-meta">Session: ' + esc(a.session_title || a.session_id) + '</div>' +
+          '</div><span class="pill needs">CLI</span></div>' +
+          '<pre class="diff">' + esc(a.input_json) + '</pre>' +
+          '<div class="actions">' +
+            '<button class="approve" data-act="approve_cli" data-sid="' + esc(a.session_id) + '" data-tid="' + esc(a.id) + '" type="button">Approve Tool</button>' +
+            '<button class="reject" data-act="reject_cli" data-sid="' + esc(a.session_id) + '" data-tid="' + esc(a.id) + '" type="button">Reject</button>' +
+          '</div>' +
+        '</div>'
+      );
+    });
+
+    (snap.pending_mcp_calls || []).forEach(function(m) {
+      items.push(
+        '<div class="item" data-kind="mcp" data-id="' + esc(m.id) + '">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">MCP: ' + esc(m.server_name + '/' + m.tool_name) + '</div>' +
+            '<div class="item-meta">Plugin: ' + esc(m.plugin_name) + '</div>' +
+          '</div><span class="pill needs">MCP</span></div>' +
+          '<pre class="diff">' + esc(m.arguments_json) + '</pre>' +
+          '<div class="actions">' +
+            '<button class="approve" data-act="approve_mcp" data-sid="' + esc(m.session_id) + '" data-tid="' + esc(m.id) + '" type="button">Approve MCP</button>' +
+            '<button class="reject" data-act="reject_mcp" data-sid="' + esc(m.session_id) + '" data-tid="' + esc(m.id) + '" type="button">Reject</button>' +
+          '</div>' +
+        '</div>'
+      );
+    });
+
+    approvalsEl.innerHTML = items.length ? items.join('') : '<div class="empty">No pending approvals.</div>';
+
+    var twEl = document.getElementById('teamworkList');
+    var tws = snap.teamwork_runs || [];
+    if (!tws.length) {
+      twEl.innerHTML = '<div class="empty">No active teamwork runs.</div>';
+    } else {
+      twEl.innerHTML = tws.map(function(tw) {
+        var members = (tw.members || []).map(function(m) {
+          return '<span class="member-chip">' + esc(m.name) + ': ' + esc(m.status) + '</span>';
+        }).join('');
+        var active = ['interviewing', 'planning', 'running', 'verifying'].indexOf(tw.status) !== -1;
+        return '<div class="item">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">' + esc(tw.goal) + '</div>' +
+            '<div class="item-meta">' + esc(tw.phase_label || tw.status) + ' (' + esc(tw.phase_index) + '/' + esc(tw.phase_total) + ')</div>' +
+          '</div><span class="pill ' + (tw.status === 'failed' ? 'err' : (active ? 'needs' : 'ok')) + '">' + esc(tw.status) + '</span></div>' +
+          '<div>' + members + '</div>' +
+          (active ? '<div class="actions"><button class="reject" data-act="stop_teamwork" data-sid="' + esc(tw.session_id) + '" data-tid="' + esc(tw.id) + '" type="button">Stop Teamwork</button></div>' : '') +
+        '</div>';
+      }).join('');
+    }
+
+    var sessions = snap.sessions || [];
+    var sessionsEl = document.getElementById('sessionsList');
+    var selectEl = document.getElementById('replySessionSelect');
+    var prevVal = selectEl.value;
+    if (!sessions.length) {
+      sessionsEl.innerHTML = '<div class="empty">No sessions available.</div>';
+      selectEl.innerHTML = '';
+    } else {
+      sessionsEl.innerHTML = sessions.map(function(s) {
+        var status = s.active_status || 'idle';
+        return '<div class="item">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">' + esc(s.title) + '</div>' +
+            '<div class="item-meta">' + esc(s.directory) + '</div>' +
+          '</div><span class="pill">' + esc(status) + '</span></div>' +
+          (s.last_message ? '<div class="item-meta">' + esc(s.last_message) + '</div>' : '') +
+        '</div>';
+      }).join('');
+      selectEl.innerHTML = sessions.map(function(s) {
+        return '<option value="' + esc(s.id) + '">' + esc(s.title || s.id) + '</option>';
+      }).join('');
+      if (prevVal) selectEl.value = prevVal;
+    }
+  }
+
+  async function refreshDevices() {
+    var el = document.getElementById('devicesList');
+    try {
+      var res = await apiFetch('/v1/mobile/devices');
+      var devices = await res.json();
+      if (!devices.length) {
+        el.innerHTML = '<div class="empty">No paired devices.</div>';
+        return;
+      }
+      el.innerHTML = devices.map(function(d) {
+        var revoked = Boolean(d.revoked_at);
+        return '<div class="item">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">' + esc(d.label) + '</div>' +
+            '<div class="item-meta">' + esc(d.id) + '</div>' +
+          '</div><span class="pill ' + (revoked ? 'err' : 'ok') + '">' + (revoked ? 'revoked' : 'active') + '</span></div>' +
+          (!revoked ? '<div class="actions"><button class="reject compact" data-revoke-id="' + esc(d.id) + '" type="button">Revoke Device</button></div>' : '') +
+        '</div>';
+      }).join('');
+    } catch (err) {
+      el.innerHTML = '<div class="empty">' + esc(err.message || String(err)) + '</div>';
+    }
+  }
+
+  function renderAuthMode() {
+    var session = loadSession();
+    var paired = Boolean(session && session.deviceToken);
+    pairView.classList.toggle('hidden', paired);
+    triageView.classList.toggle('hidden', !paired);
+    devicesToggleBtn.classList.toggle('hidden', !paired);
+    refreshBtn.classList.toggle('hidden', !paired);
+  }
+
+  document.addEventListener('click', async function(ev) {
+    var btn = ev.target.closest('button');
+    if (!btn) return;
+    var act = btn.getAttribute('data-act');
+    if (act) {
+      btn.disabled = true;
+      try {
+        var result = await sendEncryptedAction({
+          action: act,
+          session_id: btn.getAttribute('data-sid') || '',
+          target_id: btn.getAttribute('data-tid') || ''
+        });
+        showStatus(result.ok ? (act + ': ' + (result.status || 'done')) : (result.message || 'Action failed'), !result.ok);
+        await refreshTriage();
+      } catch (err) {
+        showStatus(err.message || String(err), true);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    var revokeId = btn.getAttribute('data-revoke-id');
+    if (revokeId) {
+      btn.disabled = true;
+      try {
+        var res = await apiFetch('/v1/mobile/devices/' + encodeURIComponent(revokeId) + '/revoke', { method: 'POST' });
+        if (!res.ok) throw new Error('Revoke failed');
+        await apiFetch('/v1/mobile/devices');
+        showStatus('Device revoked.', false);
+        await refreshDevices();
+      } catch (err) {
+        if (err && err.isAuthExpired) {
+          showStatus('This device was revoked.', false);
+        } else {
+          showStatus(err.message || String(err), true);
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  });
+
+  document.getElementById('pairForm').addEventListener('submit', async function(ev) {
+    ev.preventDefault();
+    var btn = document.getElementById('pairSubmitBtn');
+    btn.disabled = true;
+    try {
+      await completePairing(
+        document.getElementById('pairCodeInput').value,
+        document.getElementById('serverPubInput').value,
+        document.getElementById('deviceLabelInput').value
+      );
+    } catch (err) {
+      showStatus(err.message || String(err), true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('replyForm').addEventListener('submit', async function(ev) {
+    ev.preventDefault();
+    var sid = document.getElementById('replySessionSelect').value;
+    var text = document.getElementById('replyText').value;
+    if (!sid || !text.trim()) return;
+    var btn = document.getElementById('replySendBtn');
+    btn.disabled = true;
+    try {
+      var res = await sendEncryptedAction({ action: 'reply_session', session_id: sid, content: text });
+      if (res.ok) {
+        document.getElementById('replyText').value = '';
+        showStatus('Encrypted reply queued (' + (res.operation_id || '') + ').', false);
+      } else {
+        showStatus(res.message || 'Reply failed', true);
+      }
+      await refreshTriage();
+    } catch (err) {
+      showStatus(err.message || String(err), true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('emergencyStopBtn').addEventListener('click', async function() {
+    var sid = document.getElementById('replySessionSelect').value;
+    if (!sid) return;
+    try {
+      var res = await sendEncryptedAction({ action: 'stop_session', session_id: sid });
+      showStatus(res.ok ? ('Emergency stop: ' + (res.message || 'cancelled')) : (res.message || 'Stop failed'), !res.ok);
+      await refreshTriage();
+    } catch (err) {
+      showStatus(err.message || String(err), true);
+    }
+  });
+
+  devicesToggleBtn.addEventListener('click', function() {
+    var hidden = devicesCard.classList.toggle('hidden');
+    if (!hidden) refreshDevices();
+  });
+
+  refreshBtn.addEventListener('click', refreshTriage);
+
+  document.getElementById('localUnpairBtn').addEventListener('click', function() {
+    clearSession();
+    devicesCard.classList.add('hidden');
+    renderAuthMode();
+    showStatus('Local browser credentials cleared.', false);
+  });
+
+  // Boot: extract #pair=...&spk=... fragment client-side and scrub URL immediately.
+  (async function boot() {
+    var hash = window.location.hash || '';
+    if (hash.length > 1) {
+      var params = new URLSearchParams(hash.slice(1));
+      var pairCode = params.get('pair');
+      var spk = params.get('spk');
+      if (pairCode || spk) {
+        try { history.replaceState(null, '', '/mobile'); } catch (_e) {}
+        if (pairCode) document.getElementById('pairCodeInput').value = pairCode;
+        if (spk) document.getElementById('serverPubInput').value = spk;
+        if (pairCode && spk) {
+          try {
+            await completePairing(pairCode, spk, document.getElementById('deviceLabelInput').value);
+            return;
+          } catch (err) {
+            showStatus(err.message || String(err), true);
+          }
+        }
+      }
+    }
+    renderAuthMode();
+    if (loadSession()) {
+      await refreshTriage();
+    }
+  })();
+})();
+</script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 module main
 
 import db.sqlite
+import json2
 import uuid
 
 // Durable interactive approvals for installed-CLI tool calls (#691).
@@ -44,12 +45,41 @@ fn (mut store Store) create_cli_tool_approval(session_id string, request_id stri
 	}
 	id := uuid.new_v4().str()
 	store.mu.lock()
-	defer { store.mu.unlock() }
+	store.db.begin() or {
+		store.mu.unlock()
+		return error('unable to begin CLI tool approval transaction')
+	}
 	_ = store.db.exec_param_many('INSERT INTO cli_tool_approvals (${cli_tool_approval_columns}) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
 		[id, session_id, request_id, tool_name, input_json, 'pending']) or {
+		store.db.rollback() or {}
+		store.mu.unlock()
 		return error('unable to record CLI tool approval')
 	}
-	return store.get_cli_tool_approval_unlocked(id)!
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+		'session.needs_you',
+		session_id,
+		json2.encode[EventData](EventData{
+			operation_id: id
+			status:       'pending'
+			outcome:      'cli_tool_approval'
+		}),
+	]) or {
+		store.db.rollback() or {}
+		store.mu.unlock()
+		return error('unable to record CLI tool approval attention event')
+	}
+	store.db.commit() or {
+		store.db.rollback() or {}
+		store.mu.unlock()
+		return error('unable to commit CLI tool approval')
+	}
+	approval := store.get_cli_tool_approval_unlocked(id) or {
+		store.mu.unlock()
+		return err
+	}
+	store.mu.unlock()
+	store.notify_events_published()
+	return approval
 }
 
 fn (mut store Store) get_cli_tool_approval(id string) !CliToolApproval {

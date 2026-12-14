@@ -833,6 +833,14 @@ fn (mut store Store) finish_teamwork_run(team_id string, session_id string, stat
 		teamwork_phase:  phase_label
 		error:           bounded_error
 	})!
+	if status == 'completed' {
+		insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.ready_to_merge',
+			EventData{
+				teamwork_id:     team_id
+				teamwork_status: 'ready_to_merge'
+				teamwork_phase:  phase_label
+			})!
+	}
 	store.db.commit()!
 	store.notify_events_published()
 }

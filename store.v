@@ -45,7 +45,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 47
+const latest_schema_version = 48
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -1368,6 +1368,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate session tree tables: ${err}')
 		}
 	}
+	if current < 48 {
+		migrate_mobile_control_plane(mut db) or {
+			db.close() or {}
+			return error('unable to migrate mobile control plane tables: ${err}')
+		}
+	}
 	recover_interrupted_teamwork_runs(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted teamwork runs: ${err}')
@@ -1650,6 +1656,18 @@ fn (mut store Store) create_shell_command(session_id string, draft ShellCommandD
 	]) or {
 		store.db.rollback() or {}
 		return error('unable to record shell command proposal')
+	}
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+		'session.needs_you',
+		session_id,
+		json2.encode[EventData](EventData{
+			operation_id: id
+			status:       'pending'
+			outcome:      'shell_command'
+		}),
+	]) or {
+		store.db.rollback() or {}
+		return error('unable to record shell command attention event')
 	}
 	store.db.commit() or {
 		store.db.rollback() or {}
@@ -3529,6 +3547,21 @@ fn (mut store Store) record_session_turn_completion_with_outcome(session_id stri
 			return error('unable to persist chat event')
 		}
 	}
+	if status == 'failed' {
+		_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+			'session.failed',
+			session_id,
+			json2.encode[EventData](EventData{
+				operation_id: operation_id
+				status:       status
+				outcome:      outcome.outcome
+				error:        public_error
+			}),
+		]) or {
+			store.db.rollback() or {}
+			return error('unable to persist session failure event')
+		}
+	}
 	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
 		'session.turn_completed',
 		session_id,
@@ -3625,6 +3658,18 @@ fn (mut store Store) create_workspace_edit_with_pending_reuse(session_id string,
 		['workspace.edit_proposed', session_id]) or {
 		store.db.rollback() or {}
 		return error('unable to record workspace edit proposal')
+	}
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+		'session.needs_you',
+		session_id,
+		json2.encode[EventData](EventData{
+			operation_id: id
+			status:       'pending'
+			outcome:      'workspace_edit'
+		}),
+	]) or {
+		store.db.rollback() or {}
+		return error('unable to record workspace edit attention event')
 	}
 	store.db.commit() or {
 		store.db.rollback() or {}
@@ -3892,6 +3937,18 @@ fn (mut store Store) create_plugin_mcp_tool_call(session_id string, operation_id
 	]) or {
 		store.db.rollback() or {}
 		return error('unable to publish MCP tool call approval')
+	}
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+		'session.needs_you',
+		session_id,
+		json2.encode[EventData](EventData{
+			operation_id: id
+			status:       'pending'
+			outcome:      'mcp_tool_call'
+		}),
+	]) or {
+		store.db.rollback() or {}
+		return error('unable to publish MCP tool call attention event')
 	}
 	store.db.commit() or {
 		store.db.rollback() or {}

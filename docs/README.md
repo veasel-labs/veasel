@@ -9,6 +9,7 @@ use this index when you need a specific contract or ledger.
 | Need | Document |
 |------|----------|
 | Product vision (7 surfaces) | [PRODUCT_VISION.md](PRODUCT_VISION.md) |
+| Design system (Obsidian / Precision Instrument) | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) |
 | Live engineering status | [STATUS.md](STATUS.md) |
 | Session continuity handoff | [RESUME.md](RESUME.md) |
 | Architecture decisions | [ADR-0001](adr/0001-one-product-one-runtime.md) · [ADR-0002 (Vulpi Native-Hybrid)](adr/ADR-0002-vulpi-native-hybrid-architecture.md) |

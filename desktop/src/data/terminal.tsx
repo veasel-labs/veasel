@@ -11,15 +11,36 @@ export interface SessionExtras {
   run: string;
 }
 
+export interface SessionMetadata {
+  title?: string;
+  pwd?: string;
+}
+
+export function parseOsc7Path(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('file://')) {
+    try {
+      const url = new URL(trimmed);
+      return decodeURIComponent(url.pathname);
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
 export interface TerminalSessionsValue {
   available: boolean;
   loading: boolean;
   sessions: PtySessionInfo[];
   extras: Record<string, SessionExtras>;
+  metadata: Record<string, SessionMetadata>;
   activeId: string | null;
   creating: boolean;
   setCreating: (open: boolean) => void;
   setActiveId: (id: string | null) => void;
+  updateMetadata: (id: string, patch: SessionMetadata) => void;
   /** Select a real PTY and put it in the URL so the world can focus it. False if it does not exist. */
   focusSession: (id: string) => boolean;
   create: (options: PtyCreateOptions, extras?: SessionExtras) => Promise<PtySessionInfo | null>;
@@ -51,6 +72,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const sessionMetadataRef = useRef(new Map<string, PtySessionInfo>());
   const reconciledWorkspaceRef = useRef<string | null>(null);
   const [extras, setExtras] = useState<Record<string, SessionExtras>>({});
+  const [metadata, setMetadata] = useState<Record<string, SessionMetadata>>({});
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(bridge));
   const [creating, setCreating] = useState(false);
@@ -198,9 +220,28 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         delete rest[id];
         return rest;
       });
+      setMetadata((current) => {
+        if (!(id in current)) return current;
+        const rest = { ...current };
+        delete rest[id];
+        return rest;
+      });
     },
     [bridge, activeId, writePty],
   );
+
+  const updateMetadata = useCallback((id: string, patch: SessionMetadata) => {
+    setMetadata((current) => {
+      const prev = current[id] ?? {};
+      const nextTitle = patch.title !== undefined ? patch.title : prev.title;
+      const nextPwd = patch.pwd !== undefined ? patch.pwd : prev.pwd;
+      if (prev.title === nextTitle && prev.pwd === nextPwd) return current;
+      return {
+        ...current,
+        [id]: { title: nextTitle, pwd: nextPwd },
+      };
+    });
+  }, []);
 
   const stop = useCallback(
     async (id: string): Promise<boolean> => (bridge ? bridge.ptySignal(id, 'term') : false),
@@ -284,17 +325,33 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       loading,
       sessions,
       extras,
+      metadata,
       activeId,
       creating,
       setCreating,
       setActiveId,
+      updateMetadata,
       focusSession,
       create,
       stop,
       close,
       restart,
     }),
-    [bridge, loading, sessions, extras, activeId, creating, focusSession, create, stop, close, restart],
+    [
+      bridge,
+      loading,
+      sessions,
+      extras,
+      metadata,
+      activeId,
+      creating,
+      updateMetadata,
+      focusSession,
+      create,
+      stop,
+      close,
+      restart,
+    ],
   );
 
   return <TerminalContext.Provider value={value}>{children}</TerminalContext.Provider>;

@@ -9,8 +9,11 @@ import type {
   McpSecretStatus,
   PtyCreateOptions,
   PtyDataEvent,
+  PtyEncodeKeyInput,
+  PtyEncodeKeyResult,
   PtyExitEvent,
   PtySessionInfo,
+  PtyVtSnapshot,
 } from '../types/desktop-bridge';
 
 export function parseJsonPayload<T>(payload: unknown): T {
@@ -51,6 +54,13 @@ export function createVulpiAtkBridge(): AtkBridge {
     openPath: async (targetPath) => (await invokeJson<{ ok: boolean }>('desktop.open_path', { path: targetPath })).ok,
     ptyList: () => invokeJson<PtySessionInfo[]>('desktop.pty.list'),
     ptyTail: async (id) => (await invokeJson<{ tail: string }>('desktop.pty.tail', { id })).tail,
+    ptySnapshot: (id, options) =>
+      invokeJson<PtyVtSnapshot | null>('desktop.pty.snapshot', {
+        id,
+        includeCells: Boolean(options?.includeCells),
+      }),
+    ptyEncodeKey: (id, input: PtyEncodeKeyInput) =>
+      invokeJson<PtyEncodeKeyResult>('desktop.pty.encode_key', { id, ...input }),
     ptyCreate: (options: PtyCreateOptions) => invokeJson<PtySessionInfo | null>('desktop.pty.create', options),
     ptyWrite: async (id, data) => (await invokeJson<{ ok: boolean }>('desktop.pty.write', { id, data })).ok,
     ptyResize: async (id, cols, rows) =>

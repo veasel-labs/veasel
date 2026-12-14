@@ -402,6 +402,73 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 		return '{"tail":${json2.encode(ctx.pty.tail(id))}}'
 	})
 
+	router.register('desktop.pty.snapshot', fn [mut ctx] (msg ipc.Message) !string {
+		if ctx.pty == unsafe { nil } {
+			return 'null'
+		}
+		m := decode_payload_map(msg.payload)
+		id, has_id := json_str_field(m, 'id')
+		if !has_id || id == '' {
+			return 'null'
+		}
+		include_cells, _ := json_bool_field(m, 'includeCells')
+		snap := ctx.pty.snapshot(id, include_cells) or { return 'null' }
+		return snap.to_json()
+	})
+
+	router.register('desktop.pty.encode_key', fn [mut ctx] (msg ipc.Message) !string {
+		if ctx.pty == unsafe { nil } {
+			return '{"ok":false,"data":"","bytes":[]}'
+		}
+		m := decode_payload_map(msg.payload)
+		id, has_id := json_str_field(m, 'id')
+		key, has_key := json_str_field(m, 'key')
+		utf8, has_utf8 := json_str_field(m, 'utf8')
+		if !has_id || id == '' || ((!has_key || key == '') && (!has_utf8 || utf8 == '')) {
+			return '{"ok":false,"data":"","bytes":[]}'
+		}
+		action, has_action := json_str_field(m, 'action')
+		if has_action && action !in ['press', 'repeat', 'release'] {
+			return '{"ok":false,"data":"","bytes":[]}'
+		}
+		mut mods := []string{}
+		if mods_any := m['mods'] {
+			if !(mods_any is []json2.Any) {
+				return '{"ok":false,"data":"","bytes":[]}'
+			}
+			for item in mods_any.as_array() {
+				if item is string {
+					mods << item
+				} else {
+					return '{"ok":false,"data":"","bytes":[]}'
+				}
+			}
+		}
+		composing, _ := json_bool_field(m, 'composing')
+		write_flag, _ := json_bool_field(m, 'write')
+		unshifted_cp, has_cp_key, cp_valid := json_strict_positive_int(m, 'unshiftedCodepoint')
+		if has_cp_key && !cp_valid {
+			return '{"ok":false,"data":"","bytes":[]}'
+		}
+		encoded := ctx.pty.encode_key(id, PtyVtKeyInput{
+			key:                 key
+			action:              if has_action { action } else { 'press' }
+			mods:                mods
+			utf8:                utf8
+			composing:           composing
+			unshifted_codepoint: if has_cp_key { unshifted_cp } else { 0 }
+		}) or { return '{"ok":false,"data":"","bytes":[]}' }
+		data_str := encoded.bytestr()
+		if write_flag && encoded.len > 0 {
+			ctx.pty.write(id, data_str)
+		}
+		mut byte_parts := []string{cap: encoded.len}
+		for b in encoded {
+			byte_parts << '${b}'
+		}
+		return '{"ok":true,"data":${json2.encode(data_str)},"bytes":[${byte_parts.join(',')}]}'
+	})
+
 	router.register('desktop.pty.create', fn [mut ctx] (msg ipc.Message) !string {
 		if ctx.pty == unsafe { nil } {
 			return 'null'

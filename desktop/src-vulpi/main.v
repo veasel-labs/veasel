@@ -332,8 +332,8 @@ fn main() {
 			state_json)
 	}
 
-	pty_svc.on_data(fn [view_ptr, mut closed_mu, closed_ptr] (id string, chunk string) {
-		payload := '{"id":${json2.encode(id)},"chunk":${json2.encode(chunk)}}'
+	pty_svc.on_data_seq(fn [view_ptr, mut closed_mu, closed_ptr] (id string, chunk string, seq u64) {
+		payload := '{"id":${json2.encode(id)},"chunk":${json2.encode(chunk)},"seq":${seq}}'
 		emit_to_view_on_main(view_ptr, closed_mu, closed_ptr, 'atk:pty-data',
 			payload)
 	})

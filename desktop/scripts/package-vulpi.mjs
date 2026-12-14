@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +60,84 @@ export function writeEmbeddedAssetsFile(appDir = defaultAppDir) {
   return { outFile, fileCount: files.length };
 }
 
+/**
+ * Detect whether the `libghostty` V module and its static `libghostty-vt.a`
+ * archive are present for the target platform.
+ */
+export function detectLibghosttySupport({
+  appDir = defaultAppDir,
+  platform = process.platform,
+  env = process.env,
+} = {}) {
+  if (platform === 'win32') {
+    return { enabled: false, reason: 'windows-fallback', moduleDir: null, staticLib: null, licenseFiles: [] };
+  }
+  const candidates = [];
+  if (env.VMODULES) {
+    for (const entry of env.VMODULES.split(path.delimiter).filter(Boolean)) {
+      candidates.push(entry);
+    }
+  }
+  candidates.push(path.resolve(appDir, '..', '.ci', 'vmodules'));
+  candidates.push(path.join(os.homedir(), '.vmodules'));
+
+  for (const root of candidates) {
+    const moduleDir = path.join(root, 'libghostty');
+    const modManifest = path.join(moduleDir, 'v.mod');
+    const staticLib = path.join(moduleDir, 'build', 'ghostty-vt', 'lib', 'libghostty-vt.a');
+    if (fs.existsSync(modManifest) && fs.existsSync(staticLib)) {
+      const licenseFiles = [path.join(moduleDir, 'include', 'LICENSE'), path.join(moduleDir, 'LICENSE')].filter((p) =>
+        fs.existsSync(p),
+      );
+      return { enabled: true, reason: 'static-archive', moduleDir, staticLib, licenseFiles };
+    }
+  }
+  return { enabled: false, reason: 'missing-static-libghostty-vt', moduleDir: null, staticLib: null, licenseFiles: [] };
+}
+
+/** Stage Ghostty + libghostty-v MIT license notices into `resources/ghostty-licenses/LICENSE`. */
+export function stageGhosttyLicense({ appDir = defaultAppDir, licenseFiles = [] } = {}) {
+  const parts = [];
+  for (const filePath of licenseFiles) {
+    if (fs.existsSync(filePath)) {
+      const header = filePath.endsWith(path.join('include', 'LICENSE'))
+        ? '=== Ghostty (libghostty-vt) ==='
+        : '=== libghostty-v ===';
+      parts.push(`${header}\n\n${fs.readFileSync(filePath, 'utf8').trim()}`);
+    }
+  }
+  if (parts.length === 0) {
+    return null;
+  }
+  const outDir = path.join(appDir, 'resources', 'ghostty-licenses');
+  fs.mkdirSync(outDir, { recursive: true });
+  const outFile = path.join(outDir, 'LICENSE');
+  fs.writeFileSync(outFile, `${parts.join('\n\n')}\n`, 'utf8');
+  return outFile;
+}
+
+/** Verify that a compiled Linux/macOS binary has zero dynamic `libghostty-vt` linkage. */
+export function verifyStaticGhosttyLinkage(binaryPath, { platform = process.platform, execSync = execFileSync } = {}) {
+  if (platform === 'linux') {
+    const out = execSync('ldd', [binaryPath], { encoding: 'utf8' });
+    if (/libghostty-vt\.(so|dylib)/i.test(out)) {
+      throw new Error(`Expected static libghostty-vt linkage, found dynamic dependency in ldd output:\n${out}`);
+    }
+    if (/not found/i.test(out)) {
+      throw new Error(`Unresolved shared library in ldd output:\n${out}`);
+    }
+    return out;
+  }
+  if (platform === 'darwin') {
+    const out = execSync('otool', ['-L', binaryPath], { encoding: 'utf8' });
+    if (/libghostty-vt\.(dylib|so)/i.test(out)) {
+      throw new Error(`Expected static libghostty-vt linkage, found dynamic dependency in otool output:\n${out}`);
+    }
+    return out;
+  }
+  return '';
+}
+
 export function expectedArtifactName({ version, platform = process.platform, arch = process.arch, format }) {
   const normArch = arch === 'arm64' || arch === 'aarch64' ? 'arm64' : 'x86_64';
   if (platform === 'linux') {
@@ -82,16 +161,31 @@ export function defaultFormatsForPlatform(platform = process.platform) {
   throw new Error(`Unsupported platform: ${platform}`);
 }
 
-export function buildVulpiBinary({ appDir = defaultAppDir, platform = process.platform, cc, execSync = execFileSync } = {}) {
+export function buildVulpiBinary({
+  appDir = defaultAppDir,
+  platform = process.platform,
+  cc,
+  env = process.env,
+  execSync = execFileSync,
+} = {}) {
   writeEmbeddedAssetsFile(appDir);
   const exeName = platform === 'win32' ? 'veasel-desktop.exe' : 'veasel-desktop';
   const outBin = path.join('target', 'release', exeName);
+  const outBinAbs = path.join(appDir, outBin);
   fs.mkdirSync(path.join(appDir, 'target', 'release'), { recursive: true });
   const args = ['-no-parallel', '-d', 'vulpi_embedded', '-prod'];
+  const ghostty = detectLibghosttySupport({ appDir, platform, env });
+  if (ghostty.enabled) {
+    stageGhosttyLicense({ appDir, licenseFiles: ghostty.licenseFiles });
+    args.push('-d', 'veasel_libghostty');
+  }
   if (cc) args.push('-cc', cc);
   args.push('-o', outBin, './src-vulpi');
   execSync('v', args, { cwd: appDir, stdio: 'inherit' });
-  return path.join(appDir, outBin);
+  if (ghostty.enabled && fs.existsSync(outBinAbs)) {
+    verifyStaticGhosttyLinkage(outBinAbs, { platform, execSync });
+  }
+  return outBinAbs;
 }
 
 export function packageVulpi({
@@ -102,6 +196,7 @@ export function packageVulpi({
   arch = process.arch,
   skipCompile = false,
   cc,
+  env = process.env,
   execSync = execFileSync,
   log = console.log,
 } = {}) {
@@ -112,7 +207,7 @@ export function packageVulpi({
   const binaryRel = `target/release/${exeName}`;
 
   if (!skipCompile) {
-    buildVulpiBinary({ appDir, platform, cc, execSync });
+    buildVulpiBinary({ appDir, platform, cc, env, execSync });
   }
 
   const bundlerArch = arch === 'arm64' || arch === 'aarch64' ? 'arm64' : 'x86_64';

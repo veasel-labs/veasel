@@ -228,6 +228,7 @@ fn (mut store Store) accept_goal_task(goal_id string, task_id string, request Go
 		return error('goal task acceptance record could not be read after insert')
 	}
 	store.db.commit()!
+	store.notify_events_published()
 	return GoalTaskAcceptanceReceipt{
 		goal_id:          goal_id
 		task_id:          task_id

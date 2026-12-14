@@ -748,6 +748,7 @@ fn (mut store Store) claim_goal_task_internal(goal_id string, task_id string,
 		lease_text,
 	])!
 	store.db.commit()!
+	store.notify_events_published()
 	return GoalTaskClaim{
 		state:                store.goal_task_state_unlocked(goal_id, task_id)!
 		session_operation_id: session_operation_id
@@ -954,6 +955,7 @@ fn (mut store Store) expire_goal_task_attempt_lease(goal_id string, task_id stri
 		])!
 	}
 	store.db.commit()!
+	store.notify_events_published()
 	return true
 }
 
@@ -1028,6 +1030,7 @@ fn (mut store Store) attach_goal_task_attempt_session(goal_id string, task_id st
 		}),
 	])!
 	store.db.commit()!
+	store.notify_events_published()
 	return operation_id
 }
 
@@ -1048,6 +1051,7 @@ fn (mut store Store) complete_goal_task_attempt(goal_id string, task_id string, 
 	}
 	store.complete_goal_task_attempt_in_transaction(goal_id, task_id, attempt, rows[0].val(0), result)!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 fn (mut store Store) complete_linked_goal_task_attempt(goal_id string, task_id string, attempt int,
@@ -1061,6 +1065,7 @@ fn (mut store Store) complete_linked_goal_task_attempt(goal_id string, task_id s
 	defer { store.db.rollback() or {} }
 	store.complete_goal_task_attempt_in_transaction(goal_id, task_id, attempt, fencing_token, result)!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 // reconcile_goal_task_operation closes a dispatched attempt when the canonical
@@ -1085,6 +1090,7 @@ fn (mut store Store) reconcile_goal_task_operation(operation_id string, result G
 	}
 	store.complete_goal_task_attempt_in_transaction(rows[0].val(0), rows[0].val(1), rows[0].val(2).int(), rows[0].val(3), goal_result)!
 	store.db.commit()!
+	store.notify_events_published()
 }
 
 fn (mut store Store) complete_goal_task_attempt_in_transaction(goal_id string, task_id string,

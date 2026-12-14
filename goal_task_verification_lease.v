@@ -354,5 +354,6 @@ fn (mut store Store) expire_goal_task_verification_lease(goal_id string, task_id
 		])!
 	}
 	store.db.commit()!
+	store.notify_events_published()
 	return true
 }

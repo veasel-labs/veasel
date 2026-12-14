@@ -274,6 +274,7 @@ mut:
 	mu                           sync.Mutex
 	db                           sqlite.DB
 	path                         string
+	event_bus                    &EventBus = unsafe { nil }
 	active_subagent_preparations map[string]bool
 	// When > 0, overrides max_retained_terminal_session_operations (tests only).
 	terminal_ops_retention_limit int
@@ -319,6 +320,14 @@ fn open_store_at(path string) !&Store {
 	db.synchronization_mode(.normal) or {
 		db.close() or {}
 		return error('unable to configure SQLite synchronous mode')
+	}
+	db.exec('PRAGMA cache_size=-16000') or {
+		db.close() or {}
+		return error('unable to configure SQLite cache size')
+	}
+	db.exec('PRAGMA temp_store=MEMORY') or {
+		db.close() or {}
+		return error('unable to configure SQLite temp store')
 	}
 	db.exec('PRAGMA foreign_keys=ON') or {
 		db.close() or {}
@@ -1547,6 +1556,7 @@ fn open_store_at(path string) !&Store {
 	return &Store{
 		db:                           db
 		path:                         path
+		event_bus:                    new_event_bus(EventBusConfig{})
 		active_subagent_preparations: map[string]bool{}
 	}
 }
@@ -1630,6 +1640,7 @@ fn (mut store Store) create_shell_command(session_id string, draft ShellCommandD
 		store.db.rollback() or {}
 		return error('unable to commit shell command proposal')
 	}
+	store.notify_events_published()
 	return store.get_shell_command_unlocked(session_id, id)!
 }
 
@@ -1682,6 +1693,7 @@ fn (mut store Store) review_shell_command(session_id string, id string) !ShellCo
 		store.db.rollback() or {}
 		return error('unable to commit shell command review')
 	}
+	store.notify_events_published()
 	return shell_command_from_row(row, '')
 }
 
@@ -1723,6 +1735,7 @@ fn (mut store Store) begin_shell_command(session_id string, id string) !ShellCom
 		store.db.rollback() or {}
 		return error('unable to commit shell command approval')
 	}
+	store.notify_events_published()
 	return shell_command_from_row(row, 'running')
 }
 
@@ -1756,6 +1769,7 @@ fn (mut store Store) finish_shell_command(session_id string, id string, result S
 		store.db.rollback() or {}
 		return error('unable to commit shell command result')
 	}
+	store.notify_events_published()
 }
 
 fn (mut store Store) reject_shell_command(session_id string, id string) ! {
@@ -1784,6 +1798,7 @@ fn (mut store Store) reject_shell_command(session_id string, id string) ! {
 		store.db.rollback() or {}
 		return error('unable to commit shell command rejection')
 	}
+	store.notify_events_published()
 }
 
 fn (mut store Store) get_shell_command_unlocked(session_id string, id string) !ShellCommandSummary {
@@ -1873,6 +1888,7 @@ fn (mut store Store) set_session_plugin_skill(session_id string, plugin_name str
 		store.db.rollback() or {}
 		return error('unable to commit session plugin skill update')
 	}
+	store.notify_events_published()
 }
 
 const max_session_skill_invokes = 8
@@ -1907,6 +1923,7 @@ fn (mut store Store) enqueue_session_skill_invoke(session_id string, plugin_name
 		store.db.rollback() or {}
 		return error('unable to commit session skill invoke')
 	}
+	store.notify_events_published()
 	rows := store.db.exec_param('SELECT plugin_name, skill_name FROM session_skill_invokes WHERE session_id = ? ORDER BY id',
 		session_id)!
 	mut skills := []SessionPluginSkill{cap: rows.len}
@@ -2001,6 +2018,7 @@ fn (mut store Store) set_session_plugin_mcp_server(session_id string, plugin_nam
 			store.db.rollback() or {}
 			return error('unable to commit session plugin MCP trust update')
 		}
+		store.notify_events_published()
 		return
 	}
 	if trusted {
@@ -2031,9 +2049,27 @@ fn (mut store Store) set_session_plugin_mcp_server(session_id string, plugin_nam
 		store.db.rollback() or {}
 		return error('unable to commit session plugin MCP trust update')
 	}
+	store.notify_events_published()
+}
+
+pub fn (mut store Store) subscribe_events(filter EventFilter) &EventSubscription {
+	return store.event_bus.subscribe(filter)
+}
+
+pub fn (mut store Store) unsubscribe_events(id u64) {
+	store.event_bus.unsubscribe(id)
+}
+
+fn (mut store Store) notify_events_published() {
+	if store.event_bus != unsafe { nil } {
+		store.event_bus.notify_wakeup()
+	}
 }
 
 fn (mut store Store) close() ! {
+	if store.event_bus != unsafe { nil } {
+		store.event_bus.close()
+	}
 	store.mu.lock()
 	defer {
 		store.mu.unlock()
@@ -2077,6 +2113,7 @@ fn (mut store Store) create_session(input SessionInput) !Session {
 		store.db.rollback() or {}
 		return error('unable to commit session')
 	}
+	store.notify_events_published()
 	rows := store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE id = ?', id)!
 	if rows.len != 1 {
 		return error('created session could not be read')
@@ -2130,6 +2167,7 @@ fn (mut store Store) fork_session(source_id string) !Session {
 		store.db.rollback() or {}
 		return error('unable to commit forked session')
 	}
+	store.notify_events_published()
 	rows := store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE id = ?', id)!
 	if rows.len != 1 {
 		return error('forked session could not be read')
@@ -2218,6 +2256,7 @@ fn (mut store Store) rename_session(id string, title string) !Session {
 		store.db.rollback() or {}
 		return error('unable to commit session rename')
 	}
+	store.notify_events_published()
 	rows := store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE id = ?', id)!
 	if rows.len != 1 {
 		return error('renamed session could not be read')
@@ -2314,6 +2353,7 @@ fn (mut store Store) update_session_preferences(id string, expected_version int,
 		store.db.rollback() or {}
 		return error('unable to commit session preferences')
 	}
+	store.notify_events_published()
 	after := store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE id = ?', id)!
 	if after.len != 1 {
 		return error('updated session could not be read')
@@ -2346,6 +2386,7 @@ fn (mut store Store) stamp_session_operation(session_id string, operation_id str
 	if permission_mode == 'bypass' {
 		store.record_bypass_audit_unlocked(session_id, provider, model, 'turn:${operation_id}')!
 	}
+	store.notify_events_published()
 }
 
 fn (mut store Store) create_session_operation(session_id string, operation_id string) !SessionOperation {
@@ -2432,6 +2473,7 @@ fn (mut store Store) insert_session_operation(session_id string, operation_id st
 		store.db.rollback() or {}
 		return error('unable to commit session operation')
 	}
+	store.notify_events_published()
 	return store.session_operation_unlocked(session_id, operation_id)
 }
 
@@ -2475,6 +2517,7 @@ fn (mut store Store) claim_session_operation(session_id string, operation_id str
 		store.db.rollback() or {}
 		return error('unable to commit session operation claim')
 	}
+	store.notify_events_published()
 	return store.session_operation_unlocked(session_id, operation_id)
 }
 
@@ -2683,6 +2726,7 @@ fn (mut store Store) finish_queued_session_operation_locked(session_id string, o
 			store.db.rollback() or {}
 			return error('unable to commit queued cancellation')
 		}
+		store.notify_events_published()
 		return 'cancelled'
 	}
 	if status == 'running' {
@@ -2700,6 +2744,7 @@ fn (mut store Store) finish_queued_session_operation_locked(session_id string, o
 			store.db.rollback() or {}
 			return error('unable to commit session operation cancellation')
 		}
+		store.notify_events_published()
 	}
 	updated := store.db.exec_param_many('SELECT status FROM session_operations WHERE session_id = ? AND id = ?', [
 		session_id,
@@ -3015,6 +3060,7 @@ fn (mut store Store) record_session_compaction(session_id string, operation_id s
 		store.db.rollback() or {}
 		return error('unable to commit session compaction event')
 	}
+	store.notify_events_published()
 }
 
 fn (mut store Store) record_session_repository_map(session_id string, operation_id string,
@@ -3055,6 +3101,7 @@ fn (mut store Store) record_session_repository_map(session_id string, operation_
 		store.db.rollback() or {}
 		return error('unable to commit session repository map event')
 	}
+	store.notify_events_published()
 }
 
 fn (mut store Store) events_after(after int) ![]Event {
@@ -3186,6 +3233,7 @@ fn (mut store Store) record_assistant_delta(session_id string, operation_id stri
 		}),
 	])!
 	store.prune_session_events_unlocked(session_id)
+	store.notify_events_published()
 }
 
 fn (mut store Store) prune_session_events_unlocked(session_id string) {
@@ -3388,6 +3436,7 @@ fn (mut store Store) append_exchange_with_outcome(session_id string, operation_i
 		store.db.rollback() or {}
 		return error('unable to commit chat exchange')
 	}
+	store.notify_events_published()
 	store.prune_session_events_unlocked(session_id)
 	if operation_id.len > 0 {
 		store.prune_terminal_session_operations_unlocked(session_id)
@@ -3489,6 +3538,7 @@ fn (mut store Store) record_session_turn_completion_with_outcome(session_id stri
 		store.db.rollback() or {}
 		return error('unable to commit session turn completion')
 	}
+	store.notify_events_published()
 	store.prune_terminal_session_operations_unlocked(session_id)
 }
 
@@ -3561,6 +3611,7 @@ fn (mut store Store) create_workspace_edit_with_pending_reuse(session_id string,
 		store.db.rollback() or {}
 		return error('unable to commit workspace edit proposal')
 	}
+	store.notify_events_published()
 	rows := store.db.exec_param('SELECT id, session_id, path, diff, status, created_at, updated_at FROM workspace_edits WHERE id = ?',
 		id)!
 	if rows.len != 1 {
@@ -3626,6 +3677,7 @@ fn (mut store Store) review_workspace_edit(session_id string, id string) !Worksp
 		store.db.rollback() or {}
 		return error('unable to commit workspace edit review')
 	}
+	store.notify_events_published()
 	return proposal
 }
 
@@ -3677,6 +3729,7 @@ fn (mut store Store) begin_workspace_edit(session_id string, id string) !StoredW
 		store.db.rollback() or {}
 		return error('unable to commit workspace edit approval')
 	}
+	store.notify_events_published()
 	return edit
 }
 
@@ -3721,6 +3774,7 @@ fn (mut store Store) finish_workspace_edit(session_id string, id string, status 
 		store.db.rollback() or {}
 		return error('unable to commit workspace edit state')
 	}
+	store.notify_events_published()
 }
 
 fn (mut store Store) reject_workspace_edit(session_id string, id string) ! {
@@ -3756,6 +3810,7 @@ fn (mut store Store) reject_workspace_edit(session_id string, id string) ! {
 		store.db.rollback() or {}
 		return error('unable to commit workspace edit rejection')
 	}
+	store.notify_events_published()
 }
 
 fn workspace_edit_proposal_from_row(row sqlite.Row) WorkspaceEditProposal {
@@ -3823,6 +3878,7 @@ fn (mut store Store) create_plugin_mcp_tool_call(session_id string, operation_id
 		store.db.rollback() or {}
 		return error('unable to commit MCP tool call approval')
 	}
+	store.notify_events_published()
 	return store.get_plugin_mcp_tool_call_unlocked(session_id, id)!
 }
 
@@ -3882,6 +3938,7 @@ fn (mut store Store) review_plugin_mcp_tool_call(session_id string, id string) !
 		store.db.rollback() or {}
 		return error('unable to commit MCP tool call review')
 	}
+	store.notify_events_published()
 	return store.get_plugin_mcp_tool_call_unlocked(session_id, id)!
 }
 
@@ -3936,6 +3993,7 @@ fn (mut store Store) transition_plugin_mcp_tool_call(session_id string, id strin
 		store.db.rollback() or {}
 		return error('unable to commit MCP tool call status')
 	}
+	store.notify_events_published()
 }
 
 fn (mut store Store) get_plugin_mcp_tool_call(session_id string, id string) !PluginMCPToolCallApproval {

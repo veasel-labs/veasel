@@ -2876,31 +2876,81 @@ fn parse_sse_last_event_id(raw string) !int {
 	return strconv.atoi(raw) or { return error('Last-Event-ID must be a non-negative integer') }
 }
 
-fn stream_events(mut ctx Context, store &Store, start_after int) {
-	mut stream := sse.start_connection(mut ctx.Context)
-	mut cursor := start_after
-	mut last_heartbeat := time.now()
+const sse_heartbeat_interval = 15 * time.second
+
+fn drain_sse_events(mut stream sse.SSEConnection, store &Store, start_cursor int) !int {
+	mut cursor := start_cursor
 	for {
 		events := store.events_after(cursor) or {
 			stream.send_message(event: 'error', data: 'event store unavailable') or {}
+			return error('event store unavailable')
+		}
+		if events.len == 0 {
 			break
 		}
 		for event in events {
+			if event.id <= cursor {
+				continue
+			}
 			payload := json2.encode[Event](event)
 			stream.send_message(id: event.id.str(), event: event.type, data: payload) or {
-				stream.close()
-				return
+				return error('client disconnected')
 			}
 			cursor = event.id
 		}
-		if time.since(last_heartbeat) >= 15 * time.second {
-			stream.send_message(event: 'heartbeat', data: '{}') or {
-				stream.close()
-				return
+		if events.len < max_event_stream_page_size {
+			break
+		}
+	}
+	return cursor
+}
+
+fn stream_events(mut ctx Context, store &Store, start_after int) {
+	mut stream := sse.start_connection(mut ctx.Context)
+	defer {
+		stream.close()
+	}
+	mut sub := store.subscribe_events(EventFilter{})
+	defer {
+		store.unsubscribe_events(sub.id)
+	}
+	mut cursor := start_after
+	mut last_heartbeat := time.now()
+	// Initial replay from SQLite after subscribing so no concurrent event is missed.
+	cursor = drain_sse_events(mut stream, store, cursor) or { return }
+	for {
+		mut ev := Event{}
+		mut received := false
+		select {
+			e := <-sub.ch {
+				ev = e
+				received = true
 			}
+			sse_heartbeat_interval {
+			}
+		}
+		if sub.is_closed() {
+			break
+		}
+		if !received {
+			if time.since(last_heartbeat) >= sse_heartbeat_interval {
+				stream.send_message(event: 'heartbeat', data: '{}') or { return }
+				last_heartbeat = time.now()
+			}
+			continue
+		}
+		overflowed := sub.take_overflow()
+		if !overflowed && ev.id > 0 && ev.type.len > 0 && ev.created_at.len > 0
+			&& ev.id == cursor + 1 {
+			payload := json2.encode[Event](ev)
+			stream.send_message(id: ev.id.str(), event: ev.type, data: payload) or { return }
+			cursor = ev.id
+		} else if overflowed || (ev.id == 0 && ev.type.len == 0) || ev.id > cursor {
+			cursor = drain_sse_events(mut stream, store, cursor) or { return }
+		}
+		if time.since(last_heartbeat) >= sse_heartbeat_interval {
+			stream.send_message(event: 'heartbeat', data: '{}') or { return }
 			last_heartbeat = time.now()
 		}
-		time.sleep(250 * time.millisecond)
 	}
-	stream.close()
 }

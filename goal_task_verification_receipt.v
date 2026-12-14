@@ -627,6 +627,7 @@ fn (mut store Store) record_goal_task_verification_receipt(binding_id string) !G
 		}),
 	])!
 	store.db.commit()!
+	store.notify_events_published()
 	return store.get_goal_task_verification_receipt_unlocked(binding.goal_id, binding.task_id,
 		binding.attempt)
 }

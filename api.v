@@ -330,6 +330,7 @@ pub:
 	allow_auto_edit       bool
 	turn_facts            &TurnFactsRegistry
 	lsp_manager           &LSPManager
+	mcp_lazy_sessions     &MCPLazySessionRegistry
 }
 
 fn new_app(store &Store, plugin_directory string) &App {
@@ -353,6 +354,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 		session_turn_locks:          session_turn_locks
 		turn_facts:                  new_turn_facts_registry()
 		lsp_manager:                 new_lsp_manager()
+		mcp_lazy_sessions:           new_mcp_lazy_session_registry()
 		repository_map_symbol_cache: new_repository_map_symbol_cache()
 		operation_registry:          &TurnOperationRegistry{
 			mutex:            sync.new_mutex()

@@ -41,6 +41,7 @@ headless_worktrees_test.v
 lsp_manager_test.v
 lsp_protocol_test.v
 mcp_credentials_test.v
+mcp_lazy_discovery_test.v
 mcp_oauth_api_test.v
 mcp_oauth_flow_test.v
 mcp_oauth_listener_test.v

@@ -344,7 +344,7 @@ fn agent_tool_allows_parallel_readonly(name string) bool {
 fn agent_tool_is_readonly_exploration(name string) bool {
 	return agent_tool_allows_parallel_readonly(name)
 		|| name in ['workspace_diagnostics', 'subagent_run', 'agent_skill_load',
-			'agent_skill_read_resource']
+			'agent_skill_read_resource', mcp_lazy_tool_describe_name, mcp_lazy_tool_search_name]
 }
 
 fn agent_tool_readonly_run_end(calls []ProviderToolCall, start int) int {
@@ -795,6 +795,18 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 	mut mcp_connections []PluginMCPConnection, policy ExecutionPolicyTurn,
 	mut read_paths map[string]bool, mut inspected_edit_paths map[string]bool,
 	loop_skip_notes map[string]string) ![]string {
+	mut empty_catalog := MCPLazyCatalog{}
+	return execute_agent_tool_batch_with_mcp_catalog(app, mut turn_ctx, root, session_id,
+		operation_id, calls, mut skill_context, mcp_bindings, mut mcp_connections,
+		mut empty_catalog, policy, mut read_paths, mut inspected_edit_paths, loop_skip_notes)
+}
+
+fn execute_agent_tool_batch_with_mcp_catalog(app &App, mut turn_ctx vcontext.Context, root string,
+	session_id string, operation_id string, calls []ProviderToolCall,
+	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
+	mut mcp_connections []PluginMCPConnection, mut mcp_catalog MCPLazyCatalog,
+	policy ExecutionPolicyTurn, mut read_paths map[string]bool,
+	mut inspected_edit_paths map[string]bool, loop_skip_notes map[string]string) ![]string {
 	if calls.len > 1 && agent_tool_readonly_run_end(calls, 0) == calls.len {
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
@@ -861,9 +873,9 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 			&& agent_tool_may_mutate_workspace(call.function.name, mcp_bindings) {
 			read_paths.clear()
 		}
-		execution_result := execute_agent_tool_if_allowed_with_status(app, mut turn_ctx, root,
-			session_id, operation_id, call, mut skill_context, mcp_bindings,
-			mut mcp_connections, policy)!
+		execution_result := execute_agent_tool_if_allowed_with_status_and_mcp_catalog(app,
+			mut turn_ctx, root, session_id, operation_id, call, mut skill_context, mcp_bindings,
+			mut mcp_connections, mut mcp_catalog, policy)!
 		results[index] = sanitize_agent_tool_result(execution_result.result)
 		if identity := workspace_read_identity_from_call(call) {
 			if execution_result.workspace_read_succeeded {
@@ -1311,9 +1323,15 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		tools << agent_skill_load_tools(app.available_skills_for_turn(project_directory_for_skills(root),
 			session_id))
 	}
-	tools << mcp_tools
 	tools = restrict_agent_tools(tools, skill_context.tool_policy)
 	tools = restrict_agent_tools_for_execution_policy(tools, policy)
+	allowed_mcp_tools := restrict_agent_tools_for_execution_policy(restrict_agent_tools(mcp_tools,
+		skill_context.tool_policy), policy)
+	mut mcp_catalog := new_mcp_lazy_catalog(allowed_mcp_tools, mcp_bindings, mcp_lazy_discovery_config(),
+		app.mcp_lazy_hydrated_tools(session_id))
+	if !mcp_catalog.active {
+		tools << allowed_mcp_tools
+	}
 	mut tool_calls := 0
 	mut result_bytes := 0
 	mut seen_tool_call_ids := map[string]bool{}
@@ -1368,6 +1386,10 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		}
 		followthrough_tools := agent_tools_for_skill_context(tools, skill_context)
 		mut turn_tools := followthrough_tools.clone()
+		if mcp_catalog.active {
+			turn_tools << restrict_agent_tools_for_execution_policy(mcp_catalog.projected_tools(),
+				policy)
+		}
 		turn_tools = agent_code_change_tools_for_progress(turn_tools, code_change_request,
 			edit_proposal_attempted, read_paths.len, workspace_search_performed,
 			workspace_read_after_search,
@@ -1721,9 +1743,10 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		}
 		read_paths_before_tool_batch := read_paths.clone()
 		search_performed_before_tool_batch := workspace_search_performed
-		tool_results := execute_agent_tool_batch(app, mut turn_ctx, root, session_id, operation_id,
-			output.tool_calls, mut skill_context, mcp_bindings, mut mcp_connections, policy,
-			mut read_paths, mut inspected_edit_paths, loop_skip_notes)!
+		tool_results := execute_agent_tool_batch_with_mcp_catalog(app, mut turn_ctx, root,
+			session_id, operation_id, output.tool_calls, mut skill_context, mcp_bindings,
+			mut mcp_connections, mut mcp_catalog, policy, mut read_paths,
+			mut inspected_edit_paths, loop_skip_notes)!
 		for index, call in output.tool_calls {
 			if index < tool_results.len {
 				tool_result := tool_results[index]
@@ -2027,11 +2050,27 @@ fn execute_agent_tool_if_allowed(app &App, mut turn_ctx vcontext.Context, root s
 	session_id string, operation_id string, call ProviderToolCall,
 	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
 	mut mcp_connections []PluginMCPConnection, policy ExecutionPolicyTurn) !string {
-	if !skill_context.tool_policy.allows(call.function.name) {
+	mut empty_catalog := MCPLazyCatalog{}
+	return execute_agent_tool_if_allowed_with_mcp_catalog(app, mut turn_ctx, root, session_id,
+		operation_id, call, mut skill_context, mcp_bindings, mut mcp_connections,
+		mut empty_catalog, policy)
+}
+
+fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontext.Context, root string,
+	session_id string, operation_id string, call ProviderToolCall,
+	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
+	mut mcp_connections []PluginMCPConnection, mut mcp_catalog MCPLazyCatalog,
+	policy ExecutionPolicyTurn) !string {
+	is_lazy_mcp_meta_tool := mcp_catalog.active
+		&& call.function.name in [mcp_lazy_tool_describe_name, mcp_lazy_tool_search_name]
+	if !is_lazy_mcp_meta_tool && !skill_context.tool_policy.allows(call.function.name) {
 		return encode_agent_tool_error('Tool is not available under the active Agent Skill tool restrictions.')
 	}
 	target_arg := agent_tool_target_argument(call, mcp_bindings)
 	if binding := mcp_bindings[call.function.name] {
+		if mcp_catalog.active && mcp_catalog.mark_hydrated(call.function.name) {
+			app.record_mcp_lazy_hydrated_tools(session_id, [call.function.name])
+		}
 		decision := decide_execution_permission_with_rules(policy, call.function.name,
 			target_arg, fail_closed_shell_sandbox_ready())
 		match decision {
@@ -2055,6 +2094,22 @@ fn execute_agent_tool_if_allowed(app &App, mut turn_ctx vcontext.Context, root s
 	if tool_class == 'read'
 		&& decide_execution_permission_with_rules(policy, call.function.name, target_arg, false) == .deny {
 		return encode_agent_tool_error('`${call.function.name}` is denied by execution policy rules.')
+	}
+	if call.function.name == mcp_lazy_tool_search_name {
+		if !mcp_catalog.active {
+			return encode_agent_tool_error('Lazy MCP tool discovery is not active for this turn.')
+		}
+		return execute_mcp_search_tools(mcp_catalog, call.function.arguments)
+	}
+	if call.function.name == mcp_lazy_tool_describe_name {
+		if !mcp_catalog.active {
+			return encode_agent_tool_error('Lazy MCP tool discovery is not active for this turn.')
+		}
+		result, newly_hydrated := execute_mcp_describe_tool(mut mcp_catalog, call.function.arguments)
+		if newly_hydrated.len > 0 {
+			app.record_mcp_lazy_hydrated_tools(session_id, newly_hydrated)
+		}
+		return result
 	}
 	if call.function.name == 'agent_skill_load' {
 		if policy.isolated {
@@ -2116,6 +2171,17 @@ fn execute_agent_tool_if_allowed_with_status(app &App, mut turn_ctx vcontext.Con
 	session_id string, operation_id string, call ProviderToolCall,
 	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
 	mut mcp_connections []PluginMCPConnection, policy ExecutionPolicyTurn) !AgentToolExecutionResult {
+	mut empty_catalog := MCPLazyCatalog{}
+	return execute_agent_tool_if_allowed_with_status_and_mcp_catalog(app, mut turn_ctx, root,
+		session_id, operation_id, call, mut skill_context, mcp_bindings, mut mcp_connections,
+		mut empty_catalog, policy)
+}
+
+fn execute_agent_tool_if_allowed_with_status_and_mcp_catalog(app &App, mut turn_ctx vcontext.Context,
+	root string, session_id string, operation_id string, call ProviderToolCall,
+	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
+	mut mcp_connections []PluginMCPConnection, mut mcp_catalog MCPLazyCatalog,
+	policy ExecutionPolicyTurn) !AgentToolExecutionResult {
 	if call.function.name == 'workspace_read_file' {
 		if !skill_context.tool_policy.allows(call.function.name) {
 			return AgentToolExecutionResult{
@@ -2131,8 +2197,9 @@ fn execute_agent_tool_if_allowed_with_status(app &App, mut turn_ctx vcontext.Con
 		return execute_workspace_read_file_tool(root, call)
 	}
 	return AgentToolExecutionResult{
-		result: execute_agent_tool_if_allowed(app, mut turn_ctx, root, session_id, operation_id,
-			call, mut skill_context, mcp_bindings, mut mcp_connections, policy)!
+		result: execute_agent_tool_if_allowed_with_mcp_catalog(app, mut turn_ctx, root, session_id,
+			operation_id, call, mut skill_context, mcp_bindings, mut mcp_connections,
+			mut mcp_catalog, policy)!
 	}
 }
 

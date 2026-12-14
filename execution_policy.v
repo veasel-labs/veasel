@@ -94,9 +94,10 @@ fn execution_policy_mode_label(mode ExecutionPolicyMode) string {
 
 fn execution_tool_class(name string) string {
 	return match name {
-		'workspace_list_files', 'workspace_read_file', 'workspace_read_batch', 'workspace_search',
-		'workspace_diagnostics', 'agent_skill_load', 'agent_skill_read_resource', 'subagent_run',
-		'subagent_wait', 'mcp_describe_tool', 'mcp_search_tools' {
+		'workspace_list_files', 'workspace_read_file', 'workspace_read_batch', 'batch_read_tools',
+		'workspace_search', 'workspace_diagnostics', 'workspace_git_status', 'workspace_git_diff',
+		'agent_skill_load', 'agent_skill_read_resource', 'subagent_run', 'subagent_wait',
+		'mcp_describe_tool', 'mcp_search_tools' {
 			'read'
 		}
 		'workspace_propose_file_edit', 'workspace_propose_file_content' {

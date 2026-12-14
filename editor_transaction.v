@@ -221,6 +221,7 @@ pub fn (cs ChangeSet) map_pos(pos int, assoc Assoc) int {
 			if clamped == e.start_byte {
 				if assoc == .after {
 					delta += ins_len
+					continue
 				}
 				break
 			}
@@ -279,9 +280,22 @@ pub fn new_transaction(buf &TextBuffer, edits []TextEdit) !Transaction {
 pub fn new_transaction_with_selection(buf &TextBuffer, edits []TextEdit, sel Selection) !Transaction {
 	cs := new_changeset(buf.len_bytes(), edits)!
 	cs.validate_against(buf)!
+	mut preview_rope := buf.rope
+	for i := cs.edits.len - 1; i >= 0; i-- {
+		e := cs.edits[i]
+		if e.end_byte > e.start_byte {
+			preview_rope = preview_rope.delete(e.start_byte, e.end_byte)!
+		}
+		if e.new_text.len > 0 {
+			preview_rope = preview_rope.insert(e.start_byte, e.new_text)!
+		}
+	}
 	for r in sel.ranges {
 		if r.anchor < 0 || r.anchor > cs.len_after || r.head < 0 || r.head > cs.len_after {
 			return error('transaction selection offset out of post-edit bounds (len=${cs.len_after})')
+		}
+		if !preview_rope.is_char_boundary(r.anchor) || !preview_rope.is_char_boundary(r.head) {
+			return error('transaction selection offset is not on a post-edit UTF-8 boundary')
 		}
 	}
 	return Transaction{

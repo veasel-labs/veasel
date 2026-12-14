@@ -340,7 +340,7 @@ pub fn (mut mgr EditorSessionManager) open_buffer(session_id string, workspace_r
 			// Auto-reload clean buffer if externally modified on disk.
 			mut reloaded := false
 			if !mb.doc.is_dirty() {
-				disk_content := read_editor_text_file(mb.canonical_path) or { '' }
+				disk_content := read_editor_text_file(mb.canonical_path)!
 				disk_hash := workspace_content_hash(disk_content)
 				if disk_hash != mb.disk_hash {
 					mb.doc = new_editor_document(disk_content)!

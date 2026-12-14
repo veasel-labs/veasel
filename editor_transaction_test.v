@@ -281,3 +281,47 @@ fn test_editor_session_manager_save_reload_confinement_and_multibuffer() {
 		assert false, 'expected closed buffer lookup to fail'
 	}
 }
+
+fn test_changeset_map_pos_pure_insert_touching_replace_and_utf8_selection_check() {
+	// Pure insert at offset 5 ("AA") immediately followed by replace [5, 8) -> "BBB".
+	cs := new_changeset(10, [
+		TextEdit{
+			start_byte: 5
+			end_byte:   5
+			new_text:   'AA'
+		},
+		TextEdit{
+			start_byte: 5
+			end_byte:   8
+			new_text:   'BBB'
+		},
+	]) or { panic(err) }
+	assert cs.map_pos(5, .before) == 5
+	assert cs.map_pos(5, .after) == 10
+	assert cs.map_pos(6, .before) == 7
+	assert cs.map_pos(6, .after) == 10
+	assert cs.map_pos(8, .before) == 10
+
+	// new_transaction_with_selection must reject a post-edit selection landing inside a 4-byte emoji.
+	buf := new_text_buffer('hi') or { panic(err) }
+	bad_sel := single_cursor(4) // post-edit text is "hi😀" (6 bytes); byte 4 is inside '😀' (2..6)
+	if _ := new_transaction_with_selection(&buf, [
+		TextEdit{
+			start_byte: 2
+			end_byte:   2
+			new_text:   '😀'
+		},
+	], bad_sel)
+	{
+		assert false, 'expected mid-UTF-8 post-edit selection to be rejected'
+	}
+	good_sel := single_cursor(6)
+	tx := new_transaction_with_selection(&buf, [
+		TextEdit{
+			start_byte: 2
+			end_byte:   2
+			new_text:   '😀'
+		},
+	], good_sel) or { panic(err) }
+	assert tx.changes.len_after == 6
+}

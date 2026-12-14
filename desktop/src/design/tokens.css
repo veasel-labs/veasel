@@ -190,6 +190,12 @@
   --border-terminal: rgba(226, 232, 240, 0.1);
   --accent-terminal: #10b981;
 
+  --diff-added-bg: #10241b;
+  --diff-added-fg: #a7f3d0;
+  --diff-removed-bg: #2a1217;
+  --diff-removed-fg: #fecdd3;
+  --diff-line-num: #94a3b8;
+
   --world-outside: #182818;
   --world-outside-interior: #2b202a;
   --world-plaque-fg: #eef2f6;
@@ -291,6 +297,12 @@
   --surface-terminal-err: rgba(244, 63, 94, 0.16);
   --border-terminal: rgba(226, 232, 240, 0.12);
   --accent-terminal: #10b981;
+
+  --diff-added-bg: #ecfdf5;
+  --diff-added-fg: #065f46;
+  --diff-removed-bg: #fff1f2;
+  --diff-removed-fg: #9f1239;
+  --diff-line-num: #475569;
 
   --world-outside: #2c4a28;
   --world-outside-interior: #36272f;

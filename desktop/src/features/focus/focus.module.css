@@ -531,11 +531,13 @@
 }
 
 .diffPreview span[data-change='removed'] {
-  color: var(--status-err-fg);
+  background: var(--diff-removed-bg);
+  color: var(--diff-removed-fg);
 }
 
 .diffPreview span[data-change='added'] {
-  color: var(--status-ok-fg);
+  background: var(--diff-added-bg);
+  color: var(--diff-added-fg);
 }
 
 .toolReason {
@@ -1929,13 +1931,18 @@
 }
 
 .splitDiffCell[data-change='removed'] {
-  background: var(--status-err-bg);
-  color: var(--status-err-fg);
+  background: var(--diff-removed-bg);
+  color: var(--diff-removed-fg);
 }
 
 .splitDiffCell[data-change='added'] {
-  background: var(--status-ok-bg);
-  color: var(--status-ok-fg);
+  background: var(--diff-added-bg);
+  color: var(--diff-added-fg);
+}
+
+.splitDiffCell[data-change='removed'] .splitLineNum,
+.splitDiffCell[data-change='added'] .splitLineNum {
+  color: var(--diff-line-num);
 }
 
 .splitLineNum {

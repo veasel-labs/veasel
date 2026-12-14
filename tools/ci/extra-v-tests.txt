@@ -17,6 +17,8 @@ editor_transaction_test.v
 eval_otlp_test.v
 eval_test.v
 execution_policy_test.v
+extension_manifest_test.v
+extension_protocol_test.v
 goal_capabilities_test.v
 goal_dispatch_test.v
 goal_repository_identity_test.v

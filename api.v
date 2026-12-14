@@ -1310,6 +1310,12 @@ pub fn (app &App) list_discovered_skills(mut ctx Context) veb.Result {
 	return ctx.json(skills_catalog_from_discovery(discovery))
 }
 
+@['/v1/extensions'; get]
+pub fn (app &App) list_extensions(mut ctx Context) veb.Result {
+	catalog := scan_extension_roots(default_extension_roots(app.plugin_directory))
+	return ctx.json(catalog)
+}
+
 @['/v1/sessions/:id/skills'; get]
 pub fn (app &App) get_session_skills(mut ctx Context, id string) veb.Result {
 	_ := app.store.get_session(id) or {

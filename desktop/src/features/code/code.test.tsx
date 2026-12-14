@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  activateExtensionHost,
+  executeExtensionCommand,
+  fetchExtensionHostStatus,
   fetchLspDiagnostics,
   probeEditorCapabilities,
   readSessionWorkspaceFile,
@@ -191,5 +194,83 @@ describe('Code Workbench backend API adapter', () => {
       { url: 'http://127.0.0.1:4097/v1/sessions/sess-1/workspace/edits/edit-123', method: 'GET' },
       { url: 'http://127.0.0.1:4097/v1/sessions/sess-1/workspace/edits/edit-123/approve', method: 'POST' },
     ]);
+  });
+
+  it('probes extensions.host capability, fetches host status, activates, and executes commands', async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? init.body : undefined;
+      calls.push({ url, method, body });
+      if (url.endsWith('/v1/capabilities')) {
+        return new Response(JSON.stringify({ features: ['editor', 'lsp', 'extensions.host'] }), { status: 200 });
+      }
+      if (url.endsWith('/v1/extensions/host')) {
+        return new Response(
+          JSON.stringify({
+            available: true,
+            runtime: 'bun',
+            runtime_mode: 'auto',
+            state: 'running',
+            pid: 4242,
+            loaded_count: 1,
+            activated: [],
+            activated_ids: ['veasel.veasel-smoke-ext'],
+            commands: [{ command: 'veasel.smoke.ping', registered: true }],
+            diagnostics_count: 0,
+            notices: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/extensions/activate')) {
+        return new Response(
+          JSON.stringify({
+            event: 'onLanguage:typescript',
+            activated: ['veasel.veasel-smoke-ext'],
+            activated_ids: ['veasel.veasel-smoke-ext'],
+            deduplicated: false,
+            runtime: 'bun',
+            state: 'running',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/extensions/commands/execute')) {
+        return new Response(
+          JSON.stringify({
+            command: 'veasel.smoke.ping',
+            executed: true,
+            result_json: '{"pong":true}',
+            runtime: 'bun',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const caps = await probeEditorCapabilities(fetcher as unknown as typeof fetch);
+    expect(caps).toEqual({ editor: true, lsp: true, extensionsHost: true, checked: true });
+
+    const status = await fetchExtensionHostStatus(caps, fetcher as unknown as typeof fetch);
+    expect(status?.runtime).toBe('bun');
+    expect(status?.activated_ids).toEqual(['veasel.veasel-smoke-ext']);
+
+    const act = await activateExtensionHost(
+      { event: 'onLanguage:typescript', sessionId: 'sess-1' },
+      fetcher as unknown as typeof fetch,
+    );
+    expect(act.activated_ids).toEqual(['veasel.veasel-smoke-ext']);
+
+    const cmd = await executeExtensionCommand(
+      'veasel.smoke.ping',
+      ['arg1'],
+      'sess-1',
+      fetcher as unknown as typeof fetch,
+    );
+    expect(cmd.executed).toBe(true);
+    expect(cmd.result_json).toBe('{"pong":true}');
   });
 });

@@ -319,7 +319,7 @@ fn launch_tui(port int, data_dir string) {
 fn command_help(command string) string {
 	match command {
 		'serve' {
-			return 'Usage: veasel serve\n\nStart the local V backend only.\n\nEvery API request except GET /v1/health needs "Authorization: Bearer <token>". The token lives in \$VEASEL_DATA_DIR/api-token (created 0600 on first start) or comes from VEASEL_API_TOKEN.\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR, VEASEL_API_TOKEN'
+			return 'Usage: veasel serve [--exthost-runtime=<auto|bun|node>]\n\nStart the local V backend only.\n\nEvery API request except GET /v1/health needs "Authorization: Bearer <token>". The token lives in \$VEASEL_DATA_DIR/api-token (created 0600 on first start) or comes from VEASEL_API_TOKEN.\n\nOptions:\n  --exthost-runtime=<mode>  Select VS Code extension host runtime (auto, bun, node)\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR, VEASEL_API_TOKEN, VEASEL_EXTHOST_RUNTIME'
 		}
 		'token' {
 			return 'Usage: veasel token <path|rotate>\n\n  path    Print the API token file location (never the token)\n  rotate  Replace the API token; clients holding the old one are rejected\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_API_TOKEN'
@@ -381,6 +381,10 @@ fn main() {
 	}
 	match command {
 		'serve' {
+			apply_serve_options(args[1..]) or {
+				eprintln('veasel: ${err}')
+				exit(2)
+			}
 			serve(port, data_dir) or {
 				eprintln('veasel: ${err}')
 				exit(1)
@@ -432,5 +436,29 @@ fn main() {
 			eprintln('unknown command: ${command}')
 			exit(2)
 		}
+	}
+}
+
+fn apply_serve_options(args []string) ! {
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg.starts_with('--exthost-runtime=') {
+			val := arg['--exthost-runtime='.len..]
+			mode := parse_exthost_runtime_mode(val)!
+			os.setenv('VEASEL_EXTHOST_RUNTIME', exthost_runtime_mode_label(mode), true)
+			i++
+			continue
+		}
+		if arg == '--exthost-runtime' {
+			if i + 1 >= args.len {
+				return error('--exthost-runtime requires a value (auto, bun, or node)')
+			}
+			mode := parse_exthost_runtime_mode(args[i + 1])!
+			os.setenv('VEASEL_EXTHOST_RUNTIME', exthost_runtime_mode_label(mode), true)
+			i += 2
+			continue
+		}
+		return error('unknown serve option: ${arg}')
 	}
 }

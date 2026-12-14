@@ -2910,6 +2910,16 @@ pub fn (app &App) rewind_session(mut ctx Context, id string) veb.Result {
 	input := json2.decode[SessionRewindInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with turn_index and optional checkpoint_id / restore_checkpoint')
 	}
+	mut turn_lock := app.session_turn_lock(id)
+	if !turn_lock.try_wait() {
+		ctx.res.set_status(.conflict)
+		return ctx.json(APIError{
+			error: 'cannot rewind session while an operation is active'
+		})
+	}
+	defer {
+		turn_lock.post()
+	}
 	mut store := app.store
 	result := store.rewind_session(id, input, store.checkpoint_data_dir()) or {
 		msg := err.msg()
@@ -2919,7 +2929,7 @@ pub fn (app &App) rewind_session(mut ctx Context, id string) veb.Result {
 				error: 'session not found'
 			})
 		}
-		if msg == 'cannot rewind session while an operation is active' {
+		if msg.starts_with('cannot rewind ') {
 			ctx.res.set_status(.conflict)
 			return ctx.json(APIError{
 				error: msg

@@ -263,6 +263,105 @@ fn test_rewind_session_conversation_and_shadow_checkpoint_roundtrip() {
 	assert (store.messages_for_session(session.id, 20) or { panic(err) }).len == 0
 }
 
+fn test_rewind_explicit_checkpoint_enforces_lineage_and_workspace_active_op_guard() {
+	tmp_root := os.join_path(os.temp_dir(), 'veasel-session-tree-sec-${uuid.new_v4().str()}')
+	ws := os.join_path(tmp_root, 'workspace')
+	data_dir := os.join_path(tmp_root, 'data')
+	os.mkdir_all(ws) or { panic(err) }
+	os.mkdir_all(data_dir) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_root) or {}
+	}
+
+	db_path := os.join_path(data_dir, 'veasel.sqlite3')
+	mut store := open_store(db_path) or { panic(err) }
+	defer { store.close() or {} }
+
+	root := store.create_session(SessionInput{
+		title:     'Root Session'
+		directory: ws
+	}) or { panic(err) }
+	os.write_file(os.join_path(ws, 'state.txt'), 'root-v1\n') or { panic(err) }
+	cp_root := create_shadow_checkpoint(data_dir, ws, 'root-v1') or { panic(err) }
+	append_test_exchange(mut store, root.id, 'root u1', 'root a1')
+	_ = store.record_session_turn_checkpoint(root.id, 2, cp_root.id, 'root-v1') or { panic(err) }
+
+	// Unrelated session sharing the same workspace with its own checkpoint.
+	unrelated := store.create_session(SessionInput{
+		title:     'Unrelated Session'
+		directory: ws
+	}) or { panic(err) }
+	os.write_file(os.join_path(ws, 'state.txt'), 'unrelated-v1\n') or { panic(err) }
+	cp_unrelated := create_shadow_checkpoint(data_dir, ws, 'unrelated-v1') or { panic(err) }
+	append_test_exchange(mut store, unrelated.id, 'unrel u1', 'unrel a1')
+	_ = store.record_session_turn_checkpoint(unrelated.id, 2, cp_unrelated.id, 'unrelated-v1') or {
+		panic(err)
+	}
+
+	// Fork sibling and child from root at turn 2.
+	sibling := store.fork_session_at_turn(root.id, 2, 'sibling') or { panic(err) }
+	os.write_file(os.join_path(ws, 'state.txt'), 'sibling-v2\n') or { panic(err) }
+	cp_sibling := create_shadow_checkpoint(data_dir, ws, 'sibling-v2') or { panic(err) }
+	append_test_exchange(mut store, sibling.id, 'sib u2', 'sib a2')
+	_ = store.record_session_turn_checkpoint(sibling.id, 4, cp_sibling.id, 'sibling-v2') or {
+		panic(err)
+	}
+
+	child := store.fork_session_at_turn(root.id, 2, 'child') or { panic(err) }
+	os.write_file(os.join_path(ws, 'state.txt'), 'child-v2\n') or { panic(err) }
+	append_test_exchange(mut store, child.id, 'child u2', 'child a2')
+
+	// Explicit checkpoint from unrelated session MUST be rejected.
+	if _ := store.rewind_session(child.id, SessionRewindInput{
+		turn_index:         2
+		checkpoint_id:      cp_unrelated.id
+		restore_checkpoint: true
+	}, data_dir)
+	{
+		assert false, 'unrelated session checkpoint must be rejected'
+	}
+
+	// Explicit checkpoint from sibling branch (not an ancestor) MUST be rejected.
+	if _ := store.rewind_session(child.id, SessionRewindInput{
+		turn_index:         2
+		checkpoint_id:      cp_sibling.id
+		restore_checkpoint: true
+	}, data_dir)
+	{
+		assert false, 'sibling branch checkpoint must be rejected'
+	}
+	assert (store.messages_for_session(child.id, 20) or { panic(err) }).len == 4
+	assert (os.read_file(os.join_path(ws, 'state.txt')) or { panic(err) }) == 'child-v2\n'
+
+	// Active operation on another session in the SAME workspace blocks shadow restore.
+	other_op := uuid.new_v4().str()
+	_ = store.create_session_operation(unrelated.id, other_op) or { panic(err) }
+	if _ := store.rewind_session(child.id, SessionRewindInput{
+		turn_index:         2
+		checkpoint_id:      cp_root.id
+		restore_checkpoint: true
+	}, data_dir)
+	{
+		assert false, 'workspace shadow restore must be blocked while another session in the workspace is active'
+	}
+	assert (store.messages_for_session(child.id, 20) or { panic(err) }).len == 4
+	assert (os.read_file(os.join_path(ws, 'state.txt')) or { panic(err) }) == 'child-v2\n'
+
+	// Once the other session's operation finishes, rewinding child to ancestor cp_root succeeds.
+	store.record_session_turn_completion(unrelated.id, other_op, 'cancelled', '', '', '') or {
+		panic(err)
+	}
+	res := store.rewind_session(child.id, SessionRewindInput{
+		turn_index:         2
+		checkpoint_id:      cp_root.id
+		restore_checkpoint: true
+	}, data_dir) or { panic(err) }
+	assert res.checkpoint_restored
+	assert res.restored_checkpoint_id == cp_root.id
+	assert res.rewound_turn_count == 2
+	assert (os.read_file(os.join_path(ws, 'state.txt')) or { panic(err) }) == 'root-v1\n'
+}
+
 fn test_session_tree_routes_and_capability_wired() {
 	api_meta := os.read_file('api_metadata.v') or { panic(err) }
 	assert api_meta.contains("'session_tree'")
@@ -270,4 +369,5 @@ fn test_session_tree_routes_and_capability_wired() {
 	assert api_src.contains("@['/v1/sessions/:id/fork'; post]")
 	assert api_src.contains("@['/v1/sessions/:id/tree'; get]")
 	assert api_src.contains("@['/v1/sessions/:id/rewind'; post]")
+	assert api_src.contains('turn_lock.try_wait()')
 }

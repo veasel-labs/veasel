@@ -399,6 +399,50 @@ fn (mut store Store) get_session_tree(session_id string) !SessionTreeView {
 	}
 }
 
+fn (mut store Store) has_active_workspace_operation_unlocked(workspace string) !bool {
+	canonical_target := os.real_path(workspace)
+	rows := store.db.exec("SELECT DISTINCT s.directory FROM sessions s INNER JOIN session_operations o ON o.session_id = s.id WHERE o.status IN ('running', 'cancelling', 'queued')")!
+	for row in rows {
+		dir := row.val(0)
+		if dir == workspace || os.real_path(dir) == canonical_target {
+			return true
+		}
+	}
+	return false
+}
+
+fn checkpoint_id_matches(recorded string, requested string) bool {
+	if recorded.len == 0 || requested.len == 0 {
+		return false
+	}
+	return recorded == requested || recorded.starts_with(requested)
+}
+
+fn (mut store Store) checkpoint_belongs_to_lineage_unlocked(session_id string, checkpoint_id string) !bool {
+	mut cursor_id := session_id
+	mut seen := map[string]bool{}
+	for cursor_id.len > 0 && !seen[cursor_id] {
+		seen[cursor_id] = true
+		rows := store.db.exec_param('SELECT parent_session_id, checkpoint_id FROM sessions WHERE id = ?',
+			cursor_id)!
+		if rows.len != 1 {
+			break
+		}
+		if checkpoint_id_matches(rows[0].val(1), checkpoint_id) {
+			return true
+		}
+		cp_rows := store.db.exec_param('SELECT checkpoint_id FROM session_turn_checkpoints WHERE session_id = ?',
+			cursor_id)!
+		for cp_row in cp_rows {
+			if checkpoint_id_matches(cp_row.val(0), checkpoint_id) {
+				return true
+			}
+		}
+		cursor_id = rows[0].val(0)
+	}
+	return false
+}
+
 // rewind_session truncates a session's conversation history back to turn_index
 // and optionally restores a linked or explicit shadow git checkpoint.
 fn (mut store Store) rewind_session(session_id string, input SessionRewindInput, data_dir string) !SessionRewindResult {
@@ -407,59 +451,55 @@ fn (mut store Store) rewind_session(session_id string, input SessionRewindInput,
 		return error('invalid checkpoint id "${input.checkpoint_id}"')
 	}
 	wants_restore := input.restore_checkpoint || explicit_cp.len > 0
-	mut target_checkpoint := explicit_cp
-	mut workspace := ''
-	mut previous_turn_count := 0
 
-	// Phase 1: Validate session state, active operations, turn bounds, and resolve checkpoint.
+	// Hold store.mu across validation, optional shadow restore, and SQLite
+	// truncation so no concurrent turn can start in the session or workspace
+	// between active-operation checks and checkpoint restore (no TOCTOU window).
 	store.mu.lock()
+	defer { store.mu.unlock() }
+
 	session_rows := store.db.exec_param('SELECT directory, checkpoint_id, parent_turn_index FROM sessions WHERE id = ?',
-		session_id) or {
-		store.mu.unlock()
-		return error('unable to read session')
-	}
+		session_id)!
 	if session_rows.len != 1 {
-		store.mu.unlock()
 		return error('session not found')
 	}
-	workspace = session_rows[0].val(0)
+	workspace := session_rows[0].val(0)
 	session_cp := session_rows[0].val(1)
 	parent_turn_idx := session_rows[0].val(2).int()
+
 	active_ops := store.db.exec_param("SELECT COUNT(*) FROM session_operations WHERE session_id = ? AND status IN ('running', 'cancelling', 'queued')",
-		session_id) or {
-		store.mu.unlock()
-		return error('unable to inspect session operations')
-	}
+		session_id)!
 	if active_ops.len == 1 && active_ops[0].val(0).int() > 0 {
-		store.mu.unlock()
 		return error('cannot rewind session while an operation is active')
 	}
+	if wants_restore && store.has_active_workspace_operation_unlocked(workspace)! {
+		return error('cannot rewind workspace checkpoint while another session in the workspace has an active operation')
+	}
+
 	count_rows := store.db.exec_param('SELECT COUNT(*) FROM messages WHERE session_id = ?',
-		session_id) or {
-		store.mu.unlock()
-		return error('unable to inspect session messages')
+		session_id)!
+	current_count := if count_rows.len == 1 { count_rows[0].val(0).int() } else { 0 }
+	if input.turn_index < 0 || input.turn_index > current_count {
+		return error('invalid turn_index ${input.turn_index}: session has ${current_count} turns')
 	}
-	previous_turn_count = if count_rows.len == 1 { count_rows[0].val(0).int() } else { 0 }
-	if input.turn_index < 0 || input.turn_index > previous_turn_count {
-		store.mu.unlock()
-		return error('invalid turn_index ${input.turn_index}: session has ${previous_turn_count} turns')
-	}
-	if wants_restore && target_checkpoint.len == 0 {
-		cp_rows := store.db.exec_param_many('SELECT checkpoint_id FROM session_turn_checkpoints WHERE session_id = ? AND turn_index = ? ORDER BY id DESC LIMIT 1',
-			[session_id, input.turn_index.str()]) or {
-			store.mu.unlock()
-			return error('unable to inspect session checkpoints')
+
+	mut target_checkpoint := explicit_cp
+	if explicit_cp.len > 0 {
+		if !store.checkpoint_belongs_to_lineage_unlocked(session_id, explicit_cp)! {
+			return error('invalid checkpoint id "${input.checkpoint_id}": checkpoint does not belong to session lineage')
 		}
+	} else if wants_restore {
+		cp_rows := store.db.exec_param_many('SELECT checkpoint_id FROM session_turn_checkpoints WHERE session_id = ? AND turn_index = ? ORDER BY id DESC LIMIT 1',
+			[session_id, input.turn_index.str()])!
 		if cp_rows.len == 1 {
 			target_checkpoint = cp_rows[0].val(0)
 		} else if session_cp.len > 0 && input.turn_index == parent_turn_idx {
 			target_checkpoint = session_cp
 		}
 	}
-	store.mu.unlock()
 
-	// Phase 2: Perform optional shadow git checkpoint restore BEFORE mutating SQLite,
-	// so invalid/missing checkpoints leave the conversation history untouched.
+	// Perform optional shadow git checkpoint restore BEFORE mutating SQLite,
+	// so missing/unrestorable checkpoints leave conversation history untouched.
 	mut checkpoint_restored := false
 	mut restored_checkpoint_id := ''
 	mut safety_checkpoint_id := ''
@@ -476,21 +516,7 @@ fn (mut store Store) rewind_session(session_id string, input SessionRewindInput,
 		safety_checkpoint_id = restore_res.safety_checkpoint
 	}
 
-	// Phase 3: Atomically rewind SQLite messages & checkpoints beyond turn_index.
-	store.mu.lock()
-	defer { store.mu.unlock() }
-	// Re-check active operations under lock before mutating.
-	recheck_ops := store.db.exec_param("SELECT COUNT(*) FROM session_operations WHERE session_id = ? AND status IN ('running', 'cancelling', 'queued')",
-		session_id)!
-	if recheck_ops.len == 1 && recheck_ops[0].val(0).int() > 0 {
-		return error('cannot rewind session while an operation is active')
-	}
-	recheck_counts := store.db.exec_param('SELECT COUNT(*) FROM messages WHERE session_id = ?',
-		session_id)!
-	current_count := if recheck_counts.len == 1 { recheck_counts[0].val(0).int() } else { 0 }
-	if input.turn_index < 0 || input.turn_index > current_count {
-		return error('invalid turn_index ${input.turn_index}: session has ${current_count} turns')
-	}
+	// Atomically rewind SQLite messages & checkpoints beyond turn_index.
 	store.db.begin()!
 	if input.turn_index == 0 {
 		_ = store.db.exec_param('DELETE FROM messages WHERE session_id = ?', session_id) or {

@@ -26,18 +26,16 @@ describe("Solid shell P0", () => {
 
     const frame = setup.captureCharFrame()
     const firstLine = frame.split("\n")[0] ?? ""
-    expect(firstLine).toContain("VEASEL / CODE")
+    expect(firstLine).toContain("◆ VEASEL")
     expect(firstLine).not.toContain("┌")
     expect(frame).toContain("VEASEL")
-    expect(frame).toContain("CODE")
     expect(frame).toContain("LOCAL")
-    expect(frame).toContain("SESSION")
     expect(frame).toContain("Message Veasel")
     expect(frame).toContain(userLabel)
     expect(frame.split("\n").length).toBeGreaterThanOrEqual(10)
   })
 
-  test("header truncates long error status without colliding with VEASEL / CODE", async () => {
+  test("header truncates long error status without colliding with ◆ VEASEL", async () => {
     for (const size of [{ width: 32, height: 12 }, demoSize]) {
       const setup = await testRender(
         () => (
@@ -52,11 +50,10 @@ describe("Solid shell P0", () => {
       await setup.renderOnce()
 
       const firstLine = (setup.captureCharFrame().split("\n")[0] ?? "").trimEnd()
-      expect(firstLine).toContain("VEASEL / CODE")
+      expect(firstLine).toContain("◆ VEASEL")
       expect(firstLine).toContain("✖")
       expect(firstLine).toContain("…")
-      expect(firstLine).not.toContain("CODEX")
-      expect(firstLine).not.toContain("CODE✖")
+      expect(firstLine).not.toContain("VEASEL✖")
       expect(firstLine.length).toBeLessThanOrEqual(size.width)
     }
   })

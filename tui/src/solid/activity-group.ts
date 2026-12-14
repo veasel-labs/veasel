@@ -1,4 +1,4 @@
-import { formatBusyStatus, formatErrorStatus, formatOkStatus, statusGlyph } from "../status-a11y"
+import { formatBusyStatus, formatErrorStatus, formatOkStatus } from "../status-a11y"
 import type { TranscriptMessage } from "../transcript"
 
 /** Discoverable binding: Ctrl+G toggles the latest activity group (Ctrl+P stays palette). */
@@ -16,6 +16,7 @@ export type ToolCallItem = {
   detail: string
   status: ToolCallStatus
   messageIndex: number
+  durationMs?: number
 }
 
 export type TranscriptBlock =
@@ -47,6 +48,7 @@ export type ToolAwareMessage = TranscriptMessage & {
   toolName?: string
   toolStatus?: ToolCallStatus
   toolId?: string
+  durationMs?: number
 }
 
 function isToolRole(role: string): boolean {
@@ -96,7 +98,20 @@ export function toolCallFromMessage(message: ToolAwareMessage, messageIndex: num
     detail: parseToolDetail(message.content, name),
     status: inferToolStatus(message),
     messageIndex,
+    durationMs: message.durationMs,
   }
+}
+
+export function formatToolDuration(durationMs?: number): string {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return ""
+  if (durationMs >= 1000) return `(${(durationMs / 1000).toFixed(1)}s)`
+  return `(${Math.round(durationMs)}ms)`
+}
+
+export function activityToolGlyph(status: ToolCallStatus): string {
+  if (status === "error") return "✖"
+  if (status === "running") return "●"
+  return "✓"
 }
 
 /** Aggregate status: error wins, then running, else done. */
@@ -158,10 +173,36 @@ export function activityGroupHeader(items: readonly ToolCallItem[], expanded: bo
 
 /** Per-item line when a group is expanded. */
 export function activityItemLine(item: ToolCallItem): string {
-  const level = item.status === "error" ? "error" : item.status === "running" ? "busy" : "ok"
-  const glyph = statusGlyph(level)
-  const word = item.status === "running" ? "running" : item.status === "error" ? "error" : "done"
-  return `  ${glyph} ${item.name}  ·  ${word}  ·  ${item.detail}`
+  const glyph = activityToolGlyph(item.status)
+  const duration = formatToolDuration(item.durationMs)
+  const suffix = duration ? `  ${duration}` : ""
+  if (item.status === "running") {
+    return `  ${glyph} running  ${item.name}  ${item.detail}${suffix}`
+  }
+  if (item.status === "error") {
+    return `  ${glyph} error  ${item.name}  ${item.detail}${suffix}`
+  }
+  return `  ${glyph} ${item.name}  ${item.detail}${suffix}`
+}
+
+/** Compact single-line summary for a collapsed tool group. */
+export function activityCollapsedSummary(items: readonly ToolCallItem[]): string {
+  if (items.length === 1) {
+    const item = items[0]!
+    return activityItemLine(item).trimStart()
+  }
+  const summary = summarizeActivityGroup(items)
+  const glyph = activityToolGlyph(summary.status)
+  if (summary.status === "running") {
+    const current = items.find((item) => item.status === "running") ?? items[0]!
+    return `${glyph} running  ${current.name}  ${current.detail}  (${summary.count} tools)`
+  }
+  const uniqueNames = [...new Set(items.map((item) => item.name))].slice(0, 3).join(", ")
+  if (summary.status === "error") {
+    const failed = summary.errorCount === 1 ? "1 failed" : `${summary.errorCount} failed`
+    return `${glyph} ${failed} · ${summary.count} tools · ${uniqueNames}`
+  }
+  return `${glyph} ${summary.count} tools · ${uniqueNames}`
 }
 
 /**

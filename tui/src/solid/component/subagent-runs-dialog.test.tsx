@@ -121,7 +121,7 @@ test("agent details refresh and Enter returns through the stack at 32x12", async
     await setup.renderOnce()
     expect(setup.captureCharFrame()).toContain("Status: completed")
     const lines = setup.captureCharFrame().split("\n")
-    const bottomBorder = lines.findIndex((line) => line.includes("└"))
+    const bottomBorder = lines.findIndex((line) => line.includes("╰"))
     expect(bottomBorder).toBeGreaterThan(-1)
     expect(lines[bottomBorder]).not.toContain("Verified child result")
 

@@ -70,7 +70,7 @@ for (const [width, height] of SIZES) {
 
       const lines = setup.captureCharFrame().split("\n")
       const headerLine = (lines[0] ?? "").trimEnd()
-      expect(headerLine).toContain("VEASEL / CODE")
+      expect(headerLine).toContain("◆ VEASEL")
       expect(headerLine).not.toContain("┌")
       expect(headerLine).not.toContain("└")
       expect(headerLine.length).toBeLessThanOrEqual(width)
@@ -95,7 +95,7 @@ for (const [width, height] of SIZES) {
 }
 
 for (const [width, height] of [[32, 12], [80, 24]] as Array<[number, number]>) {
-  test(`VEASEL / CODE never collides with long error status and Esc dismisses callout at ${width}x${height}`, async () => {
+  test(`◆ VEASEL never collides with long error status and Esc dismisses callout at ${width}x${height}`, async () => {
     const controller = new AbortController()
     const server = serveSession({ failSend: true })
     const setup = await testRender(
@@ -120,10 +120,9 @@ for (const [width, height] of [[32, 12], [80, 24]] as Array<[number, number]>) {
 
       const frame = setup.captureCharFrame()
       const headerLine = (frame.split("\n")[0] ?? "").trimEnd()
-      expect(headerLine).toContain("VEASEL / CODE")
+      expect(headerLine).toContain("◆ VEASEL")
       expect(headerLine).toContain("✖")
-      expect(headerLine).not.toContain("CODEX")
-      expect(headerLine).not.toContain("CODE✖")
+      expect(headerLine).not.toContain("VEASEL✖")
       expect(headerLine.length).toBeLessThanOrEqual(width)
       expect(frame).toContain("Ctrl+P details")
       expect(frame).toContain("Esc dismiss")

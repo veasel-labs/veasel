@@ -57,11 +57,11 @@ export function diffRenderableTheme(theme: Theme): {
     // Diff gutters use their own saturated hunk fills; meta is too dim against
     // the added-line fill in Ember and Mono. Keep line numbers legible there.
     lineNumberFg: theme.body,
-    addedBg: light ? "#dcfce7" : "#1a3328",
-    removedBg: light ? "#fee2e2" : "#33201f",
+    addedBg: light ? "#dcfce7" : "#12261e",
+    removedBg: light ? "#fee2e2" : "#2a1216",
     contextBg: "transparent",
-    addedContentBg: light ? "#bbf7d0" : "#243f34",
-    removedContentBg: light ? "#fecaca" : "#3d2624",
+    addedContentBg: light ? "#bbf7d0" : "#163026",
+    removedContentBg: light ? "#fecaca" : "#35171c",
     contextContentBg: light ? theme.inputBg : theme.panelBg,
     selectionBg: light ? theme.inputFocusBg || theme.inputBg : theme.inputBg,
     selectionFg: theme.inputText,

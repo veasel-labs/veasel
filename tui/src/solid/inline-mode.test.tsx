@@ -61,8 +61,7 @@ describe("--no-alt-screen inline mode", () => {
     await inlineSetup.renderOnce()
     expect(inlineSetup.renderer.screenMode).toBe("main-screen")
     const inlineFrame = inlineSetup.captureCharFrame()
-    expect(inlineFrame).toContain("VEASEL")
-    expect(inlineFrame).toContain("CODE")
+    expect(inlineFrame).toContain("◆ VEASEL")
     expect(inlineFrame).toContain("· inline")
   })
 

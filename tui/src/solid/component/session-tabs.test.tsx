@@ -78,7 +78,7 @@ test("session tabs render as a 1-row borderless strip without TABS prefix", asyn
     const spans = setup.captureSpans().lines[0]!.spans
     const unreadSpan = spans.find((span) => span.text.includes("Refactor"))
     expect(unreadSpan).toBeDefined()
-    expect(unreadSpan!.fg.equals(RGBA.fromHex(themes.mint.muted))).toBe(true)
+    expect(unreadSpan!.fg.equals(RGBA.fromHex(themes.obsidian.muted))).toBe(true)
   } finally {
     setup.renderer.destroy()
   }

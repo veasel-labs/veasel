@@ -85,11 +85,16 @@ export function HomeSplash(props: HomeSplashProps) {
       paddingBottom={compact() ? 0 : 1}
     >
       <box width="100%" flexDirection="column" alignItems="center" flexShrink={0}>
-        <text fg={colors.brand}>VEASEL CODE</text>
+        <text wrapMode="none">
+          <span style={{ fg: colors.brand }}><strong>◆</strong></span>
+          <span style={{ fg: colors.headerTitle }}><strong> VEASEL</strong></span>
+        </text>
         {!compact() && (
-          <text fg={colors.muted}>your local V-powered workspace</text>
+          <text fg={colors.headerMeta}>{visibleDirectory()}</text>
         )}
-        <text fg={colors.headerMeta}>{visibleDirectory()}</text>
+        {compact() && (
+          <text fg={colors.headerMeta}>{visibleDirectory()}</text>
+        )}
       </box>
 
       <box flexDirection="column" alignItems="center" flexShrink={0}>
@@ -127,15 +132,17 @@ export function HomeSplash(props: HomeSplashProps) {
           paddingLeft={2}
           paddingRight={2}
           border
-          borderColor={colors.headerBorder}
+          borderStyle="rounded"
+          borderColor={colors.panelBorder}
           backgroundColor={colors.shellBg}
         >
-          <text fg={colors.body}>1 · /connect to choose a model</text>
-          <text fg={colors.body}>2 · n create a new session</text>
+          <text fg={colors.body}>
+            <span style={{ fg: colors.brand }}>› </span>
+            /connect to choose a model · n new session
+          </text>
           <text fg={colors.muted}>{connectLine}</text>
           <text fg={colors.muted}>{reviewLine}</text>
         </box>
-        <text fg={colors.headerMeta}>OPENTUI · REVIEW-GATED · LOCAL · PIXEL VEASEL</text>
       </Show>
     </box>
   )

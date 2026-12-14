@@ -9,7 +9,7 @@ import {
 } from "solid-js"
 import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { useSolidTheme } from "../theme"
-import { themes, type Theme } from "../../themes"
+import { defaultThemeId, themes, type Theme } from "../../themes"
 
 export type ToastVariant = "info" | "success" | "warning" | "error"
 
@@ -31,7 +31,7 @@ export type ToastInput = Omit<ToastOptions, "duration"> & { duration?: number }
 export const defaultToastDurationMs = 5000
 
 /** Semantic border color per variant — aligns with status tokens in themes.ts. */
-export function toastBorderColor(variant: ToastVariant, colors: Theme = themes.mint): string {
+export function toastBorderColor(variant: ToastVariant, colors: Theme = themes[defaultThemeId]): string {
   switch (variant) {
     case "success":
       return colors.statusOk
@@ -188,7 +188,8 @@ function ToastOverlay() {
           zIndex={2500}
           maxWidth={Math.min(56, Math.max(24, dimensions().width - 6))}
           flexDirection="column"
-          border={["left"]}
+          border
+          borderStyle="rounded"
           borderColor={toastBorderColor(current().variant, colors)}
           backgroundColor={colors.inputFocusBg}
           paddingTop={0}

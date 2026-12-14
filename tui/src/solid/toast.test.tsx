@@ -115,7 +115,7 @@ describe("Solid toast overlay", () => {
       })
       return (
         <box width="100%" height="100%" flexDirection="column">
-          <text height={1}>VEASEL / CODE</text>
+          <text height={1}>◆ VEASEL</text>
           <box flexGrow={1} />
         </box>
       )
@@ -134,12 +134,11 @@ describe("Solid toast overlay", () => {
     await setup.renderOnce()
 
     const lines = setup.captureCharFrame().split("\n")
-    expect(lines[0]).toContain("VEASEL / CODE")
+    expect(lines[0]).toContain("◆ VEASEL")
     expect(lines[1]?.trim()).toBe("")
-    expect(lines[2]).toContain("│")
-    expect(lines[2]).toContain("Notice")
-    expect(lines[3]).toContain("Compact card check")
-    expect(lines.join("\n")).not.toContain("┌")
-    expect(lines.join("\n")).not.toContain("┘")
+    expect(lines[2]).toContain("╭")
+    expect(lines[3]).toContain("Notice")
+    expect(lines[4]).toContain("Compact card check")
+    expect(lines.join("\n")).toContain("╯")
   })
 })

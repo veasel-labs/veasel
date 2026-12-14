@@ -132,12 +132,14 @@ describe("TUI themes", () => {
     expect(failures).toEqual([])
   })
 
-  test("ships the mint product look as the default theme", () => {
-    expect(defaultThemeId).toBe("mint")
+  test("ships the Veasel Obsidian look as the default theme", () => {
+    expect(defaultThemeId).toBe("obsidian")
+    expect(themes.obsidian.brand).toBe("#f59e0b")
+    expect(themes.obsidian.headerTitle).toBe("#eef2f6")
+    expect(themes.obsidian.shellBg).toBe("#0b0d11")
+    expect(themes.obsidian.localStatus).toBe("#38bdf8")
     expect(themes.mint.brand).toBe("#9af7c9")
-    expect(themes.mint.headerTitle).toBe("#9af7c9")
     expect(themes.mint.shellBg).toBe("#0b0e12")
-    expect(themes.mint.localStatus).toBe(themes.mint.brand)
   })
 
   test("exposes a fixed set of selectable theme ids", () => {
@@ -148,21 +150,24 @@ describe("TUI themes", () => {
       "ember",
       "mint",
       "mono",
+      "obsidian",
       "slate",
     ])
+    expect(isThemeId("obsidian")).toBe(true)
     expect(isThemeId("mint")).toBe(true)
     expect(isThemeId("day")).toBe(true)
     expect(isThemeId("contrast")).toBe(true)
     expect(isThemeId("neon")).toBe(false)
     expect(resolveTheme("ember").id).toBe("ember")
-    expect(resolveTheme("missing").id).toBe("mint")
+    expect(resolveTheme("missing").id).toBe("obsidian")
   })
 
-  test("ships a light day theme and a high-contrast white theme", () => {
-    expect(themes.day.shellBg).toBe("#f4f7f5")
+  test("ships a light Daylight theme and a high-contrast white theme", () => {
+    expect(themes.day.name).toBe("Daylight")
+    expect(themes.day.shellBg).toBe("#f8fafc")
     expect(themes.day.panelBg).toBe("#ffffff")
-    expect(themes.day.brand).toBe("#0f6b4c")
-    expect(themes.day.inputText).toBe("#121a16")
+    expect(themes.day.brand).toBe("#92400e")
+    expect(themes.day.inputText).toBe("#0f172a")
     expect(themes.contrast.shellBg).toBe("#ffffff")
     expect(themes.contrast.body).toBe("#000000")
     expect(themes.contrast.panelBorder).toBe("#000000")
@@ -192,10 +197,10 @@ describe("TUI themes", () => {
     expect(themeConfigPath(env, home)).toBe(`${home}/.config/veasel/tui-theme`)
     expect(loadThemeId(env, home, () => {
       throw new Error("missing")
-    })).toBe("mint")
+    })).toBe("obsidian")
     expect(loadThemeId({ ...env, VEASEL_TUI_THEME: "slate" }, home, () => "ember")).toBe("slate")
     expect(loadThemeId(env, home, () => "ember\n")).toBe("ember")
-    expect(loadThemeId(env, home, () => "not-a-theme")).toBe("mint")
+    expect(loadThemeId(env, home, () => "not-a-theme")).toBe("obsidian")
   })
 
   test("persists the chosen theme id", () => {

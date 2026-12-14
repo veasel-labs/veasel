@@ -121,25 +121,38 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   return (
     <box width="100%" flexDirection="column" gap={compact() ? 0 : 1}>
       <DialogHeader title={props.title} hint="↑/↓ · Enter · Esc" />
-      <input
-        ref={(next: InputRenderable) => {
-          filterInput = next
-        }}
+      <box
         width="100%"
-        focused={true}
-        placeholder={props.placeholder ?? "Search…"}
-        placeholderColor={colors.muted}
-        textColor={colors.inputText}
-        focusedTextColor={colors.inputText}
-        backgroundColor={colors.inputBg}
-        focusedBackgroundColor={colors.inputFocusBg}
-        cursorColor={colors.cursor}
-        onInput={(value: string) => {
-          setQuery(value)
-          setSelected(0)
-          props.onQueryChange?.(value)
-        }}
-      />
+        flexDirection="row"
+        alignItems="center"
+        gap={1}
+        backgroundColor={colors.inputFocusBg}
+        paddingLeft={1}
+        paddingRight={1}
+      >
+        <text fg={colors.brand} flexShrink={0} wrapMode="none">
+          <strong>›</strong>
+        </text>
+        <input
+          ref={(next: InputRenderable) => {
+            filterInput = next
+          }}
+          flexGrow={1}
+          focused={true}
+          placeholder={props.placeholder ?? "Search…"}
+          placeholderColor={colors.muted}
+          textColor={colors.inputText}
+          focusedTextColor={colors.inputText}
+          backgroundColor={colors.inputFocusBg}
+          focusedBackgroundColor={colors.inputFocusBg}
+          cursorColor={colors.cursor}
+          onInput={(value: string) => {
+            setQuery(value)
+            setSelected(0)
+            props.onQueryChange?.(value)
+          }}
+        />
+      </box>
       <Show
         when={flat().length > 0}
         fallback={
@@ -176,9 +189,13 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                             if (props.dismissOnSelect !== false) dialog.clear()
                           }}
                         >
-                          <text fg={active() ? colors.brand : colors.body} flexGrow={1} flexShrink={0} wrapMode="none">
-                            {isCurrent() ? "● " : active() ? "▸ " : "  "}
-                            {option.title}
+                          <text flexGrow={1} flexShrink={0} wrapMode="none">
+                            <span style={{ fg: active() ? colors.brand : colors.muted }}>
+                              <strong>{isCurrent() ? "● " : active() ? "▸ " : "  "}</strong>
+                            </span>
+                            <span style={{ fg: active() ? colors.headerTitle : colors.body }}>
+                              {active() ? <strong>{option.title}</strong> : option.title}
+                            </span>
                           </text>
                           <Show when={!compact() && (option.description || option.footer || (flatMode() && option.category))}>
                             <text fg={colors.muted} flexShrink={1} wrapMode="none">

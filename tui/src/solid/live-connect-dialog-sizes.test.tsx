@@ -49,16 +49,16 @@ for (const [width, height] of [[32, 12], [40, 16]] as Array<[number, number]>) {
       const lines = setup.captureCharFrame().split("\n")
       for (const line of lines) {
         const trimmed = line.trimEnd()
-        if (trimmed.startsWith("┌") || trimmed.startsWith("└")) {
-          expect(trimmed).toMatch(/^[┌└][─ ]*[┐┘]$/)
+        if (trimmed.startsWith("╭") || trimmed.startsWith("╰")) {
+          expect(trimmed).toMatch(/^[╭╰][─ ]*[╮╯]$/)
         }
       }
       // The focused provider row is visible on a content row.
       const focused = lines.find((line) => line.includes("▸"))
       expect(focused).toBeDefined()
-      expect(focused!.startsWith("└")).toBe(false)
+      expect(focused!.startsWith("╰")).toBe(false)
       // No provider row rides the bottom border.
-      const bottomBorder = [...lines].reverse().find((line) => line.trimEnd().startsWith("└"))
+      const bottomBorder = [...lines].reverse().find((line) => line.trimEnd().startsWith("╰"))
       expect(bottomBorder).toBeDefined()
       expect(bottomBorder!).not.toContain("Ollama")
       expect(bottomBorder!).not.toContain("Anthropic")

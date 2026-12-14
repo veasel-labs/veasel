@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { For, Show, batch, createEffect, createMemo, createSignal } from "solid-js"
-import { useKeyboard } from "@opentui/solid"
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import type { KeyEvent, PasteEvent, TextareaRenderable } from "@opentui/core"
 import {
   composerHeightForText,
@@ -82,6 +82,7 @@ function permissionModeColor(mode: string, colors: ReturnType<typeof useSolidThe
 // Reactive multiline composer with `/` `@` `$` autocomplete (classic matchers).
 export function SolidComposer(props: SolidComposerProps) {
   const colors = useSolidTheme()
+  const dimensions = useTerminalDimensions()
   const [draft, setDraft] = createSignal("")
   const [caret, setCaret] = createSignal(0)
   const [selected, setSelected] = createSignal(0)
@@ -97,8 +98,13 @@ export function SolidComposer(props: SolidComposerProps) {
   const pathFrecency = sharedPathFrecencyStore()
   const isFocused = () => props.focused ?? true
   const dockBackground = () => (isFocused() ? colors.inputFocusBg : colors.inputBg)
-  const dockRailColor = () =>
-    props.busy ? colors.statusWarn : isFocused() ? colors.brand : colors.panelBorder
+  const dockBorderColor = () =>
+    props.busy ? colors.localStatus : isFocused() ? colors.headerBorder : colors.panelBorder
+  const composerShortcutHint = () => {
+    if (props.busy) return "Esc cancel"
+    if (dimensions().width >= 96) return "Enter send · / commands · @ files · Ctrl+P palette"
+    return "Enter send · / commands"
+  }
 
   const syncAreaHeight = (text: string) => {
     const virtualLines = area ? area.virtualLineCount : 0
@@ -423,6 +429,7 @@ export function SolidComposer(props: SolidComposerProps) {
           <box
             width="100%"
             border
+            borderStyle="rounded"
             borderColor={colors.panelBorder}
             backgroundColor={colors.panelBg}
             paddingLeft={1}
@@ -518,8 +525,9 @@ export function SolidComposer(props: SolidComposerProps) {
         width="100%"
         flexShrink={0}
         flexDirection="column"
-        border={["left"]}
-        borderColor={dockRailColor()}
+        border
+        borderStyle="rounded"
+        borderColor={dockBorderColor()}
         backgroundColor={dockBackground()}
         paddingLeft={1}
         paddingRight={1}
@@ -528,7 +536,7 @@ export function SolidComposer(props: SolidComposerProps) {
       >
         <box flexDirection="row" gap={1} width="100%">
           <text fg={isFocused() ? colors.brand : colors.muted} flexShrink={0} wrapMode="none">
-            ❯
+            <strong>›</strong>
           </text>
           <textarea
             ref={(next: TextareaRenderable) => {
@@ -615,7 +623,7 @@ export function SolidComposer(props: SolidComposerProps) {
           </box>
           <box flexShrink={0}>
             <text fg={colors.muted} wrapMode="none">
-              {props.busy ? "Esc cancel" : "Enter send · / commands"}
+              {composerShortcutHint()}
             </text>
           </box>
         </box>

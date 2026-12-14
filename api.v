@@ -2833,18 +2833,118 @@ pub fn (app &App) create_session(mut ctx Context) veb.Result {
 
 @['/v1/sessions/:id/fork'; post]
 pub fn (app &App) fork_session(mut ctx Context, id string) veb.Result {
-	session := app.store.fork_session(id) or {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Fork request exceeds the 16 KiB limit')
+	}
+	trimmed_body := ctx.req.data.trim_space()
+	mut store := app.store
+	if trimmed_body.len == 0 {
+		session := store.fork_session(id) or {
+			if err.msg() == 'session not found' {
+				ctx.res.set_status(.not_found)
+				return ctx.json(APIError{
+					error: 'session not found'
+				})
+			}
+			eprintln('veasel: fork session failed: ${err}')
+			return json_server_error(mut ctx, 'Unable to fork session')
+		}
+		ctx.res.set_status(.created)
+		return ctx.json(session)
+	}
+	input := json2.decode[SessionForkInput](trimmed_body) or {
+		return json_request_error(mut ctx, 'Expected optional JSON object with turn_index, label, or checkpoint_id')
+	}
+	target_turn := if idx := input.turn_index {
+		idx
+	} else {
+		store.session_turn_count(id) or {
+			if err.msg() == 'session not found' {
+				ctx.res.set_status(.not_found)
+				return ctx.json(APIError{
+					error: 'session not found'
+				})
+			}
+			eprintln('veasel: fork session turn count failed: ${err}')
+			return json_server_error(mut ctx, 'Unable to fork session')
+		}
+	}
+	session := store.fork_session_at_turn_with_checkpoint(id, target_turn, input.label,
+		input.checkpoint_id) or {
+		msg := err.msg()
+		if msg == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		if msg.starts_with('invalid ') {
+			return json_request_error(mut ctx, msg)
+		}
+		eprintln('veasel: fork session at turn failed: ${err}')
+		return json_server_error(mut ctx, 'Unable to fork session')
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(session)
+}
+
+@['/v1/sessions/:id/tree'; get]
+pub fn (app &App) get_session_tree(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	tree := store.get_session_tree(id) or {
 		if err.msg() == 'session not found' {
 			ctx.res.set_status(.not_found)
 			return ctx.json(APIError{
 				error: 'session not found'
 			})
 		}
-		eprintln('veasel: fork session failed: ${err}')
-		return json_server_error(mut ctx, 'Unable to fork session')
+		eprintln('veasel: get session tree failed: ${err}')
+		return json_server_error(mut ctx, 'Unable to load session tree')
 	}
-	ctx.res.set_status(.created)
-	return ctx.json(session)
+	return ctx.json(tree)
+}
+
+@['/v1/sessions/:id/rewind'; post]
+pub fn (app &App) rewind_session(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Rewind request exceeds the 16 KiB limit')
+	}
+	input := json2.decode[SessionRewindInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with turn_index and optional checkpoint_id / restore_checkpoint')
+	}
+	mut turn_lock := app.session_turn_lock(id)
+	if !turn_lock.try_wait() {
+		ctx.res.set_status(.conflict)
+		return ctx.json(APIError{
+			error: 'cannot rewind session while an operation is active'
+		})
+	}
+	defer {
+		turn_lock.post()
+	}
+	mut store := app.store
+	result := store.rewind_session(id, input, store.checkpoint_data_dir()) or {
+		msg := err.msg()
+		if msg == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		if msg.starts_with('cannot rewind ') {
+			ctx.res.set_status(.conflict)
+			return ctx.json(APIError{
+				error: msg
+			})
+		}
+		if msg.starts_with('invalid ') || msg.starts_with('no shadow checkpoint')
+			|| msg.starts_with('checkpoint ') || msg.starts_with('workspace directory') {
+			return json_request_error(mut ctx, msg)
+		}
+		eprintln('veasel: rewind session failed: ${err}')
+		return json_server_error(mut ctx, 'Unable to rewind session')
+	}
+	return ctx.json(result)
 }
 
 @['/v1/sessions/:id/handoff'; post]

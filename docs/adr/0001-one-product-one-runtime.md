@@ -95,7 +95,7 @@ Option A. Sub-decisions:
    security model (no ABAC inheritance), acts on the OS only via typed
    `horneroctl` contracts. Hermes stays until functional AND security
    parity is independently proven. Javi stays native.
-10. **Desktop host (owner decision, 2026-11-16):** Veasel Desktop is a
+10. **Desktop host (owner decision, 2026-11-16; superseded by [ADR-0002](ADR-0002-vulpi-native-hybrid-architecture.md) on 2026-12-14):** Veasel Desktop is a
     first-party Electron + React/Vite application reusing the Agent
     Toolkit Desktop Electron host (`apps/desktop` at
     `ulises-jeremias/agent-toolkit@cfebbb7a`), its Focus UI, components,

@@ -1,5 +1,5 @@
-*.v text eol=lf
-*.vsh text eol=lf
+*.v text eol=lf linguist-language=V
+*.vsh text eol=lf linguist-language=V
 
 # Desktop sources are built on Windows runners too; the vite prettier
 # step rejects CRLF, so pin LF at checkout on every platform.

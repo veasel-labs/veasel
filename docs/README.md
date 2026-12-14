@@ -8,18 +8,24 @@ use this index when you need a specific contract or ledger.
 
 | Need | Document |
 |------|----------|
+| Product vision (7 surfaces) | [PRODUCT_VISION.md](PRODUCT_VISION.md) |
+| Live engineering status | [STATUS.md](STATUS.md) |
+| Session continuity handoff | [RESUME.md](RESUME.md) |
+| Architecture decisions | [ADR-0001](adr/0001-one-product-one-runtime.md) · [ADR-0002 (Vulpi Native-Hybrid)](adr/ADR-0002-vulpi-native-hybrid-architecture.md) |
 | What is implemented vs open | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) |
 | Install & release policy | [RELEASES.md](RELEASES.md) |
 | Provider catalog & setup | [PROVIDERS.md](PROVIDERS.md) |
 | Shell approval & risk model | [SHELL_COMMANDS.md](SHELL_COMMANDS.md) |
 | HTTP API (OpenAPI) | [openapi.yaml](openapi.yaml) |
-| Local threat model | [security/threat-model.md](security/threat-model.md) |
+| Security threat model & risk register | [SECURITY_THREAT_MODEL.md](SECURITY_THREAT_MODEL.md) · [security/threat-model.md](security/threat-model.md) |
 | Agent Toolkit integration | [integrations/agent-toolkit.md](integrations/agent-toolkit.md) |
 
 ## Compatibility & research
 
 | Topic | Document |
 |-------|----------|
+| 2026 competitive matrix & top 10 gaps | [COMPETITOR_MATRIX.md](COMPETITOR_MATRIX.md) |
+| VPM & V package ecosystem research (37 packages) | [VPM_RESEARCH.md](VPM_RESEARCH.md) |
 | Agent Plugins v1.0.0 ledger | [compatibility/agent-plugins.md](compatibility/agent-plugins.md) |
 | OpenCode contract notes | [compatibility/opencode.md](compatibility/opencode.md) |
 | Harbor adapter notes | [compatibility/harbor.md](compatibility/harbor.md) |

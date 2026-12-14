@@ -1,12 +1,16 @@
 name: Pull request review policy
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
 
 permissions:
   contents: read
   pull-requests: write
+
+concurrency:
+  group: danger-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   danger:
@@ -14,11 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # Run only policy code from the trusted PR base. Never execute the PR head
-      # while this workflow holds a token that can write review comments.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
@@ -30,6 +32,11 @@ jobs:
         working-directory: tools/danger
       - run: npm test
         working-directory: tools/danger
-      - run: npx --prefix tools/danger danger ci --dangerfile=tools/danger/dangerfile.ts
+      # Only post PR comments for same-repository PRs where GITHUB_TOKEN holds
+      # pull-requests: write. Fork PRs still validate the Danger policy tests above
+      # without requiring pull_request_target (blocked by default on public repos
+      # since 2026-12-02).
+      - if: github.event.pull_request.head.repo.full_name == github.repository
+        run: npx --prefix tools/danger danger ci --dangerfile=tools/danger/dangerfile.ts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

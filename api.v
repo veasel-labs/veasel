@@ -1028,7 +1028,17 @@ fn (app &App) resolve_lsp_workspace_root(session_id string, directory string) !(
 	if !os.is_dir(dir) {
 		return error('workspace directory does not exist')
 	}
-	return os.real_path(dir), false
+	real_dir := os.real_path(dir)
+	mut store := app.store
+	sessions := store.list_sessions() or {
+		return error('unable to verify registered session workspaces')
+	}
+	for session in sessions {
+		if session.directory.len > 0 && os.real_path(session.directory) == real_dir {
+			return real_dir, false
+		}
+	}
+	return error('directory is not a registered session workspace; pass a valid session_id')
 }
 
 @['/v1/lsp/status'; get]

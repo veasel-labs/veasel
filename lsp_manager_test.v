@@ -246,3 +246,70 @@ fn test_workspace_diagnostics_agent_tool_execution() {
 	assert decoded.diagnostics[0].severity == 'error'
 	assert decoded.diagnostics[0].message == 'unexpected BAD_TOKEN'
 }
+
+fn test_lsp_sanitized_environment_strips_secrets() {
+	raw := {
+		'PATH':               '/usr/bin:/bin'
+		'HOME':               '/home/tester'
+		'LANG':               'en_US.UTF-8'
+		'VEASEL_API_TOKEN':   'secret-veasel-token'
+		'VEASEL_PROXY_TOKEN': 'secret-proxy-token'
+		'OPENAI_API_KEY':     'sk-test-123'
+		'ANTHROPIC_API_KEY':  'sk-ant-123'
+		'GITHUB_TOKEN':       'ghp_test'
+		'GH_TOKEN':           'gho_test'
+		'MY_SERVICE_SECRET':  'top-secret'
+		'DB_PASSWORD':        'hunter2'
+		'SSH_PRIVATE_KEY':    'pem-data'
+	}
+	sanitized := lsp_sanitized_environment(raw)
+	assert sanitized['PATH'] == '/usr/bin:/bin'
+	assert sanitized['HOME'] == '/home/tester'
+	assert sanitized['LANG'] == 'en_US.UTF-8'
+	assert 'VEASEL_API_TOKEN' !in sanitized
+	assert 'VEASEL_PROXY_TOKEN' !in sanitized
+	assert 'OPENAI_API_KEY' !in sanitized
+	assert 'ANTHROPIC_API_KEY' !in sanitized
+	assert 'GITHUB_TOKEN' !in sanitized
+	assert 'GH_TOKEN' !in sanitized
+	assert 'MY_SERVICE_SECRET' !in sanitized
+	assert 'DB_PASSWORD' !in sanitized
+	assert 'SSH_PRIVATE_KEY' !in sanitized
+}
+
+fn test_resolve_lsp_workspace_root_requires_registered_session() {
+	base := os.join_path(os.temp_dir(), 'veasel-lsp-scope-${os.getpid()}-${time.now().unix_nano()}')
+	registered := os.join_path(base, 'registered')
+	unregistered := os.join_path(base, 'unregistered')
+	plugins := os.join_path(base, 'plugins')
+	os.mkdir_all(registered) or { panic(err) }
+	os.mkdir_all(unregistered) or { panic(err) }
+	os.mkdir_all(plugins) or { panic(err) }
+	defer {
+		os.rmdir_all(base) or {}
+	}
+
+	mut store := open_store(os.join_path(base, 'veasel.db')) or { panic(err) }
+	defer {
+		store.close() or {}
+	}
+	session := store.create_session(SessionInput{
+		title:     'LSP Scoped Session'
+		directory: registered
+	}) or { panic(err) }
+	mut app := new_app(store, plugins)
+	defer {
+		app.close()
+	}
+
+	// Unregistered directory must be rejected.
+	if _, _ := app.resolve_lsp_workspace_root('', unregistered) {
+		assert false, 'unregistered directory must be rejected'
+	}
+	// Registered session by session_id is allowed.
+	by_id, _ := app.resolve_lsp_workspace_root(session.id, '') or { panic(err) }
+	assert os.real_path(by_id) == os.real_path(registered)
+	// Registered session workspace by directory is allowed.
+	by_dir, _ := app.resolve_lsp_workspace_root('', registered) or { panic(err) }
+	assert os.real_path(by_dir) == os.real_path(registered)
+}

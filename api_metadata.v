@@ -58,7 +58,7 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'sessions.operations.list', 'sessions.operations.global_list', 'sessions.operations.result',
 		'sessions.operations.trace.atif_v1_8', 'sessions.operations.durable_queue', 'sessions.teamwork',
 		'sessions.usage.prompt_cache', 'sessions.usage.reasoning', 'agent.acp.v2',
-		'agent.a2a.agent_card', 'mcp.protocol.2026_07_28', 'editor']
+		'agent.a2a.agent_card', 'mcp.protocol.2026_07_28', 'editor', 'lsp']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}

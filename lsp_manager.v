@@ -377,20 +377,21 @@ fn (mut manager LSPManager) get_or_start_client(workspace_root string, spec LSPS
 
 	manager.mu.lock()
 	if existing := manager.clients[key] {
-		if existing.is_alive() {
+		mut existing_client := existing
+		if existing_client.is_alive() {
 			manager.mu.unlock()
-			return existing
+			return existing_client
 		}
-		mut dead := existing
 		manager.clients.delete(key)
 		manager.mu.unlock()
-		dead.shutdown()
+		existing_client.shutdown()
 	} else {
 		// Enforce per-workspace process cap.
 		mut workspace_count := 0
 		prefix := '${real_root}::'
 		for k, c in manager.clients {
-			if k.starts_with(prefix) && c.is_alive() {
+			mut client_ref := c
+			if k.starts_with(prefix) && client_ref.is_alive() {
 				workspace_count++
 			}
 		}
@@ -406,11 +407,12 @@ fn (mut manager LSPManager) get_or_start_client(workspace_root string, spec LSPS
 
 	manager.mu.lock()
 	if race_existing := manager.clients[key] {
-		if race_existing.is_alive() {
+		mut race_client := race_existing
+		if race_client.is_alive() {
 			manager.mu.unlock()
 			mut redundant := client
 			redundant.shutdown()
-			return race_existing
+			return race_client
 		}
 	}
 	manager.clients[key] = client
@@ -486,8 +488,9 @@ fn (mut manager LSPManager) workspace_cached_diagnostics(real_root string) LSPDi
 	manager.mu.lock()
 	mut matching := []&LSPClient{}
 	for _, client in manager.clients {
-		if client.workspace_root == real_root && client.is_alive() {
-			matching << client
+		mut client_ref := client
+		if client_ref.workspace_root == real_root && client_ref.is_alive() {
+			matching << client_ref
 		}
 	}
 	manager.mu.unlock()
@@ -618,8 +621,6 @@ pub fn (mut manager LSPManager) close() {
 	for mut client in all_clients {
 		client.shutdown()
 	}
-	mut lock_ref := manager.mu
-	lock_ref.destroy()
 }
 
 fn lsp_format_diagnostic_items(real_root string, abs_path string, diags []LSPDiagnostic) []LSPDiagnosticItem {
@@ -652,6 +653,28 @@ fn lsp_relative_workspace_path(real_root string, abs_path string) string {
 	return norm_path
 }
 
+fn lsp_is_sensitive_env_key(key string) bool {
+	upper := key.trim_space().to_upper()
+	if upper in ['VEASEL_API_TOKEN', 'VEASEL_PROXY_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN',
+		'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY',
+		'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'] {
+		return true
+	}
+	return upper.ends_with('_API_KEY') || upper.ends_with('_TOKEN') || upper.ends_with('_SECRET')
+		|| upper.ends_with('_PASSWORD') || upper.ends_with('_PRIVATE_KEY')
+}
+
+fn lsp_sanitized_environment(base map[string]string) map[string]string {
+	mut env := map[string]string{}
+	for key, value in base {
+		if lsp_is_sensitive_env_key(key) {
+			continue
+		}
+		env[key] = value
+	}
+	return env
+}
+
 // --- LSPClient implementation ---
 
 fn start_lsp_client(workspace_root string, spec LSPServerSpec, timeout time.Duration) !&LSPClient {
@@ -660,6 +683,7 @@ fn start_lsp_client(workspace_root string, spec LSPServerSpec, timeout time.Dura
 		process.set_args(spec.args)
 	}
 	process.set_work_folder(workspace_root)
+	process.set_environment(lsp_sanitized_environment(os.environ()))
 	process.set_redirect_stdio()
 	process.run()
 	if process.status != .running {
@@ -687,11 +711,19 @@ fn start_lsp_client(workspace_root string, spec LSPServerSpec, timeout time.Dura
 	return client
 }
 
-fn (client &LSPClient) is_alive() bool {
+fn (client &LSPClient) is_alive_locked() bool {
 	if client.closed || isnil(client.process) {
 		return false
 	}
 	return client.process.is_alive()
+}
+
+fn (mut client LSPClient) is_alive() bool {
+	client.mu.lock()
+	defer {
+		client.mu.unlock()
+	}
+	return client.is_alive_locked()
 }
 
 fn (mut client LSPClient) status_snapshot() LSPActiveServerStatus {
@@ -707,7 +739,7 @@ fn (mut client LSPClient) status_snapshot() LSPActiveServerStatus {
 		workspace_root:   client.workspace_root
 		language_id:      client.language_id
 		server_name:      client.server_name
-		alive:            client.is_alive()
+		alive:            client.is_alive_locked()
 		open_documents:   client.open_docs.len
 		diagnostic_files: client.diagnostics.len
 		diagnostic_count: diag_count
@@ -762,7 +794,7 @@ fn (mut client LSPClient) pump_pending_now() {
 	defer {
 		client.mu.unlock()
 	}
-	if !client.is_alive() {
+	if !client.is_alive_locked() {
 		return
 	}
 	_, _ := client.pump_messages_locked(0, 20 * time.millisecond) or { return }
@@ -827,7 +859,7 @@ fn (mut client LSPClient) sync_document_locked(uri string, text string) ! {
 }
 
 fn (mut client LSPClient) write_payload_locked(payload string) ! {
-	if !client.is_alive() {
+	if !client.is_alive_locked() {
 		return error('LSP server "${client.server_name}" is not running')
 	}
 	frame := lsp_encode_frame(payload)!
@@ -859,7 +891,7 @@ fn (mut client LSPClient) pump_until_diagnostics_locked(uri string, before_seq i
 		if (client.diag_seq[uri] or { 0 }) > before_seq {
 			return
 		}
-		if !client.is_alive() {
+		if !client.is_alive_locked() {
 			return
 		}
 		client.drain_stderr_locked()
@@ -929,7 +961,7 @@ fn (mut client LSPClient) pump_messages_locked(wait_for_id int, timeout time.Dur
 				continue
 			}
 		}
-		if !client.is_alive() {
+		if !client.is_alive_locked() {
 			if wait_for_id > 0 {
 				return error('LSP server "${client.server_name}" exited before responding')
 			}
@@ -1018,6 +1050,4 @@ pub fn (mut client LSPClient) shutdown() {
 	}
 	client.closed = true
 	client.mu.unlock()
-	mut lock_ref := client.mu
-	lock_ref.destroy()
 }

@@ -8,7 +8,7 @@ import {
 } from '../../lib/api';
 import { backendBannerCopy } from '../../lib/backend-copy';
 import { jobCommandLine } from '../../lib/format';
-import type { BackendState } from '../../types/electron';
+import type { BackendState } from '../../types/desktop-bridge';
 
 export type HrefFn = (path: string, extra?: Record<string, string | undefined>) => string;
 

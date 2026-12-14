@@ -1,4 +1,4 @@
-import type { BackendState, HarnessResolution } from '../../types/electron';
+import type { BackendState, HarnessResolution } from '../../types/desktop-bridge';
 
 export const ONBOARDING_STEPS = ['ready', 'harness'] as const;
 

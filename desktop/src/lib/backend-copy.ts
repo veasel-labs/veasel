@@ -1,4 +1,4 @@
-import type { BackendState } from '../types/electron';
+import type { BackendState } from '../types/desktop-bridge';
 
 /**
  * Banner copy for a non-ready backend. Prefers the supervisor's `detail`

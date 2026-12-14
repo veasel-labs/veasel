@@ -9,15 +9,11 @@ backend.
 From this directory, install the locked dependencies with `bun install`, then:
 
 - `bun run start` — SolidJS OpenTUI client (`src/entry.ts` →
-  `src/solid/main.tsx`, default):
+  `src/solid/main.tsx`):
   session home, live loopback HTTP turns, SSE assistant deltas, MODEL SETTINGS
-- `bun run start:classic` — retired imperative OpenTUI shell
-  (`src/classic-main.ts`) kept for emergency comparison only
 
 From the repository root, `v run . tui` starts the Solid development client
-through Bun (`bun run start`). Standalone packaging defaults to the Solid
-entry; pass `--classic` to `scripts/build-standalone.ts` for the retired
-imperative shell. Release archives compile the client into a standalone
+through Bun (`bun run start`). Release archives compile the client into a standalone
 `veasel-tui` executable beside the V backend; installed `veasel` commands do
 not need a separately installed Bun runtime. Start the V server separately
 with `v run . serve`. Set `VEASEL_API_URL` when the backend listens on another

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BackendState } from '../types/electron';
+import type { BackendState } from '../types/desktop-bridge';
 import { backendBannerCopy, backendCanRestart, backendProblemCopy } from './backend-copy';
 
 const base: BackendState = {

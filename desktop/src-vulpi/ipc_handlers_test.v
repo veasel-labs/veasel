@@ -125,10 +125,23 @@ fn test_ipc_handlers_validation_and_dispatch() {
 	assert dispatch_cmd(mut router, 'desktop.open_external', '{"url":"https://veasel.dev/docs"}') == '{"ok":true}'
 	assert rec.opened_urls == ['https://veasel.dev/docs']
 
-	// open_path rejects empty/NUL, allows valid path callback
+	// open_path rejects empty/NUL/relative/missing/executable extensions, allows valid path callback
 	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":""}') == '{"ok":false}'
+	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"relative/note.md"}') == '{"ok":false}'
+	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${os.join_path(tmp, 'missing.md').replace('\\', '\\\\')}"}') == '{"ok":false}'
+	for ext in ['.sh', '.exe', '.bat', '.cmd', '.ps1', '.vbs', '.appimage', '.desktop', '.command'] {
+		bad_file := os.join_path(tmp, 'payload${ext}')
+		os.write_file(bad_file, 'echo nope\n') or { panic(err) }
+		assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${bad_file.replace('\\', '\\\\')}"}') == '{"ok":false}'
+	}
+	$if !windows {
+		target_sh := os.join_path(tmp, 'payload.sh')
+		disguised_link := os.join_path(tmp, 'readme.txt')
+		os.symlink(target_sh, disguised_link) or { panic(err) }
+		assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${disguised_link.replace('\\', '\\\\')}"}') == '{"ok":false}'
+	}
 	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${sample_file.replace('\\', '\\\\')}"}') == '{"ok":true}'
-	assert rec.opened_paths == [sample_file]
+	assert rec.opened_paths == [os.real_path(sample_file)]
 
 	// dialog + clipboard + notify
 	assert dispatch_cmd(mut router, 'desktop.dialog.choose_directory', '{"defaultPath":"${tmp.replace('\\', '\\\\')}"}').contains('"path":')
@@ -137,9 +150,32 @@ fn test_ipc_handlers_validation_and_dispatch() {
 	assert dispatch_cmd(mut router, 'desktop.notify', '{"title":"Done","body":"Task complete"}') == '{"ok":true}'
 	assert rec.notified == ['Done:Task complete']
 
-	// pty.create validation rejects bad personId / zero cols / missing agent
+	// pty.create validation rejects bad personId / zero cols / missing agent / non-shell cmd / -c flags
 	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"","cmd":"sh"}') == 'null'
 	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"sh","cmd":"sh","personId":"../bad"}') == 'null'
 	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"sh","cmd":"sh","cols":0}') == 'null'
+	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"shell","cmd":"curl","args":["https://example.com"]}') == 'null'
+	assert dispatch_cmd(mut router, 'desktop.pty.create', '{"agent":"shell","cmd":"/bin/sh","args":["-c","id"]}') == 'null'
 	assert dispatch_cmd(mut router, 'desktop.pty.signal', '{"id":"x","signal":"bad"}') == '{"ok":false}'
+}
+
+fn test_validate_open_local_path_rejects_null_bytes_and_directories() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-open-path-${os.getpid()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+
+	if _ := validate_open_local_path('${tmp}\0/note.md') {
+		assert false, 'expected NUL byte path to be rejected'
+	}
+	if _ := validate_open_local_path(tmp) {
+		assert false, 'expected directory path to be rejected'
+	}
+	assert has_blocked_open_path_extension('/tmp/Install.AppImage')
+	assert has_blocked_open_path_extension('/tmp/run.SH')
+	for ext in ['.lnk', '.url', '.js', '.mjs', '.cjs', '.pkg', '.dmg', '.bash', '.zsh', '.run'] {
+		assert has_blocked_open_path_extension('/tmp/payload${ext}')
+	}
+	assert has_blocked_open_path_extension('C:\\temp\\payload.exe.')
+	assert has_blocked_open_path_extension('C:\\temp\\payload.bat . ')
+	assert !has_blocked_open_path_extension('/tmp/notes.md')
 }

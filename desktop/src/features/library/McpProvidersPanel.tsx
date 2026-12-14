@@ -17,7 +17,7 @@ import {
   useActionReceipt,
 } from '../../ui';
 import styles from './mcpProviders.module.css';
-import type { McpSecretStatus } from '../../types/electron';
+import type { McpSecretStatus } from '../../types/desktop-bridge';
 
 type ReviewAction = 'configure' | 'validate' | 'probe' | 'remove';
 interface ReviewState {

@@ -4,7 +4,6 @@
   "type": "module",
   "scripts": {
     "start": "bun run src/entry.ts",
-    "start:classic": "bun run src/classic-main.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "build:standalone": "bun run scripts/build-standalone.ts"

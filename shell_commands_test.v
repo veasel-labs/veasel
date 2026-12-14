@@ -754,3 +754,103 @@ fn test_macos_seatbelt_profile_denies_network_by_default() {
 	allowed := macos_seatbelt_profile(true)
 	assert allowed.contains('(allow network-outbound)')
 }
+
+fn test_approved_shell_environment_strips_secrets_and_preserves_toolchain() {
+	env := {
+		'PATH':                  '/usr/local/bin:/usr/bin:/bin'
+		'HOME':                  '/home/dev'
+		'TERM':                  'xterm-256color'
+		'LANG':                  'en_US.UTF-8'
+		'GOPATH':                '/home/dev/go'
+		'VMODULES':              '/home/dev/.vmodules'
+		'CARGO_HOME':            '/home/dev/.cargo'
+		'NODE_ENV':              'development'
+		'VEASEL_API_TOKEN':      'veasel-secret-token'
+		'VEASEL_PROXY_TOKEN':    'proxy-secret-token'
+		'OPENAI_API_KEY':        'sk-openai-test'
+		'ANTHROPIC_API_KEY':     'sk-ant-test'
+		'GEMINI_API_KEY':        'AIza-test'
+		'OPENROUTER_API_KEY':    'sk-or-test'
+		'MISTRAL_API_KEY':       'mistral-test'
+		'DEEPSEEK_API_KEY':      'deepseek-test'
+		'XAI_API_KEY':           'xai-test'
+		'GITHUB_TOKEN':          'ghp_test1234'
+		'GH_TOKEN':              'gho_test5678'
+		'AWS_SECRET_ACCESS_KEY': 'aws-secret'
+		'CUSTOM_DB_PASSWORD':    'db-pass'
+		'MY_SERVICE_SECRET':     'svc-secret'
+	}
+	filtered := approved_shell_environment_from(env)
+
+	// Developer toolchain vars remain intact
+	assert filtered['PATH'] == '/usr/local/bin:/usr/bin:/bin'
+	assert filtered['HOME'] == '/home/dev'
+	assert filtered['TERM'] == 'xterm-256color'
+	assert filtered['LANG'] == 'en_US.UTF-8'
+	assert filtered['GOPATH'] == '/home/dev/go'
+	assert filtered['VMODULES'] == '/home/dev/.vmodules'
+	assert filtered['CARGO_HOME'] == '/home/dev/.cargo'
+	assert filtered['NODE_ENV'] == 'development'
+
+	// Veasel and provider secrets are stripped
+	for secret_key in ['VEASEL_API_TOKEN', 'VEASEL_PROXY_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+		'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'MISTRAL_API_KEY', 'DEEPSEEK_API_KEY', 'XAI_API_KEY',
+		'GITHUB_TOKEN', 'GH_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'CUSTOM_DB_PASSWORD', 'MY_SERVICE_SECRET'] {
+		assert secret_key !in filtered, 'expected ${secret_key} to be stripped from approved shell env'
+	}
+}
+
+fn test_approved_shell_bubblewrap_strips_host_secrets_in_child_process() {
+	$if !linux {
+		return
+	}
+	if !bubblewrap_available() {
+		return
+	}
+	root := os.join_path(os.temp_dir(), 'veasel-bwrap-env-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	prev_veasel := os.getenv_opt('VEASEL_API_TOKEN')
+	prev_openai := os.getenv_opt('OPENAI_API_KEY')
+	prev_vmodules := os.getenv_opt('VMODULES')
+	defer {
+		if v := prev_veasel {
+			os.setenv('VEASEL_API_TOKEN', v, true)
+		} else {
+			os.unsetenv('VEASEL_API_TOKEN')
+		}
+		if v := prev_openai {
+			os.setenv('OPENAI_API_KEY', v, true)
+		} else {
+			os.unsetenv('OPENAI_API_KEY')
+		}
+		if v := prev_vmodules {
+			os.setenv('VMODULES', v, true)
+		} else {
+			os.unsetenv('VMODULES')
+		}
+	}
+	os.setenv('VEASEL_API_TOKEN', 'sentinel-veasel-token-12345', true)
+	os.setenv('OPENAI_API_KEY', 'sentinel-openai-key-67890', true)
+	os.setenv('VMODULES', '/tmp/test-vmodules', true)
+
+	mut bg := vcontext.background()
+	result := run_linux_sandboxed_shell_command(mut bg, os.real_path(root), '.', ShellCommandSummary{
+		command:         'printf "VEASEL=%s OPENAI=%s VMODULES=%s\\n" "$VEASEL_API_TOKEN" "$OPENAI_API_KEY" "$VMODULES"'
+		cwd:             '.'
+		timeout_seconds: 10
+	}, LinuxShellSandboxOptions{
+		purpose:            'Approved shell execution'
+		fail_closed:        true
+		filter_environment: false
+		allow_network:      false
+	})
+	if result.status == 'failed' && result.output.contains('bwrap:') {
+		return
+	}
+	assert result.status == 'succeeded', result.output
+	assert !result.output.contains('sentinel-veasel-token-12345'), result.output
+	assert !result.output.contains('sentinel-openai-key-67890'), result.output
+	assert result.output.contains('VMODULES=/tmp/test-vmodules'), result.output
+}

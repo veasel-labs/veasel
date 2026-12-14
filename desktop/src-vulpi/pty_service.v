@@ -212,7 +212,114 @@ pub fn (mut s PtyService) on_exit(cb PtyExitCallbackFn) {
 	s.mu.unlock()
 }
 
+const allowed_pty_shell_basenames = ['sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'mksh',
+	'tcsh', 'csh', 'nu', 'nushell', 'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe', 'cmd',
+	'cmd.exe']
+
+const allowed_pty_shell_flags = ['-l', '--login', '-i', '--interactive', '-il', '-li', '--noprofile',
+	'--norc', '-nologo', '-noprofile', '-interactive']
+
+const trusted_posix_shell_dirs = ['/bin', '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin',
+	'/opt/local/bin', '/run/current-system/sw/bin', '/nix/var/nix/profiles/default/bin']
+
+fn has_pty_control_chars(value string) bool {
+	for ch in value {
+		if ch < 0x20 || ch == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+fn pty_path_basename(path string) string {
+	normalized := path.replace('\\', '/')
+	idx := normalized.last_index('/') or { return normalized }
+	return normalized[idx + 1..]
+}
+
+fn pty_path_dirname(path string) string {
+	normalized := path.replace('\\', '/')
+	idx := normalized.last_index('/') or { return '' }
+	if idx == 0 {
+		return '/'
+	}
+	return normalized[..idx]
+}
+
+fn is_trusted_shell_dir(dir string) bool {
+	if dir == '' {
+		return true
+	}
+	if dir in trusted_posix_shell_dirs {
+		return true
+	}
+	lower := dir.to_lower()
+	return lower == 'c:/windows/system32' || lower == 'c:/windows/syswow64'
+		|| lower.starts_with('c:/program files/powershell/')
+		|| lower.starts_with('c:/windows/system32/windowspowershell/')
+}
+
+fn is_allowed_pty_shell_basename(name string) bool {
+	return name.to_lower() in allowed_pty_shell_basenames
+}
+
+fn is_allowed_pty_shell_arg(arg string) bool {
+	if arg == '' || arg.len > 64 || arg.contains('\0') || has_pty_control_chars(arg) {
+		return false
+	}
+	return arg.to_lower() in allowed_pty_shell_flags
+}
+
+pub fn validate_pty_shell_command(cmd string, args []string) !(string, []string) {
+	return validate_pty_shell_command_with_env(cmd, args, os.getenv('SHELL'))
+}
+
+pub fn validate_pty_shell_command_with_env(cmd string, args []string, user_shell string) !(string, []string) {
+	mut trimmed := cmd.trim_space()
+	if trimmed == '' || trimmed.len > 4096 || trimmed.contains('\0') || has_pty_control_chars(trimmed) {
+		return error('cmd must be a valid non-empty shell command')
+	}
+	clean_user_shell := user_shell.trim_space()
+	if trimmed == '@shell' {
+		if clean_user_shell != '' && clean_user_shell.len <= 4096 && !clean_user_shell.contains('\0')
+			&& !has_pty_control_chars(clean_user_shell) {
+			trimmed = clean_user_shell
+		} else {
+			$if windows {
+				trimmed = 'cmd.exe'
+			} $else {
+				trimmed = '/bin/sh'
+			}
+		}
+	}
+	matches_user_shell := clean_user_shell != '' && !clean_user_shell.contains('\0')
+		&& !has_pty_control_chars(clean_user_shell) && trimmed == clean_user_shell
+	if !matches_user_shell {
+		base := pty_path_basename(trimmed)
+		if !is_allowed_pty_shell_basename(base) {
+			return error('cmd ${trimmed} is not an allowed interactive shell')
+		}
+		if trimmed.contains('/') || trimmed.contains('\\') {
+			dir := pty_path_dirname(trimmed)
+			if !is_trusted_shell_dir(dir) {
+				return error('cmd ${trimmed} is not in a trusted shell directory')
+			}
+		}
+	}
+	mut validated_args := []string{cap: args.len}
+	for arg in args {
+		if !is_allowed_pty_shell_arg(arg) {
+			return error('shell argument ${arg} is not permitted for interactive PTY sessions')
+		}
+		validated_args << arg
+	}
+	return trimmed, validated_args
+}
+
 pub fn (s &PtyService) resolve_cwd(requested string) !string {
+	if requested.len > 4096 || requested.contains('\0') || has_pty_control_chars(requested) {
+		return error('terminal cwd contains invalid characters')
+	}
 	base := if s.default_cwd_fn != unsafe { nil } { s.default_cwd_fn() } else { os.getwd() }
 	trimmed := requested.trim_space()
 	cwd := if trimmed != '' {
@@ -225,16 +332,18 @@ pub fn (s &PtyService) resolve_cwd(requested string) !string {
 	} else {
 		base
 	}
-	if !os.is_dir(cwd) {
+	if cwd == '' || cwd.contains('\0') || !os.is_dir(cwd) {
 		return error('terminal cwd ${cwd} is not an existing directory')
 	}
-	return cwd
+	canonical := os.real_path(cwd)
+	if canonical == '' || canonical.contains('\0') || !os.is_dir(canonical) {
+		return error('terminal cwd ${cwd} is not an existing directory')
+	}
+	return canonical
 }
 
 pub fn (mut s PtyService) create(opts PtyCreateOptions) !TerminalSessionInfo {
-	if opts.cmd.trim_space() == '' {
-		return error('cmd must be a non-empty string')
-	}
+	validated_cmd, validated_args := validate_pty_shell_command(opts.cmd, opts.args)!
 	if opts.has_max_seconds
 		&& (opts.max_seconds < 1 || opts.max_seconds > max_pty_budget_seconds) {
 		return error('maxSeconds must be an integer between 1 and ${max_pty_budget_seconds}')
@@ -243,7 +352,7 @@ pub fn (mut s PtyService) create(opts PtyCreateOptions) !TerminalSessionInfo {
 	rows := if opts.rows > 0 { opts.rows } else { 30 }
 	cwd := s.resolve_cwd(opts.cwd)!
 	id := generate_uuid_v4()
-	handle := native_pty_spawn(opts.cmd, opts.args, cwd, cols, rows)!
+	handle := native_pty_spawn(validated_cmd, validated_args, cwd, cols, rows)!
 	mut sess := &PtySession{
 		id:                id
 		agent:             opts.agent
@@ -253,8 +362,8 @@ pub fn (mut s PtyService) create(opts PtyCreateOptions) !TerminalSessionInfo {
 		project_id:        opts.project_id
 		provider:          opts.provider
 		model:             opts.model
-		cmd:               opts.cmd
-		args:              opts.args.clone()
+		cmd:               validated_cmd
+		args:              validated_args.clone()
 		cwd:               cwd
 		has_max_seconds:   opts.has_max_seconds
 		max_seconds:       opts.max_seconds

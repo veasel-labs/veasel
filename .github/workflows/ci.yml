@@ -865,12 +865,22 @@ jobs:
         with:
           version-file: .v-version
       - name: Install native GTK/WebKitGTK and packaging tools
+        env:
+          APPIMAGETOOL_VERSION: 1.9.1
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config dpkg file
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" -o /tmp/appimagetool.AppImage
-          chmod +x /tmp/appimagetool.AppImage
-          (cd /tmp && /tmp/appimagetool.AppImage --appimage-extract && sudo mv squashfs-root /opt/appimagetool && sudo ln -sf /opt/appimagetool/AppRun /usr/local/bin/appimagetool)
+          appimage_bin="${RUNNER_TEMP}/appimagetool-${APPIMAGETOOL_VERSION}-x86_64.AppImage"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" -o "${appimage_bin}"
+          echo "${APPIMAGETOOL_SHA256}  ${appimage_bin}" | sha256sum -c -
+          chmod +x "${appimage_bin}"
+          mkdir -p "${HOME}/.local/opt" "${HOME}/.local/bin"
+          rm -rf "${HOME}/.local/opt/appimagetool" "${RUNNER_TEMP}/squashfs-root"
+          (cd "${RUNNER_TEMP}" && "${appimage_bin}" --appimage-extract && mv squashfs-root "${HOME}/.local/opt/appimagetool")
+          ln -sf "${HOME}/.local/opt/appimagetool/AppRun" "${HOME}/.local/bin/appimagetool"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
       - name: Download the verified Linux backend archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

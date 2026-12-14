@@ -597,6 +597,8 @@ fn run_approved_shell_command_with_context(mut turn_ctx vcontext.Context, root s
 		process.set_args(['/D', '/S', '/C', command.command])
 		if sanitize_environment {
 			process.set_environment(autonomous_shell_environment())
+		} else {
+			process.set_environment(approved_shell_environment())
 		}
 		process.set_stdin_path('NUL')
 		process.set_work_folder(os.join_path(canonical_root, verified.cwd))
@@ -608,6 +610,8 @@ fn run_approved_shell_command_with_context(mut turn_ctx vcontext.Context, root s
 		process.set_args(['-c', command.command])
 		if sanitize_environment {
 			process.set_environment(autonomous_shell_environment())
+		} else {
+			process.set_environment(approved_shell_environment())
 		}
 		process.set_stdin_path('/dev/null')
 		process.set_work_folder(os.join_path(canonical_root, verified.cwd))
@@ -764,7 +768,7 @@ fn run_linux_sandboxed_shell_command_with_write_scope(mut turn_ctx vcontext.Cont
 	if options.filter_environment {
 		environment = autonomous_shell_environment()
 	} else {
-		environment = os.environ()
+		environment = approved_shell_environment()
 	}
 	environment['HOME'] = '/tmp'
 	environment['TMPDIR'] = '/tmp'
@@ -933,7 +937,7 @@ fn run_macos_sandboxed_shell_command(mut turn_ctx vcontext.Context, root string,
 	mut environment := if options.filter_environment {
 		autonomous_shell_environment()
 	} else {
-		os.environ()
+		approved_shell_environment()
 	}
 	tmpdir := os.temp_dir()
 	if tmpdir.len > 0 {
@@ -945,6 +949,55 @@ fn run_macos_sandboxed_shell_command(mut turn_ctx vcontext.Context, root string,
 	process.set_redirect_stdio()
 	process.use_pgroup = true
 	return collect_shell_process(mut process, command.timeout_seconds, mut turn_ctx)
+}
+
+const approved_shell_secret_env_names = ['VEASEL_API_TOKEN', 'VEASEL_PROXY_TOKEN', 'OPENAI_API_KEY',
+	'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'MISTRAL_API_KEY',
+	'DEEPSEEK_API_KEY', 'XAI_API_KEY', 'COHERE_API_KEY', 'GROQ_API_KEY', 'TOGETHER_API_KEY',
+	'FIREWORKS_API_KEY', 'PERPLEXITY_API_KEY', 'CEREBRAS_API_KEY', 'HUGGINGFACE_API_KEY', 'HF_TOKEN',
+	'AZURE_OPENAI_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',
+	'GITHUB_TOKEN', 'GH_TOKEN', 'GITLAB_TOKEN', 'GL_TOKEN', 'NPM_TOKEN', 'PYPI_TOKEN', 'SLACK_TOKEN',
+	'DISCORD_TOKEN', 'LINEAR_API_KEY', 'JIRA_API_TOKEN', 'CLICKUP_API_KEY']
+
+// is_secret_shell_env_var reports whether an environment variable name holds
+// Veasel or provider/host credentials that must never be forwarded into
+// approved shell commands.
+fn is_secret_shell_env_var(key string) bool {
+	upper := key.trim_space().to_upper()
+	if upper.len == 0 {
+		return false
+	}
+	if upper in approved_shell_secret_env_names {
+		return true
+	}
+	if upper.contains('API_KEY') || upper.contains('APIKEY') || upper.ends_with('_KEY')
+		|| upper == 'KEY' || upper.contains('TOKEN') || upper.contains('SECRET')
+		|| upper.contains('PASSWORD') || upper.contains('PASSWD')
+		|| upper.contains('CREDENTIAL') || upper.contains('PRIVATE_KEY') {
+		return true
+	}
+	if upper.starts_with('VEASEL_') && (upper.contains('AUTH') || upper.contains('KEY')) {
+		return true
+	}
+	return false
+}
+
+// approved_shell_environment strips Veasel and provider secret environment
+// variables while preserving normal developer toolchain variables (PATH, HOME,
+// TERM, LANG, GOPATH, VMODULES, etc.).
+fn approved_shell_environment() map[string]string {
+	return approved_shell_environment_from(os.environ())
+}
+
+fn approved_shell_environment_from(current map[string]string) map[string]string {
+	mut filtered := map[string]string{}
+	for key, value in current {
+		if is_secret_shell_env_var(key) {
+			continue
+		}
+		filtered[key] = value
+	}
+	return filtered
 }
 
 fn autonomous_shell_environment() map[string]string {

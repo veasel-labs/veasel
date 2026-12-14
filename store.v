@@ -33,14 +33,19 @@ pub:
 	// preference: it is what actually ran.
 	last_provider string
 	last_model    string
+	// Tree-structured session lineage (issue #894).
+	parent_session_id string @[omitempty]
+	parent_turn_index int    @[omitempty]
+	branch_label      string @[omitempty]
+	checkpoint_id     string @[omitempty]
 }
 
-const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), '')"
+const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id"
 
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 46
+const latest_schema_version = 47
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -68,6 +73,10 @@ fn session_from_row(row sqlite.Row) Session {
 		prefs_version:      row.val(7).int()
 		last_provider:      row.val(8)
 		last_model:         row.val(9)
+		parent_session_id:  row.val(10)
+		parent_turn_index:  row.val(11).int()
+		branch_label:       row.val(12)
+		checkpoint_id:      row.val(13)
 	}
 }
 
@@ -1344,6 +1353,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate teamwork tables: ${err}')
 		}
 	}
+	if current < 47 {
+		migrate_session_tree(mut db) or {
+			db.close() or {}
+			return error('unable to migrate session tree tables: ${err}')
+		}
+	}
 	recover_interrupted_teamwork_runs(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted teamwork runs: ${err}')
@@ -2101,6 +2116,9 @@ fn (mut store Store) fork_session(source_id string) !Session {
 	}
 	source_title := source_rows[0].val(0)
 	source_directory := source_rows[0].val(1)
+	count_rows := store.db.exec_param('SELECT COUNT(*) FROM messages WHERE session_id = ?',
+		source_id)!
+	parent_turn_index := if count_rows.len == 1 { count_rows[0].val(0).int() } else { 0 }
 	id := uuid.new_v4().str()
 	title := if source_title.ends_with(' (fork)') {
 		source_title
@@ -2111,8 +2129,9 @@ fn (mut store Store) fork_session(source_id string) !Session {
 	// A fork keeps the provider/model choice so it continues with what the
 	// operator sees, but never inherits the permission mode: elevated modes
 	// are re-chosen explicitly for the new session (default 'ask').
-	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model) VALUES (?, ?, ?, ?, ?)',
-		[id, title, source_directory, source_rows[0].val(2), source_rows[0].val(3)]) or {
+	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, parent_session_id, parent_turn_index) VALUES (?, ?, ?, ?, ?, ?, ?)',
+		[id, title, source_directory, source_rows[0].val(2), source_rows[0].val(3), source_id,
+			parent_turn_index.str()]) or {
 		store.db.rollback() or {}
 		return error('unable to write forked session')
 	}

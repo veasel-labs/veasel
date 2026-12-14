@@ -57,7 +57,7 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'workspace.commands.review', 'workspace.commands.approve', 'workspace.commands.reject',
 		'sessions.operations.list', 'sessions.operations.global_list', 'sessions.operations.result',
 		'sessions.operations.trace.atif_v1_8', 'sessions.operations.durable_queue', 'sessions.teamwork',
-		'sessions.usage.prompt_cache', 'sessions.usage.reasoning', 'agent.acp.v2',
+		'sessions.usage.prompt_cache', 'sessions.usage.reasoning', 'session_tree', 'agent.acp.v2',
 		'agent.a2a.agent_card', 'mcp.protocol.2026_07_28', 'editor', 'lsp']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'

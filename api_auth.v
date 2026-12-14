@@ -18,6 +18,10 @@ const api_token_hex_len = 64
 const api_token_env_min_len = 32
 const api_token_env_max_len = 512
 const api_token_stale_temp_seconds = 60
+const mobile_pairing_max_failures = 5
+const mobile_pairing_window_seconds = i64(60)
+const mobile_pairing_lockout_seconds = i64(60)
+const mobile_pairing_rate_limit_max_buckets = 256
 
 // Process-wide verifier. veb builds a fresh Context per request with no
 // access to the App, so the digest lives behind this pointer instead.
@@ -306,4 +310,225 @@ pub fn (app &App) rotate_auth_token(mut ctx Context) veb.Result {
 struct AuthRotation {
 pub:
 	rotated bool
+}
+
+struct MobilePairingRateEntry {
+mut:
+	failures     int
+	window_start i64
+	locked_until i64
+}
+
+// Process-wide mobile pairing & device authentication state, parallel to
+// APIAuthState so veb's per-request Context.before_request() can enforce
+// strict loopback defaults when --pair-qr is absent and opt-in Host/Origin +
+// device-token verification when pairing mode is active.
+@[heap]
+struct MobileAuthState {
+mut:
+	mu               sync.RwMutex
+	pairing_enabled  bool
+	allowed_hosts    []string
+	allowed_origins  []string
+	store            &Store = unsafe { nil }
+	server_priv_seed []u8
+	server_pub_b64u  string
+	rate_entries     map[string]MobilePairingRateEntry
+}
+
+const mobile_auth = &MobileAuthState{}
+
+fn mobile_auth_state() &MobileAuthState {
+	return unsafe { mobile_auth }
+}
+
+fn (mut m MobileAuthState) configure_pairing(bind_ip string, port int, scheme string, store &Store,
+	priv_seed []u8, pub_b64u string) {
+	mut hosts := []string{}
+	mut origins := []string{}
+	norm_ip := bind_ip.trim_space().to_lower()
+	if norm_ip.len > 0 && norm_ip != '0.0.0.0' && norm_ip != '::' {
+		host_base := if norm_ip.contains(':') && !norm_ip.starts_with('[') {
+			'[${norm_ip}]'
+		} else {
+			norm_ip
+		}
+		hosts << host_base
+		if port > 0 {
+			hosts << '${host_base}:${port}'
+		}
+		eff_scheme := if scheme == 'https' { 'https' } else { 'http' }
+		origins << '${eff_scheme}://${host_base}'
+		if port > 0 {
+			origins << '${eff_scheme}://${host_base}:${port}'
+		}
+	}
+	m.mu.lock()
+	m.pairing_enabled = true
+	m.allowed_hosts = hosts
+	m.allowed_origins = origins
+	m.store = unsafe { store }
+	m.server_priv_seed = priv_seed.clone()
+	m.server_pub_b64u = pub_b64u
+	m.mu.unlock()
+}
+
+fn (mut m MobileAuthState) reset() {
+	m.mu.lock()
+	m.pairing_enabled = false
+	m.allowed_hosts = []string{}
+	m.allowed_origins = []string{}
+	m.store = unsafe { nil }
+	for i in 0 .. m.server_priv_seed.len {
+		m.server_priv_seed[i] = 0
+	}
+	m.server_priv_seed = []u8{}
+	m.server_pub_b64u = ''
+	m.rate_entries = map[string]MobilePairingRateEntry{}
+	m.mu.unlock()
+}
+
+fn (mut m MobileAuthState) is_pairing_enabled() bool {
+	m.mu.rlock()
+	enabled := m.pairing_enabled
+	m.mu.runlock()
+	return enabled
+}
+
+fn (mut m MobileAuthState) server_key_material() ([]u8, string) {
+	m.mu.rlock()
+	seed := m.server_priv_seed.clone()
+	pub_b64u := m.server_pub_b64u
+	m.mu.runlock()
+	return seed, pub_b64u
+}
+
+fn (mut m MobileAuthState) is_allowed_host(host string) bool {
+	if is_loopback_host(host) {
+		return true
+	}
+	lower := host.trim_space().to_lower()
+	if lower.len == 0 {
+		return false
+	}
+	m.mu.rlock()
+	enabled := m.pairing_enabled
+	allowed := lower in m.allowed_hosts
+	m.mu.runlock()
+	return enabled && allowed
+}
+
+fn (mut m MobileAuthState) is_allowed_origin(origin string) bool {
+	if is_loopback_origin(origin) {
+		return true
+	}
+	lower := origin.trim_space().to_lower()
+	if lower.len == 0 {
+		return false
+	}
+	m.mu.rlock()
+	enabled := m.pairing_enabled
+	allowed := lower in m.allowed_origins
+	m.mu.runlock()
+	return enabled && allowed
+}
+
+fn (mut m MobileAuthState) is_pairing_exempt_request(method http.Method, raw_url string) bool {
+	m.mu.rlock()
+	enabled := m.pairing_enabled
+	m.mu.runlock()
+	if !enabled {
+		return false
+	}
+	path := request_path(raw_url)
+	return (method == .get && path == '/mobile')
+		|| (method == .post && path == '/v1/mobile/pair/complete')
+}
+
+fn (mut m MobileAuthState) verify_device_token(candidate string) (bool, string) {
+	if candidate.len == 0 || candidate.len > api_token_env_max_len {
+		return false, ''
+	}
+	m.mu.rlock()
+	enabled := m.pairing_enabled
+	mut store := m.store
+	m.mu.runlock()
+	if !enabled || store == unsafe { nil } {
+		return false, ''
+	}
+	return store.verify_paired_device_token(candidate)
+}
+
+fn is_mobile_device_allowed_route(method http.Method, raw_url string) bool {
+	path := request_path(raw_url)
+	if method == .get && (path == '/mobile' || path == '/v1/health') {
+		return true
+	}
+	if path == '/v1/mobile/triage' || path == '/v1/mobile/encrypted' || path == '/v1/mobile/devices' {
+		return true
+	}
+	if path.starts_with('/v1/mobile/devices/') && path.ends_with('/revoke') {
+		return true
+	}
+	return false
+}
+
+fn (mut m MobileAuthState) check_pairing_rate_limit(key string, now_unix i64) (bool, i64) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if entry := m.rate_entries[key] {
+		if entry.locked_until > now_unix {
+			return false, entry.locked_until - now_unix
+		}
+	}
+	return true, 0
+}
+
+fn (mut m MobileAuthState) record_pairing_failure(key string, now_unix i64) (bool, i64) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if m.rate_entries.len >= mobile_pairing_rate_limit_max_buckets {
+		mut expired := []string{}
+		for k, v in m.rate_entries {
+			if now_unix - v.window_start > mobile_pairing_window_seconds && v.locked_until <= now_unix {
+				expired << k
+			}
+		}
+		for k in expired {
+			m.rate_entries.delete(k)
+		}
+		if m.rate_entries.len >= mobile_pairing_rate_limit_max_buckets {
+			m.rate_entries.clear()
+		}
+	}
+	mut entry := m.rate_entries[key] or {
+		MobilePairingRateEntry{
+			failures:     0
+			window_start: now_unix
+			locked_until: 0
+		}
+	}
+	if now_unix - entry.window_start >= mobile_pairing_window_seconds && entry.locked_until <= now_unix {
+		entry.failures = 0
+		entry.window_start = now_unix
+		entry.locked_until = 0
+	}
+	entry.failures++
+	if entry.failures >= mobile_pairing_max_failures {
+		entry.locked_until = now_unix + mobile_pairing_lockout_seconds
+		m.rate_entries[key] = entry
+		return true, mobile_pairing_lockout_seconds
+	}
+	m.rate_entries[key] = entry
+	return false, 0
+}
+
+fn (mut m MobileAuthState) clear_pairing_failures(key string) {
+	m.mu.lock()
+	m.rate_entries.delete(key)
+	m.mu.unlock()
 }

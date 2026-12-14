@@ -268,32 +268,59 @@ pub mut:
 	// Set by before_request once the bearer token verified. Handlers that
 	// vary their output by caller (the liveness endpoint) read it; every
 	// other route is unreachable without it.
-	authenticated bool
+	authenticated    bool
+	mobile_device_id string
 }
 
 // Gate for EVERY request (all methods, paths, and unknown routes): veb runs
 // this before routing and skips the handler once a response was sent.
 // Order: DNS-rebinding Host check, cross-origin check, bearer token.
 pub fn (mut ctx Context) before_request() {
+	mut mobile := mobile_auth_state()
 	host := ctx.req.header.get_custom('Host', exact: false) or { '' }
-	if !is_loopback_host(host) {
+	if !mobile.is_allowed_host(host) {
 		ctx.res.set_status(.forbidden)
-		ctx.text('The API only accepts loopback Host values')
+		if mobile.is_pairing_enabled() {
+			ctx.text('The API only accepts allowed Host values')
+		} else {
+			ctx.text('The API only accepts loopback Host values')
+		}
 		return
 	}
 	if origin := ctx.req.header.get_custom('Origin', exact: false) {
-		if !is_loopback_origin(origin) {
+		if !mobile.is_allowed_origin(origin) {
 			ctx.res.set_status(.forbidden)
-			ctx.text('The API only accepts loopback browser origins')
+			if mobile.is_pairing_enabled() {
+				ctx.text('The API only accepts allowed browser origins')
+			} else {
+				ctx.text('The API only accepts loopback browser origins')
+			}
 			return
 		}
 	}
+	bearer := bearer_token_from_request(ctx.req.header)
 	mut state := api_auth_state()
-	if state.verify(bearer_token_from_request(ctx.req.header)) {
+	if state.verify(bearer) {
 		ctx.authenticated = true
 		return
 	}
+	ok, device_id := mobile.verify_device_token(bearer)
+	if ok {
+		if !is_mobile_device_allowed_route(ctx.req.method, ctx.req.url) {
+			ctx.res.set_status(.forbidden)
+			ctx.json(APIError{
+				error: 'mobile device token is scoped to /v1/mobile/* endpoints'
+			})
+			return
+		}
+		ctx.authenticated = true
+		ctx.mobile_device_id = device_id
+		return
+	}
 	if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url) {
+		return
+	}
+	if mobile.is_pairing_exempt_request(ctx.req.method, ctx.req.url) {
 		return
 	}
 	reject_unauthenticated(mut ctx)
@@ -316,6 +343,7 @@ pub struct App {
 	editor_manager              &EditorSessionManager
 mut:
 	teamwork_closing bool
+	notifications    &NotificationDispatcher = unsafe { nil }
 pub:
 	store                 &Store
 	plugin_directory      string
@@ -617,6 +645,11 @@ fn (app &App) try_plugin_mcp_slot() bool {
 }
 
 fn (mut app App) close() {
+	if app.notifications != unsafe { nil } {
+		mut dispatcher := app.notifications
+		dispatcher.stop()
+		app.notifications = unsafe { nil }
+	}
 	app.close_shell_operations()
 	app.cancel_all_turn_operations()
 	app.cancel_all_teamwork_runs()

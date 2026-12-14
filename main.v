@@ -3,7 +3,9 @@ module main
 import os
 import net
 import net.http
+import net.ssl
 import json2
+import strconv
 import time
 import veb
 
@@ -18,23 +20,214 @@ const product_version = $d('veasel_version', '0.1.0-dev')
 // there. The listen probe then covers non-occupancy bind failures. The
 // tiny probe-then-bind race is acceptable: worst case the panic path
 // remains for a port taken in between.
+struct ServeOptions {
+	bind_ip         string = '127.0.0.1'
+	pair_qr         bool
+	pair_ttl        int = default_pairing_ttl_seconds
+	tls_cert        string
+	tls_key         string
+	notify_webhooks []string
+	ntfy_topics     []string
+}
+
+fn is_valid_bind_ip(ip string) bool {
+	trimmed := ip.trim_space()
+	if trimmed.len == 0 || trimmed.len > 64 || trimmed.contains('/') || trimmed.contains(' ') {
+		return false
+	}
+	if trimmed == '::1' || trimmed == '::' {
+		return true
+	}
+	// IPv4 check
+	v4_parts := trimmed.split('.')
+	if v4_parts.len == 4 {
+		for p in v4_parts {
+			if p.len == 0 || p.len > 3 {
+				return false
+			}
+			for c in p {
+				if c < `0` || c > `9` {
+					return false
+				}
+			}
+			n := strconv.atoi(p) or { return false }
+			if n < 0 || n > 255 {
+				return false
+			}
+		}
+		return true
+	}
+	// Basic IPv6 hex-colon check
+	if trimmed.contains(':') {
+		for c in trimmed {
+			if !((c >= `0` && c <= `9`) || (c >= `a` && c <= `f`) || (c >= `A` && c <= `F`)
+				|| c == `:`) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+fn parse_serve_options(args []string) !ServeOptions {
+	mut opts := ServeOptions{}
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		match arg {
+			'--pair-qr' {
+				opts = ServeOptions{
+					...opts
+					pair_qr: true
+				}
+			}
+			'--bind' {
+				i++
+				if i >= args.len {
+					return error('--bind requires an IP address')
+				}
+				ip := args[i].trim_space()
+				if !is_valid_bind_ip(ip) {
+					return error('invalid --bind IP address: ${ip}')
+				}
+				opts = ServeOptions{
+					...opts
+					bind_ip: ip
+				}
+			}
+			'--pair-ttl' {
+				i++
+				if i >= args.len {
+					return error('--pair-ttl requires a positive integer (seconds)')
+				}
+				ttl := strconv.atoi(args[i]) or {
+					return error('--pair-ttl must be an integer between 30 and ${max_pairing_ttl_seconds}')
+				}
+				if ttl < 30 || ttl > max_pairing_ttl_seconds {
+					return error('--pair-ttl must be between 30 and ${max_pairing_ttl_seconds}')
+				}
+				opts = ServeOptions{
+					...opts
+					pair_ttl: ttl
+				}
+			}
+			'--tls-cert' {
+				i++
+				if i >= args.len {
+					return error('--tls-cert requires a certificate file path')
+				}
+				opts = ServeOptions{
+					...opts
+					tls_cert: args[i].trim_space()
+				}
+			}
+			'--tls-key' {
+				i++
+				if i >= args.len {
+					return error('--tls-key requires a private key file path')
+				}
+				opts = ServeOptions{
+					...opts
+					tls_key: args[i].trim_space()
+				}
+			}
+			'--notify-webhook' {
+				i++
+				if i >= args.len {
+					return error('--notify-webhook requires an http(s):// URL')
+				}
+				validated := validate_notification_url(args[i])!
+				mut webhooks := opts.notify_webhooks.clone()
+				webhooks << validated
+				opts = ServeOptions{
+					...opts
+					notify_webhooks: webhooks
+				}
+			}
+			'--ntfy-topic' {
+				i++
+				if i >= args.len {
+					return error('--ntfy-topic requires an http(s):// URL')
+				}
+				validated := validate_notification_url(args[i])!
+				mut topics := opts.ntfy_topics.clone()
+				topics << validated
+				opts = ServeOptions{
+					...opts
+					ntfy_topics: topics
+				}
+			}
+			'--exthost-runtime' {
+				i++
+				if i >= args.len {
+					return error('--exthost-runtime requires a value (auto, bun, or node)')
+				}
+				mode := parse_exthost_runtime_mode(args[i])!
+				os.setenv('VEASEL_EXTHOST_RUNTIME', exthost_runtime_mode_label(mode), true)
+			}
+			else {
+				if arg.starts_with('--exthost-runtime=') {
+					val := arg['--exthost-runtime='.len..]
+					mode := parse_exthost_runtime_mode(val)!
+					os.setenv('VEASEL_EXTHOST_RUNTIME', exthost_runtime_mode_label(mode),
+						true)
+					i++
+					continue
+				}
+				return error('unknown serve option: ${arg}')
+			}
+		}
+		i++
+	}
+	if (opts.tls_cert.len > 0) != (opts.tls_key.len > 0) {
+		return error('--tls-cert and --tls-key must be provided together')
+	}
+	if opts.tls_cert.len > 0 {
+		if !os.is_file(opts.tls_cert) {
+			return error('TLS certificate file not found: ${opts.tls_cert}')
+		}
+		if !os.is_file(opts.tls_key) {
+			return error('TLS private key file not found: ${opts.tls_key}')
+		}
+	}
+	if !opts.pair_qr && opts.bind_ip != '127.0.0.1' && opts.bind_ip != '::1' {
+		return error('non-loopback --bind ${opts.bind_ip} requires --pair-qr opt-in')
+	}
+	return opts
+}
+
 fn check_port_available(port int) ! {
-	in_use := error('port ${port} on 127.0.0.1 is already in use; stop the process using it or set VEASEL_PORT to a free port')
-	if mut conn := net.dial_tcp('127.0.0.1:${port}') {
+	return check_port_available_on('127.0.0.1', port)
+}
+
+fn check_port_available_on(bind_ip string, port int) ! {
+	addr := if bind_ip.contains(':') && !bind_ip.starts_with('[') {
+		'[${bind_ip}]:${port}'
+	} else {
+		'${bind_ip}:${port}'
+	}
+	family := if bind_ip.contains(':') { net.AddrFamily.ip6 } else { net.AddrFamily.ip }
+	in_use := error('port ${port} on ${bind_ip} is already in use; stop the process using it or set VEASEL_PORT to a free port')
+	if mut conn := net.dial_tcp(addr) {
 		conn.close() or {}
 		return in_use
 	}
-	mut listener := net.listen_tcp(.ip, '127.0.0.1:${port}', net.ListenOptions{}) or {
-		return in_use
-	}
+	mut listener := net.listen_tcp(family, addr, net.ListenOptions{}) or { return in_use }
 	listener.close() or {}
 }
 
 fn serve(port int, data_dir string) ! {
-	check_port_available(port)!
+	return serve_with_options(port, data_dir, ServeOptions{})
+}
+
+fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
+	check_port_available_on(opts.bind_ip, port)!
 	// Fail closed: no token, no server. Done before the store opens so a
 	// refused (e.g. group-readable) token file never starts a listener.
 	init_api_auth(data_dir)!
+	mut mobile := mobile_auth_state()
+	mobile.reset()
 	// One owner per data directory (SQLite recovery and queues assume it). The
 	// advisory lock is released by the OS when this process exits.
 	ensure_directory(data_dir)!
@@ -44,6 +237,7 @@ fn serve(port int, data_dir string) ! {
 	}
 	defer {
 		owner.release()
+		mobile.reset()
 	}
 	mut store := open_store(os.join_path(data_dir, 'veasel.sqlite3'))!
 	defer {
@@ -57,7 +251,60 @@ fn serve(port int, data_dir string) ! {
 	defer {
 		app.close()
 	}
-	veb.run_at[App, Context](mut app, host: '127.0.0.1', family: .ip, port: port)!
+	mut notify_targets := []NotificationTarget{}
+	for idx, url in opts.notify_webhooks {
+		store.upsert_notification_target('webhook', url)!
+		notify_targets << NotificationTarget{
+			id:      'cli-webhook-${idx}'
+			kind:    'webhook'
+			url:     url
+			enabled: true
+		}
+	}
+	for idx, url in opts.ntfy_topics {
+		store.upsert_notification_target('ntfy', url)!
+		notify_targets << NotificationTarget{
+			id:      'cli-ntfy-${idx}'
+			kind:    'ntfy'
+			url:     url
+			enabled: true
+		}
+	}
+	if notify_targets.len > 0 {
+		mut dispatcher := new_notification_dispatcher(store, notify_targets, store.latest_event_id())
+		app.notifications = dispatcher
+		dispatcher.start()
+	}
+	scheme := if opts.tls_cert.len > 0 { 'https' } else { 'http' }
+	if opts.pair_qr {
+		priv_seed, pub_b64u := load_or_create_mobile_server_key(data_dir)!
+		mobile.configure_pairing(opts.bind_ip, port, scheme, store, priv_seed, pub_b64u)
+		nonce := store.create_pairing_nonce(opts.pair_ttl)!
+		pair_url := mobile_pairing_url(scheme, opts.bind_ip, port, nonce.code, pub_b64u)
+		println('Veasel Mobile E2E Triage Pairing')
+		if qr := render_qr_terminal(pair_url) {
+			println(qr)
+		}
+		println('Pairing URL (expires ${nonce.expires_at}): ${pair_url}')
+		if opts.bind_ip == '127.0.0.1' || opts.bind_ip == '::1' {
+			println('Note: bound to loopback ${opts.bind_ip}; pass --bind <lan-or-tailscale-ip> for phone access.')
+		}
+		flush_stdout()
+	}
+	family := if opts.bind_ip.contains(':') { net.AddrFamily.ip6 } else { net.AddrFamily.ip }
+	if opts.tls_cert.len > 0 {
+		veb.run_at[App, Context](mut app,
+			host:       opts.bind_ip
+			family:     family
+			port:       port
+			ssl_config: ssl.SSLConnectConfig{
+				cert:     opts.tls_cert
+				cert_key: opts.tls_key
+			}.SSLConnectConfig
+		)!
+	} else {
+		veb.run_at[App, Context](mut app, host: opts.bind_ip, family: family, port: port)!
+	}
 }
 
 // Identity of a VERIFIED authenticated backend. The unauthenticated probe runs
@@ -319,10 +566,10 @@ fn launch_tui(port int, data_dir string) {
 fn command_help(command string) string {
 	match command {
 		'serve' {
-			return 'Usage: veasel serve\n\nStart the local V backend only.\n\nEvery API request except GET /v1/health needs "Authorization: Bearer <token>". The token lives in \$VEASEL_DATA_DIR/api-token (created 0600 on first start) or comes from VEASEL_API_TOKEN.\n\nOptions:\n  --exthost-runtime=<mode>  Select VS Code extension host runtime (auto, bun, node)\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR, VEASEL_API_TOKEN, VEASEL_EXTHOST_RUNTIME'
+			return 'Usage: veasel serve\n\nStart the local V backend only. Defaults strictly to 127.0.0.1 loopback.\n\nOptions:\n  --exthost-runtime=<mode>  Select VS Code extension host runtime (auto, bun, node)\n  --pair-qr                 Enable mobile E2E triage and print a single-use pairing QR code (5m default TTL)\n  --bind <ip>               Bind IP address (requires --pair-qr for non-loopback LAN/Tailscale IPs)\n  --tls-cert <path>         TLS certificate chain path (requires --tls-key)\n  --tls-key <path>          TLS private key path (requires --tls-cert)\n  --notify-webhook <url>    POST redacted needs_you/failed/ready_to_merge events to webhook URL\n  --ntfy-topic <url>        POST redacted notifications to an ntfy topic URL\n  --pair-ttl <seconds>      Pairing code TTL in seconds (default 300, max 3600)\n\nEvery API request except GET /v1/health needs "Authorization: Bearer <token>". The token lives in \$VEASEL_DATA_DIR/api-token (created 0600 on first start) or comes from VEASEL_API_TOKEN.\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR, VEASEL_API_TOKEN, VEASEL_EXTHOST_RUNTIME'
 		}
 		'token' {
-			return 'Usage: veasel token <path|rotate>\n\n  path    Print the API token file location (never the token)\n  rotate  Replace the API token; clients holding the old one are rejected\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_API_TOKEN'
+			return 'Usage: veasel token <path|rotate|list|revoke> [options]\n\n  path                Print the API token file location (never the token)\n  rotate              Replace the API token; clients holding the old one are rejected\n  list [--json]       List paired mobile devices and their revocation status\n  revoke <device-id>  Immediately revoke a paired mobile device token\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_API_TOKEN'
 		}
 		'tui' {
 			return 'Usage: veasel tui\n\nStart or reuse the local backend, then open the terminal UI. By default, a backend started here exposes durable installed-CLI approval requests to the TUI; requests still require an explicit per-tool decision. An explicitly configured VEASEL_CLI_INTERACTIVE_APPROVALS value is preserved. A separately started backend must have VEASEL_CLI_INTERACTIVE_APPROVALS=1.\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR, VEASEL_CLI_INTERACTIVE_APPROVALS'
@@ -381,11 +628,11 @@ fn main() {
 	}
 	match command {
 		'serve' {
-			apply_serve_options(args[1..]) or {
+			opts := parse_serve_options(args[1..]) or {
 				eprintln('veasel: ${err}')
 				exit(2)
 			}
-			serve(port, data_dir) or {
+			serve_with_options(port, data_dir, opts) or {
 				eprintln('veasel: ${err}')
 				exit(1)
 			}
@@ -440,25 +687,5 @@ fn main() {
 }
 
 fn apply_serve_options(args []string) ! {
-	mut i := 0
-	for i < args.len {
-		arg := args[i]
-		if arg.starts_with('--exthost-runtime=') {
-			val := arg['--exthost-runtime='.len..]
-			mode := parse_exthost_runtime_mode(val)!
-			os.setenv('VEASEL_EXTHOST_RUNTIME', exthost_runtime_mode_label(mode), true)
-			i++
-			continue
-		}
-		if arg == '--exthost-runtime' {
-			if i + 1 >= args.len {
-				return error('--exthost-runtime requires a value (auto, bun, or node)')
-			}
-			mode := parse_exthost_runtime_mode(args[i + 1])!
-			os.setenv('VEASEL_EXTHOST_RUNTIME', exthost_runtime_mode_label(mode), true)
-			i += 2
-			continue
-		}
-		return error('unknown serve option: ${arg}')
-	}
+	_ = parse_serve_options(args)!
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { probeEditorCapabilities, saveSessionWorkspaceFile, type GitChangeEntry } from './codeApi';
+import {
+  fetchLspDiagnostics,
+  probeEditorCapabilities,
+  readSessionWorkspaceFile,
+  saveSessionWorkspaceFile,
+  type GitChangeEntry,
+} from './codeApi';
 import { buildFileTree, detectLanguage, filterQuickOpenFiles } from './fileTree';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 
@@ -56,12 +62,107 @@ describe('Code Workbench syntax highlighting & diff parser', () => {
 });
 
 describe('Code Workbench backend API adapter', () => {
-  it('detects optional /v1/editor and /v1/lsp capabilities from /v1/capabilities', async () => {
+  it('detects editor and lsp flags from backend string[] features in /v1/capabilities', async () => {
     const fetcher = vi.fn(
-      async () => new Response(JSON.stringify({ features: { editor: true, lsp: true } }), { status: 200 }),
+      async () => new Response(JSON.stringify({ features: ['sessions', 'editor', 'lsp'] }), { status: 200 }),
     );
     const caps = await probeEditorCapabilities(fetcher as unknown as typeof fetch);
     expect(caps).toEqual({ editor: true, lsp: true, checked: true });
+  });
+
+  it('reads and saves via /v1/editor/open, /v1/editor/buffer, /v1/editor/edit, /v1/editor/save when editor is enabled', async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? init.body : undefined;
+      calls.push({ url, method, body });
+      if (url.endsWith('/v1/editor/open')) {
+        return new Response(
+          JSON.stringify({ buffer_id: 'buf-1', path: 'main.v', version: 1, line_count: 2, byte_len: 14 }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/editor/buffer?')) {
+        return new Response(
+          JSON.stringify({ buffer_id: 'buf-1', path: 'main.v', version: 1, byte_len: 14, lines: ['fn main() {', '}'] }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/editor/edit')) {
+        return new Response(JSON.stringify({ buffer_id: 'buf-1', version: 2, byte_len: 12 }), { status: 200 });
+      }
+      if (url.endsWith('/v1/editor/save')) {
+        return new Response(JSON.stringify({ buffer_id: 'buf-1', saved: true }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const caps = { editor: true, lsp: false, checked: true };
+    const opened = await readSessionWorkspaceFile('sess-1', 'main.v', caps, fetcher as unknown as typeof fetch);
+    expect(opened).toEqual({
+      path: 'main.v',
+      content: 'fn main() {\n}',
+      bufferId: 'buf-1',
+      byteLen: 14,
+      version: 1,
+    });
+
+    const saved = await saveSessionWorkspaceFile(
+      'sess-1',
+      'main.v',
+      'fn main() {}',
+      caps,
+      fetcher as unknown as typeof fetch,
+      { bufferId: opened.bufferId, byteLen: opened.byteLen, version: opened.version },
+    );
+    expect(saved).toEqual({
+      path: 'main.v',
+      mode: 'editor',
+      bufferId: 'buf-1',
+      byteLen: 12,
+      version: 2,
+    });
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST http://127.0.0.1:4097/v1/editor/open',
+      'GET http://127.0.0.1:4097/v1/editor/buffer?buffer_id=buf-1&start_line=0&end_line=2',
+      'POST http://127.0.0.1:4097/v1/editor/edit',
+      'POST http://127.0.0.1:4097/v1/editor/save',
+    ]);
+  });
+
+  it('maps /v1/lsp/diagnostics col and information severity cleanly', async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            available: true,
+            diagnostics: [
+              {
+                path: 'api.v',
+                line: 12,
+                col: 4,
+                severity: 'information',
+                message: 'Unused import',
+                source: 'v-analyzer',
+              },
+              { path: 'api.v', line: 20, col: 9, severity: 'error', message: 'Undefined symbol' },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    const res = await fetchLspDiagnostics(
+      'sess-1',
+      'api.v',
+      { editor: false, lsp: true, checked: true },
+      fetcher as unknown as typeof fetch,
+    );
+    expect(res.available).toBe(true);
+    expect(res.items).toEqual([
+      expect.objectContaining({ path: 'api.v', line: 12, col: 4, severity: 'info', message: 'Unused import' }),
+      expect.objectContaining({ path: 'api.v', line: 20, col: 9, severity: 'error', message: 'Undefined symbol' }),
+    ]);
   });
 
   it('saves via canonical propose -> review -> approve workspace edit flow when /v1/editor is absent', async () => {

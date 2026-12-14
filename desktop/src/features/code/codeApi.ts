@@ -14,6 +14,9 @@ export interface WorkspaceFileList {
 export interface WorkspaceFileRead {
   path: string;
   content: string;
+  bufferId?: string;
+  byteLen?: number;
+  version?: number;
 }
 
 export interface GitChangeEntry {
@@ -36,17 +39,23 @@ export interface GitDiffResponse {
   truncated: boolean;
 }
 
+export type LspDiagnosticSeverity = 'error' | 'warning' | 'info' | 'hint';
+
 export interface LspDiagnosticItem {
   path: string;
   line: number;
-  column: number;
-  severity: 'error' | 'warning' | 'info' | 'hint';
+  col: number;
+  endLine?: number;
+  endCol?: number;
+  severity: LspDiagnosticSeverity;
+  code?: string;
   message: string;
   source?: string;
 }
 
 export interface LspDiagnosticsResponse {
   available: boolean;
+  note?: string;
   items: LspDiagnosticItem[];
 }
 
@@ -54,6 +63,51 @@ export interface SaveFileResult {
   path: string;
   mode: 'editor' | 'workspace-edit';
   editId?: string;
+  bufferId?: string;
+  byteLen?: number;
+  version?: number;
+}
+
+export interface EditorBufferMeta {
+  bufferId?: string;
+  byteLen?: number;
+  version?: number;
+}
+
+interface RawEditorBufferSummary {
+  buffer_id?: string;
+  path?: string;
+  version?: number;
+  line_count?: number;
+  byte_len?: number;
+}
+
+interface RawEditorBufferSnapshot {
+  buffer_id?: string;
+  path?: string;
+  version?: number;
+  line_count?: number;
+  byte_len?: number;
+  lines?: string[];
+}
+
+interface RawEditorEditResult {
+  buffer_id?: string;
+  version?: number;
+  byte_len?: number;
+}
+
+interface RawLspDiagnosticItem {
+  path?: string;
+  line?: number;
+  col?: number;
+  column?: number;
+  end_line?: number;
+  end_col?: number;
+  severity?: string;
+  code?: string;
+  source?: string;
+  message?: string;
 }
 
 const DEFAULT_CAPABILITIES: EditorCapabilities = {
@@ -61,6 +115,27 @@ const DEFAULT_CAPABILITIES: EditorCapabilities = {
   lsp: false,
   checked: false,
 };
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+export function normalizeLspSeverity(raw: unknown): LspDiagnosticSeverity {
+  if (typeof raw !== 'string') return 'info';
+  switch (raw.trim().toLowerCase()) {
+    case 'error':
+      return 'error';
+    case 'warning':
+    case 'warn':
+      return 'warning';
+    case 'hint':
+      return 'hint';
+    case 'information':
+    case 'info':
+    default:
+      return 'info';
+  }
+}
 
 async function veaselRequest<T>(path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<T> {
   const base = await resolveVeaselBackendUrl();
@@ -96,23 +171,29 @@ async function veaselRequest<T>(path: string, init: RequestInit = {}, fetcher: t
 /**
  * Inspects `/v1/capabilities` to detect optional `/v1/editor/*` and `/v1/lsp/*`
  * support without issuing speculative 404 requests.
+ * Backend `api_metadata.v` returns `features: string[]` (e.g. `['editor', 'lsp', ...]`).
  */
 export async function probeEditorCapabilities(fetcher: typeof fetch = fetch): Promise<EditorCapabilities> {
   try {
     const raw = await veaselRequest<Record<string, unknown>>('/v1/capabilities', {}, fetcher);
-    const features =
-      raw && typeof raw === 'object' && raw.features && typeof raw.features === 'object'
+    const featureList = Array.isArray(raw?.features) ? raw.features : null;
+    const featureObj =
+      !featureList && raw && typeof raw === 'object' && raw.features && typeof raw.features === 'object'
         ? (raw.features as Record<string, unknown>)
-        : raw;
+        : null;
+    const endpoints = Array.isArray(raw?.endpoints) ? raw.endpoints : null;
+
     const hasEditor = Boolean(
-      features?.editor === true ||
-      (typeof features?.editor === 'object' && features.editor !== null) ||
-      (Array.isArray(raw?.endpoints) && raw.endpoints.some((e) => typeof e === 'string' && e.startsWith('/v1/editor'))),
+      featureList?.includes('editor') ||
+      featureObj?.editor === true ||
+      (typeof featureObj?.editor === 'object' && featureObj.editor !== null) ||
+      endpoints?.some((e) => typeof e === 'string' && e.startsWith('/v1/editor')),
     );
     const hasLsp = Boolean(
-      features?.lsp === true ||
-      (typeof features?.lsp === 'object' && features.lsp !== null) ||
-      (Array.isArray(raw?.endpoints) && raw.endpoints.some((e) => typeof e === 'string' && e.startsWith('/v1/lsp'))),
+      featureList?.includes('lsp') ||
+      featureObj?.lsp === true ||
+      (typeof featureObj?.lsp === 'object' && featureObj.lsp !== null) ||
+      endpoints?.some((e) => typeof e === 'string' && e.startsWith('/v1/lsp')),
     );
     return { editor: hasEditor, lsp: hasLsp, checked: true };
   } catch {
@@ -122,24 +203,10 @@ export async function probeEditorCapabilities(fetcher: typeof fetch = fetch): Pr
 
 export async function listSessionWorkspaceFiles(
   sessionId: string,
-  capabilities: EditorCapabilities = DEFAULT_CAPABILITIES,
+  _capabilities: EditorCapabilities = DEFAULT_CAPABILITIES,
   fetcher: typeof fetch = fetch,
 ): Promise<WorkspaceFileList> {
   const encodedId = encodeURIComponent(sessionId);
-  if (capabilities.editor) {
-    try {
-      const raw = await veaselRequest<Partial<WorkspaceFileList>>(
-        `/v1/editor/tree?session_id=${encodedId}`,
-        {},
-        fetcher,
-      );
-      if (Array.isArray(raw?.files)) {
-        return { files: raw.files, truncated: Boolean(raw.truncated) };
-      }
-    } catch {
-      // Gracefully fall back to the canonical workspace endpoint.
-    }
-  }
   const raw = await veaselRequest<Partial<WorkspaceFileList>>(`/v1/sessions/${encodedId}/workspace/files`, {}, fetcher);
   return {
     files: Array.isArray(raw?.files) ? raw.files : [],
@@ -156,13 +223,31 @@ export async function readSessionWorkspaceFile(
   const encodedId = encodeURIComponent(sessionId);
   if (capabilities.editor) {
     try {
-      const raw = await veaselRequest<Partial<WorkspaceFileRead>>(
-        `/v1/editor/file?session_id=${encodedId}&path=${encodeURIComponent(filePath)}`,
-        {},
+      const opened = await veaselRequest<RawEditorBufferSummary>(
+        '/v1/editor/open',
+        {
+          method: 'POST',
+          body: JSON.stringify({ session_id: sessionId, path: filePath }),
+        },
         fetcher,
       );
-      if (typeof raw?.content === 'string') {
-        return { path: raw.path ?? filePath, content: raw.content };
+      if (opened?.buffer_id) {
+        const endLine = Math.max(1, Number(opened.line_count ?? 1));
+        const snapshot = await veaselRequest<RawEditorBufferSnapshot>(
+          `/v1/editor/buffer?buffer_id=${encodeURIComponent(opened.buffer_id)}&start_line=0&end_line=${endLine}`,
+          {},
+          fetcher,
+        );
+        if (Array.isArray(snapshot?.lines)) {
+          const content = snapshot.lines.join('\n');
+          return {
+            path: snapshot.path ?? opened.path ?? filePath,
+            content,
+            bufferId: snapshot.buffer_id ?? opened.buffer_id,
+            byteLen: typeof snapshot.byte_len === 'number' ? snapshot.byte_len : utf8ByteLength(content),
+            version: typeof snapshot.version === 'number' ? snapshot.version : opened.version,
+          };
+        }
       }
     } catch {
       // Gracefully fall back to the canonical workspace endpoint.
@@ -183,9 +268,10 @@ export async function readSessionWorkspaceFile(
 }
 
 /**
- * Saves file contents. Uses `/v1/editor/file` when advertised by the backend,
- * otherwise executes the canonical Veasel workspace edit flow:
- * propose -> review -> approve (atomic, confined to session workspace).
+ * Saves file contents. When `/v1/editor/*` is advertised by `/v1/capabilities`,
+ * uses the native rope buffer endpoints (`POST /v1/editor/open` if needed,
+ * `POST /v1/editor/edit`, `POST /v1/editor/save`). Otherwise executes the
+ * canonical Veasel workspace edit flow: propose -> review -> approve.
  */
 export async function saveSessionWorkspaceFile(
   sessionId: string,
@@ -193,19 +279,60 @@ export async function saveSessionWorkspaceFile(
   content: string,
   capabilities: EditorCapabilities = DEFAULT_CAPABILITIES,
   fetcher: typeof fetch = fetch,
+  bufferMeta?: EditorBufferMeta,
 ): Promise<SaveFileResult> {
   const encodedId = encodeURIComponent(sessionId);
   if (capabilities.editor) {
     try {
-      await veaselRequest(
-        `/v1/editor/file`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ session_id: sessionId, path: filePath, content }),
-        },
-        fetcher,
-      );
-      return { path: filePath, mode: 'editor' };
+      let bufferId = bufferMeta?.bufferId;
+      let currentByteLen = bufferMeta?.byteLen;
+      let expectedVersion = bufferMeta?.version;
+
+      if (!bufferId || currentByteLen === undefined) {
+        const opened = await veaselRequest<RawEditorBufferSummary>(
+          '/v1/editor/open',
+          {
+            method: 'POST',
+            body: JSON.stringify({ session_id: sessionId, path: filePath }),
+          },
+          fetcher,
+        );
+        bufferId = opened?.buffer_id;
+        currentByteLen = typeof opened?.byte_len === 'number' ? opened.byte_len : 0;
+        expectedVersion = typeof opened?.version === 'number' ? opened.version : undefined;
+      }
+
+      if (bufferId) {
+        const editPayload: Record<string, unknown> = {
+          buffer_id: bufferId,
+          edits: [{ start_byte: 0, end_byte: currentByteLen, new_text: content }],
+        };
+        if (expectedVersion !== undefined) editPayload.expected_version = expectedVersion;
+
+        const edited = await veaselRequest<RawEditorEditResult>(
+          '/v1/editor/edit',
+          {
+            method: 'POST',
+            body: JSON.stringify(editPayload),
+          },
+          fetcher,
+        );
+        await veaselRequest(
+          '/v1/editor/save',
+          {
+            method: 'POST',
+            body: JSON.stringify({ buffer_id: bufferId }),
+          },
+          fetcher,
+        );
+        return {
+          path: filePath,
+          mode: 'editor',
+          bufferId,
+          byteLen: typeof edited?.byte_len === 'number' ? edited.byte_len : utf8ByteLength(content),
+          version: typeof edited?.version === 'number' ? edited.version : expectedVersion,
+        };
+      }
     } catch {
       // Fall back to canonical workspace edit flow if editor endpoint rejects.
     }
@@ -280,13 +407,29 @@ export async function fetchLspDiagnostics(
   try {
     const query = new URLSearchParams({ session_id: sessionId });
     if (filePath) query.set('path', filePath);
-    const raw = await veaselRequest<{ diagnostics?: LspDiagnosticItem[]; items?: LspDiagnosticItem[] }>(
-      `/v1/lsp/diagnostics?${query.toString()}`,
-      {},
-      fetcher,
-    );
-    const items = Array.isArray(raw?.diagnostics) ? raw.diagnostics : Array.isArray(raw?.items) ? raw.items : [];
-    return { available: true, items };
+    const raw = await veaselRequest<{
+      available?: boolean;
+      note?: string;
+      diagnostics?: RawLspDiagnosticItem[];
+      items?: RawLspDiagnosticItem[];
+    }>(`/v1/lsp/diagnostics?${query.toString()}`, {}, fetcher);
+    const rawItems = Array.isArray(raw?.diagnostics) ? raw.diagnostics : Array.isArray(raw?.items) ? raw.items : [];
+    const items: LspDiagnosticItem[] = rawItems.map((entry) => ({
+      path: typeof entry.path === 'string' ? entry.path : (filePath ?? ''),
+      line: typeof entry.line === 'number' ? entry.line : 0,
+      col: typeof entry.col === 'number' ? entry.col : typeof entry.column === 'number' ? entry.column : 0,
+      endLine: typeof entry.end_line === 'number' ? entry.end_line : undefined,
+      endCol: typeof entry.end_col === 'number' ? entry.end_col : undefined,
+      severity: normalizeLspSeverity(entry.severity),
+      code: typeof entry.code === 'string' ? entry.code : undefined,
+      source: typeof entry.source === 'string' ? entry.source : undefined,
+      message: typeof entry.message === 'string' ? entry.message : '',
+    }));
+    return {
+      available: raw?.available !== false,
+      note: typeof raw?.note === 'string' ? raw.note : undefined,
+      items,
+    };
   } catch {
     return { available: false, items: [] };
   }

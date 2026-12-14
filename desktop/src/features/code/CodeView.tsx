@@ -26,6 +26,9 @@ interface OpenBufferTab {
   path: string;
   content: string;
   savedContent: string;
+  bufferId?: string;
+  byteLen?: number;
+  version?: number;
   loading: boolean;
   error: string | null;
 }
@@ -262,7 +265,16 @@ export default function CodeView() {
         setTabs((prev) =>
           prev.map((tab) =>
             tab.path === filePath
-              ? { path: filePath, content: result.content, savedContent: result.content, loading: false, error: null }
+              ? {
+                  path: filePath,
+                  content: result.content,
+                  savedContent: result.content,
+                  bufferId: result.bufferId,
+                  byteLen: result.byteLen,
+                  version: result.version,
+                  loading: false,
+                  error: null,
+                }
               : tab,
           ),
         );
@@ -334,12 +346,31 @@ export default function CodeView() {
     if (!selectedSessionId || !activeTab || activeTab.loading || !activeTabDirty || saving) return;
     setSaving(true);
     try {
-      const saved = await saveSessionWorkspaceFile(selectedSessionId, activeTab.path, activeTab.content, capabilities);
-      setTabs((prev) => prev.map((tab) => (tab.path === activeTab.path ? { ...tab, savedContent: tab.content } : tab)));
+      const saved = await saveSessionWorkspaceFile(
+        selectedSessionId,
+        activeTab.path,
+        activeTab.content,
+        capabilities,
+        fetch,
+        { bufferId: activeTab.bufferId, byteLen: activeTab.byteLen, version: activeTab.version },
+      );
+      setTabs((prev) =>
+        prev.map((tab) =>
+          tab.path === activeTab.path
+            ? {
+                ...tab,
+                savedContent: tab.content,
+                bufferId: saved.bufferId ?? tab.bufferId,
+                byteLen: saved.byteLen ?? tab.byteLen,
+                version: saved.version ?? tab.version,
+              }
+            : tab,
+        ),
+      );
       pushReceipt({
         tone: 'ok',
         title: `Saved ${activeTab.path}`,
-        detail: saved.mode === 'editor' ? 'Written via /v1/editor/file' : 'Applied atomically via workspace edit',
+        detail: saved.mode === 'editor' ? 'Written via /v1/editor/save' : 'Applied atomically via workspace edit',
       });
       // Refresh git changes after save.
       const updatedChanges = await fetchSessionGitChanges(selectedSessionId).catch(() => null);
@@ -802,7 +833,7 @@ export default function CodeView() {
                           label={item.severity}
                         />
                         <span>
-                          {item.path}:{item.line}:{item.column}
+                          {item.path}:{item.line}:{item.col}
                         </span>
                         <span>{item.message}</span>
                       </div>

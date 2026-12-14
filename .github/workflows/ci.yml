@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Run the full Linux/macOS/Windows matrix every 8 hours off the top of the
+    # hour (01:17, 09:17, 17:17 UTC) so cross-OS regressions are caught promptly
+    # without slowing down every non-OS pull request.
+    - cron: "17 1,9,17 * * *"
   # Quiet-period / ensure-main-ci re-dispatch so cancelled main runs can still
   # produce a verified prerelease without disabling PR supersession.
   workflow_dispatch:
@@ -12,16 +17,156 @@ permissions:
   contents: read
 
 concurrency:
-  # PRs: one group per PR number, cancel stale. Main runs SERIALIZE (never
-  # cancel, never overlap): the prerelease tag only materializes at publish
-  # time, so two overlapping main runs plan the same next version from the
-  # same last tag and the second publish fails on a tag collision (run
-  # 43921368447). A serialized queue makes each run's release-plan observe
-  # the previous run's published tag.
-  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || github.ref == 'refs/heads/main' && format('{0}-main-serial', github.workflow) || format('{0}-ref-{1}', github.workflow, github.ref) }}
+  # PRs: one group per PR number, cancel stale. Scheduled cross-OS sweeps use
+  # their own group so they never block main release publishes. Main runs
+  # SERIALIZE (never cancel, never overlap): the prerelease tag only
+  # materializes at publish time, so two overlapping main runs plan the same
+  # next version from the same last tag and the second publish fails on a tag
+  # collision (run 43921368447). A serialized queue makes each run's
+  # release-plan observe the previous run's published tag.
+  group: >-
+    ${{
+      github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) ||
+      github.event_name == 'schedule' && format('{0}-schedule', github.workflow) ||
+      github.ref == 'refs/heads/main' && format('{0}-main-serial', github.workflow) ||
+      format('{0}-ref-{1}', github.workflow, github.ref)
+    }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: CI scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run_cross_os: ${{ steps.classify.outputs.run_cross_os }}
+      run_linux: ${{ steps.classify.outputs.run_linux }}
+      run_tui: ${{ steps.classify.outputs.run_tui }}
+      run_desktop: ${{ steps.classify.outputs.run_desktop }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - name: Classify changed files and matrix scope
+        id: classify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          HAS_FULL_MATRIX_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full-matrix') }}
+        run: |
+          set -euo pipefail
+
+          write_outputs() {
+            {
+              echo "run_cross_os=$1"
+              echo "run_linux=$2"
+              echo "run_tui=$3"
+              echo "run_desktop=$4"
+              echo "docs_only=$5"
+              echo "reason=$6"
+            } >> "$GITHUB_OUTPUT"
+            {
+              echo "### CI Scope"
+              echo "- **Event**: \`$EVENT_NAME\`"
+              echo "- **Reason**: \`$6\`"
+              echo "- **Cross-OS (macOS/Windows)**: \`$1\`"
+              echo "- **Linux backend & shards**: \`$2\`"
+              echo "- **Terminal client**: \`$3\`"
+              echo "- **Desktop client**: \`$4\`"
+              echo "- **Docs-only**: \`$5\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            write_outputs true true true true false "event:${EVENT_NAME}"
+            exit 0
+          fi
+
+          if [ "$HAS_FULL_MATRIX_LABEL" = "true" ]; then
+            write_outputs true true true true false "label:ci:full-matrix"
+            exit 0
+          fi
+
+          files_tmp="$(mktemp)"
+          trap 'rm -f "$files_tmp"' EXIT
+          if ! gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/files" --jq '.[].filename' > "$files_tmp"; then
+            echo "::warning::Failed to list PR files via GitHub API; falling back to full cross-OS matrix."
+            write_outputs true true true true false "api-fallback"
+            exit 0
+          fi
+
+          if [ ! -s "$files_tmp" ]; then
+            echo "::warning::Empty PR file list; falling back to full cross-OS matrix."
+            write_outputs true true true true false "empty-diff-fallback"
+            exit 0
+          fi
+
+          python3 - "$files_tmp" <<'PY'
+          import os
+          import re
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              files = [line.strip() for line in fh if line.strip()]
+
+          cross_os_patterns = (
+              re.compile(r"(^|/).*_windows"),
+              re.compile(r"(^|/).*_darwin"),
+              re.compile(r"(^|/).*_macos"),
+              re.compile(r"(^|/).*_nix"),
+              re.compile(r"^desktop/src-vulpi/"),
+              re.compile(r"^desktop/scripts/"),
+              re.compile(r"^tui/scripts/"),
+              re.compile(r"^packaging/"),
+              re.compile(r"^\.v-version$"),
+              re.compile(r"^\.github/workflows/"),
+              re.compile(r"^scripts/(build-manifest\.mjs|extract-verified-package\.py|standalone-tui-smoke\.py)$"),
+          )
+
+          docs_patterns = (
+              re.compile(r"^docs/.*\.md$", re.IGNORECASE),
+              re.compile(r"^[^/]+\.md$", re.IGNORECASE),
+              re.compile(r"^\.github/.*\.md$", re.IGNORECASE),
+              re.compile(r"^(LICENSE(\.(md|txt))?|NOTICE(\.(md|txt))?|CHANGELOG(\.md)?|\.gitattributes)$"),
+          )
+
+          cross_os_hits = [f for f in files if any(p.search(f) for p in cross_os_patterns)]
+          docs_only = (not cross_os_hits) and all(any(p.search(f) for p in docs_patterns) for f in files)
+
+          if cross_os_hits:
+              run_cross_os, run_linux, run_tui, run_desktop = "true", "true", "true", "true"
+              reason = f"os-files:{cross_os_hits[0]}"
+          elif docs_only:
+              run_cross_os, run_linux, run_tui, run_desktop = "false", "false", "false", "false"
+              reason = "docs-only"
+          else:
+              run_cross_os, run_linux, run_tui, run_desktop = "false", "true", "true", "true"
+              reason = "linux-fast-path"
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as out:
+              out.write(f"run_cross_os={run_cross_os}\n")
+              out.write(f"run_linux={run_linux}\n")
+              out.write(f"run_tui={run_tui}\n")
+              out.write(f"run_desktop={run_desktop}\n")
+              out.write(f"docs_only={'true' if docs_only else 'false'}\n")
+              out.write(f"reason={reason}\n")
+
+          summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+          with open(summary_path, "a", encoding="utf-8") as summary:
+              summary.write("### CI Scope\n")
+              summary.write(f"- **Changed files**: `{len(files)}`\n")
+              summary.write(f"- **Reason**: `{reason}`\n")
+              summary.write(f"- **Cross-OS (macOS/Windows)**: `{run_cross_os}`\n")
+              summary.write(f"- **Linux backend & shards**: `{run_linux}`\n")
+              summary.write(f"- **Terminal client**: `{run_tui}`\n")
+              summary.write(f"- **Desktop client**: `{run_desktop}`\n")
+              summary.write(f"- **Docs-only**: `{'true' if docs_only else 'false'}`\n")
+          PY
   release-plan:
     name: Version plan
     runs-on: ubuntu-24.04
@@ -66,6 +211,8 @@ jobs:
 
   harbor-adapter:
     name: Harbor installed-agent adapter
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -119,8 +266,17 @@ jobs:
 
   backend:
     name: V backend / ${{ matrix.os }}
-    runs-on: ${{ matrix.runner }}
-    needs: release-plan
+    # Branch protection requires all three V backend matrix checks to report
+    # success. When a PR does not require this OS leg (e.g., macOS/Windows on
+    # Linux-only PRs, or all legs on docs-only PRs), run a ~4s fast-pass gate
+    # on ubuntu-24.04 instead of allocating scarce macOS/Windows runners.
+    runs-on: >-
+      ${{
+        (matrix.os == 'linux' && needs.changes.outputs.run_linux == 'true') && matrix.runner ||
+        (matrix.os != 'linux' && needs.changes.outputs.run_cross_os == 'true') && matrix.runner ||
+        'ubuntu-24.04'
+      }}
+    needs: [release-plan, changes]
     # Windows: gcc recompiles the whole module per test file (~3 min/file);
     # measured full-job need is ~100 min. 120 keeps a guard without hiding
     # a hang (each test step keeps its own 50 min timeout).
@@ -151,13 +307,29 @@ jobs:
             tui_target: bun-windows-x64
             tui_binary: dist/veasel-tui.exe
     steps:
+      - name: Check platform execution gate
+        id: gate
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "linux" ]; then
+            run="${{ needs.changes.outputs.run_linux }}"
+          else
+            run="${{ needs.changes.outputs.run_cross_os }}"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" != "true" ]; then
+            echo "Fast-skipping V backend / ${{ matrix.os }} (reason: ${{ needs.changes.outputs.reason }})."
+            echo "Full macOS/Windows validation runs on OS-specific PRs, PRs labeled 'ci:full-matrix', pushes to main, and the 8-hour scheduled cadence."
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.run == 'true'
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         id: setup-v
+        if: steps.gate.outputs.run == 'true'
         with:
           version-file: .v-version
       - name: Install bundled SQLite on Linux
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         env:
           V_BUILD_ROOT: ${{ steps.setup-v.outputs.bin-path }}
         run: |
@@ -170,7 +342,7 @@ jobs:
           v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
           test -f "$vroot/thirdparty/sqlite/sqlite3.c"
       - name: Install V bundled SQLite on Windows
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
         env:
           V_BUILD_ROOT: ${{ steps.setup-v.outputs.bin-path }}
@@ -195,6 +367,7 @@ jobs:
           $sqlite_source = Join-Path $vroot 'thirdparty/sqlite/sqlite3.c'
           if (-not (Test-Path $sqlite_source)) { throw "V SQLite source was not installed at: $sqlite_source" }
       - name: Verify formatting
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         run: |
           if ! v fmt -verify .; then
@@ -202,23 +375,26 @@ jobs:
             exit 1
           fi
       - name: Set up Node.js MCP fixtures
+        if: steps.gate.outputs.run == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
       - name: Create output directory
-        if: runner.os != 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os != 'Windows'
         run: mkdir -p dist
       - name: Create output directory on Windows
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         run: New-Item -ItemType Directory -Path dist -Force
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.gate.outputs.run == 'true'
         with:
           bun-version: 1.4.2
       - name: Install terminal client dependencies
+        if: steps.gate.outputs.run == 'true'
         run: bun install --frozen-lockfile
         working-directory: tui
       - name: Build Linux backend with bundled SQLite and Clang
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         run: |
           # GCC 11 rejects V fastc's static aggregate compound literals; Clang 14 accepts them.
           # Keep Ubuntu 22.04 here so the produced binary retains the Debian 12 glibc baseline.
@@ -229,20 +405,20 @@ jobs:
             -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" \
             -o dist/veasel .
       - name: Build macOS backend with system SQLite
-        if: runner.os == 'macOS'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'macOS'
         run: |
           v -cc clang -prod \
             -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" \
             -o dist/veasel .
       - name: Verify Unix binary version
-        if: runner.os != 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os != 'Windows'
         env:
           EXPECTED_VERSION: ${{ needs.release-plan.outputs.version || '0.1.0-dev' }}
         run: |
           test "$(dist/veasel --version)" = "Veasel Code $EXPECTED_VERSION"
           printf '%s\n' "$(dist/veasel --help)" | grep -Fqx 'Examples:'
       - name: Verify Linux release ABI on Debian 12
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         env:
           EXPECTED_VERSION: ${{ needs.release-plan.outputs.version || '0.1.0-dev' }}
         run: |
@@ -256,7 +432,7 @@ jobs:
             sh -ec '/veasel-dist/veasel --version')"
           test "$container_version" = "Veasel Code $EXPECTED_VERSION"
       - name: Build backend on Windows
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $vroot = $env:V_BUILD_ROOT
@@ -276,21 +452,24 @@ jobs:
           & v @build_args
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Record Bun build version
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         run: echo "VEASEL_TUI_BUN_VERSION=$(bun --version)" >> "$GITHUB_ENV"
       - name: Build standalone terminal client
+        if: steps.gate.outputs.run == 'true'
         working-directory: tui
         env:
           VEASEL_TUI_VERSION: ${{ needs.release-plan.outputs.version || '0.1.0-dev' }}
         run: bun run build:standalone -- "${{ matrix.tui_target }}" "../${{ matrix.tui_binary }}"
       - name: Verify standalone terminal client
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         env:
           EXPECTED_VERSION: ${{ needs.release-plan.outputs.version || '0.1.0-dev' }}
           TUI_BINARY: ${{ matrix.tui_binary }}
         run: test "$("$TUI_BINARY" --version)" = "Veasel Code Terminal $EXPECTED_VERSION"
       - name: Verify standalone Linux TUI runtime dependencies
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         shell: bash
         env:
           TUI_BINARY: ${{ matrix.tui_binary }}
@@ -303,6 +482,7 @@ jobs:
             exit 1
           fi
       - name: Write build provenance
+        if: steps.gate.outputs.run == 'true'
         env:
           VEASEL_BUILD_COMMIT: ${{ github.sha }}
           VEASEL_BUILD_CC: ${{ matrix.cc }}
@@ -315,7 +495,7 @@ jobs:
             -o ${{ matrix.binary }} .
         run: node scripts/build-manifest.mjs "${{ matrix.binary }}" "${{ matrix.tui_binary }}" dist/build.json
       - name: Verify Windows binary version
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
         env:
           EXPECTED_VERSION: ${{ needs.release-plan.outputs.version || '0.1.0-dev' }}
@@ -358,7 +538,7 @@ jobs:
       # `v test` invocations hit the 35-minute step timeout on run 46102965273.
       # Generic session/provider/trace suites run in `extra-v-tests.txt` shards.
       - name: Run Linux domain tests (batch 1)
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         timeout-minutes: 25
         run: |
           if ! command -v bwrap >/dev/null 2>&1; then
@@ -377,7 +557,7 @@ jobs:
           v test plugin_mcp_transport_test.v
           v test plugin_mcp_http_transport_test.v
       - name: Run Linux domain tests (batch 2)
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         timeout-minutes: 25
         run: |
           v test plugin_mcp_cancel_test.v
@@ -398,7 +578,7 @@ jobs:
       # 17-file step exceeds any sane step timeout although no test hangs;
       # each batch keeps the 50 min step guard.
       - name: Run Windows plugin, workspace edit, and recovery tests (batch 1)
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 50
         env:
@@ -407,7 +587,7 @@ jobs:
           & v -cc gcc -d windows_7 test main_test.v api_auth_test.v api_auth_windows_test.v plugins_test.v plugins_links_test.v headless_plugins_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run Windows plugin, workspace edit, and recovery tests (batch 2)
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 50
         env:
@@ -416,7 +596,7 @@ jobs:
           & v -cc gcc -d windows_7 test plugin_mcp_transport_test.v plugin_mcp_cancel_test.v headless_cli_test.v headless_config_test.v workspace_edits_windows_test.v workspace_confinement_windows_test.v goal_task_worktree_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run Windows plugin, workspace edit, and recovery tests (batch 3)
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 50
         env:
@@ -425,7 +605,7 @@ jobs:
           & v -cc gcc test model_settings_test.v secret_store_test.v api_metadata_test.v plugin_mcp_http_transport_test.v shell_commands_test.v repository_map_test.v goal_tasks_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run macOS provider settings, backend startup, and shell sandbox tests
-        if: runner.os == 'macOS'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'macOS'
         run: |
           v test main_test.v
           v test api_auth_test.v
@@ -442,7 +622,7 @@ jobs:
           v test shell_commands_test.v
           v test workspace_confinement_test.v
       - name: Native OS keychain round trip (macOS Keychain / Windows Credential Manager)
-        if: runner.os != 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os != 'Linux'
         # Exercises the real credential store on hosted runners. Advisory
         # until proven stable on headless runner sessions (issue #690).
         continue-on-error: true
@@ -451,6 +631,7 @@ jobs:
           VEASEL_NATIVE_KEYCHAIN_TEST: '1'
         run: v test secret_store_native_test.v
       - name: Run child-agent lifecycle tests
+        if: steps.gate.outputs.run == 'true'
         timeout-minutes: 20
         env:
           VJOBS: 1
@@ -462,7 +643,7 @@ jobs:
             v test subagents_test.v
           fi
       - name: Run Linux HTTP and persistence smoke
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         env:
           VEASEL_SMOKE_TRACE_ARTIFACT: benchmark-results/atif-smoke.json
         run: |
@@ -479,7 +660,7 @@ jobs:
           python3 scripts/legacy-backend-refusal-smoke.py --server dist/veasel
           python3 benchmarks/deterministic/run.py --veasel dist/veasel --report benchmark-results/deterministic.json
       - name: Package Unix binaries for artifact smoke
-        if: runner.os != 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os != 'Windows'
         run: |
           tui_binary_name="${{ matrix.tui_binary }}"
           tui_binary_name="${tui_binary_name#dist/}"
@@ -504,7 +685,7 @@ jobs:
             tar -tzf dist/veasel-Linux.tar.gz | grep -Fx veasel-tui.desktop
           fi
       - name: Package Windows binaries for artifact smoke
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         run: |
           Copy-Item -Recurse bundled dist/bundled
           if (-not (Test-Path -PathType Leaf dist/opentui.dll) -or (Get-Item dist/opentui.dll).Length -le 0) { throw 'OpenTUI native sidecar is missing or empty.' }
@@ -522,17 +703,17 @@ jobs:
           VEASEL_PACKAGE_ARCHIVE: dist/veasel-Windows.zip
           VEASEL_PACKAGE_DESTINATION: ${{ runner.temp }}/veasel-package
         run: python scripts/extract-verified-package.py "$env:VEASEL_PACKAGE_ARCHIVE" "$env:VEASEL_PACKAGE_DESTINATION"
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
       - name: Extract and verify packaged binaries
         env:
           VEASEL_PACKAGE_ARCHIVE: dist/veasel-${{ runner.os }}.tar.gz
           VEASEL_PACKAGE_DESTINATION: ${{ runner.temp }}/veasel-package
         run: python3 scripts/extract-verified-package.py "$VEASEL_PACKAGE_ARCHIVE" "$VEASEL_PACKAGE_DESTINATION"
-        if: runner.os != 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os != 'Windows'
       - name: Run standalone TUI integration smoke
         # Uses Unix PTY on Linux/macOS and the native ConPTY path on Windows.
-        if: runner.os != 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os != 'Windows'
         run: |
           python3 scripts/standalone-tui-smoke.py \
             --server "$RUNNER_TEMP/veasel-package/veasel" \
@@ -540,7 +721,7 @@ jobs:
             --startup-samples 3 \
             --metrics-output benchmark-results/tui-startup.json
       - name: Run standalone TUI ConPTY integration smoke
-        if: runner.os == 'Windows'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           python scripts/standalone-tui-smoke.py `
@@ -550,13 +731,14 @@ jobs:
             --metrics-output benchmark-results/tui-startup.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.gate.outputs.run == 'true'
         with:
           name: tui-startup-${{ matrix.os }}
           path: benchmark-results/tui-startup.json
           if-no-files-found: error
           retention-days: 30
       - name: Checkout pinned Harbor trajectory validator
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: harbor-framework/harbor
@@ -565,13 +747,13 @@ jobs:
           sparse-checkout: |
             src/harbor
       - name: Validate smoke trajectory with Harbor 0.24.0
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         run: |
           python3 -m venv .ci/python
           .ci/python/bin/pip install --disable-pip-version-check 'pydantic==2.13.5'
           .ci/python/bin/python scripts/validate-harbor-atif.py .ci/harbor benchmark-results/atif-smoke.json
       - name: Benchmark SQLite session round trips
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         env:
           VEASEL_RUN_BENCHMARK: "1"
           VEASEL_BENCH_OUTPUT: benchmark-results/session-store.json
@@ -583,13 +765,14 @@ jobs:
           v -cc ${{ matrix.cc }} -prod -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
           cat benchmark-results/session-store.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.gate.outputs.run == 'true'
         with:
           name: veasel-${{ runner.os }}
           path: dist/veasel-*
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Linux'
+        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         with:
           name: benchmark-session-store
           path: |
@@ -603,13 +786,13 @@ jobs:
         # earlier step (build, smoke, verification, upload) passed. The
         # publish gate reads this, so one failing OS never hides another's
         # result and a half-passed leg is never treated as publishable.
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         shell: bash
         run: |
           mkdir -p backend-status
           echo "${{ job.status }}" > backend-status/result
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         with:
           name: backend-status-${{ matrix.os }}
           path: backend-status/result
@@ -628,8 +811,9 @@ jobs:
   v-extra-tests:
     name: V extra tests / linux (shard ${{ matrix.shard }})
     # Runs every V test file the backend job does not list. Sharded across
-    # runners because each file compiles the whole module (~1 min). Non-required
-    # until the suite has been stable; the coverage guard keeps the list honest.
+    # runners because each file compiles the whole module (~1 min). Required
+    # in branch protection, so docs-only PRs fast-pass via the gate step.
+    needs: changes
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     env:
@@ -639,12 +823,24 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5]
     steps:
+      - name: Check shard execution gate
+        id: gate
+        shell: bash
+        run: |
+          run="${{ needs.changes.outputs.run_linux }}"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" != "true" ]; then
+            echo "Fast-skipping V extra tests / linux (shard ${{ matrix.shard }}) (reason: ${{ needs.changes.outputs.reason }})."
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.run == 'true'
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         id: setup-v
+        if: steps.gate.outputs.run == 'true'
         with:
           version-file: .v-version
       - name: Install bundled SQLite
+        if: steps.gate.outputs.run == 'true'
         env:
           V_BUILD_ROOT: ${{ steps.setup-v.outputs.bin-path }}
         run: |
@@ -657,10 +853,12 @@ jobs:
           v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
           test -f "$vroot/thirdparty/sqlite/sqlite3.c"
       - name: Set up Node.js MCP fixtures
+        if: steps.gate.outputs.run == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
       - name: Run shard ${{ matrix.shard }} of 6
+        if: steps.gate.outputs.run == 'true'
         env:
           VEASEL_AGENT_PARENT_TOKEN_BUDGET: "3000000"
         run: |
@@ -675,8 +873,7 @@ jobs:
     if: >-
       always() &&
       github.ref == 'refs/heads/main' &&
-      needs.release-plan.outputs.released == 'true' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     needs: [release-plan, backend]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -747,23 +944,41 @@ jobs:
 
   tui:
     name: Terminal client
+    needs: changes
     runs-on: ubuntu-24.04
     steps:
+      - name: Check TUI execution gate
+        id: gate
+        shell: bash
+        run: |
+          run="${{ needs.changes.outputs.run_tui }}"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" != "true" ]; then
+            echo "Fast-skipping Terminal client (reason: ${{ needs.changes.outputs.reason }})."
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.run == 'true'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.gate.outputs.run == 'true'
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
+        if: steps.gate.outputs.run == 'true'
         working-directory: tui
       - run: bun run typecheck
+        if: steps.gate.outputs.run == 'true'
         working-directory: tui
       - run: bun run test
+        if: steps.gate.outputs.run == 'true'
         working-directory: tui
       - run: bun audit --audit-level=high
+        if: steps.gate.outputs.run == 'true'
         working-directory: tui
 
   desktop:
     name: Desktop client
+    needs: changes
+    if: needs.changes.outputs.run_desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -1163,3 +1378,122 @@ jobs:
           RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
           RELEASE_COMMIT: ${{ github.sha }}
         run: tools/release/publish-release.sh release-upload RELEASE_NOTES.md
+
+  cross-os-alert:
+    name: Cross-OS failure tracker
+    # Opens or updates a single deduplicated GitHub Issue (label:
+    # `ci-cross-os-failure`) whenever a scheduled or main-branch cross-OS run
+    # fails, and auto-closes it when a subsequent scheduled/main run passes on
+    # all three platforms (Linux, macOS, Windows).
+    if: >-
+      always() &&
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [platform-status, backend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Sync cross-OS CI failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          LINUX_STATUS: ${{ needs.platform-status.outputs.linux }}
+          MACOS_STATUS: ${{ needs.platform-status.outputs.macos }}
+          WINDOWS_STATUS: ${{ needs.platform-status.outputs.windows }}
+        run: |
+          set -euo pipefail
+
+          if [ "$BACKEND_RESULT" = "cancelled" ]; then
+            echo "Backend matrix was cancelled; skipping issue sync."
+            exit 0
+          fi
+
+          linux="${LINUX_STATUS:-unavailable}"
+          macos="${MACOS_STATUS:-unavailable}"
+          windows="${WINDOWS_STATUS:-unavailable}"
+
+          failing=()
+          non_cancel_failure=false
+          for pair in "Linux:$linux" "macOS:$macos" "Windows:$windows"; do
+            os_name="${pair%%:*}"
+            os_state="${pair#*:}"
+            if [ "$os_state" != "success" ]; then
+              failing+=("${os_name} (${os_state})")
+              if [ "$os_state" != "cancelled" ]; then
+                non_cancel_failure=true
+              fi
+            fi
+          done
+
+          if [ "${#failing[@]}" -gt 0 ] && [ "$non_cancel_failure" = "false" ]; then
+            echo "Only cancelled legs detected; skipping failure issue creation."
+            exit 0
+          fi
+
+          label="ci-cross-os-failure"
+          gh label create "$label" \
+            --repo "$GH_REPO" \
+            --color "d93f0b" \
+            --description "Automated tracking for cross-OS (Linux/macOS/Windows) CI failures on main" \
+            --force || true
+
+          existing_issue="$(gh issue list \
+            --repo "$GH_REPO" \
+            --label "$label" \
+            --state open \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          short_sha="${COMMIT_SHA:0:12}"
+
+          if [ "${#failing[@]}" -eq 0 ]; then
+            if [ -n "$existing_issue" ]; then
+              echo "All cross-OS legs passed; closing issue #$existing_issue."
+              gh issue close "$existing_issue" \
+                --repo "$GH_REPO" \
+                --reason completed \
+                --comment "$(printf 'Cross-OS CI recovered: Linux, macOS, and Windows all passed on commit `%s` (`%s`).\n\n- Run: %s\n' "$short_sha" "$EVENT_NAME" "$RUN_URL")"
+            else
+              echo "All cross-OS legs passed and no open $label issue exists."
+            fi
+            exit 0
+          fi
+
+          failing_summary="$(IFS=', '; echo "${failing[*]}")"
+          body="$(cat <<EOF
+          Cross-OS CI failed on \`main\` (\`${EVENT_NAME}\`).
+
+          | Platform | Result |
+          | --- | --- |
+          | Linux | \`${linux}\` |
+          | macOS | \`${macos}\` |
+          | Windows | \`${windows}\` |
+
+          - **Failing**: ${failing_summary}
+          - **Commit**: \`${COMMIT_SHA}\`
+          - **Workflow run**: ${RUN_URL}
+
+          This issue is managed automatically by CI and will close once Linux, macOS, and Windows all pass on \`main\`.
+          EOF
+          )"
+
+          if [ -n "$existing_issue" ]; then
+            echo "Appending failure update to existing issue #$existing_issue."
+            gh issue comment "$existing_issue" --repo "$GH_REPO" --body "$body"
+          else
+            echo "Creating new cross-OS failure tracking issue."
+            gh issue create \
+              --repo "$GH_REPO" \
+              --label "$label" \
+              --title "CI cross-OS failure on main: ${failing_summary}" \
+              --body "$body"
+          fi

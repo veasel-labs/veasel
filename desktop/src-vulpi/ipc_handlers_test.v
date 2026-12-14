@@ -172,5 +172,10 @@ fn test_validate_open_local_path_rejects_null_bytes_and_directories() {
 	}
 	assert has_blocked_open_path_extension('/tmp/Install.AppImage')
 	assert has_blocked_open_path_extension('/tmp/run.SH')
+	for ext in ['.lnk', '.url', '.js', '.mjs', '.cjs', '.pkg', '.dmg', '.bash', '.zsh', '.run'] {
+		assert has_blocked_open_path_extension('/tmp/payload${ext}')
+	}
+	assert has_blocked_open_path_extension('C:\\temp\\payload.exe.')
+	assert has_blocked_open_path_extension('C:\\temp\\payload.bat . ')
 	assert !has_blocked_open_path_extension('/tmp/notes.md')
 }

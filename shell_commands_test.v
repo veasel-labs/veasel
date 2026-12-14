@@ -779,6 +779,10 @@ fn test_approved_shell_environment_strips_secrets_and_preserves_toolchain() {
 		'AWS_SECRET_ACCESS_KEY': 'aws-secret'
 		'CUSTOM_DB_PASSWORD':    'db-pass'
 		'MY_SERVICE_SECRET':     'svc-secret'
+		'GITHUB_PAT':            'github_pat_12345'
+		'AZURE_DEVOPS_PAT':      'ado-pat-67890'
+		'DOCKER_AUTH_CONFIG':    '{"auths":{}}'
+		'NPM_AUTH':              'npm-auth-value'
 	}
 	filtered := approved_shell_environment_from(env)
 
@@ -795,7 +799,8 @@ fn test_approved_shell_environment_strips_secrets_and_preserves_toolchain() {
 	// Veasel and provider secrets are stripped
 	for secret_key in ['VEASEL_API_TOKEN', 'VEASEL_PROXY_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
 		'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'MISTRAL_API_KEY', 'DEEPSEEK_API_KEY', 'XAI_API_KEY',
-		'GITHUB_TOKEN', 'GH_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'CUSTOM_DB_PASSWORD', 'MY_SERVICE_SECRET'] {
+		'GITHUB_TOKEN', 'GH_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'CUSTOM_DB_PASSWORD', 'MY_SERVICE_SECRET',
+		'GITHUB_PAT', 'AZURE_DEVOPS_PAT', 'DOCKER_AUTH_CONFIG', 'NPM_AUTH'] {
 		assert secret_key !in filtered, 'expected ${secret_key} to be stripped from approved shell env'
 	}
 }

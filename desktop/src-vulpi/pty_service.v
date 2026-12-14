@@ -246,9 +246,21 @@ fn pty_path_dirname(path string) string {
 	return normalized[..idx]
 }
 
+fn has_dot_path_segment(path string) bool {
+	for seg in path.replace('\\', '/').split('/') {
+		if seg == '.' || seg == '..' {
+			return true
+		}
+	}
+	return false
+}
+
 fn is_trusted_shell_dir(dir string) bool {
 	if dir == '' {
 		return true
+	}
+	if has_dot_path_segment(dir) {
+		return false
 	}
 	if dir in trusted_posix_shell_dirs {
 		return true
@@ -300,6 +312,9 @@ pub fn validate_pty_shell_command_with_env(cmd string, args []string, user_shell
 			return error('cmd ${trimmed} is not an allowed interactive shell')
 		}
 		if trimmed.contains('/') || trimmed.contains('\\') {
+			if has_dot_path_segment(trimmed) {
+				return error('cmd ${trimmed} must not contain . or .. path segments')
+			}
 			dir := pty_path_dirname(trimmed)
 			if !is_trusted_shell_dir(dir) {
 				return error('cmd ${trimmed} is not in a trusted shell directory')

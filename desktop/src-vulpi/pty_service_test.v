@@ -44,6 +44,8 @@ fn test_pty_service_spawn_io_tail_and_dispose() {
 	assert info.rows == 24
 	assert svc.list().len == 1
 
+	// Wait briefly for the interactive shell to initialize before writing
+	time.sleep(100 * time.millisecond)
 	$if windows {
 		assert svc.write(info.id, 'echo hello-vulpi-pty\r\nexit\r\n')
 	} $else {
@@ -51,7 +53,7 @@ fn test_pty_service_spawn_io_tail_and_dispose() {
 	}
 
 	// Wait briefly for PTY output and exit
-	deadline := time.now().unix_milli() + 3000
+	deadline := time.now().unix_milli() + 5000
 	for time.now().unix_milli() < deadline {
 		if svc.tail(info.id).contains('hello-vulpi-pty') {
 			sessions := svc.list()
@@ -83,10 +85,11 @@ fn test_pty_interactive_write_resize_and_signal() {
 			cmd:   '/bin/sh'
 		}) or { panic(err) }
 
+		time.sleep(100 * time.millisecond)
 		assert svc.resize(info.id, 132, 40)
 		assert svc.write(info.id, 'printf "GOT:%s\\n" "ping-pty"\n')
 
-		deadline := time.now().unix_milli() + 3000
+		deadline := time.now().unix_milli() + 5000
 		for time.now().unix_milli() < deadline {
 			if svc.tail(info.id).contains('GOT:ping-pty') {
 				break
@@ -122,9 +125,12 @@ fn test_pty_shell_command_allowlist_and_flag_validation() {
 	assert custom_cmd == '/opt/custom/bin/elvish'
 	assert custom_args == ['--login']
 
-	// Reject arbitrary non-shell commands and untrusted paths
+	// Reject arbitrary non-shell commands, untrusted paths, and traversal segments
 	for bad_cmd in ['', 'curl', 'python3', 'node', '/bin/rm', '/usr/bin/env', '/tmp/evil/bash',
-		'/tmp/sh', 'bash\0evil', 'sh\nid'] {
+		'/tmp/sh', 'bash\0evil', 'sh\nid',
+		'C:\\Program Files\\PowerShell\\..\\..\\..\\Users\\attacker\\pwsh.exe',
+		'C:\\Windows\\System32\\WindowsPowerShell\\..\\attacker\\powershell.exe', '/usr/bin/../tmp/bash',
+		'/bin/./sh'] {
 		if _, _ := validate_pty_shell_command_with_env(bad_cmd, [], '/bin/zsh') {
 			assert false, 'expected ${bad_cmd} to be rejected'
 		}

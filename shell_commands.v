@@ -956,8 +956,9 @@ const approved_shell_secret_env_names = ['VEASEL_API_TOKEN', 'VEASEL_PROXY_TOKEN
 	'DEEPSEEK_API_KEY', 'XAI_API_KEY', 'COHERE_API_KEY', 'GROQ_API_KEY', 'TOGETHER_API_KEY',
 	'FIREWORKS_API_KEY', 'PERPLEXITY_API_KEY', 'CEREBRAS_API_KEY', 'HUGGINGFACE_API_KEY', 'HF_TOKEN',
 	'AZURE_OPENAI_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',
-	'GITHUB_TOKEN', 'GH_TOKEN', 'GITLAB_TOKEN', 'GL_TOKEN', 'NPM_TOKEN', 'PYPI_TOKEN', 'SLACK_TOKEN',
-	'DISCORD_TOKEN', 'LINEAR_API_KEY', 'JIRA_API_TOKEN', 'CLICKUP_API_KEY']
+	'GITHUB_TOKEN', 'GH_TOKEN', 'GITLAB_TOKEN', 'GL_TOKEN', 'NPM_TOKEN', 'NPM_AUTH',
+	'DOCKER_AUTH_CONFIG', 'PYPI_TOKEN', 'SLACK_TOKEN', 'DISCORD_TOKEN', 'LINEAR_API_KEY',
+	'JIRA_API_TOKEN', 'CLICKUP_API_KEY']
 
 // is_secret_shell_env_var reports whether an environment variable name holds
 // Veasel or provider/host credentials that must never be forwarded into
@@ -971,7 +972,8 @@ fn is_secret_shell_env_var(key string) bool {
 		return true
 	}
 	if upper.contains('API_KEY') || upper.contains('APIKEY') || upper.ends_with('_KEY')
-		|| upper == 'KEY' || upper.contains('TOKEN') || upper.contains('SECRET')
+		|| upper == 'KEY' || upper.ends_with('_PAT') || upper == 'PAT' || upper.ends_with('_AUTH')
+		|| upper.contains('AUTH_CONFIG') || upper.contains('TOKEN') || upper.contains('SECRET')
 		|| upper.contains('PASSWORD') || upper.contains('PASSWD')
 		|| upper.contains('CREDENTIAL') || upper.contains('PRIVATE_KEY') {
 		return true

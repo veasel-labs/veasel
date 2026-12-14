@@ -132,11 +132,13 @@ pub fn is_safe_external_url(raw string) bool {
 	return scheme == 'https' || scheme == 'http' || scheme == 'mailto'
 }
 
-const blocked_open_path_extensions = ['.sh', '.exe', '.bat', '.cmd', '.ps1', '.vbs', '.vbe', '.appimage',
-	'.desktop', '.command', '.msi', '.scr', '.hta', '.wsf', '.com', '.pif']
+const blocked_open_path_extensions = ['.sh', '.bash', '.zsh', '.run', '.exe', '.bat', '.cmd', '.ps1',
+	'.vbs', '.vbe', '.js', '.mjs', '.cjs', '.lnk', '.url', '.appimage', '.desktop', '.command',
+	'.pkg', '.dmg', '.msi', '.scr', '.hta', '.wsf', '.com', '.pif']
 
 pub fn has_blocked_open_path_extension(target_path string) bool {
-	ext := os.file_ext(target_path.trim_space()).to_lower()
+	cleaned := target_path.trim_space().trim_right('. ')
+	ext := os.file_ext(cleaned).to_lower()
 	return ext != '' && ext in blocked_open_path_extensions
 }
 

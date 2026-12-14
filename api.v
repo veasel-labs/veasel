@@ -2946,6 +2946,11 @@ fn stream_events(mut ctx Context, store &Store, start_after int) {
 			stream.send_message(id: ev.id.str(), event: ev.type, data: payload) or { return }
 			cursor = ev.id
 		} else if overflowed || (ev.id == 0 && ev.type.len == 0) || ev.id > cursor {
+			// Coalesce any already-queued wakeup notifications before querying SQLite
+			// so an N-event burst does not trigger N-1 redundant empty queries.
+			mut pending := Event{}
+			for sub.ch.try_pop(mut pending) == .success {}
+			_ = sub.take_overflow()
 			cursor = drain_sse_events(mut stream, store, cursor) or { return }
 		}
 		if time.since(last_heartbeat) >= sse_heartbeat_interval {

@@ -14,6 +14,7 @@ cost_schedule_test.v
 cross_provider_subagent_acceptance_test.v
 eval_otlp_test.v
 eval_test.v
+event_bus_test.v
 execution_policy_test.v
 goal_capabilities_test.v
 goal_dispatch_test.v

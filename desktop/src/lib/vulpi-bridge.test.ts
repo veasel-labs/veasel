@@ -38,6 +38,27 @@ describe('vulpi-bridge', () => {
       if (cmd === 'desktop.open_path') return { ok: Boolean((args as { path?: string })?.path) };
       if (cmd === 'desktop.pty.write') return JSON.stringify({ ok: true });
       if (cmd === 'desktop.pty.tail') return JSON.stringify({ tail: 'hello\n' });
+      if (cmd === 'desktop.pty.snapshot') {
+        return JSON.stringify({
+          backend: 'libghostty-vt',
+          seq: 4,
+          cols: 120,
+          rows: 30,
+          screen: 'primary',
+          scrollbackRows: 2,
+          totalRows: 32,
+          title: 'shell',
+          pwd: 'file://localhost/tmp/repo',
+          fgDefault: '#e9e1cf',
+          bgDefault: '#161510',
+          cursor: { x: 0, y: 1, visible: true, blinking: false, style: 'block' },
+          plainText: 'hello',
+          vtSequence: 'hello',
+          rowsData: [],
+          oscEvents: [],
+        });
+      }
+      if (cmd === 'desktop.pty.encode_key') return JSON.stringify({ ok: true, data: '\x03', bytes: [3] });
       return 'null';
     });
 
@@ -59,6 +80,16 @@ describe('vulpi-bridge', () => {
     await expect(window.atk!.openPath!('/tmp/a.md')).resolves.toBe(true);
     await expect(window.atk!.ptyWrite('p1', 'ls\n')).resolves.toBe(true);
     await expect(window.atk!.ptyTail('p1')).resolves.toBe('hello\n');
+    await expect(window.atk!.ptySnapshot!('p1')).resolves.toMatchObject({
+      backend: 'libghostty-vt',
+      seq: 4,
+      title: 'shell',
+    });
+    await expect(window.atk!.ptyEncodeKey!('p1', { key: 'c', mods: ['ctrl'], utf8: 'c' })).resolves.toEqual({
+      ok: true,
+      data: '\x03',
+      bytes: [3],
+    });
 
     const ptyChunks: Array<{ id: string; chunk: string }> = [];
     const unsub = window.atk!.onPtyData((ev) => ptyChunks.push(ev));

@@ -122,6 +122,79 @@ export interface PtySessionInfo {
 export interface PtyDataEvent {
   id: string;
   chunk: string;
+  seq?: number;
+}
+
+export interface PtyVtCell {
+  x: number;
+  text: string;
+  fg: string;
+  bg: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  faint: boolean;
+  inverse: boolean;
+  strikethrough: boolean;
+  selected: boolean;
+}
+
+export interface PtyVtRow {
+  y: number;
+  text: string;
+  cells: PtyVtCell[];
+}
+
+export interface PtyVtCursor {
+  x: number;
+  y: number;
+  visible: boolean;
+  blinking: boolean;
+  style: 'block' | 'bar' | 'underline' | 'block_hollow';
+}
+
+export interface PtyVtOscEvent {
+  kind: string;
+  value: string;
+  title: string;
+  body: string;
+}
+
+export interface PtyVtSnapshot {
+  backend: 'libghostty-vt' | 'fallback' | string;
+  seq: number;
+  cols: number;
+  rows: number;
+  screen: 'primary' | 'alternate' | string;
+  scrollbackRows: number;
+  totalRows: number;
+  title: string;
+  pwd: string;
+  fgDefault: string;
+  bgDefault: string;
+  cursor: PtyVtCursor;
+  plainText: string;
+  vtSequence: string;
+  rowsData: PtyVtRow[];
+  oscEvents: PtyVtOscEvent[];
+}
+
+export type PtyKeyAction = 'press' | 'repeat' | 'release';
+
+export interface PtyEncodeKeyInput {
+  key: string;
+  action?: PtyKeyAction;
+  mods?: string[];
+  utf8?: string;
+  composing?: boolean;
+  unshiftedCodepoint?: number;
+  write?: boolean;
+}
+
+export interface PtyEncodeKeyResult {
+  ok: boolean;
+  data: string;
+  bytes: number[];
 }
 
 export interface PtyExitEvent {
@@ -159,6 +232,8 @@ export interface AtkBridge {
   openPath?: (targetPath: string) => Promise<boolean>;
   ptyList: () => Promise<PtySessionInfo[]>;
   ptyTail: (id: string) => Promise<string>;
+  ptySnapshot?: (id: string, options?: { includeCells?: boolean }) => Promise<PtyVtSnapshot | null>;
+  ptyEncodeKey?: (id: string, input: PtyEncodeKeyInput) => Promise<PtyEncodeKeyResult>;
   ptyCreate: (options: PtyCreateOptions) => Promise<PtySessionInfo | null>;
   ptyWrite: (id: string, data: string) => Promise<boolean>;
   ptyResize: (id: string, cols: number, rows: number) => Promise<boolean>;

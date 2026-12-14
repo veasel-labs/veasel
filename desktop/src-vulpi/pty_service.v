@@ -11,6 +11,7 @@ pub const max_pty_budget_seconds = 31_536_000
 
 pub type PtyDefaultCwdFn = fn () string
 pub type PtyDataCallbackFn = fn (id string, chunk string)
+pub type PtyDataSeqCallbackFn = fn (id string, chunk string, seq u64)
 pub type PtyExitCallbackFn = fn (id string, exit_code int, exit_reason string)
 
 pub struct PtyCreateOptions {
@@ -122,6 +123,7 @@ mut:
 	tail              string
 	disposed          bool
 	handle            &NativePtyHandle = unsafe { nil }
+	vt                &PtyVtEmulator   = unsafe { nil }
 }
 
 fn (s &PtySession) to_info() TerminalSessionInfo {
@@ -181,10 +183,11 @@ pub mut:
 	default_cwd_fn PtyDefaultCwdFn = unsafe { nil }
 	home_dir       string
 mut:
-	mu             &sync.Mutex = sync.new_mutex()
-	sessions       map[string]&PtySession
-	data_callbacks []PtyDataCallbackFn
-	exit_callbacks []PtyExitCallbackFn
+	mu                 &sync.Mutex = sync.new_mutex()
+	sessions           map[string]&PtySession
+	data_callbacks     []PtyDataCallbackFn
+	data_seq_callbacks []PtyDataSeqCallbackFn
+	exit_callbacks     []PtyExitCallbackFn
 }
 
 pub fn new_pty_service(default_cwd_fn PtyDefaultCwdFn, home_dir string) &PtyService {
@@ -200,6 +203,15 @@ pub fn (mut s PtyService) on_data(cb PtyDataCallbackFn) {
 	}
 	s.mu.lock()
 	s.data_callbacks << cb
+	s.mu.unlock()
+}
+
+pub fn (mut s PtyService) on_data_seq(cb PtyDataSeqCallbackFn) {
+	if cb == unsafe { nil } {
+		return
+	}
+	s.mu.lock()
+	s.data_seq_callbacks << cb
 	s.mu.unlock()
 }
 
@@ -367,7 +379,12 @@ pub fn (mut s PtyService) create(opts PtyCreateOptions) !TerminalSessionInfo {
 	rows := if opts.rows > 0 { opts.rows } else { 30 }
 	cwd := s.resolve_cwd(opts.cwd)!
 	id := generate_uuid_v4()
-	handle := native_pty_spawn(validated_cmd, validated_args, cwd, cols, rows)!
+	mut handle := native_pty_spawn(validated_cmd, validated_args, cwd, cols, rows)!
+	mut vt := new_pty_vt_emulator(cols, rows, fn [mut handle] (reply []u8) {
+		if reply.len > 0 {
+			handle.write_bytes(reply)
+		}
+	})
 	mut sess := &PtySession{
 		id:                id
 		agent:             opts.agent
@@ -386,6 +403,7 @@ pub fn (mut s PtyService) create(opts PtyCreateOptions) !TerminalSessionInfo {
 		rows:              rows
 		created_at:        time.utc().format_rfc3339()
 		handle:            handle
+		vt:                vt
 	}
 	s.mu.lock()
 	s.sessions[id] = sess
@@ -427,6 +445,51 @@ pub fn (mut s PtyService) tail(id string) string {
 	return ''
 }
 
+pub fn (mut s PtyService) snapshot(id string, include_cells bool) ?PtyVtSnapshot {
+	s.mu.lock()
+	sess := s.sessions[id] or {
+		s.mu.unlock()
+		return none
+	}
+	if sess.disposed || sess.vt == unsafe { nil } {
+		s.mu.unlock()
+		return none
+	}
+	mut vt := sess.vt
+	s.mu.unlock()
+	return vt.snapshot(include_cells)
+}
+
+pub fn (mut s PtyService) format(id string, fmt string) ?string {
+	s.mu.lock()
+	sess := s.sessions[id] or {
+		s.mu.unlock()
+		return none
+	}
+	if sess.disposed || sess.vt == unsafe { nil } {
+		s.mu.unlock()
+		return none
+	}
+	mut vt := sess.vt
+	s.mu.unlock()
+	return vt.format(fmt)
+}
+
+pub fn (mut s PtyService) encode_key(id string, input PtyVtKeyInput) ![]u8 {
+	s.mu.lock()
+	sess := s.sessions[id] or {
+		s.mu.unlock()
+		return error('pty session not found')
+	}
+	if sess.disposed || sess.vt == unsafe { nil } {
+		s.mu.unlock()
+		return error('pty session is closed')
+	}
+	mut vt := sess.vt
+	s.mu.unlock()
+	return vt.encode_key(input)
+}
+
 pub fn (mut s PtyService) write(id string, data string) bool {
 	s.mu.lock()
 	mut sess := s.sessions[id] or {
@@ -443,6 +506,9 @@ pub fn (mut s PtyService) write(id string, data string) bool {
 }
 
 pub fn (mut s PtyService) resize(id string, cols int, rows int) bool {
+	if cols <= 0 || rows <= 0 {
+		return false
+	}
 	s.mu.lock()
 	mut sess := s.sessions[id] or {
 		s.mu.unlock()
@@ -455,7 +521,11 @@ pub fn (mut s PtyService) resize(id string, cols int, rows int) bool {
 	sess.cols = cols
 	sess.rows = rows
 	mut h := sess.handle
+	mut vt := sess.vt
 	s.mu.unlock()
+	if vt != unsafe { nil } {
+		vt.resize(cols, rows)
+	}
 	return h.resize(cols, rows)
 }
 
@@ -486,11 +556,16 @@ pub fn (mut s PtyService) close(id string) bool {
 	sess.exit_reason = 'user-stop'
 	sess.disposed = true
 	mut h := sess.handle
+	mut vt := sess.vt
+	sess.vt = unsafe { nil }
 	s.sessions.delete(id)
 	s.mu.unlock()
 	if h != unsafe { nil } {
 		h.send_signal('kill')
 		h.close_handle()
+	}
+	if vt != unsafe { nil } {
+		vt.close()
 	}
 	return true
 }
@@ -510,6 +585,10 @@ pub fn (mut s PtyService) dispose() {
 			sess.handle.send_signal('kill')
 			sess.handle.close_handle()
 		}
+		if sess.vt != unsafe { nil } {
+			sess.vt.close()
+			sess.vt = unsafe { nil }
+		}
 	}
 }
 
@@ -522,20 +601,30 @@ fn (mut s PtyService) pump_pty(mut sess PtySession) {
 			break
 		}
 		mut h := sess.handle
+		mut vt := sess.vt
 		s.mu.unlock()
 
 		n := h.read_chunk(mut buf)
 		if n <= 0 {
 			break
 		}
-		chunk := buf[..n].bytestr()
+		raw_slice := buf[..n].clone()
+		chunk := raw_slice.bytestr()
+		mut seq := u64(0)
+		if vt != unsafe { nil } {
+			seq = vt.write_bytes(raw_slice)
+		}
 		s.mu.lock()
 		sess.tail = append_pty_tail(sess.tail, chunk)
 		cbs := s.data_callbacks.clone()
+		seq_cbs := s.data_seq_callbacks.clone()
 		sess_id := sess.id
 		s.mu.unlock()
 		for cb in cbs {
 			cb(sess_id, chunk)
+		}
+		for cb in seq_cbs {
+			cb(sess_id, chunk, seq)
 		}
 	}
 

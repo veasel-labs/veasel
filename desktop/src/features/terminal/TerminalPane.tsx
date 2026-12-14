@@ -4,11 +4,38 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
+import { parseOsc7Path, type SessionMetadata } from '../../data/terminal';
 import { TERMINAL_OPTIONS } from '../../design/terminalTheme';
-import type { PtyExitEvent, PtySessionInfo } from '../../types/desktop-bridge';
+import type { PtyExitEvent, PtySessionInfo, PtyVtSnapshot } from '../../types/desktop-bridge';
 import { Button, ConfirmAction, StatusBadge } from '../../ui';
 import { sessionState } from './sessionState';
 import styles from './terminal.module.css';
+
+function reconcileSnapshotReplay(
+  term: Terminal,
+  snap: PtyVtSnapshot,
+  pending: Array<{ chunk: string; seq?: number }>,
+): number {
+  const vtSeq = snap.vtSequence;
+  if (vtSeq) {
+    const needsAltEnter =
+      snap.screen === 'alternate' &&
+      !vtSeq.includes('\x1b[?1049h') &&
+      !vtSeq.includes('\x1b[?1047h') &&
+      !vtSeq.includes('\x1b[?47h');
+    term.write(needsAltEnter ? `\x1b[?1049h${vtSeq}` : vtSeq);
+  } else if (snap.plainText) {
+    term.write(snap.plainText.replace(/\n/g, '\r\n'));
+  }
+  let maxSeq = snap.seq;
+  for (const item of pending) {
+    if (item.seq === undefined || item.seq > snap.seq) {
+      term.write(item.chunk);
+      if (item.seq !== undefined && item.seq > maxSeq) maxSeq = item.seq;
+    }
+  }
+  return maxSeq;
+}
 
 /**
  * One xterm instance. The parent keeps this mounted for the life of the
@@ -17,19 +44,25 @@ import styles from './terminal.module.css';
 export function TerminalPane({
   session,
   run,
+  onMetadata,
   onClose,
   onRestart,
 }: {
   session: PtySessionInfo;
   run?: string;
+  onMetadata?: (patch: SessionMetadata) => void;
   onClose: () => void;
   onRestart: () => void;
 }) {
   const bridge = window.atk;
   const containerRef = useRef<HTMLDivElement>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
+  const onMetadataRef = useRef(onMetadata);
+  onMetadataRef.current = onMetadata;
   const [exitCode, setExitCode] = useState<number | null>(session.exitCode);
   const [exitReason, setExitReason] = useState<PtyExitEvent['exitReason']>(session.exitReason);
+  const [oscTitle, setOscTitle] = useState('');
+  const [oscPwd, setOscPwd] = useState('');
   const [search, setSearch] = useState('');
 
   useEffect(() => {
@@ -46,24 +79,93 @@ export function TerminalPane({
     term.focus();
     searchAddonRef.current = searchAddon;
 
+    let disposed = false;
     let caughtUp = false;
-    const pending: string[] = [];
+    let lastSeq = -1;
+    const pending: Array<{ chunk: string; seq?: number }> = [];
+    const suppressedHandlers: Array<{ dispose: () => void }> = [];
+
+    const suppressDuplicateDaReplies = () => {
+      if (suppressedHandlers.length > 0) return;
+      suppressedHandlers.push(
+        term.parser.registerCsiHandler({ final: 'c' }, () => true),
+        term.parser.registerCsiHandler({ prefix: '>', final: 'c' }, () => true),
+        term.parser.registerCsiHandler({ prefix: '>', final: 'q' }, () => true),
+        term.parser.registerCsiHandler({ final: 'n' }, (params) => {
+          const code = params[0];
+          return code === 5 || code === 6;
+        }),
+      );
+    };
+
     const offData = bridge.onPtyData((event) => {
       if (event.id !== session.id) return;
-      if (caughtUp) term.write(event.chunk);
-      else pending.push(event.chunk);
+      if (caughtUp) {
+        if (event.seq !== undefined && event.seq <= lastSeq) return;
+        if (event.seq !== undefined) lastSeq = event.seq;
+        term.write(event.chunk);
+      } else {
+        pending.push({ chunk: event.chunk, seq: event.seq });
+      }
     });
-    void bridge
-      .ptyTail(session.id)
-      .then((tail) => {
-        if (tail) term.write(tail);
-        for (const chunk of pending) term.write(chunk);
-        pending.length = 0;
-        caughtUp = true;
-      })
-      .catch(() => {
-        caughtUp = true;
-      });
+
+    const attachFromTail = () =>
+      bridge
+        .ptyTail(session.id)
+        .then((tail) => {
+          if (disposed) return;
+          if (tail) term.write(tail);
+          for (const item of pending) term.write(item.chunk);
+          pending.length = 0;
+          caughtUp = true;
+        })
+        .catch(() => {
+          pending.length = 0;
+          caughtUp = true;
+        });
+
+    if (bridge.ptySnapshot) {
+      void bridge
+        .ptySnapshot(session.id)
+        .then((snap) => {
+          if (disposed) return;
+          if (!snap) {
+            return attachFromTail();
+          }
+          if (snap.backend === 'libghostty-vt') {
+            suppressDuplicateDaReplies();
+          }
+          const initialTitle = snap.title || '';
+          const initialPwd = snap.pwd ? parseOsc7Path(snap.pwd) : '';
+          if (initialTitle) setOscTitle(initialTitle);
+          if (initialPwd) setOscPwd(initialPwd);
+          if (initialTitle || initialPwd) {
+            onMetadataRef.current?.({
+              ...(initialTitle ? { title: initialTitle } : {}),
+              ...(initialPwd ? { pwd: initialPwd } : {}),
+            });
+          }
+          lastSeq = reconcileSnapshotReplay(term, snap, pending);
+          pending.length = 0;
+          caughtUp = true;
+        })
+        .catch(() => attachFromTail());
+    } else {
+      void attachFromTail();
+    }
+
+    const onTitle = term.onTitleChange((title) => {
+      setOscTitle(title);
+      onMetadataRef.current?.({ title });
+    });
+    const onOsc7 = term.parser.registerOscHandler(7, (data) => {
+      const nextPwd = parseOsc7Path(data);
+      if (nextPwd) {
+        setOscPwd(nextPwd);
+        onMetadataRef.current?.({ pwd: nextPwd });
+      }
+      return true;
+    });
     const offExit = bridge.onPtyExit((event) => {
       if (event.id === session.id) {
         setExitCode(event.exitCode);
@@ -86,7 +188,11 @@ export function TerminalPane({
     observer.observe(container);
 
     return () => {
+      disposed = true;
       observer.disconnect();
+      for (const h of suppressedHandlers) h.dispose();
+      onTitle.dispose();
+      onOsc7.dispose();
       offData();
       offExit();
       onData.dispose();
@@ -102,19 +208,20 @@ export function TerminalPane({
   const exited = exitCode !== null;
   const state = sessionState(exitCode, exitReason);
   const commandLine = [session.cmd, ...session.args].join(' ');
+  const effectiveCwd = oscPwd || session.cwd;
 
   return (
     <div className={styles.chrome} role="tabpanel" aria-label={session.agent}>
       <div className={styles.chromeBar}>
         <div className={styles.identity}>
           <StatusBadge tone={state.tone} label={state.label} />
-          <span className={styles.chromeTitle} title={`${commandLine} in ${session.cwd}`}>
+          <span className={styles.chromeTitle} title={`${commandLine} in ${effectiveCwd}`}>
             <span className={styles.chromeCmd}>
               {session.agent}
               {run ? ` · ${run}` : ''}
-              {` · ${commandLine}`}
+              {oscTitle ? ` · ${oscTitle}` : ` · ${commandLine}`}
             </span>
-            <span className={styles.chromeCwd}>{session.cwd}</span>
+            <span className={styles.chromeCwd}>{effectiveCwd}</span>
           </span>
         </div>
         <div className={styles.controls}>

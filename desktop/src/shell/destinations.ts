@@ -8,7 +8,8 @@ export interface Destination {
   component: LazyExoticComponent<ComponentType>;
 }
 
-export type DestinationPath = '/focus' | '/world' | '/providers' | '/library' | '/terminal';
+export type DestinationPath =
+  '/focus' | '/code' | '/mission-control' | '/world' | '/providers' | '/library' | '/terminal';
 
 export const DESTINATIONS: readonly Destination[] = [
   {
@@ -16,6 +17,18 @@ export const DESTINATIONS: readonly Destination[] = [
     label: 'Focus',
     question: 'What should we build together in this session?',
     component: lazy(() => import('../features/focus/FocusView')),
+  },
+  {
+    path: '/code',
+    label: 'Code',
+    question: 'Inspect, edit, and diff files in the active workspace.',
+    component: lazy(() => import('../features/code/CodeView')),
+  },
+  {
+    path: '/mission-control',
+    label: 'Mission',
+    question: 'Monitor live sessions, approvals, teamwork, goals, worktrees, and providers.',
+    component: lazy(() => import('../features/mission-control/MissionControlView')),
   },
   {
     path: '/world',

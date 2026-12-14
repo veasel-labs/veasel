@@ -1,0 +1,505 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
+import { useFocusThreads } from '../../data/focus';
+import { authStatusLabel, providerAuthTone } from '../../data/workspace-capabilities';
+import { useSessionContext } from '../../shell/useSessionContext';
+import { Button, Panel, StatusBadge, useReceipts, type Tone } from '../../ui';
+import { ATTENTION_FILTERS, type FleetAttentionFilter } from '../focus/attentionState';
+import { useOptionalFleetAttention } from '../focus/useOptionalFleetAttention';
+import {
+  decideMissionApproval,
+  fetchMissionControlSnapshot,
+  type MissionControlSnapshot,
+  type PendingApprovalItem,
+} from './missionControlApi';
+import styles from './missionControl.module.css';
+
+const AUTO_REFRESH_MS = 10_000;
+
+function goalTone(status: string): Tone {
+  const s = status.toLowerCase();
+  if (s === 'completed' || s === 'accepted' || s === 'succeeded') return 'ok';
+  if (s === 'failed' || s === 'rejected' || s === 'blocked') return 'err';
+  if (s === 'running' || s === 'active' || s === 'in_progress') return 'info';
+  if (s === 'pending' || s === 'admitted') return 'warn';
+  return 'idle';
+}
+
+function teamworkTone(status: string): Tone {
+  if (status === 'completed') return 'ok';
+  if (status === 'failed') return 'err';
+  if (status === 'interviewing') return 'warn';
+  if (status === 'running' || status === 'planning' || status === 'verifying') return 'info';
+  return 'idle';
+}
+
+function formatShortTime(iso: string | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function approvalKindLabel(kind: PendingApprovalItem['kind']): string {
+  switch (kind) {
+    case 'cli':
+      return 'CLI';
+    case 'edit':
+      return 'Edit';
+    case 'command':
+      return 'Shell';
+    case 'mcp':
+      return 'MCP';
+  }
+}
+
+export default function MissionControlView() {
+  const { threads, loaded: threadsLoaded } = useFocusThreads();
+  const fleet = useOptionalFleetAttention();
+  const navigate = useNavigate();
+  const { href } = useSessionContext();
+  const { push: pushReceipt } = useReceipts();
+
+  const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [sessionFilter, setSessionFilter] = useState<FleetAttentionFilter>('all');
+  const [busyApprovalKey, setBusyApprovalKey] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await fetchMissionControlSnapshot(threads);
+      setSnapshot(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load Mission Control telemetry.');
+    } finally {
+      setLoading(false);
+    }
+  }, [threads]);
+
+  useEffect(() => {
+    if (!threadsLoaded) return;
+    void refresh();
+  }, [refresh, threadsLoaded]);
+
+  useEffect(() => {
+    if (!autoRefresh || !threadsLoaded) return;
+    const handle = window.setInterval(() => {
+      void refresh();
+    }, AUTO_REFRESH_MS);
+    return () => window.clearInterval(handle);
+  }, [autoRefresh, refresh, threadsLoaded]);
+
+  const handleApproval = async (approval: PendingApprovalItem, decision: 'approve' | 'reject') => {
+    const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
+    setBusyApprovalKey(key);
+    try {
+      await decideMissionApproval(approval, decision);
+      pushReceipt({
+        tone: decision === 'approve' ? 'ok' : 'warn',
+        title: decision === 'approve' ? `Approved ${approval.title}` : `Denied ${approval.title}`,
+        detail: approval.sessionTitle,
+      });
+      await refresh();
+    } catch (err) {
+      pushReceipt({
+        tone: 'err',
+        title: `Approval action failed`,
+        detail: err instanceof Error ? err.message : 'Request rejected by backend.',
+      });
+    } finally {
+      setBusyApprovalKey(null);
+    }
+  };
+
+  const filteredSessions = useMemo(() => {
+    if (sessionFilter === 'all') return fleet.items;
+    return fleet.items.filter((item) => item.summary.state === sessionFilter);
+  }, [fleet.items, sessionFilter]);
+
+  const readyCliCount = useMemo(
+    () => (snapshot?.cliProviders ?? []).filter((p) => p.installed && p.launchable !== false).length,
+    [snapshot],
+  );
+  const configuredDirectCount = useMemo(
+    () => (snapshot?.directProviders ?? []).filter((p) => p.configured).length,
+    [snapshot],
+  );
+
+  const pendingApprovals = snapshot?.approvals ?? [];
+  const activeTeamwork = snapshot?.teamwork ?? [];
+  const goals = snapshot?.goals ?? [];
+  const worktrees = snapshot?.worktrees ?? [];
+  const cliProviders = snapshot?.cliProviders ?? [];
+  const directProviders = snapshot?.directProviders ?? [];
+
+  return (
+    <div className={styles.mission}>
+      <header className={styles.headerRow}>
+        <div className={styles.headerMeta}>
+          <span className={styles.eyebrow}>Live runtime telemetry</span>
+          <h1 className={styles.title}>Mission Control</h1>
+          <p className={styles.subtitle}>
+            Sessions, pending tool approvals, teamwork runs, goals, worktrees, and provider health directly from the
+            Veasel V backend.
+          </p>
+        </div>
+        <div className={styles.headerActions}>
+          <StatusBadge
+            tone={snapshot?.health.online ? 'ok' : snapshot ? 'err' : 'idle'}
+            label={
+              snapshot?.health.online
+                ? `Backend online${snapshot.health.version ? ` · v${snapshot.health.version}` : ''}`
+                : snapshot
+                  ? 'Backend offline'
+                  : 'Connecting…'
+            }
+          />
+          <Button size="sm" variant={autoRefresh ? 'secondary' : 'ghost'} onClick={() => setAutoRefresh((v) => !v)}>
+            {autoRefresh ? 'Live 10s' : 'Paused'}
+          </Button>
+          <Button size="sm" variant="primary" busy={loading} busyLabel="Syncing…" onClick={() => void refresh()}>
+            Refresh
+          </Button>
+        </div>
+      </header>
+
+      {error ? (
+        <Panel title="Backend sync warning" tone="notice">
+          <p className={styles.emptyNote}>{error}</p>
+        </Panel>
+      ) : null}
+
+      {/* Strictly live telemetry strip — zero hardcoded numbers */}
+      <section className={styles.telemetryStrip} aria-label="Live operational counts">
+        <div className={styles.metricCell}>
+          <span className={styles.metricLabel}>Sessions</span>
+          <span className={styles.metricValue}>{threads.length}</span>
+          <span className={styles.metricSub}>
+            {fleet.counts.working} working · {fleet.counts.idle} idle
+          </span>
+        </div>
+        <div
+          className={styles.metricCell}
+          data-tone={pendingApprovals.length > 0 || fleet.counts.needs_you > 0 ? 'warn' : undefined}
+        >
+          <span className={styles.metricLabel}>Approvals</span>
+          <span className={styles.metricValue}>{pendingApprovals.length}</span>
+          <span className={styles.metricSub}>{fleet.counts.needs_you} sessions need you</span>
+        </div>
+        <div className={styles.metricCell}>
+          <span className={styles.metricLabel}>Teamwork</span>
+          <span className={styles.metricValue}>{activeTeamwork.length}</span>
+          <span className={styles.metricSub}>
+            {activeTeamwork.filter((t) => t.snapshot.run.status === 'running').length} active runs
+          </span>
+        </div>
+        <div className={styles.metricCell}>
+          <span className={styles.metricLabel}>Goals</span>
+          <span className={styles.metricValue}>{goals.length}</span>
+          <span className={styles.metricSub}>{goals.reduce((acc, g) => acc + g.taskCount, 0)} tasks tracked</span>
+        </div>
+        <div className={styles.metricCell}>
+          <span className={styles.metricLabel}>Worktrees</span>
+          <span className={styles.metricValue}>{worktrees.length}</span>
+          <span className={styles.metricSub}>
+            {worktrees.filter((w) => w.locked).length} locked · {worktrees.filter((w) => w.missing).length} missing
+          </span>
+        </div>
+        <div className={styles.metricCell}>
+          <span className={styles.metricLabel}>Providers</span>
+          <span className={styles.metricValue}>{readyCliCount + configuredDirectCount}</span>
+          <span className={styles.metricSub}>
+            {readyCliCount} CLI · {configuredDirectCount} API ready
+          </span>
+        </div>
+        {snapshot?.usage.reported ? (
+          <div className={styles.metricCell}>
+            <span className={styles.metricLabel}>Reported Usage</span>
+            <span className={styles.metricValue}>
+              {(snapshot.usage.inputTokens + snapshot.usage.outputTokens).toLocaleString()} tok
+            </span>
+            <span className={styles.metricSub}>
+              {snapshot.usage.costUsd > 0 ? `$${snapshot.usage.costUsd.toFixed(4)}` : 'Backend reported'}
+            </span>
+          </div>
+        ) : null}
+      </section>
+
+      <div className={styles.columns}>
+        {/* Primary left column: Approvals, Sessions, Teamwork */}
+        <div className={styles.column}>
+          <Panel
+            title="Pending Approvals"
+            tone={pendingApprovals.length > 0 ? 'notice' : 'menu'}
+            meta={
+              pendingApprovals.length > 0
+                ? `${pendingApprovals.length} request${pendingApprovals.length === 1 ? '' : 's'} awaiting your decision`
+                : 'CLI, workspace edit, shell command, and MCP approval queues'
+            }
+          >
+            {pendingApprovals.length === 0 ? (
+              <p className={styles.emptyNote}>No pending approval requests across active sessions.</p>
+            ) : (
+              <div className={styles.list}>
+                {pendingApprovals.map((approval) => {
+                  const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
+                  const busy = busyApprovalKey === key;
+                  return (
+                    <div key={key} className={styles.rowCard}>
+                      <div className={styles.rowMain}>
+                        <div className={styles.rowTitleLine}>
+                          <StatusBadge tone="warn" label={approvalKindLabel(approval.kind)} />
+                          <span className={styles.rowTitle}>{approval.title}</span>
+                          <span className={styles.mono}>{approval.sessionTitle}</span>
+                        </div>
+                        {approval.detail ? (
+                          <span className={styles.rowDetail} title={approval.detail}>
+                            {approval.detail}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className={styles.rowActions}>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          busy={busy}
+                          busyLabel="…"
+                          onClick={() => void handleApproval(approval, 'approve')}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() => void handleApproval(approval, 'reject')}
+                        >
+                          Deny
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => navigate(href('/focus', { thread: approval.sessionId }))}
+                        >
+                          Focus
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Agent Sessions"
+            meta={`${filteredSessions.length} of ${fleet.items.length} sessions · sorted by attention priority`}
+          >
+            <div className={styles.filterBar} role="group" aria-label="Filter sessions by attention">
+              {ATTENTION_FILTERS.map((f) => {
+                const count = f.id === 'all' ? fleet.counts.all : fleet.counts[f.id];
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={styles.filterBtn}
+                    data-active={sessionFilter === f.id}
+                    onClick={() => setSessionFilter(f.id)}
+                  >
+                    {f.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredSessions.length === 0 ? (
+              <p className={styles.emptyNote}>No sessions match this filter.</p>
+            ) : (
+              <div className={styles.list}>
+                {filteredSessions.map(({ thread, summary }) => (
+                  <div key={thread.id} className={styles.rowCard}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitleLine}>
+                        <StatusBadge tone={summary.tone} label={summary.label} />
+                        <span className={styles.rowTitle} title={thread.title || thread.id}>
+                          {thread.title || thread.id}
+                        </span>
+                        {thread.provider ? <StatusBadge tone="idle" label={thread.provider} /> : null}
+                        {thread.model ? <span className={styles.mono}>{thread.model}</span> : null}
+                      </div>
+                      <span className={styles.rowDetail} title={thread.cwd}>
+                        {summary.reason} · {thread.cwd || 'No workspace'} · updated {formatShortTime(thread.updatedAt)}
+                      </span>
+                    </div>
+                    <div className={styles.rowActions}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => navigate(href('/focus', { thread: thread.id }))}
+                      >
+                        Focus
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => navigate(href('/code', { session: thread.id }))}>
+                        Code
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel title="Teamwork & Swarms" meta="Live multi-agent /teamwork runs across active sessions">
+            {activeTeamwork.length === 0 ? (
+              <p className={styles.emptyNote}>No active or recent teamwork runs reported by the backend.</p>
+            ) : (
+              <div className={styles.list}>
+                {activeTeamwork.map(({ sessionId, sessionTitle, snapshot: snap }) => {
+                  const totalTasks = snap.tasks.length;
+                  const doneTasks = snap.tasks.filter((t) => t.status === 'completed').length;
+                  return (
+                    <div key={`${sessionId}:${snap.run.id}`} className={styles.rowCard}>
+                      <div className={styles.rowMain}>
+                        <div className={styles.rowTitleLine}>
+                          <StatusBadge tone={teamworkTone(snap.run.status)} label={snap.run.status} />
+                          <span className={styles.rowTitle}>{snap.run.goal || snap.run.id}</span>
+                        </div>
+                        <span className={styles.rowDetail}>
+                          {sessionTitle} · {snap.members.length} members · {doneTasks}/{totalTasks} tasks complete
+                        </span>
+                      </div>
+                      <div className={styles.rowActions}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => navigate(href('/focus', { thread: sessionId }))}
+                        >
+                          Inspect
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+        </div>
+
+        {/* Secondary right column: Goals, Worktrees, Provider Health */}
+        <div className={styles.column}>
+          <Panel title="Goals" meta="Admitted goals from /v1/goals">
+            {goals.length === 0 ? (
+              <p className={styles.emptyNote}>No goals admitted on this Veasel runtime yet.</p>
+            ) : (
+              <div className={styles.list}>
+                {goals.map((goal) => (
+                  <div key={goal.id} className={styles.rowCard}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitleLine}>
+                        <StatusBadge tone={goalTone(goal.status)} label={goal.status} />
+                        <span className={styles.rowTitle}>{goal.title}</span>
+                      </div>
+                      <span className={styles.rowDetail}>
+                        {goal.completedTaskCount}/{goal.taskCount} tasks
+                        {goal.delivery_mode ? ` · ${goal.delivery_mode}` : ''}
+                        {goal.deadline ? ` · due ${goal.deadline}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel title="Git Worktrees" meta="Live worktrees discovered across session repositories">
+            {worktrees.length === 0 ? (
+              <p className={styles.emptyNote}>No Git worktrees reported for active session directories.</p>
+            ) : (
+              <div className={styles.list}>
+                {worktrees.map((wt) => (
+                  <div key={wt.path} className={styles.rowCard}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitleLine}>
+                        <span className={styles.rowTitle}>{wt.branch || '(detached)'}</span>
+                        {wt.is_main ? <StatusBadge tone="info" label="main" /> : null}
+                        {wt.locked ? <StatusBadge tone="warn" label="locked" /> : null}
+                        {wt.missing ? <StatusBadge tone="err" label="missing" /> : null}
+                      </div>
+                      <span className={styles.rowDetail} title={wt.path}>
+                        {wt.head ? `${wt.head.slice(0, 8)} · ` : ''}
+                        {wt.path}
+                      </span>
+                    </div>
+                    <div className={styles.rowActions}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => navigate(href('/code', { session: wt.sessionId }))}
+                      >
+                        Code
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Provider Health"
+            meta="Installed CLI harnesses & configured direct-API providers"
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => navigate(href('/providers'))}>
+                Configure
+              </Button>
+            }
+          >
+            {cliProviders.length === 0 && directProviders.length === 0 ? (
+              <p className={styles.emptyNote}>Waiting for provider inventory from the backend.</p>
+            ) : (
+              <div className={styles.list}>
+                {cliProviders.map((provider) => (
+                  <div key={`cli:${provider.id}`} className={styles.rowCard}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitleLine}>
+                        <StatusBadge
+                          tone={provider.installed ? providerAuthTone(provider.auth_state) : 'idle'}
+                          label={provider.installed ? authStatusLabel(provider.auth_state) : 'Not installed'}
+                        />
+                        <span className={styles.rowTitle}>{provider.name}</span>
+                      </div>
+                      <span className={styles.rowDetail}>
+                        {provider.protocol}
+                        {provider.version ? ` · ${provider.version}` : ''}
+                        {provider.launch_reason ? ` · ${provider.launch_reason}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+                {directProviders.map((dp) => (
+                  <div key={`api:${dp.provider}`} className={styles.rowCard}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitleLine}>
+                        <StatusBadge
+                          tone={dp.configured ? 'ok' : 'idle'}
+                          label={dp.configured ? 'API ready' : 'Unconfigured'}
+                        />
+                        <span className={styles.rowTitle}>{dp.provider}</span>
+                        {dp.isDefault ? <StatusBadge tone="info" label="default" /> : null}
+                      </div>
+                      {dp.model ? <span className={styles.rowDetail}>{dp.model}</span> : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+        </div>
+      </div>
+    </div>
+  );
+}

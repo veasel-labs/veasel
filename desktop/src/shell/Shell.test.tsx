@@ -58,6 +58,14 @@ vi.mock('../features/focus/FocusView', () => ({
   default: () => <h1>Focus workspace</h1>,
 }));
 
+vi.mock('../features/code/CodeView', () => ({
+  default: () => <h1>Code Workbench</h1>,
+}));
+
+vi.mock('../features/mission-control/MissionControlView', () => ({
+  default: () => <h1>Mission Control</h1>,
+}));
+
 function noopFocusBridge(): FocusBridge {
   return {
     providers: async () => [],
@@ -95,6 +103,26 @@ describe('Shell routing for #/library', () => {
     expect(libraryLink).toBeDefined();
     expect(libraryLink).toHaveAttribute('aria-current', 'page');
     expect(libraryLink?.getAttribute('href')).toContain('#/library');
+  });
+
+  it('routes #/code to CodeView and highlights the Code nav item', async () => {
+    window.location.hash = '#/code';
+    render(<Shell />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Code Workbench' })).toBeInTheDocument();
+    const nav = screen.getByRole('navigation', { name: 'Destinations' });
+    const codeLink = Array.from(nav.querySelectorAll('a')).find((link) => link.textContent?.includes('Code'));
+    expect(codeLink).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('routes #/mission-control to MissionControlView and highlights the Mission nav item', async () => {
+    window.location.hash = '#/mission-control';
+    render(<Shell />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Mission Control' })).toBeInTheDocument();
+    const nav = screen.getByRole('navigation', { name: 'Destinations' });
+    const missionLink = Array.from(nav.querySelectorAll('a')).find((link) => link.textContent?.includes('Mission'));
+    expect(missionLink).toHaveAttribute('aria-current', 'page');
   });
 
   it('still redirects unknown hash routes to #/focus', async () => {

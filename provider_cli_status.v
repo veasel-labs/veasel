@@ -19,16 +19,24 @@ pub:
 	id                      string
 	name                    string
 	exec                    string
+	binary_names            []string
+	version_args            []string
 	protocol                string
 	installed               bool
 	version                 string
 	auth_probe_present      bool
+	auth_check              []string
 	auth_state              string
 	auth_method             string
 	account_mode            string
 	auth_error              string
 	permission_modes        []string
 	session_resume_verified bool
+	supports_streaming_json bool
+	supports_session_resume bool
+	supports_mcp            bool
+	supports_approvals      bool
+	status                  string
 	usage_reporting         string
 	launchable              bool
 	launch_reason           string
@@ -77,6 +85,8 @@ fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, ve
 		spec.launch_blocked_reason
 	} else if spec.protocol == 'unknown' {
 		'${spec.name} protocol is not verified; refusing to launch'
+	} else if !provider_cli_protocol_wired(spec.protocol) {
+		'${spec.name} is experimental (discovery/adapter-only): protocol ${spec.protocol} is not yet wired for Veasel session turns'
 	} else if spec.permission_modes.len == 0 {
 		'${spec.name} has no verified permission mode; refusing to launch'
 	} else {
@@ -86,16 +96,24 @@ fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, ve
 		id:                      spec.id
 		name:                    spec.name
 		exec:                    spec.exec
+		binary_names:            provider_cli_candidate_binaries(spec)
+		version_args:            provider_cli_version_args(spec)
 		protocol:                spec.protocol
 		installed:               installed_path.len > 0
 		version:                 version.trim_space()
 		auth_probe_present:      auth_probe_present
+		auth_check:              provider_cli_auth_check_args(spec)
 		auth_state:              state
 		auth_method:             auth.method
 		account_mode:            auth.account_mode
 		auth_error:              auth.error
 		permission_modes:        spec.permission_modes
 		session_resume_verified: spec.session_resume_verified
+		supports_streaming_json: spec.supports_streaming_json
+		supports_session_resume: spec.supports_session_resume
+		supports_mcp:            spec.supports_mcp
+		supports_approvals:      spec.supports_approvals
+		status:                  provider_cli_status_label(spec)
 		usage_reporting:         spec.usage_reporting
 		launchable:              launch_reason.len == 0
 		launch_reason:           launch_reason
@@ -268,18 +286,36 @@ fn run_provider_cli_status_command(executable string, args []string) !ProviderCl
 }
 
 fn provider_cli_probe(spec ProviderCliSpec) ProviderCliStatus {
-	installed_path := os.find_abs_path_of_executable(spec.exec) or { '' }
+	mut installed_path := ''
 	mut version := ''
-	if installed_path.len > 0 {
-		result := run_provider_cli_status_command(installed_path, ['--version']) or {
-			ProviderCliStatusCommandResult{}
+	for candidate in provider_cli_candidate_binaries(spec) {
+		found := os.find_abs_path_of_executable(candidate) or { continue }
+		if found.len == 0 {
+			continue
 		}
+		mut probe_args := provider_cli_version_args(spec)
+		if spec.id == 'copilot-cli' && candidate == 'gh' {
+			// `gh` alone is not GitHub Copilot CLI; require the copilot subcommand to succeed.
+			probe_args = ['copilot', '--version']
+		}
+		result := run_provider_cli_status_command(found, probe_args) or {
+			if spec.id == 'copilot-cli' && candidate == 'gh' {
+				continue
+			}
+			installed_path = found
+			break
+		}
+		if spec.id == 'copilot-cli' && candidate == 'gh' && result.code != 0 {
+			continue
+		}
+		installed_path = found
 		if result.code == 0 {
 			lines := result.stdout.split_into_lines()
 			if lines.len > 0 {
 				version = lines[0]
 			}
 		}
+		break
 	}
 	mut auth_present := false
 	if spec.auth_probe_path.len > 0 {

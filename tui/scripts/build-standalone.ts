@@ -3,13 +3,12 @@ import { dirname, resolve } from "node:path"
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 
 const args = process.argv.slice(2)
-const useClassic = args.includes("--classic")
-const positional = args.filter((arg) => arg !== "--classic" && arg !== "--solid")
+const positional = args.filter((arg) => arg !== "--solid")
 const [target, outputPath] = positional
 const supportedTargets = new Set(["bun-linux-x64", "bun-darwin-arm64", "bun-windows-x64"])
 if (!target || !supportedTargets.has(target) || !outputPath) {
   throw new Error(
-    `usage: bun run scripts/build-standalone.ts <${[...supportedTargets].join("|")}> <output-path> [--classic]`,
+    `usage: bun run scripts/build-standalone.ts <${[...supportedTargets].join("|")}> <output-path>`,
   )
 }
 
@@ -27,11 +26,7 @@ if (target.startsWith("bun-linux-")) {
   define["process.env.OPENTUI_LIBC"] = JSON.stringify("glibc")
 }
 
-// Solid OpenTUI is the default standalone entry. `--classic` remains an
-// emergency escape hatch for the imperative shell.
-const entry = useClassic
-  ? resolve(import.meta.dir, "../src/classic-main.ts")
-  : resolve(import.meta.dir, "../src/entry.ts")
+const entry = resolve(import.meta.dir, "../src/entry.ts")
 
 const outfile = resolve(outputPath)
 const result = await Bun.build({
@@ -39,7 +34,7 @@ const result = await Bun.build({
   compile: { target, outfile },
   define,
   minify: true,
-  plugins: useClassic ? [] : [createSolidTransformPlugin()],
+  plugins: [createSolidTransformPlugin()],
 })
 if (!result.success) {
   for (const log of result.logs) console.error(log)
@@ -76,5 +71,5 @@ for (const filename of legalFiles) {
   copyFileSync(resolve(packageDirectory, filename), resolve(legalOutput, filename))
 }
 console.log(
-  `Built standalone ${target} TUI (${useClassic ? "classic" : "solid"}) at ${outfile} with ${nativeOutput} and ${legalFiles.length} notices`,
+  `Built standalone ${target} TUI (solid) at ${outfile} with ${nativeOutput} and ${legalFiles.length} notices`,
 )

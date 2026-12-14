@@ -1,5 +1,5 @@
 import type { ModelInfo, Person, ProviderInfo } from '../../lib/api';
-import type { PtyCreateOptions } from '../../types/electron';
+import type { PtyCreateOptions } from '../../types/desktop-bridge';
 
 export type InitialPromptMode = 'positional' | 'opencode-mini' | 'copilot-interactive' | 'unsupported';
 

@@ -1,4 +1,4 @@
-import type { PtyExitEvent, PtySessionInfo } from '../types/electron';
+import type { PtyExitEvent, PtySessionInfo } from '../types/desktop-bridge';
 
 export type TerminalPersonSessionEnd = 'completed' | 'failed' | 'interrupted' | 'stopped' | 'timed_out';
 

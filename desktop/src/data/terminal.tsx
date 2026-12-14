@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { matchWorkstationSession } from '../lib/workstation';
-import type { PtyCreateOptions, PtyExitEvent, PtySessionInfo } from '../types/electron';
+import type { PtyCreateOptions, PtyExitEvent, PtySessionInfo } from '../types/desktop-bridge';
 import { requireClient, useBackend } from './backend';
 import { personSessionEndStatus } from './personSessionStatus';
 import { useSessionContext } from '../shell/useSessionContext';

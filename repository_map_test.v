@@ -631,3 +631,25 @@ fn test_repository_map_symbol_cache_older_build_cannot_replace_newer_entries() {
 	assert cache.entries[new_path].generation == newer_generation
 	assert cache.retained_bytes == new_content.len
 }
+
+fn test_extract_symbol_spans_handles_rust_lifetimes_without_quote_trapping() {
+	rs_src := [
+		"pub fn parse<'a>(input: &'a str) -> Option<&'a str> {",
+		"    let ch = '{';",
+		"    let esc = '\\'';",
+		'    let _s: &\'static str = "ok";',
+		'    if input.len() > 0 && ch != esc {',
+		'        Some(input)',
+		'    } else {',
+		'        None',
+		'    }',
+		'}',
+		'',
+		"pub fn next_fn<'a, 'b>(a: &'a str, _b: &'b str) -> &'a str {",
+		'    a',
+		'}',
+	].join('\n') + '\n'
+	spans := extract_symbol_spans('parser.rs', rs_src)
+	assert spans.any(it.name == 'parse' && it.start_line == 1 && it.end_line == 10), 'unexpected spans: ${spans}'
+	assert spans.any(it.name == 'next_fn' && it.start_line == 12 && it.end_line == 14), 'unexpected spans: ${spans}'
+}

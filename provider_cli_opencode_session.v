@@ -169,13 +169,7 @@ pub fn run_acp_cli_turn_cancellable_with_env(command string, spawn_args []string
 	extra_env map[string]string) !OpencodeCliTurnResult {
 	mut process := os.new_process(command)
 	process.set_args(spawn_args)
-	if extra_env.len > 0 {
-		mut merged := os.environ()
-		for key, value in extra_env {
-			merged[key] = value
-		}
-		process.set_environment(merged)
-	}
+	apply_worker_cli_env(mut process, extra_env)
 	if cwd.len > 0 {
 		process.set_work_folder(cwd)
 	}

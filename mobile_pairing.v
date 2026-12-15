@@ -968,7 +968,8 @@ pub fn (app &App) create_mobile_pairing(mut ctx Context) veb.Result {
 		return json_server_error(mut ctx, 'Unable to create pairing nonce')
 	}
 	host := ctx.req.header.get_custom('Host', exact: false) or { '127.0.0.1:${default_port}' }
-	pair_url := 'http://${host}/mobile#pair=${nonce.code}&spk=${pub_b64u}'
+	scheme := mobile.pairing_scheme()
+	pair_url := '${scheme}://${host}/mobile#pair=${nonce.code}&spk=${pub_b64u}'
 	return ctx.json(MobilePairCreateResponse{
 		nonce:         nonce.nonce
 		code:          nonce.code
@@ -1038,22 +1039,24 @@ pub fn (app &App) complete_mobile_pairing(mut ctx Context) veb.Result {
 }
 
 fn mobile_rate_limit_key(ctx &Context) string {
-	forwarded := ctx.req.header.get_custom('X-Forwarded-For', exact: false) or { '' }
-	if forwarded.trim_space().len > 0 {
-		return forwarded.all_before(',').trim_space()
+	peer := ctx.ip().trim_space()
+	if peer.len > 0 {
+		return peer
 	}
-	host := ctx.req.header.get_custom('Host', exact: false) or { '' }
-	return if host.len > 0 { host.all_before(':') } else { 'default' }
+	return 'unknown-peer'
 }
 
 @['/v1/mobile/triage'; get]
 pub fn (app &App) get_mobile_triage(mut ctx Context) veb.Result {
 	ctx.res.header.set_custom('Cache-Control', 'no-store') or {}
+	if ctx.mobile_device_id.len > 0 && (ctx.query['encrypted'] or { '' }) != '1' {
+		return json_request_error(mut ctx, 'encrypted=1 is required for mobile device tokens')
+	}
 	mut store := app.store
 	snapshot := store.collect_mobile_triage_snapshot() or {
 		return json_server_error(mut ctx, 'Unable to collect triage snapshot')
 	}
-	if (ctx.query['encrypted'] or { '' }) == '1' {
+	if ctx.mobile_device_id.len > 0 || (ctx.query['encrypted'] or { '' }) == '1' {
 		device_id := if ctx.mobile_device_id.len > 0 {
 			ctx.mobile_device_id
 		} else {

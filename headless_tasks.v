@@ -391,6 +391,30 @@ fn format_headless_tasks_output(opts HeadlessTasksOptions, raw_body string) stri
 	}
 }
 
+fn discover_headless_tasks_auth_header(data_dir string) ?string {
+	if worker_tok := os.getenv_opt(worker_token_env) {
+		trimmed := worker_tok.trim_space()
+		if trimmed.len > 0 {
+			return 'Bearer ${trimmed}'
+		}
+	}
+	return api_auth_header(data_dir)
+}
+
+fn headless_tasks_json_request(port int, method http.Method, path string, data string) !http.Response {
+	if worker_tok := os.getenv_opt(worker_token_env) {
+		trimmed := worker_tok.trim_space()
+		if trimmed.len > 0 {
+			mut header := http.new_header()
+			header.set(.content_type, 'application/json')
+			header.set(.accept, 'application/json')
+			header.set(.authorization, 'Bearer ${trimmed}')
+			return headless_fetch(port, path, method, data, header)
+		}
+	}
+	return headless_json_request(port, method, path, data, false, '')
+}
+
 fn execute_headless_tasks_command(port int, args []string) {
 	opts := parse_headless_tasks_args(args) or {
 		if err.msg() == 'help' {
@@ -405,7 +429,7 @@ fn execute_headless_tasks_command(port int, args []string) {
 		exit(1)
 	}
 	req := build_headless_tasks_request(opts)
-	response := headless_json_request(port, req.method, req.path, req.body, false, '') or {
+	response := headless_tasks_json_request(port, req.method, req.path, req.body) or {
 		eprintln('veasel tasks: ${err}')
 		exit(1)
 	}

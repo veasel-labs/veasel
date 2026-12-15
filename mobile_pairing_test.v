@@ -316,6 +316,16 @@ fn test_mobile_http_pairing_triage_encrypted_actions_and_immediate_revocation() 
 	) or { panic(err) }
 	assert scoped_resp.status_code == 403
 
+	// 4b. GET /v1/mobile/triage without ?encrypted=1 MUST fail closed (400) for mobile device tokens.
+	plain_resp := http.fetch(
+		url:    '${base}/v1/mobile/triage'
+		method: .get
+		header: dev_hdr
+	) or { panic(err) }
+	assert plain_resp.status_code == 400
+	assert !plain_resp.body.contains('hello.txt')
+	assert !plain_resp.body.contains('echo hi')
+
 	// 5. GET /v1/mobile/triage?encrypted=1 returns encrypted snapshot.
 	triage_resp := http.fetch(
 		url:    '${base}/v1/mobile/triage?encrypted=1'
@@ -394,4 +404,101 @@ fn test_mobile_http_pairing_triage_encrypted_actions_and_immediate_revocation() 
 		header: dev_hdr
 	) or { panic(err) }
 	assert after_rev.status_code == 401
+}
+
+fn test_mobile_pairing_rate_limit_eviction_and_https_create_url() {
+	root := os.join_path(os.temp_dir(), 'veasel-mobile-ratelimit-${uuid.new_v4().str()}')
+	data := os.join_path(root, 'data')
+	plugin_dir := os.join_path(data, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(os.join_path(data, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	server_seed, server_pub := load_or_create_mobile_server_key(data) or { panic(err) }
+
+	mut state := api_auth_state()
+	admin_token := 'b'.repeat(64)
+	state.configure(admin_token, '', true)
+	defer { state.reset() }
+	mut mobile := mobile_auth_state()
+	mobile.reset()
+	defer { mobile.reset() }
+
+	// 1. Unit check: rotating keys past mobile_pairing_rate_limit_max_buckets must NOT wipe active lockouts.
+	now := i64(1_700_000_000)
+	for _ in 0 .. mobile_pairing_max_failures {
+		_, _ = mobile.record_pairing_failure('locked-peer', now)
+	}
+	allowed_before, _ := mobile.check_pairing_rate_limit('locked-peer', now + 1)
+	assert !allowed_before
+	for i in 0 .. (mobile_pairing_rate_limit_max_buckets + 16) {
+		_, _ = mobile.record_pairing_failure('rotator-${i}', now + 2)
+	}
+	allowed_after, retry_left := mobile.check_pairing_rate_limit('locked-peer', now + 3)
+	assert !allowed_after && retry_left > 0, 'active lockout must survive bucket eviction'
+	mobile.reset()
+
+	// 2. HTTPS scheme preservation in POST /v1/mobile/pair/create & X-Forwarded-For bypass prevention on HTTP /pair/complete.
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+	port := mobile_test_free_port()
+	mobile.configure_pairing('127.0.0.1', port, 'https', store, server_seed, server_pub)
+	server_thread := spawn fn (mut a App, p int) {
+		veb.run_at[App, Context](mut a, host: '127.0.0.1', family: .ip, port: p) or { panic(err) }
+	}(mut app, port)
+	base := 'http://127.0.0.1:${port}'
+	mut healthy := false
+	for _ in 0 .. 100 {
+		if resp := http.get('${base}/v1/health') {
+			if resp.status_code == 200 {
+				healthy = true
+				break
+			}
+		}
+		time.sleep(20 * time.millisecond)
+	}
+	assert healthy
+	_ = server_thread
+
+	mut admin_hdr := http.new_header()
+	admin_hdr.set(.authorization, 'Bearer ${admin_token}')
+	admin_hdr.set(.content_type, 'application/json')
+	create_resp := http.fetch(
+		url:    '${base}/v1/mobile/pair/create'
+		method: .post
+		header: admin_hdr
+		data:   '{"ttl_seconds":300}'
+	) or { panic(err) }
+	assert create_resp.status_code == 200, create_resp.body
+	created := json2.decode[MobilePairCreateResponse](create_resp.body) or { panic(err) }
+	assert created.pair_url.starts_with('https://'), 'expected https:// pair_url, got ${created.pair_url}'
+
+	// 3. Repeated bad pairing attempts with rotating X-Forwarded-For MUST still hit 429 lockout by peer IP.
+	_, client_pub := generate_ephemeral_mobile_server_key() or { panic(err) }
+	payload := json2.encode(MobilePairCompleteInput{
+		code:          'invalid-code'
+		client_pubkey: client_pub
+		label:         'Brute'
+	})
+	mut got_429 := false
+	for attempt in 0 .. (mobile_pairing_max_failures + 2) {
+		mut hdr := http.new_header()
+		hdr.set(.content_type, 'application/json')
+		hdr.set_custom('X-Forwarded-For', '203.0.113.${attempt + 1}') or { panic(err) }
+		r := http.fetch(
+			url:    '${base}/v1/mobile/pair/complete'
+			method: .post
+			header: hdr
+			data:   payload
+		) or { panic(err) }
+		if r.status_code == 429 {
+			got_429 = true
+			retry_hdr := r.header.get_custom('Retry-After', exact: false) or { '' }
+			assert retry_hdr.int() > 0
+			break
+		}
+		assert r.status_code == 401
+	}
+	assert got_429, 'rotating X-Forwarded-For must not bypass peer-IP pairing rate limit'
 }

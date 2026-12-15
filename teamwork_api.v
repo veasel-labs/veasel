@@ -3,6 +3,7 @@ module main
 import json2
 import uuid
 import veb
+import os
 
 @['/v1/sessions/:id/teamwork'; post]
 pub fn (app &App) create_session_teamwork(mut ctx Context, id string) veb.Result {
@@ -575,9 +576,21 @@ pub fn (app &App) create_session_diff_comment(mut ctx Context, id string) veb.Re
 	input := json2.decode[DiffCommentInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with path, line, hunk, and comment fields')
 	}
-	clean_path := input.path.trim_space().replace('\\', '/').trim_left('./')
-	if clean_path.len == 0 || clean_path.len > 1024 || clean_path.contains('\0')
-		|| clean_path.starts_with('/') || clean_path.split('/').any(it == '..') {
+	raw_path := input.path.trim_space()
+	if raw_path.len == 0 || raw_path.len > 1024 || raw_path.contains('\0')
+		|| raw_path.contains('\\') || raw_path.starts_with('/') || os.is_abs_path(raw_path)
+		|| raw_path.split('/').any(it == '..') {
+		return json_request_error(mut ctx, 'Diff comment path is invalid')
+	}
+	mut clean_path := raw_path
+	for clean_path.starts_with('./') {
+		clean_path = clean_path[2..]
+	}
+	if clean_path.len == 0 || clean_path.starts_with('/') || clean_path.split('/').any(it in [
+		'',
+		'.',
+		'..',
+	]) {
 		return json_request_error(mut ctx, 'Diff comment path is invalid')
 	}
 	if input.line < 1 {

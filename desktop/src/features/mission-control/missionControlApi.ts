@@ -1,6 +1,12 @@
 import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
 import type { CliProviderStatus } from '../../data/workspace-capabilities';
-import type { TeamworkRunSnapshot } from '../../data/teamwork';
+import type {
+  CIRemediationListResponse,
+  CIRemediationRun,
+  RefineryQueueEntry,
+  RefineryQueueResponse,
+  TeamworkRunSnapshot,
+} from '../../data/teamwork';
 import type { FocusGitWorktree, FocusThread } from '../../types/focus';
 
 export type ApprovalKind = 'cli' | 'edit' | 'command' | 'mcp';
@@ -42,6 +48,8 @@ export interface TeamworkEntry {
   sessionId: string;
   sessionTitle: string;
   snapshot: TeamworkRunSnapshot;
+  mergeQueue: RefineryQueueEntry[];
+  ciRemediations: CIRemediationRun[];
 }
 
 export interface BackendHealthSummary {
@@ -280,7 +288,25 @@ export async function fetchMissionControlSnapshot(
 
       for (const snap of asArray<TeamworkRunSnapshot>(teamworkRaw, 'runs')) {
         if (snap && snap.run && snap.run.id) {
-          teamwork.push({ sessionId: thread.id, sessionTitle, snapshot: snap });
+          let mergeQueue = Array.isArray(snap.merge_queue) ? snap.merge_queue : [];
+          let ciRemediations = Array.isArray(snap.ci_remediations) ? snap.ci_remediations : [];
+          if (mergeQueue.length === 0) {
+            const qRes = await veaselJson<RefineryQueueResponse>(
+              `/v1/sessions/${encodedId}/teamwork/${encodeURIComponent(snap.run.id)}/refinery/queue`,
+              {},
+              fetcher,
+            ).catch(() => null);
+            if (qRes && Array.isArray(qRes.entries)) mergeQueue = qRes.entries;
+          }
+          if (ciRemediations.length === 0) {
+            const ciRes = await veaselJson<CIRemediationListResponse>(
+              `/v1/sessions/${encodedId}/teamwork/${encodeURIComponent(snap.run.id)}/remediate-ci`,
+              {},
+              fetcher,
+            ).catch(() => null);
+            if (ciRes && Array.isArray(ciRes.runs)) ciRemediations = ciRes.runs;
+          }
+          teamwork.push({ sessionId: thread.id, sessionTitle, snapshot: snap, mergeQueue, ciRemediations });
         }
       }
 

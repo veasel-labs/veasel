@@ -181,7 +181,7 @@ describe('teamwork and workspace edits HTTP helpers', () => {
 });
 
 describe('subscribeTeamworkEvents', () => {
-  it('subscribes explicitly via addEventListener to all 9 teamwork.* SSE events and filters by session_id', () => {
+  it('subscribes explicitly via addEventListener to all teamwork.* SSE events and filters by session_id', () => {
     const listeners = new Map<string, Set<(e: Event) => void>>();
     const close = vi.fn();
     class FakeEventSource {

@@ -336,3 +336,361 @@ pub fn (app &App) integrate_session_teamwork(mut ctx Context, id string, team_id
 		total_conflicts: total_conflicts
 	})
 }
+
+pub struct DiffCommentInput {
+pub:
+	path      string
+	line      int
+	hunk      string @[omitempty]
+	comment   string
+	worker_id string @[omitempty]
+	team_id   string @[omitempty]
+}
+
+pub struct DiffCommentCreateResponse {
+pub:
+	id                string
+	session_id        string
+	team_id           string @[omitempty]
+	worker_id         string @[omitempty]
+	path              string
+	line              int
+	hunk              string
+	comment           string
+	status            string
+	created_at        string
+	target_session_id string
+	dispatched        bool
+	operation_id      string @[omitempty]
+	routed_to         string
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/verify'; post]
+pub fn (app &App) verify_session_teamwork(mut ctx Context, id string, team_id string) veb.Result {
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	canonical_team_id := canonical_operation_id(team_id) or {
+		return json_request_error(mut ctx, 'Teamwork identifier must be a non-nil UUID')
+	}
+	mut input := TeamworkVerifyInput{}
+	if ctx.req.data.trim_space().len > 0 {
+		input = json2.decode[TeamworkVerifyInput](ctx.req.data) or {
+			return json_request_error(mut ctx, 'Expected valid JSON verification payload')
+		}
+	}
+	res := app.verify_teamwork_run(id, canonical_team_id, input) or {
+		if err.msg() == 'teamwork run not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'teamwork run not found'
+			})
+		}
+		if err.msg() == 'spec_review_must_pass_first' {
+			return json_conflict_error(mut ctx, 'quality_review cannot run before spec_review passes')
+		}
+		if err.msg().contains('verification stage') {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return json_server_error(mut ctx, 'Unable to verify teamwork run: ${err.msg()}')
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/refinery/queue'; get]
+pub fn (app &App) list_teamwork_refinery_queue(mut ctx Context, id string, team_id string) veb.Result {
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	canonical_team_id := canonical_operation_id(team_id) or {
+		return json_request_error(mut ctx, 'Teamwork identifier must be a non-nil UUID')
+	}
+	mut store := app.store
+	_ := store.get_teamwork_run(id, canonical_team_id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'teamwork run not found'
+		})
+	}
+	entries := store.list_refinery_queue(canonical_team_id) or {
+		return json_server_error(mut ctx, 'Unable to list refinery merge queue')
+	}
+	return ctx.json(RefineryQueueResponse{
+		team_id: canonical_team_id
+		entries: entries
+	})
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/refinery/queue'; post]
+pub fn (app &App) enqueue_teamwork_refinery(mut ctx Context, id string, team_id string) veb.Result {
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	canonical_team_id := canonical_operation_id(team_id) or {
+		return json_request_error(mut ctx, 'Teamwork identifier must be a non-nil UUID')
+	}
+	input := json2.decode[RefineryEnqueueInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with member_id and branch fields')
+	}
+	mut store := app.store
+	_ := store.get_teamwork_run(id, canonical_team_id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'teamwork run not found'
+		})
+	}
+	entry := store.enqueue_refinery_merge(canonical_team_id, input.member_id, input.branch,
+		input.worktree_path) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(entry)
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/refinery/process'; post]
+pub fn (app &App) process_teamwork_refinery(mut ctx Context, id string, team_id string) veb.Result {
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	canonical_team_id := canonical_operation_id(team_id) or {
+		return json_request_error(mut ctx, 'Teamwork identifier must be a non-nil UUID')
+	}
+	mut input := RefineryProcessInput{}
+	if ctx.req.data.trim_space().len > 0 {
+		input = json2.decode[RefineryProcessInput](ctx.req.data) or {
+			return json_request_error(mut ctx, 'Expected valid JSON refinery process payload')
+		}
+	}
+	res := app.process_next_refinery_merge(id, canonical_team_id, input) or {
+		if err.msg() == 'teamwork run not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'teamwork run not found'
+			})
+		}
+		if err.msg().starts_with('refinery_verification_required') {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/remediate-ci'; get]
+pub fn (app &App) list_teamwork_ci_remediation(mut ctx Context, id string, team_id string) veb.Result {
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	canonical_team_id := canonical_operation_id(team_id) or {
+		return json_request_error(mut ctx, 'Teamwork identifier must be a non-nil UUID')
+	}
+	mut store := app.store
+	_ := store.get_teamwork_run(id, canonical_team_id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'teamwork run not found'
+		})
+	}
+	runs := store.list_ci_remediation_runs(canonical_team_id) or {
+		return json_server_error(mut ctx, 'Unable to list CI remediation runs')
+	}
+	return ctx.json(CIRemediationListResponse{
+		team_id: canonical_team_id
+		runs:    runs
+	})
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/remediate-ci'; post]
+pub fn (app &App) remediate_teamwork_ci(mut ctx Context, id string, team_id string) veb.Result {
+	if ctx.req.data.len > 64 * 1024 {
+		return json_request_error(mut ctx, 'CI remediation payload exceeds size limit')
+	}
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	canonical_team_id := canonical_operation_id(team_id) or {
+		return json_request_error(mut ctx, 'Teamwork identifier must be a non-nil UUID')
+	}
+	input := json2.decode[CIRemediationInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with pr_ref and logs fields')
+	}
+	res := app.trigger_ci_remediation(id, canonical_team_id, input) or {
+		if err.msg() == 'teamwork run not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'teamwork run not found'
+			})
+		}
+		if err.msg().starts_with('ci_remediation_policy_denied')
+			|| err.msg().starts_with('ci_remediation_branch_protected')
+			|| err.msg().starts_with('ci_remediation_forbidden_flag') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/diff-comments'; get]
+pub fn (app &App) list_session_diff_comments(mut ctx Context, id string) veb.Result {
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	mut store := app.store
+	comments := store.list_diff_comments(id) or {
+		return json_server_error(mut ctx, 'Unable to list diff comments')
+	}
+	return ctx.json(comments)
+}
+
+@['/v1/sessions/:id/diff-comments'; post]
+pub fn (app &App) create_session_diff_comment(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 32 * 1024 {
+		return json_request_error(mut ctx, 'Diff comment payload exceeds 32 KiB limit')
+	}
+	input := json2.decode[DiffCommentInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with path, line, hunk, and comment fields')
+	}
+	clean_path := input.path.trim_space().replace('\\', '/').trim_left('./')
+	if clean_path.len == 0 || clean_path.len > 1024 || clean_path.contains('\0')
+		|| clean_path.starts_with('/') || clean_path.split('/').any(it == '..') {
+		return json_request_error(mut ctx, 'Diff comment path is invalid')
+	}
+	if input.line < 1 {
+		return json_request_error(mut ctx, 'Diff comment line must be >= 1')
+	}
+	comment_text := input.comment.trim_space()
+	if comment_text.len == 0 || comment_text.len > 4096 || comment_text.contains('\0') {
+		return json_request_error(mut ctx, 'Diff comment text must be 1 to 4096 bytes')
+	}
+	if input.hunk.len > 8192 || input.hunk.contains('\0') {
+		return json_request_error(mut ctx, 'Diff comment hunk is invalid or exceeds 8 KiB')
+	}
+	_ := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	mut store := app.store
+	mut target_team_id := ''
+	mut target_worker_id := ''
+	mut target_session_id := id
+	mut routed_to := 'focus_session'
+
+	mut candidate_snap := ?TeamworkRunSnapshot(none)
+	if input.team_id.trim_space().len > 0 {
+		if ctid := canonical_operation_id(input.team_id.trim_space()) {
+			if snap := store.get_teamwork_snapshot(id, ctid) {
+				candidate_snap = snap
+			}
+		}
+	} else {
+		has_active, active_snap := store.get_active_teamwork_snapshot(id) or {
+			false, TeamworkRunSnapshot{}
+		}
+		if has_active {
+			candidate_snap = active_snap
+		} else if runs := store.list_teamwork_runs(id) {
+			if runs.len > 0 {
+				if latest_snap := store.get_teamwork_snapshot(id, runs[0].id) {
+					candidate_snap = latest_snap
+				}
+			}
+		}
+	}
+
+	if snap := candidate_snap {
+		target_team_id = snap.run.id
+		req_worker := input.worker_id.trim_space()
+		for member in snap.members {
+			if member.role != 'implementer' {
+				continue
+			}
+			if req_worker.len > 0 {
+				if member.name != req_worker && member.id != req_worker {
+					continue
+				}
+			} else {
+				mut owns := false
+				for owned in member.owned_paths {
+					if teamwork_paths_overlap(owned, clean_path) {
+						owns = true
+						break
+					}
+				}
+				if !owns {
+					continue
+				}
+			}
+			if member.subagent_run_id.len > 0 {
+				if sub := store.get_subagent_run(member.subagent_run_id) {
+					target_worker_id = member.name
+					target_session_id = sub.child_session_id
+					routed_to = 'teamwork_worker'
+					break
+				}
+			}
+		}
+	}
+
+	if app.session_has_active_turn(target_session_id) {
+		return json_conflict_error(mut ctx, 'Target session (${routed_to}) already has an active turn running; wait for it to finish before asking.')
+	}
+
+	prompt := 'Line-level diff review comment from user:\nFile: ${clean_path}\nLine: ${input.line}\nHunk:\n${input.hunk}\n\nQuestion / Requested change:\n${comment_text}'
+	mut dispatched := false
+	mut op_id := ''
+	dispatched, op_id = app.dispatch_follow_up_prompt_to_session(target_session_id, prompt) or {
+		if err.msg() == 'session_busy' {
+			return json_conflict_error(mut ctx, 'Target session (${routed_to}) already has an active turn running; wait for it to finish before asking.')
+		}
+		false, ''
+	}
+	status := if dispatched { 'dispatched' } else { 'recorded' }
+	saved := store.create_diff_comment(id, target_team_id, target_worker_id, clean_path,
+		input.line, input.hunk, comment_text, status) or {
+		return json_server_error(mut ctx, 'Unable to save diff comment')
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(DiffCommentCreateResponse{
+		id:                saved.id
+		session_id:        saved.session_id
+		team_id:           saved.team_id
+		worker_id:         saved.worker_id
+		path:              saved.path
+		line:              saved.line
+		hunk:              saved.hunk
+		comment:           saved.comment
+		status:            saved.status
+		created_at:        saved.created_at
+		target_session_id: target_session_id
+		dispatched:        dispatched
+		operation_id:      op_id
+		routed_to:         routed_to
+	})
+}

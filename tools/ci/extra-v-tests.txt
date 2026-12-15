@@ -8,6 +8,7 @@ agent_token_budget_api_test.v
 agent_token_budget_test.v
 api_auth_acl_test.v
 atif_trace_test.v
+ci_remediation_test.v
 configured_mcp_test.v
 context_handoff_runtime_test.v
 context_handoff_test.v
@@ -80,6 +81,7 @@ provider_cli_status_test.v
 provider_gemini_cache_test.v
 provider_retry_after_test.v
 provider_usage_test.v
+refinery_queue_test.v
 repository_map_recall_test.v
 session_compaction_test.v
 session_operation_order_test.v

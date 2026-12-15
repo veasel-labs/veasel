@@ -6,6 +6,7 @@ import { useSessionContext } from '../../shell/useSessionContext';
 import { Button, Panel, StatusBadge, useReceipts, type Tone } from '../../ui';
 import { ATTENTION_FILTERS, type FleetAttentionFilter } from '../focus/attentionState';
 import { useOptionalFleetAttention } from '../focus/useOptionalFleetAttention';
+import { processRefineryQueue } from '../../data/teamwork';
 import {
   decideMissionApproval,
   fetchMissionControlSnapshot,
@@ -66,6 +67,32 @@ export default function MissionControlView() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [sessionFilter, setSessionFilter] = useState<FleetAttentionFilter>('all');
   const [busyApprovalKey, setBusyApprovalKey] = useState<string | null>(null);
+  const [busyRefineryTeamId, setBusyRefineryTeamId] = useState<string | null>(null);
+
+  const handleProcessRefinery = async (sessionId: string, teamId: string) => {
+    setBusyRefineryTeamId(teamId);
+    try {
+      const res = await processRefineryQueue(sessionId, teamId);
+      pushReceipt({
+        tone: res.verified ? 'ok' : res.error ? 'err' : 'info',
+        title: res.processed
+          ? res.verified
+            ? `Merged ${res.entry?.branch ?? 'branch'} onto ${res.target_branch}`
+            : `Refinery ${res.entry?.status ?? 'failed'}: ${res.error ?? 'verification failed'}`
+          : 'Refinery queue is empty',
+        detail: teamId,
+      });
+      await refresh();
+    } catch (err) {
+      pushReceipt({
+        tone: 'err',
+        title: 'Refinery process failed',
+        detail: err instanceof Error ? err.message : 'Unable to process Refinery queue.',
+      });
+    } finally {
+      setBusyRefineryTeamId(null);
+    }
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -353,26 +380,67 @@ export default function MissionControlView() {
             )}
           </Panel>
 
-          <Panel title="Teamwork & Swarms" meta="Live multi-agent /teamwork runs across active sessions">
+          <Panel
+            title="Teamwork & Swarms"
+            meta="Live multi-agent /teamwork runs, verification gates, and Refinery queue"
+          >
             {activeTeamwork.length === 0 ? (
               <p className={styles.emptyNote}>No active or recent teamwork runs reported by the backend.</p>
             ) : (
               <div className={styles.list}>
-                {activeTeamwork.map(({ sessionId, sessionTitle, snapshot: snap }) => {
+                {activeTeamwork.map(({ sessionId, sessionTitle, snapshot: snap, mergeQueue, ciRemediations }) => {
                   const totalTasks = snap.tasks.length;
                   const doneTasks = snap.tasks.filter((t) => t.status === 'completed').length;
+                  const specStatus = snap.run.spec_review_status || 'pending';
+                  const qualityStatus = snap.run.quality_review_status || 'pending';
+                  const queuedCount = mergeQueue.filter((q) => q.status === 'queued').length;
+                  const conflictCount = mergeQueue.filter(
+                    (q) => q.status === 'conflict' || q.status === 'failed',
+                  ).length;
+                  const latestCi = ciRemediations[ciRemediations.length - 1];
                   return (
                     <div key={`${sessionId}:${snap.run.id}`} className={styles.rowCard}>
                       <div className={styles.rowMain}>
                         <div className={styles.rowTitleLine}>
                           <StatusBadge tone={teamworkTone(snap.run.status)} label={snap.run.status} />
                           <span className={styles.rowTitle}>{snap.run.goal || snap.run.id}</span>
+                          <StatusBadge
+                            tone={specStatus === 'passed' ? 'ok' : specStatus === 'failed' ? 'err' : 'idle'}
+                            label={`spec:${specStatus}`}
+                          />
+                          <StatusBadge
+                            tone={qualityStatus === 'passed' ? 'ok' : qualityStatus === 'failed' ? 'err' : 'idle'}
+                            label={`quality:${qualityStatus}`}
+                          />
                         </div>
                         <span className={styles.rowDetail}>
                           {sessionTitle} · {snap.members.length} members · {doneTasks}/{totalTasks} tasks complete
+                          {mergeQueue.length > 0
+                            ? ` · Refinery: ${mergeQueue.length} (${queuedCount} queued${conflictCount > 0 ? `, ${conflictCount} conflict` : ''})`
+                            : ''}
+                          {latestCi
+                            ? ` · CI remediation: ${latestCi.attempt}/${latestCi.max_attempts} (${latestCi.status})`
+                            : ''}
                         </span>
+                        {mergeQueue.map((entry) => (
+                          <span key={entry.id} className={styles.rowDetail}>
+                            Queue #{entry.position}: {entry.branch} [{entry.status}]
+                            {entry.conflict_detail ? ` — ${entry.conflict_detail}` : ''}
+                          </span>
+                        ))}
                       </div>
                       <div className={styles.rowActions}>
+                        {queuedCount > 0 ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            busy={busyRefineryTeamId === snap.run.id}
+                            busyLabel="Merging…"
+                            onClick={() => void handleProcessRefinery(sessionId, snap.run.id)}
+                          >
+                            Process Queue
+                          </Button>
+                        ) : null}
                         <Button
                           size="sm"
                           variant="secondary"

@@ -104,6 +104,11 @@ export interface TeamworkTask {
   note?: string;
   created_at: string;
   updated_at: string;
+  spec_review_status?: string;
+  spec_review_summary?: string;
+  quality_review_status?: string;
+  quality_review_summary?: string;
+  verification_stage?: string;
 }
 
 export interface TeamworkBoardPost {
@@ -136,6 +141,96 @@ export interface TeamworkRun {
   cancel_requested: boolean;
   created_at: string;
   updated_at: string;
+  spec_review_status?: string;
+  spec_review_summary?: string;
+  quality_review_status?: string;
+  quality_review_summary?: string;
+  verification_stage?: string;
+}
+
+export interface RefineryQueueEntry {
+  id: string;
+  team_id: string;
+  member_id: string;
+  branch: string;
+  worktree_path: string;
+  position: number;
+  status: 'queued' | 'rebasing' | 'verifying' | 'merged' | 'conflict' | 'failed' | string;
+  conflict_detail?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RefineryQueueResponse {
+  team_id: string;
+  entries: RefineryQueueEntry[];
+}
+
+export interface RefineryProcessResponse {
+  processed: boolean;
+  entry?: RefineryQueueEntry;
+  target_branch: string;
+  head_commit?: string;
+  verified: boolean;
+  error?: string;
+}
+
+export interface CIRemediationRun {
+  id: string;
+  team_id: string;
+  session_id: string;
+  pr_ref: string;
+  attempt: number;
+  max_attempts: number;
+  status: string;
+  diagnostic_excerpt: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CIRemediationListResponse {
+  team_id: string;
+  runs: CIRemediationRun[];
+}
+
+export interface TeamworkVerifyResponse {
+  team_id: string;
+  verification_stage: string;
+  spec_review_status: string;
+  spec_review_summary: string;
+  quality_review_status: string;
+  quality_review_summary: string;
+  passed: boolean;
+  snapshot: TeamworkRunSnapshot;
+}
+
+export interface DiffComment {
+  id: string;
+  session_id: string;
+  team_id?: string;
+  worker_id?: string;
+  path: string;
+  line: number;
+  hunk: string;
+  comment: string;
+  status: string;
+  created_at: string;
+}
+
+export interface DiffCommentInput {
+  path: string;
+  line: number;
+  hunk: string;
+  comment: string;
+  worker_id?: string;
+  team_id?: string;
+}
+
+export interface DiffCommentCreateResponse extends DiffComment {
+  target_session_id: string;
+  dispatched: boolean;
+  operation_id?: string;
+  routed_to: 'teamwork_worker' | 'focus_session' | string;
 }
 
 export interface TeamworkRunSnapshot {
@@ -144,6 +239,8 @@ export interface TeamworkRunSnapshot {
   members: TeamworkMember[];
   tasks: TeamworkTask[];
   board: TeamworkBoardPost[];
+  merge_queue?: RefineryQueueEntry[];
+  ci_remediations?: CIRemediationRun[];
 }
 
 export interface TeamworkSessionListResponse {
@@ -220,6 +317,9 @@ export const TEAMWORK_SSE_EVENT_TYPES = [
   'teamwork.member_updated',
   'teamwork.task_updated',
   'teamwork.board_posted',
+  'teamwork.verification_updated',
+  'teamwork.refinery_updated',
+  'teamwork.ci_remediation_updated',
   'teamwork.completed',
   'teamwork.failed',
   'teamwork.cancelled',
@@ -300,6 +400,16 @@ async function resolveBaseUrl(explicit?: string | null): Promise<string> {
   return url.replace(/\/$/, '');
 }
 
+export class TeamworkApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'TeamworkApiError';
+    this.status = status;
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit, options?: TeamworkRequestOptions): Promise<T> {
   const base = await resolveBaseUrl(options?.baseUrl);
   const doFetch: TeamworkFetchLike = options?.fetch ?? ((input, reqInit) => fetch(input, reqInit));
@@ -314,7 +424,7 @@ async function requestJson<T>(path: string, init?: RequestInit, options?: Teamwo
   const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
   if (!response.ok) {
     const message = payload && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`;
-    throw new Error(message);
+    throw new TeamworkApiError(message, response.status);
   }
   return payload as T;
 }
@@ -393,6 +503,80 @@ export async function integrateTeamworkRun(
   return requestJson<TeamworkIntegrateResponse>(
     `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/integrate`,
     { method: 'POST' },
+    options,
+  );
+}
+
+export async function verifyTeamworkRun(
+  sessionId: string,
+  teamId: string,
+  input: { stage?: string; task_id?: string } = {},
+  options?: TeamworkRequestOptions,
+): Promise<TeamworkVerifyResponse> {
+  return requestJson<TeamworkVerifyResponse>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/verify`,
+    { method: 'POST', body: JSON.stringify(input) },
+    options,
+  );
+}
+
+export async function listRefineryQueue(
+  sessionId: string,
+  teamId: string,
+  options?: TeamworkRequestOptions,
+): Promise<RefineryQueueResponse> {
+  return requestJson<RefineryQueueResponse>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/refinery/queue`,
+    undefined,
+    options,
+  );
+}
+
+export async function processRefineryQueue(
+  sessionId: string,
+  teamId: string,
+  input: { target_repo?: string; target_branch?: string; verify_command?: string } = {},
+  options?: TeamworkRequestOptions,
+): Promise<RefineryProcessResponse> {
+  return requestJson<RefineryProcessResponse>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/refinery/process`,
+    { method: 'POST', body: JSON.stringify(input) },
+    options,
+  );
+}
+
+export async function listCIRemediationRuns(
+  sessionId: string,
+  teamId: string,
+  options?: TeamworkRequestOptions,
+): Promise<CIRemediationListResponse> {
+  return requestJson<CIRemediationListResponse>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/remediate-ci`,
+    undefined,
+    options,
+  );
+}
+
+export async function listDiffComments(sessionId: string, options?: TeamworkRequestOptions): Promise<DiffComment[]> {
+  const payload = await requestJson<unknown>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/diff-comments`,
+    undefined,
+    options,
+  );
+  return Array.isArray(payload) ? (payload as DiffComment[]) : [];
+}
+
+export async function createDiffComment(
+  sessionId: string,
+  input: DiffCommentInput,
+  options?: TeamworkRequestOptions,
+): Promise<DiffCommentCreateResponse> {
+  return requestJson<DiffCommentCreateResponse>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/diff-comments`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
     options,
   );
 }

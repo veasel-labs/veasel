@@ -120,4 +120,77 @@ describe('SessionChanges quick actions', () => {
     expect(screen.getByRole('region', { name: 'Changes to src/math.ts' })).toHaveTextContent(/-\s+return a - b;/);
     expect(screen.getByRole('region', { name: 'Changes to src/math.ts' })).toHaveTextContent(/\+\s+return a \+ b;/);
   });
+
+  it('opens inline Ask Worker composer on unified and split diff lines, submits comment, and surfaces 409 conflict', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/workspace/edits')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (url.endsWith('/diff-comments') && (!init?.method || init.method === 'GET')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (url.endsWith('/diff-comments') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { comment?: string; path?: string; line?: number };
+        if (body.comment === 'conflict-turn') {
+          return new Response(JSON.stringify({ error: 'Target session already has an active turn running' }), {
+            status: 409,
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'dc-1',
+            session_id: 'th_changes_1',
+            worker_id: 'implementer-1',
+            path: body.path,
+            line: body.line,
+            hunk: '@@ -1,3 +1,3 @@',
+            comment: body.comment,
+            status: 'dispatched',
+            created_at: '2026-12-14T00:00:00Z',
+            target_session_id: 'child-sess-1',
+            dispatched: true,
+            routed_to: 'teamwork_worker',
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(makeBridge())}>
+          <SessionChanges threadId="th_changes_1" threadCwd="/ws/demo" />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByLabelText('Changes to src/math.ts');
+
+    // Click unified diff line (+  return a + b;)
+    const unifiedLineBtn = screen.getByRole('button', { name: 'Ask worker about src/math.ts line 2' });
+    await user.click(unifiedLineBtn);
+    expect(screen.getByRole('form', { name: 'Ask Worker diff comment' })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Diff comment'), 'conflict-turn');
+    await user.click(screen.getByRole('button', { name: 'Ask Worker' }));
+    await screen.findByText(/Active turn running \(409\)/);
+
+    // Retry with valid comment
+    const textarea = screen.getByLabelText('Diff comment');
+    await user.clear(textarea);
+    await user.type(textarea, 'Please add overflow guard');
+    await user.click(screen.getByRole('button', { name: 'Ask Worker' }));
+
+    await screen.findByText(/routed to worker implementer-1/);
+
+    // Switch to Split mode and verify clicking a split diff line opens the composer
+    await user.click(screen.getByRole('button', { name: 'Split' }));
+    const splitLineBtn = screen.getByRole('button', { name: 'Ask worker about src/math.ts left line 2' });
+    await user.click(splitLineBtn);
+    expect(screen.getByRole('form', { name: 'Ask Worker diff comment' })).toBeInTheDocument();
+  });
 });

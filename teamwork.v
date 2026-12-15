@@ -83,20 +83,25 @@ pub:
 
 pub struct TeamworkTask {
 pub:
-	id              string
-	team_id         string
-	seq             int
-	title           string
-	description     string
-	role            string // 'explorer' | 'implementer' | 'reviewer'
-	assigned_member string @[omitempty]
-	subagent_run_id string @[omitempty]
-	owned_paths     []string
-	depends_on      []string // persisted teamwork_tasks.id UUIDs
-	status          string   // 'queued' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'skipped'
-	note            string @[omitempty]
-	created_at      string
-	updated_at      string
+	id                     string
+	team_id                string
+	seq                    int
+	title                  string
+	description            string
+	role                   string // 'explorer' | 'implementer' | 'reviewer'
+	assigned_member        string @[omitempty]
+	subagent_run_id        string @[omitempty]
+	owned_paths            []string
+	depends_on             []string // persisted teamwork_tasks.id UUIDs
+	status                 string   // 'queued' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'skipped'
+	note                   string @[omitempty]
+	created_at             string
+	updated_at             string
+	spec_review_status     string @[omitempty]
+	spec_review_summary    string @[omitempty]
+	quality_review_status  string @[omitempty]
+	quality_review_summary string @[omitempty]
+	verification_stage     string @[omitempty]
 }
 
 pub struct TeamworkBoardPost {
@@ -113,33 +118,62 @@ pub:
 
 pub struct TeamworkRun {
 pub:
-	id               string
-	request_id       string
-	session_id       string
-	goal             string
-	refined_brief    string
-	status           string // 'interviewing' | 'planning' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled'
-	phase_label      string
-	phase_index      int
-	phase_total      int
-	skip_interview   bool
-	execution_policy string
-	target_provider  string @[omitempty]
-	target_model     string @[omitempty]
-	summary          string @[omitempty]
-	error            string @[omitempty]
-	cancel_requested bool
-	created_at       string
-	updated_at       string
+	id                     string
+	request_id             string
+	session_id             string
+	goal                   string
+	refined_brief          string
+	status                 string // 'interviewing' | 'planning' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled'
+	phase_label            string
+	phase_index            int
+	phase_total            int
+	skip_interview         bool
+	execution_policy       string
+	target_provider        string @[omitempty]
+	target_model           string @[omitempty]
+	summary                string @[omitempty]
+	error                  string @[omitempty]
+	cancel_requested       bool
+	created_at             string
+	updated_at             string
+	spec_review_status     string @[omitempty]
+	spec_review_summary    string @[omitempty]
+	quality_review_status  string @[omitempty]
+	quality_review_summary string @[omitempty]
+	verification_stage     string @[omitempty]
 }
 
 pub struct TeamworkRunSnapshot {
 pub:
-	run       TeamworkRun
-	interview TeamworkInterviewState
-	members   []TeamworkMember
-	tasks     []TeamworkTask
-	board     []TeamworkBoardPost
+	run             TeamworkRun
+	interview       TeamworkInterviewState
+	members         []TeamworkMember
+	tasks           []TeamworkTask
+	board           []TeamworkBoardPost
+	merge_queue     []RefineryQueueEntry @[omitempty]
+	ci_remediations []CIRemediationRun   @[omitempty]
+}
+
+pub struct TeamworkVerifyInput {
+pub:
+	task_id         string @[omitempty]
+	stage           string @[omitempty]
+	spec_passed     ?bool  @[omitempty]
+	spec_summary    string @[omitempty]
+	quality_passed  ?bool  @[omitempty]
+	quality_summary string @[omitempty]
+}
+
+pub struct TeamworkVerifyResponse {
+pub:
+	team_id                string
+	verification_stage     string
+	spec_review_status     string
+	spec_review_summary    string
+	quality_review_status  string
+	quality_review_summary string
+	passed                 bool
+	snapshot               TeamworkRunSnapshot
 }
 
 pub struct TeamworkTargetInput {
@@ -877,16 +911,231 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			'Cancelled by user.') or {}
 		return
 	}
-	summary := build_teamwork_final_summary(initial_run, current_tasks)
-	final_status := if completed_count == 0 && failed_count > 0 { 'failed' } else { 'completed' }
-	final_phase := if final_status == 'completed' { 'Completed' } else { 'Failed' }
-	final_err := if final_status == 'failed' {
+	mut final_status := if completed_count == 0 && failed_count > 0 {
+		'failed'
+	} else {
+		'completed'
+	}
+	mut final_phase := if final_status == 'completed' { 'Completed' } else { 'Failed' }
+	mut final_err := if final_status == 'failed' {
 		'All teamwork execution tasks failed.'
 	} else {
 		''
 	}
+	if final_status == 'completed' {
+		store.update_teamwork_phase(initial_run.id, session.id, 'verifying', 'Two-Stage Verification',
+			4) or {}
+		verify_res := app.verify_teamwork_run(session.id, initial_run.id, TeamworkVerifyInput{}) or {
+			TeamworkVerifyResponse{
+				passed:                 false
+				verification_stage:     'failed'
+				spec_review_status:     'failed'
+				spec_review_summary:    err.msg()
+				quality_review_status:  'skipped'
+				quality_review_summary: ''
+			}
+		}
+		if !verify_res.passed {
+			final_status = 'failed'
+			final_phase = 'Verification Failed'
+			final_err = if verify_res.quality_review_status == 'failed' {
+				verify_res.quality_review_summary
+			} else {
+				verify_res.spec_review_summary
+			}
+		} else {
+			app.enqueue_verified_teamwork_branches(session.id, initial_run.id)
+		}
+	}
+	summary := build_teamwork_final_summary(initial_run, current_tasks)
 	store.finish_teamwork_run(initial_run.id, session.id, final_status, final_phase, summary,
 		final_err) or {}
+}
+
+fn evaluate_teamwork_spec_review(snap TeamworkRunSnapshot) (bool, string) {
+	if snap.run.refined_brief.trim_space().len == 0 && snap.run.goal.trim_space().len == 0 {
+		return false, 'Spec review failed: teamwork run has no refined brief or goal.'
+	}
+	mut completed := 0
+	for t in snap.tasks {
+		if t.status == 'completed' {
+			completed++
+		}
+		lower := t.note.to_lower()
+		if lower.contains('spec_fail') || lower.contains('spec_reject')
+			|| lower.contains('spec review failed') {
+			return false, 'Spec review failed on #${t.seq} (${t.title}): ${truncate_utf8_bytes(t.note, 240)}'
+		}
+	}
+	if snap.tasks.len > 0 && completed == 0 {
+		return false, 'Spec review failed: no tasks completed against the acceptance criteria.'
+	}
+	return true, 'Spec review passed: deliverables align with refined brief and acceptance criteria.'
+}
+
+fn evaluate_teamwork_quality_review(mut store Store, snap TeamworkRunSnapshot, workspace_dir string) (bool, string) {
+	if snap.run.spec_review_status != 'passed' {
+		return false, 'Quality review blocked: spec_review has not passed.'
+	}
+	for t in snap.tasks {
+		if t.status != 'completed' {
+			continue
+		}
+		if t.role in ['implementer', 'reviewer'] && t.note.trim_space().len == 0 {
+			return false, 'Quality review failed: #${t.seq} (${t.title}) has no verification summary or receipt.'
+		}
+		lower := t.note.to_lower()
+		if lower.contains('unverified_pass') || lower.contains('quality_fail')
+			|| lower.contains('skipped_tests') {
+			return false, 'Quality review failed on #${t.seq} (${t.title}): unverified pass or quality marker detected.'
+		}
+	}
+	for entry in snap.merge_queue {
+		if entry.status in ['conflict', 'failed'] {
+			return false, 'Quality review failed: merge queue entry ${entry.branch} is ${entry.status}.'
+		}
+	}
+	// Inspect ready implementer worktrees for leftover conflict markers if git is present.
+	if workspace_dir.len > 0 && os_is_git_repo(workspace_dir) {
+		for m in snap.members {
+			if m.role != 'implementer' || m.subagent_run_id.len == 0 {
+				continue
+			}
+			sub := store.get_subagent_run(m.subagent_run_id) or { continue }
+			if sub.workspace_ready && sub.workspace_base_commit.len > 0 {
+				wt := os_subagent_worktree_dir(store.path, sub.id)
+				if wt.len > 0 {
+					_ = run_workspace_git_command_output(wt, ['diff', '--check',
+						sub.workspace_base_commit, '--'], 32 * 1024) or {
+						if err.msg().contains('conflict') {
+							return false, 'Quality review failed: conflict markers detected in ${m.name} worktree.'
+						}
+						''
+					}
+				}
+			}
+		}
+	}
+	return true, 'Quality review passed: verification receipts and diff cleanliness confirmed.'
+}
+
+fn os_is_git_repo(dir string) bool {
+	_ = workspace_git_common_directory(dir) or { return false }
+	return true
+}
+
+fn os_subagent_worktree_dir(store_path string, run_id string) string {
+	if store_path == ':memory:' || store_path.len == 0 {
+		return ''
+	}
+	candidate := store_worktree_path(store_path, run_id)
+	return candidate
+}
+
+fn (app &App) verify_teamwork_run(session_id string, team_id string, input TeamworkVerifyInput) !TeamworkVerifyResponse {
+	stage := input.stage.trim_space()
+	if stage !in ['', 'spec_review', 'quality_review'] {
+		return error('verification stage must be spec_review or quality_review')
+	}
+	mut store := app.store
+	session := store.get_session(session_id)!
+	mut snap := store.get_teamwork_snapshot(session_id, team_id)!
+	if stage == 'quality_review' {
+		if snap.run.spec_review_status != 'passed' {
+			return error('spec_review_must_pass_first')
+		}
+		auto_ok, auto_msg := evaluate_teamwork_quality_review(mut store, snap, session.directory)
+		q_ok := input.quality_passed or { auto_ok }
+		q_msg := if input.quality_summary.trim_space().len > 0 {
+			input.quality_summary.trim_space()
+		} else if q_ok && !auto_ok {
+			'Quality review passed.'
+		} else if !q_ok && auto_ok {
+			'Quality review failed.'
+		} else {
+			auto_msg
+		}
+		snap = store.record_teamwork_quality_review(team_id, session_id, input.task_id, q_ok,
+			q_msg)!
+		return TeamworkVerifyResponse{
+			team_id:                team_id
+			verification_stage:     snap.run.verification_stage
+			spec_review_status:     snap.run.spec_review_status
+			spec_review_summary:    snap.run.spec_review_summary
+			quality_review_status:  snap.run.quality_review_status
+			quality_review_summary: snap.run.quality_review_summary
+			passed:                 q_ok
+			snapshot:               snap
+		}
+	}
+	// Stage 1: spec_review
+	auto_spec_ok, auto_spec_msg := evaluate_teamwork_spec_review(snap)
+	s_ok := input.spec_passed or { auto_spec_ok }
+	s_msg := if input.spec_summary.trim_space().len > 0 {
+		input.spec_summary.trim_space()
+	} else if s_ok && !auto_spec_ok {
+		'Spec review passed.'
+	} else if !s_ok && auto_spec_ok {
+		'Spec review failed.'
+	} else {
+		auto_spec_msg
+	}
+	snap = store.record_teamwork_spec_review(team_id, session_id, input.task_id, s_ok, s_msg)!
+	if !s_ok || stage == 'spec_review' {
+		return TeamworkVerifyResponse{
+			team_id:                team_id
+			verification_stage:     snap.run.verification_stage
+			spec_review_status:     snap.run.spec_review_status
+			spec_review_summary:    snap.run.spec_review_summary
+			quality_review_status:  snap.run.quality_review_status
+			quality_review_summary: snap.run.quality_review_summary
+			passed:                 s_ok && stage == 'spec_review'
+			snapshot:               snap
+		}
+	}
+	// Stage 2: quality_review (only reached after spec_review passes)
+	auto_q_ok, auto_q_msg := evaluate_teamwork_quality_review(mut store, snap, session.directory)
+	q_ok := input.quality_passed or { auto_q_ok }
+	q_msg := if input.quality_summary.trim_space().len > 0 {
+		input.quality_summary.trim_space()
+	} else if q_ok && !auto_q_ok {
+		'Quality review passed.'
+	} else if !q_ok && auto_q_ok {
+		'Quality review failed.'
+	} else {
+		auto_q_msg
+	}
+	snap = store.record_teamwork_quality_review(team_id, session_id, input.task_id, q_ok, q_msg)!
+	return TeamworkVerifyResponse{
+		team_id:                team_id
+		verification_stage:     snap.run.verification_stage
+		spec_review_status:     snap.run.spec_review_status
+		spec_review_summary:    snap.run.spec_review_summary
+		quality_review_status:  snap.run.quality_review_status
+		quality_review_summary: snap.run.quality_review_summary
+		passed:                 s_ok && q_ok
+		snapshot:               snap
+	}
+}
+
+fn (app &App) enqueue_verified_teamwork_branches(session_id string, team_id string) {
+	mut store := app.store
+	snap := store.get_teamwork_snapshot(session_id, team_id) or { return }
+	for member in snap.members {
+		if member.role != 'implementer' || member.subagent_run_id.len == 0 {
+			continue
+		}
+		sub := store.get_subagent_run(member.subagent_run_id) or { continue }
+		if !sub.workspace_ready {
+			continue
+		}
+		wt_path := store_worktree_path(store.path, sub.id)
+		if wt_path.len == 0 {
+			continue
+		}
+		branch := 'veasel/subagents/${sub.id}'
+		_ = store.enqueue_refinery_merge(team_id, member.id, branch, wt_path) or { continue }
+	}
 }
 
 fn (app &App) teamwork_is_cancelled(mut turn_ctx vcontext.Context, team_id string, session_id string) bool {

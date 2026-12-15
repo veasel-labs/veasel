@@ -45,7 +45,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 49
+const latest_schema_version = 50
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -262,6 +262,10 @@ pub:
 	teamwork_phase                 string @[omitempty]
 	teamwork_member                string @[omitempty]
 	teamwork_task_id               string @[omitempty]
+	teamwork_stage                 string @[omitempty]
+	refinery_status                string @[omitempty]
+	refinery_branch                string @[omitempty]
+	diff_comment_id                string @[omitempty]
 }
 
 pub struct SessionPluginSkill {
@@ -1378,6 +1382,12 @@ fn open_store_at(path string) !&Store {
 		migrate_task_ledger_and_symbol_locks(mut db) or {
 			db.close() or {}
 			return error('unable to migrate task ledger and symbol lock tables: ${err}')
+		}
+	}
+	if current < 50 {
+		migrate_refinery_and_verification(mut db) or {
+			db.close() or {}
+			return error('unable to migrate refinery and verification tables: ${err}')
 		}
 	}
 	recover_interrupted_teamwork_runs(mut db) or {

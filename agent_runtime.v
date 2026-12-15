@@ -255,36 +255,36 @@ fn agent_code_change_tools_for_progress(tools []AgentToolDefinition, explicit_re
 	}
 	if followthrough_retried && workspace_read_count == 0 {
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'batch_read_tools', 'workspace_search'])
+			'batch_read_tools', 'workspace_search', 'workspace_structural_search'])
 	}
 	if workspace_read_count > 0 && workspace_search_performed && workspace_read_after_search {
 		// A first successful read may be an unrelated file or a bounded excerpt.
 		// Keep focused search and read available so the model can locate the target
 		// without reopening broad directory enumeration or gaining shell access.
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'batch_read_tools', 'workspace_search', 'workspace_propose_file_edit',
-			'workspace_propose_file_content'])
+			'batch_read_tools', 'workspace_search', 'workspace_structural_search',
+			'workspace_propose_file_edit', 'workspace_propose_file_content'])
 	}
 	if workspace_read_count > 0 {
 		// Require a matching focused search and a subsequent read before edits are
 		// available; a one-file opportunistic edit is not enough context.
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'batch_read_tools', 'workspace_search'])
+			'batch_read_tools', 'workspace_search', 'workspace_structural_search'])
 	}
 	if followthrough_retried {
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'batch_read_tools', 'workspace_search', 'workspace_propose_file_edit',
-			'workspace_propose_file_content'])
+			'batch_read_tools', 'workspace_search', 'workspace_structural_search',
+			'workspace_propose_file_edit', 'workspace_propose_file_content'])
 	}
 	return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch', 'batch_read_tools',
-		'workspace_search'])
+		'workspace_search', 'workspace_structural_search'])
 }
 
 fn agent_code_change_tools_after_edit_failures(tools []AgentToolDefinition, explicit_request bool,
 	failed_edit_proposals int) []AgentToolDefinition {
 	if explicit_request && failed_edit_proposals > max_agent_code_change_edit_recovery_attempts {
 		return tools.filter(it.name in ['workspace_read_file', 'workspace_read_batch',
-			'batch_read_tools', 'workspace_search'])
+			'batch_read_tools', 'workspace_search', 'workspace_structural_search'])
 	}
 	return tools
 }
@@ -339,7 +339,7 @@ const plugin_mcp_approval_poll_interval = 250 * time.millisecond
 // parallelize.
 fn agent_tool_allows_parallel_readonly(name string) bool {
 	return name in ['workspace_list_files', 'workspace_read_file', 'workspace_read_batch',
-		'workspace_search']
+		'workspace_search', 'workspace_structural_search']
 }
 
 // Count all built-in read-only exploration toward the code-change nudge. This
@@ -1133,6 +1133,19 @@ fn workspace_agent_tools() []AgentToolDefinition {
 			}
 		},
 		AgentToolDefinition{
+			name:        'workspace_structural_search'
+			description: 'Search workspace code structurally using ast-grep patterns ($VAR single wildcard, $$$ARGS multi-wildcard) with pure-V fallback when ast-grep is unavailable.'
+			parameters:  ToolParameters{
+				properties: {
+					'pattern':     ToolParameter{ type: 'string' }
+					'lang':        ToolParameter{ type: 'string' }
+					'path':        ToolParameter{ type: 'string' }
+					'max_results': ToolParameter{ type: 'integer' }
+				}
+				required:   ['pattern']
+			}
+		},
+		AgentToolDefinition{
 			name:        'workspace_diagnostics'
 			description: 'Get compiler/type diagnostics from the persistent LSP sidecar (optional relative path; omit for cached workspace diagnostics).'
 			parameters:  ToolParameters{
@@ -1800,9 +1813,10 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 					failed_edit_proposals = 0
 					edit_recovery_prompt_issued = false
 				}
-				if call.function.name == 'workspace_search'
+				if (call.function.name == 'workspace_search'
 					&& agent_workspace_search_call_relevant(call, code_change_request,
-						code_change_request_text) {
+						code_change_request_text))
+					|| call.function.name == 'workspace_structural_search' {
 					for path in agent_tool_result_search_paths(tool_result) {
 						workspace_search_match_paths[path] = true
 						workspace_search_performed = true
@@ -2063,7 +2077,7 @@ fn agent_tool_target_argument(call ProviderToolCall, mcp_bindings map[string]Plu
 			string_tool_argument(fields, 'command') or { '' }
 		}
 		'workspace_read_file', 'workspace_propose_file_edit', 'workspace_propose_file_content',
-		'workspace_list_files', 'workspace_diagnostics' {
+		'workspace_list_files', 'workspace_diagnostics', 'workspace_structural_search' {
 			string_tool_argument(fields, 'path') or { '' }
 		}
 		else {
@@ -2706,6 +2720,18 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 				return encode_agent_tool_error('The workspace search query is invalid.')
 			}
 			json2.encode[WorkspaceSearchResult](search)
+		}
+		'workspace_structural_search' {
+			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
+				return encode_agent_tool_error('Tool arguments must be a JSON object.')
+			}
+			opts := parse_structural_search_tool_arguments(tool_arguments) or {
+				return encode_agent_tool_error(err.msg())
+			}
+			search := workspace_structural_search(root, opts) or {
+				return encode_agent_tool_error('Workspace structural search failed: ${err.msg()}')
+			}
+			json2.encode[StructuralSearchResult](search)
 		}
 		'workspace_diagnostics' {
 			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {

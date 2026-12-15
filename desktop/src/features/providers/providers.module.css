@@ -7,9 +7,33 @@
 .provider {
   min-width: 0;
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-md);
   background: var(--surface-raised);
+  background-image: var(--hearth-surface);
+  box-shadow: var(--shadow-chip), var(--hearth-bevel);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.provider:hover {
+  border-color: var(--hearth-border-strong);
+  box-shadow: var(--hearth-glow);
+}
+
+.provider[data-installed='true'] {
+  border-left-color: var(--accent-cyan);
+}
+
+.provider[data-installed='true'][data-auth='authenticated'] {
+  border-left-color: var(--status-ok-fg);
+}
+
+.provider[data-installed='true'][data-auth='unauthenticated'],
+.provider[data-installed='true'][data-auth='expired'] {
+  border-left-color: var(--accent-amber);
 }
 
 .providerHeader {
@@ -18,6 +42,8 @@
   align-items: start;
   gap: var(--space-3);
   margin-bottom: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .providerHeader h3 {

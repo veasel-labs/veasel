@@ -32,3 +32,12 @@ export { AppErrorBoundary, DestinationBoundary } from './ErrorBoundary';
 export { jobTone, selfcheckTone } from './tones';
 export { PixelIcon, type PixelIconName } from './PixelIcon';
 export { VectorIcon, VeaselMark, type VectorIconName } from './VectorIcon';
+export {
+  AgentPortrait,
+  agentPortraitSrc,
+  resolveAgentArchetype,
+  type AgentArchetype,
+  type AgentPortraitProps,
+  type AgentPortraitSize,
+  type AgentPortraitStatus,
+} from './AgentPortrait';

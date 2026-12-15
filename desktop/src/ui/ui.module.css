@@ -44,12 +44,16 @@
 
 .button[data-variant='primary'] {
   background: var(--action-primary-bg);
-  border-color: transparent;
+  border-color: var(--hearth-border-strong);
   color: var(--action-primary-fg);
   font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .button[data-variant='primary']:hover:not(:disabled) {
   background: var(--action-primary-bg-hover);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 2px 10px rgba(245, 158, 11, 0.22);
 }
 
 .button[data-variant='secondary'] {
@@ -146,11 +150,13 @@
   background: var(--surface-panel);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-panel), var(--hearth-bevel);
 }
 
 .panel[data-tone='notice'] {
   background: var(--surface-notice);
-  border-color: var(--border-notice);
+  border-color: var(--hearth-border-strong);
+  box-shadow: var(--hearth-glow);
 }
 
 .panelHeader {
@@ -503,11 +509,11 @@
   width: min(32rem, calc(100vw - 2 * var(--space-6)));
   max-height: calc(100vh - 2 * var(--space-10));
   padding: 0;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--hearth-border);
   border-radius: var(--radius-lg);
   background: var(--surface-panel);
   color: var(--text-primary);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--hearth-glow), var(--shadow-raised);
   overflow: hidden;
 }
 
@@ -621,6 +627,97 @@
   grid-column: 1 / -1;
   font-size: var(--text-2xs);
   color: var(--text-muted);
+}
+
+/* ---------- Agent Portrait (Obsidian & Hearth Hero Frame) ---------- */
+
+.agentPortrait {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hearth-border);
+  background: var(--surface-raised);
+  color: var(--accent-amber);
+  box-shadow: var(--hearth-bevel);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.agentPortrait[data-size='24'] {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--radius-sm);
+}
+
+.agentPortrait[data-size='28'] {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.agentPortrait[data-size='32'] {
+  width: 2rem;
+  height: 2rem;
+}
+
+.agentPortrait[data-archetype='architect'] {
+  color: var(--accent-amber);
+}
+
+.agentPortrait[data-archetype='implementer'] {
+  color: var(--accent-cyan);
+}
+
+.agentPortrait[data-archetype='reviewer'] {
+  color: var(--status-ok-fg);
+}
+
+.agentPortrait[data-archetype='security'] {
+  color: var(--status-warn-fg);
+}
+
+.agentPortrait[data-status='running'] {
+  border-color: var(--accent-cyan);
+  box-shadow:
+    0 0 0 2px var(--accent-cyan-subtle),
+    var(--hearth-bevel);
+}
+
+.agentPortrait[data-status='needs_you'] {
+  border-color: var(--accent-amber);
+  box-shadow:
+    0 0 0 2px var(--accent-amber-subtle),
+    var(--hearth-bevel);
+  animation: portraitPulse 1.8s var(--ease-standard) infinite;
+}
+
+.agentPortrait[data-status='error'] {
+  border-color: var(--status-err-fg);
+  box-shadow:
+    0 0 0 2px var(--status-err-bg),
+    var(--hearth-bevel);
+}
+
+@keyframes portraitPulse {
+  50% {
+    box-shadow:
+      0 0 0 3px var(--hearth-border-strong),
+      var(--hearth-bevel);
+  }
+}
+
+.agentPortraitImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.agentPortraitFallback {
+  display: block;
 }
 
 /* ---------- Visually hidden ---------- */

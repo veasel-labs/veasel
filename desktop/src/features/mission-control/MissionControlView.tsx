@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router';
 import { useFocusThreads } from '../../data/focus';
 import { authStatusLabel, providerAuthTone } from '../../data/workspace-capabilities';
 import { useSessionContext } from '../../shell/useSessionContext';
-import { Button, Panel, StatusBadge, useReceipts, type Tone } from '../../ui';
+import { AgentPortrait, Button, Panel, StatusBadge, useReceipts, type AgentPortraitStatus, type Tone } from '../../ui';
 import { ATTENTION_FILTERS, type FleetAttentionFilter } from '../focus/attentionState';
 import { useOptionalFleetAttention } from '../focus/useOptionalFleetAttention';
 import { processRefineryQueue } from '../../data/teamwork';
@@ -31,6 +31,20 @@ function teamworkTone(status: string): Tone {
   if (status === 'failed') return 'err';
   if (status === 'interviewing') return 'warn';
   if (status === 'running' || status === 'planning' || status === 'verifying') return 'info';
+  return 'idle';
+}
+
+function attentionPortraitStatus(state: string): AgentPortraitStatus {
+  if (state === 'needs_you') return 'needs_you';
+  if (state === 'stalled') return 'error';
+  if (state === 'working') return 'running';
+  return 'idle';
+}
+
+function teamworkPortraitStatus(status: string): AgentPortraitStatus {
+  if (status === 'interviewing') return 'needs_you';
+  if (status === 'failed') return 'error';
+  if (status === 'running' || status === 'planning' || status === 'verifying') return 'running';
   return 'idle';
 }
 
@@ -276,7 +290,12 @@ export default function MissionControlView() {
                   const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
                   const busy = busyApprovalKey === key;
                   return (
-                    <div key={key} className={styles.rowCard}>
+                    <div key={key} className={styles.rowCard} data-kind="approval">
+                      <AgentPortrait
+                        seed={`${approval.sessionTitle} ${approval.kind} ${approval.sessionId}`}
+                        size={28}
+                        status="needs_you"
+                      />
                       <div className={styles.rowMain}>
                         <div className={styles.rowTitleLine}>
                           <StatusBadge tone="warn" label={approvalKindLabel(approval.kind)} />
@@ -348,7 +367,12 @@ export default function MissionControlView() {
             ) : (
               <div className={styles.list}>
                 {filteredSessions.map(({ thread, summary }) => (
-                  <div key={thread.id} className={styles.rowCard}>
+                  <div key={thread.id} className={styles.rowCard} data-attention={summary.state}>
+                    <AgentPortrait
+                      seed={`${thread.title} ${thread.provider} ${thread.id}`}
+                      size={28}
+                      status={attentionPortraitStatus(summary.state)}
+                    />
                     <div className={styles.rowMain}>
                       <div className={styles.rowTitleLine}>
                         <StatusBadge tone={summary.tone} label={summary.label} />
@@ -399,7 +423,12 @@ export default function MissionControlView() {
                   ).length;
                   const latestCi = ciRemediations[ciRemediations.length - 1];
                   return (
-                    <div key={`${sessionId}:${snap.run.id}`} className={styles.rowCard}>
+                    <div key={`${sessionId}:${snap.run.id}`} className={styles.rowCard} data-kind="teamwork">
+                      <AgentPortrait
+                        seed={`${snap.run.goal || sessionTitle} architect ${snap.run.id}`}
+                        size={28}
+                        status={teamworkPortraitStatus(snap.run.status)}
+                      />
                       <div className={styles.rowMain}>
                         <div className={styles.rowTitleLine}>
                           <StatusBadge tone={teamworkTone(snap.run.status)} label={snap.run.status} />

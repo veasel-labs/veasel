@@ -81,9 +81,10 @@
   max-width: 100%;
   height: 1.5rem;
   padding: 0 var(--space-2);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--hearth-border);
   border-radius: var(--radius-sm);
   background: var(--surface-panel);
+  box-shadow: var(--hearth-bevel);
   font-size: var(--text-xs);
   line-height: 1;
 }
@@ -140,7 +141,7 @@
 
 .commandTrigger:hover {
   background: var(--surface-raised);
-  border-color: var(--border-strong);
+  border-color: var(--hearth-border);
   color: var(--text-secondary);
 }
 
@@ -203,8 +204,9 @@
 }
 
 .agentRibbon[data-attention='needs-you'] {
-  border-color: var(--border-notice);
+  border-color: var(--hearth-border-strong);
   background: var(--surface-notice);
+  box-shadow: var(--hearth-bevel);
 }
 
 .agentRibbon[data-attention='working'] {
@@ -380,7 +382,9 @@
 
 .railLink:global(.active) {
   background: var(--accent-amber-subtle);
+  border: 1px solid var(--hearth-border);
   color: var(--accent-amber);
+  box-shadow: var(--hearth-bevel);
 }
 
 .railLink:global(.active)::before {

@@ -57,26 +57,33 @@
 
 .thread {
   display: grid;
-  grid-template-columns: 0.5rem minmax(0, 1fr) auto;
+  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
   min-height: var(--target-min);
   padding: var(--space-1) var(--space-2);
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 
 .thread:hover {
   background: var(--surface-hover);
+  border-color: var(--border-subtle);
 }
 
 .thread[aria-current='page'] {
   background: var(--surface-selected);
-  box-shadow: inset 2px 0 var(--accent-amber);
+  border-color: var(--hearth-border);
+  box-shadow:
+    inset 2px 0 var(--accent-amber),
+    var(--hearth-bevel);
 }
 
 .threadLamp {
@@ -155,12 +162,21 @@
   justify-content: space-between;
   gap: var(--space-2) var(--space-4);
   padding: var(--space-2) var(--space-5);
+  background: var(--hearth-surface);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.headerIdentity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  flex: 1 1 14rem;
 }
 
 .headerMain {
   min-width: 0;
-  flex: 1 1 14rem;
+  flex: 1 1 auto;
 }
 
 .title {
@@ -303,9 +319,10 @@
   align-self: flex-end;
   max-width: 82%;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--hearth-border);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
+  box-shadow: var(--hearth-bevel);
   color: var(--text-primary);
   font-size: var(--text-md);
   line-height: var(--leading-normal);
@@ -812,20 +829,24 @@
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   background: var(--surface-panel);
-  box-shadow: var(--shadow-panel);
+  box-shadow: var(--shadow-panel), var(--hearth-bevel);
   transition:
     border-color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard);
 }
 
+.composer:hover {
+  border-color: var(--hearth-border);
+}
+
 .composer[data-drag-active='true'] {
-  border-color: var(--accent-amber);
-  box-shadow: 0 0 0 3px var(--focus-halo);
+  border-color: var(--hearth-border-strong);
+  box-shadow: var(--hearth-glow);
 }
 
 .composer:focus-within {
-  border-color: var(--focus-ring);
-  box-shadow: 0 0 0 3px var(--focus-halo);
+  border-color: var(--hearth-border-strong);
+  box-shadow: var(--hearth-glow), 0 0 0 2px var(--focus-halo);
 }
 
 .composerInput {

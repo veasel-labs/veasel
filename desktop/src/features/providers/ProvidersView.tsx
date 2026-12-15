@@ -89,7 +89,12 @@ export default function ProvidersView() {
             ) : (
               <div className={styles.providerGrid}>
                 {providers.data.map((provider) => (
-                  <article className={styles.provider} key={provider.id}>
+                  <article
+                    className={styles.provider}
+                    key={provider.id}
+                    data-installed={provider.installed ? 'true' : 'false'}
+                    data-auth={provider.auth_state}
+                  >
                     <header className={styles.providerHeader}>
                       <h3>{provider.name}</h3>
                       <StatusBadge

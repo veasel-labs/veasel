@@ -1,0 +1,38 @@
+{
+  "name": "veasel-code",
+  "version": "0.134.2-next.0",
+  "description": "Official CLI launcher for Veasel Code — downloads and verifies the native release binary for your platform.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "veasel": "bin/veasel.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/veasel-labs/veasel.git",
+    "directory": "packages/npm-cli"
+  },
+  "homepage": "https://www.veasel.dev/",
+  "bugs": {
+    "url": "https://github.com/veasel-labs/veasel/issues"
+  },
+  "keywords": [
+    "veasel",
+    "veasel-code",
+    "ai",
+    "coding-agent",
+    "cli",
+    "tui"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/installer.test.mjs"
+  }
+}

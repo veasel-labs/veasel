@@ -154,6 +154,16 @@ pub:
 	query string
 }
 
+struct StructuralSearchInput {
+pub:
+	session_id  string @[json: 'session_id'; omitempty]
+	directory   string @[omitempty]
+	pattern     string
+	lang        string @[omitempty]
+	path        string @[omitempty]
+	max_results int    @[json: 'max_results'; omitempty]
+}
+
 struct LSPPositionInput {
 pub:
 	session_id string @[json: 'session_id'; omitempty]
@@ -1243,6 +1253,35 @@ pub fn (app &App) post_lsp_definition(mut ctx Context) veb.Result {
 	result := lsp.definition(root, input.path, input.line, input.character) or {
 		return json_request_error(mut ctx, err.msg())
 	}
+	return ctx.json(result)
+}
+
+@['/v1/workspace/structural-search'; post]
+pub fn (app &App) post_workspace_structural_search(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Structural search request exceeds the size limit')
+	}
+	input := json2.decode[StructuralSearchInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Request body must be valid JSON')
+	}
+	root, _ := app.resolve_lsp_workspace_root(input.session_id, input.directory) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	if root.len == 0 {
+		return json_request_error(mut ctx, 'session_id or directory is required')
+	}
+	result := workspace_structural_search(root, StructuralSearchOptions{
+		pattern:     input.pattern
+		lang:        input.lang
+		path:        input.path
+		max_results: input.max_results
+	}) or { return json_request_error(mut ctx, err.msg()) }
 	return ctx.json(result)
 }
 

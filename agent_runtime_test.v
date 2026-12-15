@@ -1227,9 +1227,9 @@ fn test_workspace_agent_tools_validate_arguments_and_never_apply_edits_without_a
 
 	definitions := workspace_agent_tools()
 	assert definitions.map(it.name) == ['workspace_list_files', 'workspace_read_file',
-		'workspace_read_batch', 'batch_read_tools', 'workspace_search', 'workspace_diagnostics',
-		'subagent_run', 'subagent_wait', 'workspace_propose_file_edit', 'workspace_propose_file_content',
-		'workspace_propose_shell_command']
+		'workspace_read_batch', 'batch_read_tools', 'workspace_search', 'workspace_structural_search',
+		'workspace_diagnostics', 'subagent_run', 'subagent_wait', 'workspace_propose_file_edit',
+		'workspace_propose_file_content', 'workspace_propose_shell_command']
 	edit_definition := definitions.filter(it.name == 'workspace_propose_file_edit')[0]
 	assert edit_definition.description.contains('old_text')
 	assert 'old_text' in edit_definition.parameters.properties
@@ -2555,6 +2555,15 @@ fn test_agent_acceptance_review_keeps_a_bounded_tool_budget_after_normal_turn_li
 }
 
 fn test_agent_acceptance_review_stops_at_its_additional_tool_budget() {
+	prior_budget := os.getenv_opt('VEASEL_AGENT_PARENT_TOKEN_BUDGET')
+	os.setenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET', '4000000', true)
+	defer {
+		if value := prior_budget {
+			os.setenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET', value, true)
+		} else {
+			os.unsetenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET')
+		}
+	}
 	root := os.join_path(os.temp_dir(), 'veasel-code-acceptance-exhaust-${uuid.new_v4().str()}')
 	workspace := os.join_path(root, 'workspace')
 	os.mkdir_all(workspace) or { panic(err) }

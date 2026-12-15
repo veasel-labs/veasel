@@ -1,0 +1,143 @@
+name: Capture Screenshots
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop/src/**"
+      - "tui/src/**"
+      - "desktop/src-vulpi/**"
+      - "desktop/scripts/capture-screenshots.mjs"
+      - "scripts/capture-*"
+      - "scripts/build-screenshots-manifest.py"
+      - ".github/workflows/capture-screenshots.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: capture-screenshots-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    name: Capture Desktop & TUI Retina screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.22.0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Activate pinned pnpm via Corepack
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.33.0 --activate
+
+      - name: Install JetBrains Mono font for TUI terminal card
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-jetbrains-mono
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium & system dependencies
+        working-directory: desktop
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Install TUI dependencies
+        working-directory: tui
+        run: bun install --frozen-lockfile
+
+      - name: Build Veasel Desktop renderer
+        working-directory: desktop
+        run: pnpm build
+
+      - name: Capture Desktop Retina screenshots
+        run: node desktop/scripts/capture-screenshots.mjs --skip-build --out-dir dist/screenshots
+
+      - name: Capture Obsidian TUI Retina screenshot
+        run: python3 scripts/capture-tui-screenshot.py --out dist/screenshots/tui-obsidian.png
+
+      - name: Build screenshots manifest
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          python3 scripts/build-screenshots-manifest.py \
+            --screenshots-dir dist/screenshots \
+            --output dist/screenshots/screenshots-manifest.json \
+            --commit-sha "$GITHUB_SHA"
+
+      - name: Verify captured screenshots and manifest
+        run: |
+          for file in \
+            desktop-focus-obsidian.png \
+            desktop-focus-daylight.png \
+            desktop-code-obsidian.png \
+            desktop-mission-control-obsidian.png \
+            desktop-world-obsidian.png \
+            desktop-providers-obsidian.png \
+            tui-obsidian.png \
+            screenshots-manifest.json; do
+            test -s "dist/screenshots/$file"
+          done
+          cat dist/screenshots/screenshots-manifest.json
+
+      - name: Upload screenshots artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: veasel-screenshots
+          path: dist/screenshots/*
+          if-no-files-found: error
+
+      - name: Publish floating screenshots-latest prerelease
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes="Automated Retina screenshot capture for commit ${GITHUB_SHA}."
+          if gh release view screenshots-latest >/dev/null 2>&1; then
+            gh release upload screenshots-latest dist/screenshots/* --clobber
+            gh release edit screenshots-latest \
+              --prerelease \
+              --title "Veasel Screenshots (Latest)" \
+              --notes "$notes"
+          else
+            gh release create screenshots-latest dist/screenshots/* \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "Veasel Screenshots (Latest)" \
+              --notes "$notes"
+          fi
+
+      - name: Notify veasel-labs/website (if WEBSITE_DISPATCH_TOKEN configured)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          WEBSITE_DISPATCH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "${WEBSITE_DISPATCH_TOKEN:-}" ]; then
+            echo "WEBSITE_DISPATCH_TOKEN is not configured; skipping repository_dispatch."
+            exit 0
+          fi
+          GH_TOKEN="$WEBSITE_DISPATCH_TOKEN" gh api \
+            --method POST \
+            repos/veasel-labs/website/dispatches \
+            -f event_type="veasel-screenshots-updated" \
+            -f "client_payload[commit_sha]=${GITHUB_SHA}" \
+            -f "client_payload[tag]=screenshots-latest"

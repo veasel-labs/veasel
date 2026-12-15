@@ -156,10 +156,10 @@ export function buildCssSelectorFromElement(element: Element): string {
   const role = element.getAttribute('role')?.trim();
   const ariaLabel = element.getAttribute('aria-label')?.trim();
   if (ariaLabel) {
-    return `${tag}[aria-label="${ariaLabel.replace(/"/g, '\\"')}"]`;
+    return `${tag}[aria-label="${ariaLabel.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
   }
   if (role) {
-    return `${tag}[role="${role}"]`;
+    return `${tag}[role="${role.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
   }
   return tag;
 }
@@ -240,6 +240,7 @@ export function BrowserPreviewPane({
   const [urlInput, setUrlInput] = useState(initialOk.url);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
+  const [frameLoadCount, setFrameLoadCount] = useState(0);
   const [viewport, setViewport] = useState<ViewportPresetId>('desktop');
   const [inspectMode, setInspectMode] = useState(false);
   const [lastPicked, setLastPicked] = useState<{ element: PreviewElementMetadata; prompt: string } | null>(null);
@@ -376,7 +377,47 @@ export function BrowserPreviewPane({
     return () => window.removeEventListener('message', onMessage);
   }, [activeOrigin, emitSelectedElement, inspectMode]);
 
-  // Same-origin fallback: capture clicks directly when iframe contentDocument is accessible.
+  // Same-origin fallback: attach click listener on accessible iframe contentDocument while inspectMode is active.
+  useEffect(() => {
+    if (!inspectMode) return;
+    const frame = iframeRef.current;
+    if (!frame) return;
+    let doc: Document | null = null;
+    try {
+      doc = frame.contentDocument;
+    } catch {
+      return;
+    }
+    if (!doc) return;
+    const onDocClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = target.getBoundingClientRect();
+      emitSelectedElement({
+        selector: buildCssSelectorFromElement(target),
+        tagName: target.tagName.toLowerCase(),
+        textSnippet: target.textContent ?? '',
+        boundingBox: {
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+        },
+        url: activeUrl,
+      });
+    };
+    doc.addEventListener('click', onDocClick, true);
+    return () => {
+      try {
+        doc?.removeEventListener('click', onDocClick, true);
+      } catch {
+        // Ignore cleanup errors if the frame document was unloaded.
+      }
+    };
+  }, [activeUrl, emitSelectedElement, frameLoadCount, inspectMode, reloadCount]);
+
   const handleIframeLoad = useCallback(() => {
     const frame = iframeRef.current;
     if (!frame) return;
@@ -385,34 +426,8 @@ export function BrowserPreviewPane({
     } catch {
       // Ignore postMessage failures during navigation.
     }
-    if (!inspectMode) return;
-    try {
-      const doc = frame.contentDocument;
-      if (!doc) return;
-      const onDocClick = (event: MouseEvent) => {
-        const target = event.target;
-        if (!(target instanceof Element)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const rect = target.getBoundingClientRect();
-        emitSelectedElement({
-          selector: buildCssSelectorFromElement(target),
-          tagName: target.tagName.toLowerCase(),
-          textSnippet: target.textContent ?? '',
-          boundingBox: {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-          },
-          url: activeUrl,
-        });
-      };
-      doc.addEventListener('click', onDocClick, true);
-    } catch {
-      // Cross-origin frame relies on postMessage bridge.
-    }
-  }, [activeOrigin, activeUrl, emitSelectedElement, inspectMode]);
+    setFrameLoadCount((count) => count + 1);
+  }, [activeOrigin, inspectMode]);
 
   return (
     <section className={styles.previewPane} aria-label="Browser Preview">

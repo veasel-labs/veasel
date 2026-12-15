@@ -8,6 +8,7 @@ import { resetPendingPromptInjectionForTest } from '../focus/composerBridge';
 import { resetPromptStashForTest } from '../focus/promptStashStore';
 import {
   BrowserPreviewPane,
+  buildCssSelectorFromElement,
   isAllowedLoopbackPreviewUrl,
   PREVIEW_ELEMENT_SELECTED_MESSAGE,
   validateLoopbackPreviewUrl,
@@ -242,5 +243,41 @@ describe('BrowserPreviewPane', () => {
     const composer = screen.getByLabelText('Message') as HTMLTextAreaElement;
     await waitFor(() => expect(composer.value).toContain('button#checkout-submit.primary'));
     expect(composer.value).toContain('Complete Purchase');
+  });
+
+  it('escapes backslashes before quotes in aria-label CSS selectors and cleans up same-origin click listener on inspect toggle off', async () => {
+    const el = document.createElement('button');
+    el.setAttribute('aria-label', 'Save \\"Draft\\"');
+    expect(buildCssSelectorFromElement(el)).toBe('button[aria-label="Save \\\\\\"Draft\\\\\\""]');
+
+    const user = userEvent.setup();
+    const onSendToPrompt = vi.fn();
+    render(<BrowserPreviewPane initialUrl="http://127.0.0.1:5173" onSendToPrompt={onSendToPrompt} />);
+
+    const iframe = screen.getByTitle(/Local dev preview/) as HTMLIFrameElement;
+    const mockDoc = document.implementation.createHTMLDocument('Preview');
+    const targetBtn = mockDoc.createElement('button');
+    targetBtn.id = 'cta-btn';
+    targetBtn.textContent = 'Buy Now';
+    mockDoc.body.appendChild(targetBtn);
+
+    const addSpy = vi.spyOn(mockDoc, 'addEventListener');
+    const removeSpy = vi.spyOn(mockDoc, 'removeEventListener');
+    Object.defineProperty(iframe, 'contentDocument', { configurable: true, get: () => mockDoc });
+
+    // Enable Click-to-Prompt inspector mode: listener attaches and captures clicks
+    await user.click(screen.getByRole('button', { name: 'Click-to-Prompt' }));
+    expect(addSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
+
+    targetBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(onSendToPrompt).toHaveBeenCalledTimes(1);
+    expect(onSendToPrompt.mock.calls[0]?.[1]).toMatchObject({ selector: 'button#cta-btn', textSnippet: 'Buy Now' });
+
+    // Toggle inspector mode OFF: listener is removed and further clicks do not dispatch
+    await user.click(screen.getByRole('button', { name: 'Inspecting' }));
+    expect(removeSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
+
+    targetBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(onSendToPrompt).toHaveBeenCalledTimes(1);
   });
 });

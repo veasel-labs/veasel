@@ -2712,3 +2712,17 @@ fn test_new_cli_subcommand_help_strings_exist() {
 	assert command_help('review').starts_with('Usage: veasel review')
 	assert command_help('stats').starts_with('Usage: veasel stats')
 }
+
+fn C.raise(sig int) int
+
+fn test_serve_shutdown_signal_handler_records_sigterm() {
+	C.veasel_reset_shutdown_signal()
+	assert C.veasel_get_shutdown_signal() == 0
+	prev := os.signal_opt(.term, veasel_shutdown_signal_handler) or { panic(err) }
+	defer {
+		os.signal_opt(.term, prev) or {}
+		C.veasel_reset_shutdown_signal()
+	}
+	assert C.raise(int(os.Signal.term)) == 0
+	assert C.veasel_get_shutdown_signal() == int(os.Signal.term)
+}

@@ -989,7 +989,9 @@ pub fn (mut mgr ExtensionHostManager) execute_command(command string, args_json 
 		parsed_args = decoded.clone()
 	}
 	mut call_args := [json2.Any(cmd)]
-	call_args << parsed_args
+	for item in parsed_args {
+		call_args << item
+	}
 
 	mgr.mu.lock()
 	mut bridge := mgr.bridge
@@ -1028,7 +1030,9 @@ pub fn (mut mgr ExtensionHostManager) execute_command_cancellable(command string
 		}
 	}
 	mut call_args := [json2.Any(cmd)]
-	call_args << parsed_args
+	for item in parsed_args {
+		call_args << item
+	}
 
 	mgr.mu.lock()
 	mut bridge := mgr.bridge

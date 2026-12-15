@@ -1,5 +1,6 @@
 module main
 
+import encoding.utf8
 import os
 import sync
 import vulpi.ipc
@@ -227,4 +228,50 @@ fn test_ipc_pty_snapshot_and_encode_key() {
 		assert (enc_map['ok'] or { json2.Any(false) }).bool()
 		assert (enc_map['data'] or { json2.Any('') }).str() == '\x03'
 	}
+}
+
+fn test_pty_vt_snapshot_sanitizes_partial_and_invalid_utf8_in_json() {
+	mut vt := new_pty_vt_emulator(40, 10, unsafe { nil })
+	defer { vt.close() }
+
+	// Incomplete 3-byte sequence for U+20AC ('€' = E2 82 AC) plus ASCII prefix.
+	vt.write_bytes([u8(`p`), `r`, `e`, `:`, 0xe2, 0x82])
+	mid_snap := vt.snapshot(false)
+	assert utf8.validate_str(mid_snap.vt_sequence)
+	assert utf8.validate_str(mid_snap.plain_text)
+	mid_json := mid_snap.to_json()
+	assert utf8.validate_str(mid_json)
+	mid_decoded := (json2.decode[json2.Any](mid_json) or { panic(err) }).as_map()
+	mid_vt_seq := (mid_decoded['vtSequence'] or { json2.Any('') }).str()
+	assert utf8.validate_str(mid_vt_seq)
+	assert mid_vt_seq.contains('pre:')
+	if mid_snap.backend == 'fallback-vt' {
+		assert mid_vt_seq.contains('\ufffd')
+	}
+
+	// Completing the 3-byte sequence reconstructs the valid Euro character.
+	vt.write_bytes([u8(0xac), `!`])
+	done_snap := vt.snapshot(false)
+	assert utf8.validate_str(done_snap.vt_sequence)
+	assert done_snap.vt_sequence.contains('pre:€!')
+	if done_snap.backend == 'fallback-vt' {
+		assert done_snap.vt_sequence == 'pre:€!'
+	}
+	done_json := done_snap.to_json()
+	assert utf8.validate_str(done_json)
+	done_decoded := (json2.decode[json2.Any](done_json) or { panic(err) }).as_map()
+	assert (done_decoded['vtSequence'] or { json2.Any('') }).str().contains('pre:€!')
+
+	// Direct snapshot JSON serialization also sanitizes invalid bytes/overlongs.
+	raw_bad := PtyVtSnapshot{
+		title:       [u8(`t`), 0xff, 0x80].bytestr()
+		plain_text:  [u8(`a`), 0xc0, 0xaf, `b`].bytestr()
+		vt_sequence: [u8(0xf4), 0x90, 0x80, 0x80, `Z`].bytestr()
+	}
+	bad_json := raw_bad.to_json()
+	assert utf8.validate_str(bad_json)
+	bad_decoded := (json2.decode[json2.Any](bad_json) or { panic(err) }).as_map()
+	assert (bad_decoded['title'] or { json2.Any('') }).str() == 't\ufffd\ufffd'
+	assert (bad_decoded['plainText'] or { json2.Any('') }).str() == 'a\ufffd\ufffdb'
+	assert (bad_decoded['vtSequence'] or { json2.Any('') }).str() == '\ufffd\ufffd\ufffd\ufffdZ'
 }

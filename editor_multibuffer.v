@@ -387,6 +387,16 @@ pub fn (mut mgr EditorSessionManager) open_buffer(session_id string, workspace_r
 	return snapshot_managed_buffer(mb, start_line, eff_end, false)
 }
 
+pub struct EditorFullDocumentState {
+pub:
+	buffer_id  string
+	session_id string
+	path       string
+	text       string
+	version    u64
+	dirty      bool
+}
+
 pub fn (mut mgr EditorSessionManager) get_buffer(buffer_id string, start_line int, end_line int) !EditorBufferSnapshot {
 	mgr.mu.lock()
 	defer {
@@ -395,6 +405,22 @@ pub fn (mut mgr EditorSessionManager) get_buffer(buffer_id string, start_line in
 	mb := mgr.buffers[buffer_id] or { return error('editor buffer not found') }
 	eff_end := if end_line > 0 { end_line } else { start_line + default_editor_viewport_lines }
 	return snapshot_managed_buffer(mb, start_line, eff_end, false)
+}
+
+pub fn (mut mgr EditorSessionManager) get_full_document_state(buffer_id string) !EditorFullDocumentState {
+	mgr.mu.lock()
+	defer {
+		mgr.mu.unlock()
+	}
+	mb := mgr.buffers[buffer_id] or { return error('editor buffer not found') }
+	return EditorFullDocumentState{
+		buffer_id:  mb.id
+		session_id: mb.session_id
+		path:       mb.relative_path
+		text:       mb.doc.buffer.text()
+		version:    mb.doc.buffer.version()
+		dirty:      mb.doc.is_dirty()
+	}
 }
 
 pub fn (mut mgr EditorSessionManager) apply_edits(buffer_id string, expected_version ?u64,

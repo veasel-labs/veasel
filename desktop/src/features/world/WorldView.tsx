@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { flushSync } from 'react-dom';
 import { useFocusBackendDown, useFocusOperations, useFocusProviders, useFocusThreads } from '../../data/focus';
 import {
   classifySessionAttention,
@@ -13,15 +12,39 @@ import { threadTitle } from '../focus/labels';
 import { useMemoryFile, useMemoryList } from '../../data/memory';
 import { useBackend } from '../../data/backend';
 import { useSessionContext } from '../../shell/useSessionContext';
-import { EmptyState } from '../../ui';
+import {
+  decideMissionApproval,
+  fetchMissionControlSnapshot,
+  type PendingApprovalItem,
+} from '../mission-control/missionControlApi';
 import { MemoryRecordInspector } from './MemoryRecordInspector';
 import { ToolRecordInspector } from './ToolRecordInspector';
 import { worldDetailBackExtra, worldDetailBackLabel } from './inspectors';
-import { buildWorldModel, layoutWorld, type LaidOutEntity, type MemorySummary, type ProjectRecord } from './model';
-import { WORLD_THEME_PACKS, worldThemePack } from './theme/cyberpunkCity';
 import { useWorldDetailEscape } from './useWorldDetailEscape';
-import { WorldEntityList, WorldEntityMap } from './WorldEntityMap';
-import styles from './world.module.css';
+import {
+  resolveSessionArchetype,
+  type DioramaSceneId,
+  type ForgeStation,
+  type HeroArchetypeId,
+  type VillageHotspot,
+} from './dioramaConfig';
+import type { DioramaSelection, LiveAgentSeat, WorldDioramaSnapshot } from './dioramaTypes';
+import { DioramaRosterBar } from './DioramaRosterBar';
+import { DioramaStage } from './DioramaStage';
+import { DioramaInspector } from './DioramaInspector';
+import { DioramaHotbar } from './DioramaHotbar';
+import { DioramaTableView } from './DioramaTableView';
+import styles from './worldDiorama.module.css';
+
+const EMPTY_SNAPSHOT: WorldDioramaSnapshot = {
+  health: null,
+  goals: [],
+  approvals: [],
+  teamwork: [],
+  worktrees: [],
+  cliProviders: [],
+  directProviders: [],
+};
 
 function activityStatusFromOperation(threadStatus: string, operationStatus?: string): string {
   if (!operationStatus) return threadStatus;
@@ -43,160 +66,90 @@ function projectNameOf(cwd: string, projectName: string | null): string {
   return parts[parts.length - 1] ?? cwd;
 }
 
-function projectNamesByTarget(threads: readonly { cwd: string; projectName: string | null }[]): Map<string, string> {
-  const baseByTarget = new Map<string, string>();
-  for (const thread of threads) {
-    if (thread.cwd && !baseByTarget.has(thread.cwd)) {
-      baseByTarget.set(thread.cwd, projectNameOf(thread.cwd, thread.projectName));
-    }
-  }
+function workspaceLabelOf(workspacePath: string): string {
+  if (!workspacePath) return 'Veasel World';
+  const parts = workspacePath
+    .replace(/[/\\]+$/, '')
+    .split(/[/\\]/)
+    .filter(Boolean);
+  return parts[parts.length - 1] ?? workspacePath;
+}
 
-  const targetsByBase = new Map<string, string[]>();
-  for (const [target, base] of baseByTarget) {
-    targetsByBase.set(base, [...(targetsByBase.get(base) ?? []), target]);
-  }
-
-  const names = new Map<string, string>();
-  const usedLabels = new Set<string>();
-  for (const [base, unsortedTargets] of [...targetsByBase].sort(([a], [b]) => a.localeCompare(b))) {
-    const targets = [...unsortedTargets].sort((a, b) => a.localeCompare(b));
-    if (targets.length === 1) {
-      names.set(targets[0]!, base);
-      usedLabels.add(base);
-      continue;
-    }
-
-    const components = new Map(
-      targets.map((target) => {
-        const parts = target.replace(/\\/g, '/').split('/').filter(Boolean);
-        return [target, parts.slice(0, -1).length ? parts.slice(0, -1) : [target]] as const;
-      }),
-    );
-    let depth = 1;
-    const suffixes = () => targets.map((target) => components.get(target)!.slice(-depth).join('/'));
-    while (
-      depth < Math.max(...[...components.values()].map((parts) => parts.length)) &&
-      new Set(suffixes()).size !== targets.length
-    ) {
-      depth += 1;
-    }
-
-    for (const target of targets) {
-      const suffix = suffixes()[targets.indexOf(target)] ?? target;
-      let label = `${base} · ${suffix}`;
-      if (usedLabels.has(label)) label = `${base} · ${target}`;
-      names.set(target, label);
-      usedLabels.add(label);
-    }
-  }
-
-  let hasCollisions = true;
-  while (hasCollisions) {
-    const targetsByLabel = new Map<string, string[]>();
-    for (const [target, label] of names) {
-      targetsByLabel.set(label, [...(targetsByLabel.get(label) ?? []), target]);
-    }
-    const collisions = [...targetsByLabel].filter(([, targets]) => targets.length > 1);
-    hasCollisions = collisions.length > 0;
-    for (const [, targets] of collisions) {
-      for (const target of targets) {
-        names.set(target, `${names.get(target) ?? baseByTarget.get(target) ?? ''} · ${target}`);
-      }
-    }
-  }
-  return names;
+function parseSceneParam(raw: string | null, focusProject: string | null): DioramaSceneId {
+  if (raw === 'studio' || raw === 'forge' || raw === 'village') return raw;
+  if (focusProject) return 'studio';
+  return 'village';
 }
 
 /**
- * World: semantic spatial home, projected only from real Veasel runtime
- * state (#693). Projects are the distinct working directories of real Focus
- * threads; people and activity come from the canonical session and operation
- * APIs. Optional legacy Toolkit catalogs are not treated as Veasel runtime
- * health, and no activity is invented when the runtime has none.
+ * World: HD-2D Isometric Diorama & RPG-Instrument Command Surface.
+ * Every agent token, hero counter, approval, goal, and forge queue item is
+ * projected strictly from real Veasel backend state — zero invented metrics.
  */
 export default function WorldView() {
   const { client } = useBackend();
   const { context, href } = useSessionContext();
   const [params] = useSearchParams();
   const focusProject = params.get('project');
-  const focusPlace = params.get('place');
+  const sceneParam = params.get('scene');
   const memoryPath = params.get('memory')?.trim() || '';
   const toolId = params.get('tool')?.trim() || '';
+
   const { threads, loaded } = useFocusThreads();
   const focusBackendDown = useFocusBackendDown();
   const operationsQuery = useFocusOperations();
   const providersQuery = useFocusProviders();
-  const memoryQuery = useMemoryList({ enabled: Boolean(memoryPath) });
+  useMemoryList({ enabled: Boolean(memoryPath) });
   const memoryFileQuery = useMemoryFile(memoryPath);
   const navigate = useNavigate();
 
   const workspacePath = context.workspace || threads[0]?.workspace || threads[0]?.cwd || '';
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [worldPackId, setWorldPackId] = useState<string | null>(() => {
-    try {
-      return window.localStorage.getItem('at-world-pack');
-    } catch {
-      return null;
-    }
-  });
-  const worldPack = worldThemePack(worldPackId);
-  const chooseWorldPack = useCallback((id: string) => {
-    setWorldPackId(id);
-    try {
-      window.localStorage.setItem('at-world-pack', id);
-    } catch {
-      /* storage unavailable */
-    }
-  }, []);
+  const [scene, setScene] = useState<DioramaSceneId>(() => parseSceneParam(sceneParam, focusProject));
+  const [selection, setSelection] = useState<DioramaSelection | null>(null);
+  const [tableViewOpen, setTableViewOpen] = useState(false);
+  const [snapshot, setSnapshot] = useState<WorldDioramaSnapshot>(EMPTY_SNAPSHOT);
+  const [snapshotTick, setSnapshotTick] = useState(0);
 
-  const navigateWorld = useCallback(
-    (to: string, throughProjectDoor = false) => {
-      const navigateNow = () => navigate(to);
-      if (
-        !throughProjectDoor ||
-        typeof document.startViewTransition !== 'function' ||
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      ) {
-        navigateNow();
-        return;
-      }
+  // Sync scene if query parameters change (e.g. Command Palette jump to ?project=... or ?scene=forge)
+  useEffect(() => {
+    if (sceneParam === 'village' || sceneParam === 'studio' || sceneParam === 'forge') {
+      setScene(sceneParam);
+    } else if (focusProject) {
+      setScene('studio');
+    }
+  }, [sceneParam, focusProject]);
+
+  // Poll real Mission Control / Refinery / Goals / Approvals snapshot when backend is connected
+  useEffect(() => {
+    if (client === null || focusBackendDown) return;
+    let cancelled = false;
+
+    const loadSnapshot = async () => {
       try {
-        // HashRouter is intentionally declarative and does not consume the
-        // data-router `viewTransition` option. Wrap its real location update
-        // directly so the map snapshot changes inside the native transition.
-        document.startViewTransition(() => flushSync(navigateNow));
+        const data = await fetchMissionControlSnapshot(threads);
+        if (!cancelled) {
+          setSnapshot({
+            health: data.health,
+            goals: data.goals,
+            approvals: data.approvals,
+            teamwork: data.teamwork,
+            worktrees: data.worktrees,
+            cliProviders: data.cliProviders,
+            directProviders: data.directProviders,
+          });
+        }
       } catch {
-        // An interrupted/unavailable transition must never block the door.
-        navigateNow();
+        // Backend snapshot is best-effort; core Focus/Operations/Providers remain primary.
       }
-    },
-    [navigate],
-  );
-
-  // Projects and characters come from the same canonical thread store
-  // Focus uses — never from a second registry.
-  const projects: ProjectRecord[] = useMemo(() => {
-    const byTarget = new Map<string, ProjectRecord>();
-    const namesByTarget = projectNamesByTarget(threads);
-    for (const thread of threads) {
-      if (!thread.cwd || byTarget.has(thread.cwd)) continue;
-      byTarget.set(thread.cwd, {
-        name: namesByTarget.get(thread.cwd) ?? projectNameOf(thread.cwd, thread.projectName),
-        target: thread.cwd,
-        status: 'ok',
-      });
-    }
-    return [...byTarget.values()];
-  }, [threads]);
-
-  const memory: MemorySummary = useMemo(() => {
-    const entries = memoryQuery.isSuccess && memoryQuery.data.ok ? memoryQuery.data.entries : [];
-    return {
-      available: memoryQuery.isSuccess && memoryQuery.data.ok,
-      entries,
-      projectKeys: [...new Set(entries.map((entry) => entry.provenance.project).filter(Boolean))],
     };
-  }, [memoryQuery.data, memoryQuery.isSuccess]);
+
+    void loadSnapshot();
+    const timer = window.setInterval(() => void loadSnapshot(), 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [client, focusBackendDown, threads, snapshotTick]);
 
   const tools = useMemo(
     () =>
@@ -217,12 +170,25 @@ export default function WorldView() {
     [providersQuery.data],
   );
 
-  const latestOperationBySession = useMemo(() => {
+  const detectedToolLabels = useMemo(() => {
+    const labels = new Set<string>();
+    for (const tool of tools) {
+      if (tool.detected) labels.add(tool.toolName);
+    }
+    for (const cli of snapshot.cliProviders) {
+      if (cli.installed) labels.add(cli.name || cli.id);
+    }
+    return [...labels];
+  }, [tools, snapshot.cliProviders]);
+
+  const operationsBySession = useMemo(() => {
     const latest = new Map<string, string>();
+    const counts = new Map<string, number>();
     for (const operation of operationsQuery.data ?? []) {
       if (!latest.has(operation.sessionId)) latest.set(operation.sessionId, operation.status);
+      counts.set(operation.sessionId, (counts.get(operation.sessionId) ?? 0) + 1);
     }
-    return latest;
+    return { latest, counts };
   }, [operationsQuery.data]);
 
   const { queryClient, tick: attentionTick } = useAttentionCacheTick();
@@ -230,7 +196,7 @@ export default function WorldView() {
   const threadAttention = useMemo(() => {
     void attentionTick;
     return threads.map((thread) => {
-      const opStatus = latestOperationBySession.get(thread.id);
+      const opStatus = operationsBySession.latest.get(thread.id);
       const signals = getCachedSessionSignals(queryClient, thread.id);
       const summary = classifySessionAttention({
         threadStatus: thread.status,
@@ -241,7 +207,7 @@ export default function WorldView() {
       });
       return { thread, opStatus, summary };
     });
-  }, [attentionTick, latestOperationBySession, queryClient, threads]);
+  }, [attentionTick, operationsBySession.latest, queryClient, threads]);
 
   const fleetSummary = useMemo(
     () => summarizeFleetAttention(threadAttention.map((item) => item.summary)),
@@ -258,107 +224,63 @@ export default function WorldView() {
     [threadAttention],
   );
 
-  const focusToggleThreadId = useMemo(() => {
-    const lastId = readLastFocusThreadId();
-    return (lastId && threads.some((t) => t.id === lastId) ? lastId : null) ?? urgentAttention[0]?.thread.id ?? null;
-  }, [threads, urgentAttention]);
+  const agents: LiveAgentSeat[] = useMemo(() => {
+    const approvalsBySession = new Map<string, PendingApprovalItem[]>();
+    for (const approval of snapshot.approvals) {
+      const list = approvalsBySession.get(approval.sessionId) ?? [];
+      list.push(approval);
+      approvalsBySession.set(approval.sessionId, list);
+    }
+    const teamworkBySession = new Map(snapshot.teamwork.map((entry) => [entry.sessionId, entry]));
+    const worktreeBySession = new Map(snapshot.worktrees.map((wt) => [wt.sessionId, wt]));
 
-  const personSessions = useMemo(() => {
-    const namesByTarget = projectNamesByTarget(threads);
-    const byId = new Map(threadAttention.map((item) => [item.thread.id, item]));
-    return threads.map((thread) => {
-      const entry = byId.get(thread.id);
-      const baseStatus = activityStatusFromOperation(thread.status, entry?.opStatus);
-      const summaryState = entry?.summary.state;
+    return threadAttention.map(({ thread, opStatus, summary }, index) => {
+      const baseStatus = activityStatusFromOperation(thread.status, opStatus);
+      const proj = projectNameOf(thread.cwd, thread.projectName);
+      const title = thread.title || proj;
       let status = baseStatus;
       if (
-        summaryState === 'needs_you' &&
+        summary.state === 'needs_you' &&
         baseStatus !== 'awaiting-approval' &&
         baseStatus !== 'awaiting-input' &&
         baseStatus !== 'error' &&
         baseStatus !== 'failed'
       ) {
         status = 'error';
-      } else if (summaryState === 'in_review' && baseStatus === 'idle') {
+      } else if (summary.state === 'in_review' && baseStatus === 'idle') {
         status = 'in-review';
       }
+
       return {
         id: thread.id,
-        personId: thread.id,
-        name: thread.title || projectNameOf(thread.cwd, thread.projectName),
-        role: thread.provider,
-        cwd: thread.cwd,
-        projectId: namesByTarget.get(thread.cwd) ?? projectNameOf(thread.cwd, thread.projectName),
-        provider: thread.provider,
-        model: thread.resolvedModel ?? thread.model ?? undefined,
+        thread,
+        title,
+        projectName: proj,
         status,
-        focusThreadId: thread.id,
+        attention: summary,
+        operationCount: operationsBySession.counts.get(thread.id) ?? 0,
+        activeOperationStatus: opStatus,
+        archetype: resolveSessionArchetype({ id: thread.id, title, provider: thread.provider }, index),
+        approvals: approvalsBySession.get(thread.id) ?? [],
+        teamwork: teamworkBySession.get(thread.id),
+        worktree: worktreeBySession.get(thread.id),
       };
     });
-  }, [threadAttention, threads]);
+  }, [threadAttention, operationsBySession.counts, snapshot.approvals, snapshot.teamwork, snapshot.worktrees]);
 
-  const model = useMemo(
-    () =>
-      buildWorldModel({
-        workspacePath,
-        projects,
-        projectsKnown: loaded || threads.length > 0,
-        memory,
-        tools,
-        toolsKnown: providersQuery.isSuccess,
-        jobs: [],
-        activityKnown: operationsQuery.isSuccess,
-        personSessions,
-        focusProjectId: focusProject,
-      }),
-    [
-      workspacePath,
-      projects,
-      loaded,
-      threads,
-      memory,
-      tools,
-      providersQuery.isSuccess,
-      operationsQuery.isSuccess,
-      personSessions,
-      focusProject,
-    ],
-  );
+  const visibleAgents = useMemo(() => {
+    if (!focusProject) return agents;
+    const filtered = agents.filter(
+      (agent) => agent.projectName === focusProject || agent.thread.cwd.endsWith(`/${focusProject}`),
+    );
+    return filtered.length > 0 ? filtered : agents;
+  }, [agents, focusProject]);
 
-  const layout = useMemo(() => layoutWorld(model), [model]);
-  const selected = layout.entities.find((entity) => entity.id === selectedId) ?? null;
-  const needsWorkspace =
-    !model.focusProjectId &&
-    layout.entities.some((entity) => entity.id === 'place:workspace' && entity.state === 'missing');
+  const focusToggleThreadId = useMemo(() => {
+    const lastId = readLastFocusThreadId();
+    return (lastId && threads.some((t) => t.id === lastId) ? lastId : null) ?? urgentAttention[0]?.thread.id ?? null;
+  }, [threads, urgentAttention]);
 
-  useEffect(() => {
-    if (memoryPath) {
-      const hit = layout.entities.find((entity) => entity.hrefExtra?.memory === memoryPath);
-      if (hit) setSelectedId(hit.id);
-      return;
-    }
-    if (toolId) {
-      const hit = layout.entities.find((entity) => entity.hrefExtra?.tool === toolId);
-      if (hit) setSelectedId(hit.id);
-      return;
-    }
-    if (focusPlace && focusPlace !== 'projects') {
-      if (layout.entities.some((entity) => entity.id === focusPlace)) {
-        setSelectedId(focusPlace);
-      }
-      return;
-    }
-    if (focusProject) {
-      const roomId = `place:project:${focusProject}`;
-      if (layout.entities.some((entity) => entity.id === roomId)) {
-        setSelectedId(roomId);
-      }
-    }
-  }, [memoryPath, toolId, focusPlace, focusProject, layout.entities]);
-
-  // Queries are disabled while there is no connected backend. Do not keep a
-  // perpetual loading overlay in that state; the shell already reports the
-  // backend connection status.
   const gathering = client !== null && (!loaded || operationsQuery.isPending || providersQuery.isPending);
   const showingLastKnownState =
     (client === null || focusBackendDown) &&
@@ -372,124 +294,94 @@ export default function WorldView() {
       !focusBackendDown &&
       (operationsQuery.isError || providersQuery.isError || (memoryPath !== '' && memoryFileQuery.isError)));
 
-  const openEntity = (entity: LaidOutEntity) => {
-    if (!entity.hrefPath) return;
-    const crossesProjectDoor = entity.id.startsWith('place:project:') || entity.id === 'object:exit-grounds';
-    navigateWorld(href(entity.hrefPath, entity.hrefExtra), crossesProjectDoor);
-  };
-
   const toolEntry = toolId ? tools.find((tool) => tool.id === toolId) : undefined;
   const detailOpen = Boolean(memoryPath || toolId);
+  const needsWorkspace = !focusProject && !workspacePath && threads.length === 0;
+
   const goBackFromDetail = useCallback(() => {
     navigate(href('/world', worldDetailBackExtra(focusProject)));
   }, [navigate, href, focusProject]);
-  const goBackFromWorld = useCallback(() => {
+
+  const handleEscape = useCallback(() => {
     if (detailOpen) {
       goBackFromDetail();
       return;
     }
-    if (focusProject) {
-      navigateWorld(href('/world'), true);
+    if (selection) {
+      setSelection(null);
+      return;
     }
-  }, [detailOpen, goBackFromDetail, focusProject, navigateWorld, href]);
-  // Escape: leave memory/tool detail first; else leave project interior to grounds.
-  useWorldDetailEscape(goBackFromWorld, detailOpen || Boolean(focusProject));
+    if (tableViewOpen) {
+      setTableViewOpen(false);
+      return;
+    }
+    if (scene !== 'village') {
+      setScene('village');
+    }
+  }, [detailOpen, goBackFromDetail, selection, tableViewOpen, scene]);
 
-  const title = model.focusProjectId ? `${model.focusProjectId} house` : model.workspaceLabel || 'Workspace world';
+  useWorldDetailEscape(handleEscape, detailOpen || Boolean(selection) || tableViewOpen || scene !== 'village');
+
+  const handleSelectScene = useCallback((next: DioramaSceneId) => {
+    setScene(next);
+    setTableViewOpen(false);
+    setSelection(null);
+  }, []);
+
+  const handleSelectAgent = useCallback((sessionId: string) => {
+    setSelection({ kind: 'agent', sessionId });
+  }, []);
+
+  const handleSelectArchetype = useCallback((archetypeId: HeroArchetypeId) => {
+    setSelection({ kind: 'archetype', archetypeId });
+  }, []);
+
+  const handleSelectBuilding = useCallback((buildingId: VillageHotspot['id']) => {
+    setSelection({ kind: 'building', buildingId });
+  }, []);
+
+  const handleSelectForgeStation = useCallback((stationId: ForgeStation['id']) => {
+    setSelection({ kind: 'forge-station', stationId });
+  }, []);
+
+  const handleDecideApproval = useCallback(async (approval: PendingApprovalItem, decision: 'approve' | 'reject') => {
+    await decideMissionApproval(approval, decision);
+    setSnapshotTick((n) => n + 1);
+  }, []);
+
+  const title = focusProject ? `${focusProject} Studio` : workspaceLabelOf(workspacePath);
+  const focusHref = href('/focus', focusToggleThreadId ? { thread: focusToggleThreadId } : undefined);
+  const codeHref = href('/code');
+  const missionHref = href('/mission-control');
+  const newSessionHref = href('/focus');
 
   return (
-    <div className={styles.world} data-focus={model.focusProjectId ? 'interior' : 'grounds'}>
-      <header className={styles.worldHeader}>
-        <div className={styles.worldHeading}>
-          <h1 className={styles.worldTitle} title={title}>
-            {title}
-          </h1>
-          <span className={styles.worldMeta}>
-            {model.focusProjectId ? 'project interior' : worldPack.label} · {layout.entities.length} places
-          </span>
-        </div>
-        {!model.focusProjectId ? (
-          <div className={styles.worldThemePackPicker} role="group" aria-label="World theme">
-            {WORLD_THEME_PACKS.map((pack) => (
-              <button
-                key={pack.id}
-                type="button"
-                data-world-pack={pack.id}
-                data-active={worldPack.id === pack.id || undefined}
-                aria-pressed={worldPack.id === pack.id}
-                onClick={() => chooseWorldPack(pack.id)}
-              >
-                {pack.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        {selected ? (
-          <span className={styles.selectedChip} aria-live="polite">
-            Selected: <strong>{selected.name}</strong> — {selected.concept}
-            {selected.state ? ` · ${selected.state}` : ''}
-          </span>
-        ) : null}
-        {urgentAttention[0] || fleetSummary.working > 0 || fleetSummary.in_review > 0 ? (
-          <div className={styles.worldAttentionStrip} aria-label="Fleet attention summary">
-            {urgentAttention[0] ? (
-              <Link
-                className={styles.worldAttentionJump}
-                data-tone={urgentAttention[0].summary.tone}
-                to={href('/focus', { thread: urgentAttention[0].thread.id })}
-                title={`${urgentAttention[0].summary.reason} — jump to ${threadTitle(urgentAttention[0].thread)} in Focus`}
-              >
-                {`Needs you (${urgentAttention.length}) · ${threadTitle(urgentAttention[0].thread)}`}
-              </Link>
-            ) : null}
-            {fleetSummary.working > 0 ? (
-              <span className={styles.worldAttentionPill} data-tone="info">
-                {fleetSummary.working} working
-              </span>
-            ) : null}
-            {fleetSummary.in_review > 0 ? (
-              <span className={styles.worldAttentionPill} data-tone="warn">
-                {fleetSummary.in_review} in review
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-        <Link
-          className={styles.worldHeaderLink}
-          to={
-            model.focusProjectId
-              ? href('/world')
-              : href('/focus', focusToggleThreadId ? { thread: focusToggleThreadId } : undefined)
-          }
-          title={model.focusProjectId ? 'Return to workspace grounds' : 'Switch to Focus view (Alt+W)'}
-          onClick={(event) => {
-            if (
-              !model.focusProjectId ||
-              event.defaultPrevented ||
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey
-            ) {
-              return;
-            }
-            event.preventDefault();
-            navigateWorld(href('/world'), true);
-          }}
-        >
-          {model.focusProjectId ? '← grounds' : 'Open Focus'}
-        </Link>
-      </header>
+    <div className={styles.worldShell} data-scene={scene} data-focus={focusProject ? 'interior' : 'grounds'}>
+      <DioramaRosterBar
+        title={title}
+        scene={scene}
+        focusProject={focusProject}
+        agents={visibleAgents}
+        selection={selection}
+        urgentCount={urgentAttention.length}
+        workingCount={fleetSummary.working}
+        inReviewCount={fleetSummary.in_review}
+        urgentJumpHref={urgentAttention[0] ? href('/focus', { thread: urgentAttention[0].thread.id }) : null}
+        urgentJumpLabel={urgentAttention[0] ? threadTitle(urgentAttention[0].thread) : null}
+        onSelectScene={handleSelectScene}
+        onSelectAgent={handleSelectAgent}
+        onSelectArchetype={handleSelectArchetype}
+        onExitProject={focusProject ? () => navigate(href('/world')) : undefined}
+      />
 
-      <div className={styles.mapWrap} aria-busy={gathering}>
+      <div className={styles.stageContainer} aria-busy={gathering}>
         {memoryPath ? (
           <MemoryRecordInspector
             path={memoryPath}
             data={memoryFileQuery.data}
             error={memoryFileQuery.error as Error | null}
             isPending={memoryFileQuery.isPending}
-            onBack={() => navigate(href('/world', worldDetailBackExtra(focusProject)))}
+            onBack={goBackFromDetail}
             backLabel={worldDetailBackLabel(focusProject)}
             onRetry={() => void memoryFileQuery.refetch()}
           />
@@ -499,17 +391,14 @@ export default function WorldView() {
             tool={toolEntry}
             error={providersQuery.error as Error | null}
             isPending={providersQuery.isPending}
-            onBack={() => navigate(href('/world', worldDetailBackExtra(focusProject)))}
+            onBack={goBackFromDetail}
             backLabel={worldDetailBackLabel(focusProject)}
             onRetry={() => void providersQuery.refetch()}
           />
         ) : (
           <>
             {needsWorkspace ? (
-              <aside className={styles.workspacePrompt} aria-labelledby="workspace-prompt-title">
-                <span className={styles.workspacePromptMark} aria-hidden="true">
-                  ⌂
-                </span>
+              <aside className={styles.workspacePromptBanner} aria-labelledby="workspace-prompt-title">
                 <div className={styles.workspacePromptCopy}>
                   <h2 id="workspace-prompt-title">Your valley is waiting for a workspace</h2>
                   <p>
@@ -518,36 +407,72 @@ export default function WorldView() {
                   </p>
                 </div>
                 <Link
-                  className={styles.workspacePromptAction}
+                  className={styles.primaryActionBtn}
                   to={href('/focus')}
                   aria-label="Open Focus to choose a workspace"
                 >
-                  Open Focus <span aria-hidden="true">→</span>
+                  Open Focus →
                 </Link>
               </aside>
             ) : null}
-            {layout.entities.length === 0 ? (
-              <EmptyState title="Nothing to place yet.">Waiting on workspace context.</EmptyState>
+
+            {tableViewOpen ? (
+              <DioramaTableView
+                agents={visibleAgents}
+                snapshot={snapshot}
+                href={href}
+                onSelectAgent={(sessionId) => {
+                  setSelection({ kind: 'agent', sessionId });
+                }}
+                onSelectScene={handleSelectScene}
+              />
             ) : (
-              <WorldEntityMap
-                entities={layout.entities}
-                selectedId={selectedId}
-                theme={worldPack}
-                cols={layout.cols}
-                rows={layout.rows}
-                ariaLabel={model.focusProjectId ? `Interior of ${model.focusProjectId}` : 'Semantic workspace world'}
-                mode={model.focusProjectId ? 'interior' : 'grounds'}
-                persistKey={`${workspacePath}|${model.focusProjectId ?? 'grounds'}`}
-                appearanceKey={workspacePath}
-                suspended={detailOpen}
-                onSelect={setSelectedId}
-                onActivate={openEntity}
+              <DioramaStage
+                scene={scene}
+                agents={visibleAgents}
+                snapshot={snapshot}
+                detectedToolCount={detectedToolLabels.length}
+                selection={selection}
+                focusHref={focusHref}
+                onEnterScene={handleSelectScene}
+                onSelectBuilding={handleSelectBuilding}
+                onSelectAgent={handleSelectAgent}
+                onSelectArchetype={handleSelectArchetype}
+                onSelectForgeStation={handleSelectForgeStation}
               />
             )}
+
+            {selection ? (
+              <DioramaInspector
+                selection={selection}
+                scene={scene}
+                agents={visibleAgents}
+                snapshot={snapshot}
+                detectedToolLabels={detectedToolLabels}
+                href={href}
+                onClose={() => setSelection(null)}
+                onSelectScene={handleSelectScene}
+                onDecideApproval={handleDecideApproval}
+              />
+            ) : null}
+
+            <DioramaHotbar
+              scene={scene}
+              tableViewOpen={tableViewOpen}
+              suspended={detailOpen}
+              focusHref={focusHref}
+              codeHref={codeHref}
+              missionHref={missionHref}
+              newSessionHref={newSessionHref}
+              onSelectScene={handleSelectScene}
+              onToggleTableView={() => setTableViewOpen((prev) => !prev)}
+              onNavigate={(to) => navigate(to)}
+            />
           </>
         )}
-        {(gathering || liveDataUnavailable) && layout.entities.length > 0 ? (
-          <p className={styles.worldLoadStatus} role="status" aria-live="polite">
+
+        {gathering || liveDataUnavailable ? (
+          <p className={styles.statusToast} role="status" aria-live="polite">
             {gathering
               ? 'Checking live workspace details…'
               : showingLastKnownState
@@ -556,20 +481,6 @@ export default function WorldView() {
           </p>
         ) : null}
       </div>
-
-      <details className={styles.entityListWrap}>
-        <summary>
-          <span className={styles.worldTitle}>World index</span>{' '}
-          <span className={styles.worldMeta}>
-            — {layout.entities.length} destinations, resources, sessions, and activity
-          </span>
-        </summary>
-        {layout.entities.length === 0 ? (
-          <EmptyState title="Nothing to place yet.">Waiting on workspace context.</EmptyState>
-        ) : (
-          <WorldEntityList entities={layout.entities} selectedId={selectedId} href={href} onSelect={setSelectedId} />
-        )}
-      </details>
     </div>
   );
 }

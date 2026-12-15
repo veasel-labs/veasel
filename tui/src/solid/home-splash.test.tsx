@@ -68,7 +68,7 @@ describe("Veasel home splash + pixel portrait", () => {
     expect(frame).toContain("▀")
   })
 
-  test("HomeSplash uses the full welcome composition when space allows", async () => {
+  test("HomeSplash uses the full Obsidian & Hearth Workshop card when space allows", async () => {
     const setup = await testRender(
       () => <HomeSplash directory="~/veasel" />,
       { width: 80, height: 40, kittyKeyboard: true },
@@ -77,8 +77,26 @@ describe("Veasel home splash + pixel portrait", () => {
     await setup.renderOnce()
     const frame = setup.captureCharFrame()
     expect(frame).toContain("◆ VEASEL")
+    expect(frame).toContain("WORKSHOP")
     expect(frame).toContain("/connect to choose a model · n new session")
+    expect(frame).toContain("/code")
+    expect(frame).toContain("/tasks")
+    expect(frame).toContain("/theme")
     expect(frame).toContain("╭")
+  })
+
+  test("HomeSplash stays safe and legible at narrow 32×12 terminal size", async () => {
+    const setup = await testRender(
+      () => <HomeSplash directory="/home/user/veasel" directoryMaxWidth={28} />,
+      { width: 32, height: 12, kittyKeyboard: true },
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("◆ VEASEL")
+    for (const line of frame.split("\n")) {
+      expect(line.trimEnd().length).toBeLessThanOrEqual(32)
+    }
   })
 
   test("empty App session shows the splash instead of transcript hint", async () => {

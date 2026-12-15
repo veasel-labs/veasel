@@ -13,6 +13,7 @@ import type { SkillCatalogEntry } from "../skill-autocomplete"
 import { completeSlashCommand } from "../slash-commands"
 import type { SlashCompletionContext } from "../slash-commands"
 import { useSolidTheme } from "./theme"
+import { heroRoleGlyph } from "./component/precision-header"
 import {
   acceptComposerAutocomplete,
   jumpComposerAutocomplete,
@@ -99,7 +100,7 @@ export function SolidComposer(props: SolidComposerProps) {
   const isFocused = () => props.focused ?? true
   const dockBackground = () => (isFocused() ? colors.inputFocusBg : colors.inputBg)
   const dockBorderColor = () =>
-    props.busy ? colors.localStatus : isFocused() ? colors.headerBorder : colors.panelBorder
+    props.busy ? colors.localStatus : isFocused() ? colors.brand : colors.panelBorder
   const composerShortcutHint = () => {
     if (props.busy) return "Esc cancel"
     if (dimensions().width >= 96) return "Enter send · / commands · @ files · Ctrl+P palette"
@@ -430,14 +431,14 @@ export function SolidComposer(props: SolidComposerProps) {
             width="100%"
             border
             borderStyle="rounded"
-            borderColor={colors.panelBorder}
+            borderColor={colors.hearthBorder}
             backgroundColor={colors.panelBg}
             paddingLeft={1}
             paddingRight={1}
             paddingTop={0}
             paddingBottom={0}
             title={` ${kindTitle(active().kind)} `}
-            titleColor={colors.brand}
+            titleColor={colors.hearthAccent}
             flexDirection="column"
           >
             <For each={visibleItems()}>
@@ -615,8 +616,8 @@ export function SolidComposer(props: SolidComposerProps) {
             </Show>
             <Show when={props.agentLabel}>
               {(label) => (
-                <text fg={colors.muted} wrapMode="none">
-                  {label()}
+                <text fg={colors.hearthAccent} wrapMode="none">
+                  {`${heroRoleGlyph(label())} ${label()}`}
                 </text>
               )}
             </Show>

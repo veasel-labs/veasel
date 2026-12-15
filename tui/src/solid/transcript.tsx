@@ -40,6 +40,7 @@ import {
   windowBlocks,
 } from "./mount-budget"
 import { useSolidTheme, solidToneBold, solidToneFg } from "./theme"
+import { heroRoleColor, resolveHeroRoleBadge } from "./component/precision-header"
 import { createMarkdownSyntaxStyle, latestAssistantMarkdown } from "../markdown-view"
 import {
   findAdjacentMessageTarget,
@@ -137,10 +138,21 @@ function SegmentSpan(props: { segment: TranscriptSegment }) {
   )
 }
 
-function lineDiffBg(line: TranscriptSegment[], colors: Theme): string | undefined {
-  const firstTone = line.find((segment) => segment.text.trim().length > 0)?.tone
-  if (firstTone === "diffAdd") return diffRenderableTheme(colors).addedBg
-  if (firstTone === "diffRemove") return diffRenderableTheme(colors).removedBg
+function lineDiffFrame(line: TranscriptSegment[], colors: Theme): {
+  bg: string
+  borderColor: string
+} | undefined {
+  const first = line.find((segment) => segment.text.trim().length > 0)
+  if (!first) return undefined
+  if (first.tone === "diffAdd") {
+    return { bg: diffRenderableTheme(colors).addedBg, borderColor: colors.diffAdd }
+  }
+  if (first.tone === "diffRemove") {
+    return { bg: diffRenderableTheme(colors).removedBg, borderColor: colors.diffRemove }
+  }
+  if (first.tone === "diffMeta") {
+    return { bg: colors.panelBg, borderColor: colors.hearthBorder }
+  }
   return undefined
 }
 
@@ -150,18 +162,24 @@ function SegmentLines(props: { segments: TranscriptSegment[] }) {
   return (
     <For each={lines()}>
       {(line) => {
-        const bg = () => lineDiffBg(line, colors)
+        const frame = () => lineDiffFrame(line, colors)
         return (
           <Show
-            when={bg()}
+            when={frame()}
             fallback={
               <text width="100%" wrapMode="word">
                 <For each={line}>{(segment) => <SegmentSpan segment={segment} />}</For>
               </text>
             }
           >
-            {(diffBg) => (
-              <box width="100%" backgroundColor={diffBg()}>
+            {(diffFrame) => (
+              <box
+                width="100%"
+                border={["left"]}
+                borderColor={diffFrame().borderColor}
+                backgroundColor={diffFrame().bg}
+                paddingLeft={1}
+              >
                 <text width="100%" wrapMode="word">
                   <For each={line}>{(segment) => <SegmentSpan segment={segment} />}</For>
                 </text>
@@ -237,7 +255,7 @@ function ActivityGroupView(props: {
     const status = summary().status
     if (status === "error") return colors.statusError
     if (status === "running") return colors.localStatus
-    return colors.panelBorder
+    return colors.hearthBorder
   }
   return (
     <box flexDirection="column" width="100%" marginTop={0} marginBottom={1}>
@@ -248,7 +266,7 @@ function ActivityGroupView(props: {
         onMouseUp={() => props.onToggle()}
       >
         <text wrapMode="none">
-          <span style={{ fg: colors.muted }}>{`${disclosure()} `}</span>
+          <span style={{ fg: colors.hearthAccent }}>{`${disclosure()} `}</span>
           <span style={{ fg: statusFg(summary().status, colors) }}>
             {collapsedText()}
           </span>
@@ -338,6 +356,36 @@ function bodySegmentsWithoutLabel(message: ToolAwareMessage, cols?: number): Tra
   return segments.slice(1)
 }
 
+function RoleHeaderLine(props: { message: ToolAwareMessage; cols?: number }) {
+  const colors = useSolidTheme()
+  const badge = createMemo(() =>
+    props.message.role === "assistant" && props.message.agentRole?.trim()
+      ? resolveHeroRoleBadge(props.message.agentRole)
+      : undefined,
+  )
+  return (
+    <Show
+      when={badge()}
+      fallback={
+        <SegmentLines
+          segments={transcriptSegments({
+            messages: [{ role: props.message.role, content: "" }],
+            cols: props.cols,
+          })}
+        />
+      }
+    >
+      {(resolved) => (
+        <text width="100%" wrapMode="none">
+          <span style={{ fg: heroRoleColor(resolved(), colors) }}>
+            <strong>{resolved().text}</strong>
+          </span>
+        </text>
+      )}
+    </Show>
+  )
+}
+
 function MessageBlockView(props: {
   messages: ToolAwareMessage[]
   startIndex: number
@@ -392,12 +440,7 @@ function MessageBlockView(props: {
             <For each={props.messages}>
               {(item) => (
                 <box flexDirection="column" width="100%">
-                  <SegmentLines
-                    segments={transcriptSegments({
-                      messages: [{ role: item.role, content: "" }],
-                      cols: props.cols,
-                    })}
-                  />
+                  <RoleHeaderLine message={item} cols={props.cols} />
                   <AssistantMarkdown content={item.content} streaming={false} />
                 </box>
               )}
@@ -408,12 +451,7 @@ function MessageBlockView(props: {
     >
       {(msg) => (
         <box flexDirection="column" width="100%">
-          <SegmentLines
-            segments={transcriptSegments({
-              messages: [{ role: msg().role, content: "" }],
-              cols: props.cols,
-            })}
-          />
+          <RoleHeaderLine message={msg()} cols={props.cols} />
           <For each={parts()}>
             {(part) => (
               <Show

@@ -1455,6 +1455,34 @@ pub fn (app &App) remove_configured_mcp_server(mut ctx Context, name string) veb
 	})
 }
 
+@['/v1/mcp/registry/validate'; get]
+pub fn (app &App) validate_mcp_registry(mut ctx Context) veb.Result {
+	result := validate_mcp_registry_query_params(ctx.query) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/mcp/registry/parse'; post]
+pub fn (app &App) parse_mcp_registry(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_mcp_registry_document_bytes {
+		return json_request_error(mut ctx, 'MCP registry document exceeds the size limit')
+	}
+	query_expected := ctx.query['expected_sha256'] or { '' }
+	raw_doc, expected_sha256 := decode_mcp_registry_parse_request(ctx.req.data, query_expected) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	result := parse_and_verify_mcp_registry_server_json(raw_doc, expected_sha256) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/sandbox/providers'; get]
+pub fn (app &App) list_sandbox_providers(mut ctx Context) veb.Result {
+	return ctx.json(probe_sandbox_providers())
+}
+
 @['/v1/plugins/links'; get]
 pub fn (app &App) list_plugin_links_route(mut ctx Context) veb.Result {
 	catalog := list_plugin_links(app.plugin_directory, app.store.plugin_links_path()) or {

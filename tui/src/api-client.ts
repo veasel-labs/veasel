@@ -61,6 +61,22 @@ export type ModelSettingsView = {
   model_ready?: boolean
 }
 
+export type ExecutionPolicySettingsView = {
+  allow_auto_edit: boolean
+  allow_autonomous: boolean
+  default_policy: "ask" | "auto-edit" | "sandbox-auto"
+  effective_allow_auto_edit: boolean
+  effective_allow_autonomous: boolean
+  env_allow_auto_edit: boolean
+  env_allow_autonomous: boolean
+}
+
+export type ExecutionPolicySettingsInput = {
+  allow_auto_edit?: boolean
+  allow_autonomous?: boolean
+  default_policy?: "ask" | "auto-edit" | "sandbox-auto"
+}
+
 export type SessionTurnAccepted = {
   operation_id: string
   status: "running"
@@ -726,6 +742,12 @@ export class VeaselApiClient {
     return await response.json() as ModelSettingsView
   }
 
+  async getExecutionPolicy(): Promise<ExecutionPolicySettingsView> {
+    const response = await fetch(`${this.base}/v1/config/execution-policy`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ExecutionPolicySettingsView
+  }
+
   async listSubagents(sessionId: string): Promise<ApiSubagentRun[]> {
     const response = await fetch(`${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/subagents`, {
       signal: this.signal,
@@ -851,6 +873,17 @@ export class VeaselApiClient {
     })
     if (!response.ok) throw await httpError(response)
     return await response.json() as ModelSettingsView
+  }
+
+  async updateExecutionPolicy(input: ExecutionPolicySettingsInput): Promise<ExecutionPolicySettingsView> {
+    const response = await fetch(`${this.base}/v1/config/execution-policy`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ExecutionPolicySettingsView
   }
 
   async listProviderModels(provider: string): Promise<{

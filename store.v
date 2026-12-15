@@ -1634,6 +1634,13 @@ fn (store &Store) model_settings_path() string {
 	return os.join_path(os.dir(store.path), 'model-settings.json')
 }
 
+fn (store &Store) execution_policy_settings_path() string {
+	if store.path == ':memory:' {
+		return ''
+	}
+	return os.join_path(os.dir(store.path), 'execution-policy.json')
+}
+
 fn (mut store Store) create_shell_command(session_id string, draft ShellCommandDraft) !ShellCommandSummary {
 	store.mu.lock()
 	defer { store.mu.unlock() }

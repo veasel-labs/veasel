@@ -66,6 +66,7 @@ import {
   EXECUTION_POLICY_AGENTS,
   agentPolicyLabel,
   executionPolicyForAgent,
+  isExecutionPolicyId,
   type ExecutionPolicyId,
 } from "./agent-policy"
 import { openSessionTimelineDialog } from "./component/session-timeline-dialog"
@@ -675,6 +676,35 @@ function LiveAppShell(props: LiveAppProps) {
     }
   }
 
+  const syncExecutionPolicyToServer = async (policy: ExecutionPolicyId, updateDefault = false) => {
+    const updater = (props.api as { updateExecutionPolicy?: (input: {
+      allow_auto_edit?: boolean
+      allow_autonomous?: boolean
+      default_policy?: ExecutionPolicyId
+    }) => Promise<unknown> }).updateExecutionPolicy
+    if (!updater) return
+    const payload: {
+      allow_auto_edit?: boolean
+      allow_autonomous?: boolean
+      default_policy?: ExecutionPolicyId
+    } = {}
+    if (policy === "auto-edit") {
+      payload.allow_auto_edit = true
+    } else if (policy === "sandbox-auto") {
+      payload.allow_autonomous = true
+      payload.allow_auto_edit = true
+    }
+    if (updateDefault) {
+      payload.default_policy = policy
+    }
+    if (Object.keys(payload).length === 0) return
+    try {
+      await updater.call(props.api, payload)
+    } catch {
+      // Best-effort policy sync; launch path still handles server response directly.
+    }
+  }
+
   const openLiveAgentPicker = () => {
     setComposerFocused(false)
     openAgentDialog(dialog, {
@@ -683,6 +713,7 @@ function LiveAppShell(props: LiveAppProps) {
       onSelect: (agent) => {
         const policy = executionPolicyForAgent(agent.id)
         setExecutionPolicy(policy)
+        void syncExecutionPolicyToServer(policy, true)
         toast.success(`Agent · ${agentPolicyLabel(policy)}`, "Agents")
         setComposerFocused(true)
       },
@@ -1300,12 +1331,14 @@ function LiveAppShell(props: LiveAppProps) {
   }
 
   const launchTeamworkInSession = async (sessionId: string, prompt: string, skipInterview: boolean) => {
+    const policy = executionPolicyForAgent(executionPolicy())
+    await syncExecutionPolicyToServer(policy, false)
     try {
       const snapshot = await props.api.createTeamwork(sessionId, {
         request_id: crypto.randomUUID(),
         prompt,
         skip_interview: skipInterview,
-        execution_policy: executionPolicyForAgent(executionPolicy()),
+        execution_policy: policy,
       })
       if (disposed || activeSessionId() !== sessionId) return
       setActiveTeamwork(isTeamworkActiveStatus(snapshot.run.status) ? snapshot : undefined)
@@ -3167,6 +3200,19 @@ function LiveAppShell(props: LiveAppProps) {
     // prompt fail. Best-effort only; a settings fetch failure stays silent
     // here because connection errors already surface through the event loop.
     let detectedCliBanner: string | undefined
+    void (async () => {
+      try {
+        const getter = (props.api as { getExecutionPolicy?: () => Promise<{ default_policy?: string }> }).getExecutionPolicy
+        if (getter) {
+          const policyView = await getter.call(props.api)
+          if (policyView?.default_policy && isExecutionPolicyId(policyView.default_policy)) {
+            setExecutionPolicy(policyView.default_policy)
+          }
+        }
+      } catch {
+        // Best-effort hydration only.
+      }
+    })()
     void (async () => {
       try {
         const view = await props.api.getModelSettings()

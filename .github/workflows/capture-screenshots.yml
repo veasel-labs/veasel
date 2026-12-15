@@ -106,30 +106,32 @@ jobs:
           path: dist/screenshots/*
           if-no-files-found: error
 
-      - name: Publish floating screenshots-latest prerelease
+      - name: Publish immutable screenshots prerelease
+        id: publish
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA:0:12}"
+          tag="screenshots-${short_sha}"
           notes="Automated Retina screenshot capture for commit ${GITHUB_SHA}."
-          if gh release view screenshots-latest >/dev/null 2>&1; then
-            gh release upload screenshots-latest dist/screenshots/* --clobber
-            gh release edit screenshots-latest \
-              --prerelease \
-              --title "Veasel Screenshots (Latest)" \
-              --notes "$notes"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Immutable screenshot release ${tag} already exists; skipping upload."
           else
-            gh release create screenshots-latest dist/screenshots/* \
+            gh release create "$tag" dist/screenshots/* \
               --prerelease \
               --target "$GITHUB_SHA" \
-              --title "Veasel Screenshots (Latest)" \
+              --title "Veasel Screenshots (${short_sha})" \
               --notes "$notes"
           fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Notify veasel-labs/website (if WEBSITE_DISPATCH_TOKEN configured)
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           WEBSITE_DISPATCH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+          SCREENSHOT_TAG: ${{ steps.publish.outputs.tag }}
         run: |
           if [ -z "${WEBSITE_DISPATCH_TOKEN:-}" ]; then
             echo "WEBSITE_DISPATCH_TOKEN is not configured; skipping repository_dispatch."
@@ -140,4 +142,4 @@ jobs:
             repos/veasel-labs/website/dispatches \
             -f event_type="veasel-screenshots-updated" \
             -f "client_payload[commit_sha]=${GITHUB_SHA}" \
-            -f "client_payload[tag]=screenshots-latest"
+            -f "client_payload[tag]=${SCREENSHOT_TAG}"

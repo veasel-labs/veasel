@@ -59,15 +59,40 @@ pub:
 }
 
 fn agent_token_budget_policy() !AgentTokenBudgetPolicy {
+	has_live, live := live_runtime_settings_snapshot()
+	child_fallback := if has_live && live.child_token_budget > 0 {
+		i64(live.child_token_budget)
+	} else {
+		default_child_agent_token_budget
+	}
+	parent_fallback := if has_live && live.parent_token_budget > 0 {
+		i64(live.parent_token_budget)
+	} else {
+		default_parent_agent_token_budget
+	}
 	child_tokens := configured_agent_token_budget('VEASEL_AGENT_CHILD_TOKEN_BUDGET',
-		default_child_agent_token_budget)!
+		child_fallback)!
 	parent_tokens := configured_agent_token_budget('VEASEL_AGENT_PARENT_TOKEN_BUDGET',
-		default_parent_agent_token_budget)!
+		parent_fallback)!
 	if child_tokens > parent_tokens {
 		return error('VEASEL_AGENT_CHILD_TOKEN_BUDGET cannot exceed VEASEL_AGENT_PARENT_TOKEN_BUDGET')
 	}
-	child_cost_raw := configured_agent_cost_budget('VEASEL_AGENT_CHILD_COST_BUDGET_USD')!
-	parent_cost_raw := configured_agent_cost_budget('VEASEL_AGENT_PARENT_COST_BUDGET_USD')!
+	env_child_cost := configured_agent_cost_budget('VEASEL_AGENT_CHILD_COST_BUDGET_USD')!
+	env_parent_cost := configured_agent_cost_budget('VEASEL_AGENT_PARENT_COST_BUDGET_USD')!
+	child_cost_raw := if env_child_cost > 0 {
+		env_child_cost
+	} else if has_live {
+		live.child_cost_budget_usd
+	} else {
+		0.0
+	}
+	parent_cost_raw := if env_parent_cost > 0 {
+		env_parent_cost
+	} else if has_live {
+		live.parent_cost_budget_usd
+	} else {
+		0.0
+	}
 	child_cost := if child_cost_raw > 0 { ?f64(child_cost_raw) } else { none }
 	parent_cost := if parent_cost_raw > 0 { ?f64(parent_cost_raw) } else { none }
 	if child := child_cost {
@@ -78,7 +103,10 @@ fn agent_token_budget_policy() !AgentTokenBudgetPolicy {
 		}
 	}
 	allow_unpriced := match os.getenv_opt('VEASEL_AGENT_COST_BUDGET_ALLOW_UNPRICED') or { '' } {
-		'', '0', 'false' { false }
+		'' {
+			if has_live { live.allow_unpriced_models } else { false }
+		}
+		'0', 'false' { false }
 		'1', 'true' { true }
 		else {
 			return error('VEASEL_AGENT_COST_BUDGET_ALLOW_UNPRICED must be 1/true or 0/false')

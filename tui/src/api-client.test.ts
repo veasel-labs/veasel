@@ -238,6 +238,70 @@ describe("VeaselApiClient sendMessage", () => {
       },
     ])
   })
+
+  test("gets and updates runtime settings via /v1/config/runtime", async () => {
+    const seen: Array<{ url: string; method: string; body?: string }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? String(init.body) : undefined,
+      })
+      return new Response(JSON.stringify({
+        shell_sandbox_network: "allow",
+        sandbox_provider: "os",
+        mcp_stdio_sandbox: "auto",
+        architect_model: "",
+        editor_model: "",
+        prompt_caching: false,
+        session_compaction_summarizer: true,
+        parent_token_budget: 0,
+        child_token_budget: 0,
+        parent_cost_budget_usd: 0,
+        child_cost_budget_usd: 0,
+        allow_unpriced_models: true,
+        mcp_lazy_discovery: true,
+        mcp_lazy_threshold: 0,
+        exthost_runtime: "auto",
+        effective_shell_sandbox_network: "allow",
+        effective_sandbox_provider: "os",
+        effective_mcp_stdio_sandbox: "auto",
+        effective_architect_model: "",
+        effective_editor_model: "",
+        effective_prompt_caching: false,
+        effective_session_compaction_summarizer: true,
+        effective_parent_token_budget: 1048576,
+        effective_child_token_budget: 262144,
+        effective_parent_cost_budget_usd: 0,
+        effective_child_cost_budget_usd: 0,
+        effective_allow_unpriced_models: true,
+        effective_mcp_lazy_discovery: true,
+        effective_mcp_lazy_threshold: 24,
+        effective_exthost_runtime: "auto",
+        env_overrides: [],
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }) as typeof fetch
+
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const got = await client.getRuntimeSettings()
+    expect(got.effective_shell_sandbox_network).toBe("allow")
+    const updated = await client.updateRuntimeSettings({
+      shell_sandbox_network: "allow",
+      prompt_caching: false,
+    })
+    expect(updated.effective_prompt_caching).toBe(false)
+    expect(seen).toEqual([
+      { url: "http://127.0.0.1:4097/v1/config/runtime", method: "GET", body: undefined },
+      {
+        url: "http://127.0.0.1:4097/v1/config/runtime",
+        method: "POST",
+        body: JSON.stringify({ shell_sandbox_network: "allow", prompt_caching: false }),
+      },
+    ])
+  })
 })
 
 describe("VeaselApiClient turn lifecycle events", () => {

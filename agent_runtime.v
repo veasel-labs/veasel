@@ -1350,7 +1350,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	tools = restrict_agent_tools_for_execution_policy(tools, policy)
 	allowed_mcp_tools := restrict_agent_tools_for_execution_policy(restrict_agent_tools(mcp_tools,
 		skill_context.tool_policy), policy)
-	mut mcp_catalog := new_mcp_lazy_catalog(allowed_mcp_tools, mcp_bindings, mcp_lazy_discovery_config(),
+	mut mcp_catalog := new_mcp_lazy_catalog(allowed_mcp_tools, mcp_bindings, app.effective_mcp_lazy_discovery_config(),
 		app.mcp_lazy_hydrated_tools(session_id))
 	if !mcp_catalog.active {
 		tools << allowed_mcp_tools
@@ -1398,7 +1398,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	mut acceptance_review_tool_rounds := 0
 	mut read_only_tool_calls := 0
 	mut exploration_nudged := false
-	role_router_cfg := model_role_router_config_from_env()
+	role_router_cfg := app.effective_model_role_router_config()
 	for round in 0 .. max_agent_turn_rounds {
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)

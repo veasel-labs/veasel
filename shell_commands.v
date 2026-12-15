@@ -361,6 +361,13 @@ fn approved_shell_sandbox_network_allowed_from(value string) bool {
 }
 
 fn approved_shell_sandbox_network_allowed() bool {
+	if env_val := runtime_env_nonempty(shell_sandbox_network_env) {
+		return approved_shell_sandbox_network_allowed_from(env_val)
+	}
+	has_live, live := live_runtime_settings_snapshot()
+	if has_live {
+		return live.shell_sandbox_network == 'allow'
+	}
 	return approved_shell_sandbox_network_allowed_from(os.getenv(shell_sandbox_network_env))
 }
 

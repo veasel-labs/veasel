@@ -77,6 +77,58 @@ export type ExecutionPolicySettingsInput = {
   default_policy?: "ask" | "auto-edit" | "sandbox-auto"
 }
 
+export type RuntimeSettingsView = {
+  shell_sandbox_network: "deny" | "allow"
+  sandbox_provider: "os" | "docker" | "podman" | "apple-container"
+  mcp_stdio_sandbox: "auto" | "off"
+  architect_model: string
+  editor_model: string
+  prompt_caching: boolean
+  session_compaction_summarizer: boolean
+  parent_token_budget: number
+  child_token_budget: number
+  parent_cost_budget_usd: number
+  child_cost_budget_usd: number
+  allow_unpriced_models: boolean
+  mcp_lazy_discovery: boolean
+  mcp_lazy_threshold: number
+  exthost_runtime: "auto" | "bun" | "node" | "disabled"
+  effective_shell_sandbox_network: "deny" | "allow"
+  effective_sandbox_provider: "os" | "docker" | "podman" | "apple-container"
+  effective_mcp_stdio_sandbox: "auto" | "off"
+  effective_architect_model: string
+  effective_editor_model: string
+  effective_prompt_caching: boolean
+  effective_session_compaction_summarizer: boolean
+  effective_parent_token_budget: number
+  effective_child_token_budget: number
+  effective_parent_cost_budget_usd: number
+  effective_child_cost_budget_usd: number
+  effective_allow_unpriced_models: boolean
+  effective_mcp_lazy_discovery: boolean
+  effective_mcp_lazy_threshold: number
+  effective_exthost_runtime: "auto" | "bun" | "node" | "disabled"
+  env_overrides: string[]
+}
+
+export type RuntimeSettingsInput = {
+  shell_sandbox_network?: "deny" | "allow"
+  sandbox_provider?: "os" | "docker" | "podman" | "apple-container"
+  mcp_stdio_sandbox?: "auto" | "off"
+  architect_model?: string
+  editor_model?: string
+  prompt_caching?: boolean
+  session_compaction_summarizer?: boolean
+  parent_token_budget?: number
+  child_token_budget?: number
+  parent_cost_budget_usd?: number
+  child_cost_budget_usd?: number
+  allow_unpriced_models?: boolean
+  mcp_lazy_discovery?: boolean
+  mcp_lazy_threshold?: number
+  exthost_runtime?: "auto" | "bun" | "node" | "disabled"
+}
+
 export type SessionTurnAccepted = {
   operation_id: string
   status: "running"
@@ -748,6 +800,12 @@ export class VeaselApiClient {
     return await response.json() as ExecutionPolicySettingsView
   }
 
+  async getRuntimeSettings(): Promise<RuntimeSettingsView> {
+    const response = await fetch(`${this.base}/v1/config/runtime`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as RuntimeSettingsView
+  }
+
   async listSubagents(sessionId: string): Promise<ApiSubagentRun[]> {
     const response = await fetch(`${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/subagents`, {
       signal: this.signal,
@@ -884,6 +942,17 @@ export class VeaselApiClient {
     })
     if (!response.ok) throw await httpError(response)
     return await response.json() as ExecutionPolicySettingsView
+  }
+
+  async updateRuntimeSettings(input: RuntimeSettingsInput): Promise<RuntimeSettingsView> {
+    const response = await fetch(`${this.base}/v1/config/runtime`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as RuntimeSettingsView
   }
 
   async listProviderModels(provider: string): Promise<{

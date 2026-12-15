@@ -381,6 +381,7 @@ pub:
 	plugin_data_directory     string
 	model_settings            &ModelSettingsState
 	execution_policy_settings &ExecutionPolicySettingsState
+	runtime_settings          &RuntimeSettingsState
 	configured_mcp            &ConfiguredMCPState
 	plugin_components         &PluginComponentState
 	mcp_credentials           &MCPCredentialState
@@ -411,6 +412,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 		plugin_data_directory:       os.join_path(os.dir(os.real_path(plugin_directory)), 'plugin-data')
 		model_settings:              new_model_settings_state(store.model_settings_path())
 		execution_policy_settings:   new_execution_policy_settings_state(store.execution_policy_settings_path())
+		runtime_settings:            new_runtime_settings_state(store.runtime_settings_path())
 		configured_mcp:              new_configured_mcp_state(store.configured_mcp_path())
 		plugin_components:           new_plugin_component_state(store.plugin_components_path())
 		mcp_credentials:             new_mcp_credential_state(store.mcp_credentials_path())
@@ -448,6 +450,10 @@ fn new_app(store &Store, plugin_directory string) &App {
 		cli_provider_cache:          new_provider_cli_status_cache()
 		editor_manager:              editor_mgr
 	}
+	mut bridge := live_runtime_settings_bridge()
+	bridge.bind(app.runtime_settings)
+	mut exthost := app.extension_host
+	exthost.apply_runtime_mode(app.effective_exthost_runtime_mode())
 	// Queued Prefer: respond-async turns survive store reopen; resume workers now.
 	mut mutable_store := store
 	mutable_store.cleanup_unstarted_subagent_workspaces()
@@ -680,6 +686,8 @@ fn (app &App) try_plugin_mcp_slot() bool {
 }
 
 fn (mut app App) close() {
+	mut bridge := live_runtime_settings_bridge()
+	bridge.unbind(app.runtime_settings)
 	if app.notifications != unsafe { nil } {
 		mut dispatcher := app.notifications
 		dispatcher.stop()

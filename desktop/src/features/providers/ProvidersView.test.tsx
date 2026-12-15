@@ -177,3 +177,221 @@ describe('ProvidersView Execution Policy & Autonomy panel', () => {
     expect(within(panel).getByRole('switch', { name: 'Allow Auto-Edit (Teamwork & workspace edits)' })).toBeDisabled();
   });
 });
+
+describe('ProvidersView Runtime & Workspace Controls panel', () => {
+  function defaultRuntimeState() {
+    return {
+      shell_sandbox_network: 'deny' as 'deny' | 'allow',
+      sandbox_provider: 'os' as 'os' | 'docker' | 'podman' | 'apple-container',
+      mcp_stdio_sandbox: 'auto' as 'auto' | 'off',
+      architect_model: '',
+      editor_model: '',
+      prompt_caching: true,
+      session_compaction_summarizer: true,
+      parent_token_budget: 0,
+      child_token_budget: 0,
+      parent_cost_budget_usd: 0,
+      child_cost_budget_usd: 0,
+      allow_unpriced_models: true,
+      mcp_lazy_discovery: true,
+      mcp_lazy_threshold: 0,
+      exthost_runtime: 'auto' as 'auto' | 'bun' | 'node' | 'disabled',
+      effective_shell_sandbox_network: 'deny' as 'deny' | 'allow',
+      effective_sandbox_provider: 'os' as 'os' | 'docker' | 'podman' | 'apple-container',
+      effective_mcp_stdio_sandbox: 'auto' as 'auto' | 'off',
+      effective_architect_model: '',
+      effective_editor_model: '',
+      effective_prompt_caching: true,
+      effective_session_compaction_summarizer: true,
+      effective_parent_token_budget: 1048576,
+      effective_child_token_budget: 262144,
+      effective_parent_cost_budget_usd: 0,
+      effective_child_cost_budget_usd: 0,
+      effective_allow_unpriced_models: true,
+      effective_mcp_lazy_discovery: true,
+      effective_mcp_lazy_threshold: 24,
+      effective_exthost_runtime: 'auto' as 'auto' | 'bun' | 'node' | 'disabled',
+      env_overrides: [] as string[],
+    };
+  }
+
+  it('renders all 4 runtime groups, saves live updates, and shows Saved badge', async () => {
+    let runtimeState = defaultRuntimeState();
+    const postedPayloads: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/v1/config/execution-policy')) {
+        return new Response(
+          JSON.stringify({
+            allow_auto_edit: false,
+            allow_autonomous: false,
+            default_policy: 'ask',
+            effective_allow_auto_edit: false,
+            effective_allow_autonomous: false,
+            env_allow_auto_edit: false,
+            env_allow_autonomous: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/config/runtime') && method === 'GET') {
+        return new Response(JSON.stringify(runtimeState), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/config/runtime') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        postedPayloads.push(body);
+        runtimeState = {
+          ...runtimeState,
+          ...body,
+          effective_shell_sandbox_network:
+            (body.shell_sandbox_network as 'deny' | 'allow' | undefined) ??
+            runtimeState.effective_shell_sandbox_network,
+          effective_sandbox_provider:
+            (body.sandbox_provider as 'os' | 'docker' | 'podman' | 'apple-container' | undefined) ??
+            runtimeState.effective_sandbox_provider,
+          effective_prompt_caching:
+            typeof body.prompt_caching === 'boolean' ? body.prompt_caching : runtimeState.effective_prompt_caching,
+          effective_exthost_runtime:
+            (body.exthost_runtime as 'auto' | 'bun' | 'node' | 'disabled' | undefined) ??
+            runtimeState.effective_exthost_runtime,
+          effective_architect_model:
+            typeof body.architect_model === 'string' ? body.architect_model : runtimeState.effective_architect_model,
+        };
+        return new Response(JSON.stringify(runtimeState), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/providers/cli')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/v1/skills')) {
+        return new Response(JSON.stringify({ skills: [], diagnostics: [], roots: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/mcp-servers')) {
+        return new Response(JSON.stringify({ scope: 'user', servers: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const panel = await screen.findByRole('region', { name: 'Runtime & Workspace Controls' });
+    expect(await within(panel).findByRole('region', { name: 'Sandbox & Network' })).toBeInTheDocument();
+    expect(within(panel).getByRole('region', { name: 'Models & Context' })).toBeInTheDocument();
+    expect(within(panel).getByRole('region', { name: 'Budgets & Guardrails' })).toBeInTheDocument();
+    expect(within(panel).getByRole('region', { name: 'MCP & Extensions' })).toBeInTheDocument();
+
+    const networkSelect = await within(panel).findByLabelText('Shell sandbox network');
+    await user.selectOptions(networkSelect, 'allow');
+    await waitFor(() => expect(within(panel).getByText('Saved')).toBeInTheDocument());
+
+    const promptCachingSwitch = within(panel).getByRole('switch', { name: 'Prompt caching' });
+    expect(promptCachingSwitch).toHaveAttribute('aria-checked', 'true');
+    await user.click(promptCachingSwitch);
+    await waitFor(() => expect(promptCachingSwitch).toHaveAttribute('aria-checked', 'false'));
+
+    const architectInput = within(panel).getByLabelText('Architect model override');
+    await user.clear(architectInput);
+    await user.type(architectInput, 'claude-opus-4-5');
+    const modelsGroup = within(panel).getByRole('region', { name: 'Models & Context' });
+    const [architectApply] = within(modelsGroup).getAllByRole('button', { name: 'Apply' });
+    if (!architectApply) throw new Error('Expected Apply button for architect model');
+    await user.click(architectApply);
+
+    const exthostSelect = within(panel).getByLabelText('Extension host runtime');
+    await user.selectOptions(exthostSelect, 'disabled');
+
+    await waitFor(() =>
+      expect(postedPayloads).toEqual([
+        { shell_sandbox_network: 'allow' },
+        { prompt_caching: false },
+        { architect_model: 'claude-opus-4-5' },
+        { exthost_runtime: 'disabled' },
+      ]),
+    );
+  });
+
+  it('shows Pinned by environment pill and locks controls overridden by env vars', async () => {
+    const state = {
+      ...defaultRuntimeState(),
+      effective_shell_sandbox_network: 'allow' as const,
+      effective_prompt_caching: false,
+      env_overrides: ['shell_sandbox_network', 'prompt_caching'],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/v1/config/execution-policy')) {
+        return new Response(
+          JSON.stringify({
+            allow_auto_edit: false,
+            allow_autonomous: false,
+            default_policy: 'ask',
+            effective_allow_auto_edit: false,
+            effective_allow_autonomous: false,
+            env_allow_auto_edit: false,
+            env_allow_autonomous: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/config/runtime')) {
+        return new Response(JSON.stringify(state), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/providers/cli')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/v1/skills')) {
+        return new Response(JSON.stringify({ skills: [], diagnostics: [], roots: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/mcp-servers')) {
+        return new Response(JSON.stringify({ scope: 'user', servers: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const panel = await screen.findByRole('region', { name: 'Runtime & Workspace Controls' });
+    expect(await within(panel).findAllByText('Pinned by environment')).toHaveLength(2);
+    expect(within(panel).getByLabelText('Shell sandbox network')).toBeDisabled();
+    expect(within(panel).getByRole('switch', { name: 'Prompt caching' })).toBeDisabled();
+    expect(within(panel).getByLabelText('Extension host runtime')).not.toBeDisabled();
+  });
+});

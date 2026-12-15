@@ -168,6 +168,12 @@ import {
 } from "./session-tabs"
 import { buildLivePaletteCommands, nextBuiltinThemeId, paletteShortcut } from "./commands"
 import { resolveLiveSlash } from "./live-slash"
+import {
+  DEFAULT_EXECUTION_POLICY_RESET,
+  DEFAULT_RUNTIME_SETTINGS_RESET,
+  formatRuntimeSettingsSummary,
+  parseSettingsCommand,
+} from "./live-settings"
 import { createAttentionNotifier } from "./attention"
 import { pageMayHaveOlder, type ChatTurn } from "../chat-history"
 import { formatRepositoryMapSummary } from "../repository-map"
@@ -707,6 +713,100 @@ function LiveAppShell(props: LiveAppProps) {
       await updater.call(props.api, payload)
     } catch {
       // Best-effort policy sync; launch path still handles server response directly.
+    }
+  }
+
+  const handleLiveSettingsCommand = async (args: string) => {
+    const parsed = parseSettingsCommand(args)
+    if (parsed.kind === "error") {
+      openDialogAlert(dialog, {
+        title: "Settings",
+        message: parsed.message,
+        onConfirm: () => setComposerFocused(true),
+      })
+      return
+    }
+    const apiAny = props.api as unknown as {
+      getExecutionPolicy?: () => Promise<import("../api-client").ExecutionPolicySettingsView>
+      updateExecutionPolicy?: (input: import("../api-client").ExecutionPolicySettingsInput) => Promise<import("../api-client").ExecutionPolicySettingsView>
+      getRuntimeSettings?: () => Promise<import("../api-client").RuntimeSettingsView>
+      updateRuntimeSettings?: (input: import("../api-client").RuntimeSettingsInput) => Promise<import("../api-client").RuntimeSettingsView>
+    }
+    try {
+      if (parsed.kind === "show") {
+        if (!apiAny.getExecutionPolicy || !apiAny.getRuntimeSettings) {
+          openDialogAlert(dialog, {
+            title: "Settings",
+            message: "Live runtime settings require a connected Veasel backend.",
+            onConfirm: () => setComposerFocused(true),
+          })
+          return
+        }
+        const [policy, runtime] = await Promise.all([
+          apiAny.getExecutionPolicy.call(props.api),
+          apiAny.getRuntimeSettings.call(props.api),
+        ])
+        setComposerFocused(false)
+        openDialogAlert(dialog, {
+          title: "Runtime & Policy Settings",
+          message: formatRuntimeSettingsSummary(policy, runtime),
+          onConfirm: () => setComposerFocused(true),
+        })
+        return
+      }
+      if (parsed.kind === "reset") {
+        if (!apiAny.updateExecutionPolicy || !apiAny.updateRuntimeSettings) {
+          throw new Error("Live runtime settings API is unavailable")
+        }
+        await Promise.all([
+          apiAny.updateExecutionPolicy.call(props.api, DEFAULT_EXECUTION_POLICY_RESET),
+          apiAny.updateRuntimeSettings.call(props.api, DEFAULT_RUNTIME_SETTINGS_RESET),
+        ])
+        setExecutionPolicy("ask")
+        toast.success("Reset policy and runtime settings to defaults", "Settings")
+        setComposerFocused(true)
+        return
+      }
+      if (parsed.kind === "update-policy") {
+        if (!apiAny.updateExecutionPolicy) {
+          throw new Error("Execution policy API is unavailable")
+        }
+        const updated = await apiAny.updateExecutionPolicy.call(props.api, parsed.input)
+        if (parsed.input.default_policy && isExecutionPolicyId(updated.default_policy)) {
+          setExecutionPolicy(updated.default_policy)
+        } else if (parsed.input.allow_auto_edit === true && executionPolicy() === "ask") {
+          setExecutionPolicy("auto-edit")
+        } else if (parsed.input.allow_autonomous === true) {
+          setExecutionPolicy("sandbox-auto")
+        }
+        const envPinned =
+          (parsed.input.allow_auto_edit !== undefined && updated.env_allow_auto_edit)
+          || (parsed.input.allow_autonomous !== undefined && updated.env_allow_autonomous)
+        if (envPinned) {
+          toast.info(`${parsed.label} saved, but pinned by environment`, "Settings")
+        } else {
+          toast.success(parsed.label, "Settings")
+        }
+        setComposerFocused(true)
+        return
+      }
+      if (!apiAny.updateRuntimeSettings) {
+        throw new Error("Runtime settings API is unavailable")
+      }
+      const updated = await apiAny.updateRuntimeSettings.call(props.api, parsed.input)
+      const pinned = (updated.env_overrides ?? []).includes(String(parsed.key))
+      if (pinned) {
+        toast.info(`${parsed.label} saved, but pinned by environment`, "Settings")
+      } else {
+        toast.success(parsed.label, "Settings")
+      }
+      setComposerFocused(true)
+    } catch (error) {
+      openDialogAlert(dialog, {
+        title: "Settings",
+        message: error instanceof Error ? error.message : "Failed to update live settings.",
+        onConfirm: () => setComposerFocused(true),
+      })
     }
   }
 
@@ -2537,6 +2637,10 @@ function LiveAppShell(props: LiveAppProps) {
       case "models":
         dismissHomeComposer()
         void openSettings("models")
+        return
+      case "settings":
+        dismissHomeComposer()
+        void handleLiveSettingsCommand(action.args)
         return
       case "skills":
         dismissHomeComposer()

@@ -28,7 +28,14 @@ export function slashCategoryLabel(command: { category?: SlashCategory; name: st
 
 export function slashCategoryForName(name: string): SlashCategory {
   if (name.startsWith("/help")) return "guide"
-  if (name === "/connect" || name === "/models" || name === "/theme" || name === "/studios" || name === "/doctor") {
+  if (
+    name === "/connect" ||
+    name === "/models" ||
+    name === "/settings" ||
+    name === "/theme" ||
+    name === "/studios" ||
+    name === "/doctor"
+  ) {
     return "setup"
   }
   if (name.startsWith("/skill")) return "skills"
@@ -75,6 +82,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/help advanced", category: "guide", description: "Show full command syntax" },
   { name: "/connect", category: "setup", description: "Authenticate: paste an API key, save credentials, and pick a model" },
   { name: "/models", category: "setup", description: "Configure provider, model, endpoint, and output budget" },
+  { name: "/settings", category: "setup", description: "View or update live execution policy and runtime settings without restarting", usage: "/settings [key value|reset]", run: true },
   { name: "/theme", category: "setup", description: "List, switch, reload, or open TUI color themes (builtins plus ~/.config/veasel/themes JSON)", usage: "/theme <id|reload|open>" },
   { name: "/skills", category: "skills", description: "List discovered Skills; add text to filter (all tokens must match)" },
   { name: "/skill", category: "skills", description: "Enable, disable, or one-shot invoke a Skill", usage: "/skill on|off|run <source>/<skill>" },
@@ -146,6 +154,32 @@ const themeActionChoices: SlashArgument[] = [
 ]
 
 const argumentSpecs: Record<string, ArgSpec[]> = {
+  "/settings": [
+    {
+      kind: "choice",
+      choices: [
+        { value: "auto-edit", description: "Allow Auto-Edit (on | off)" },
+        { value: "autonomous", description: "Allow Autonomous OS-sandboxed execution (on | off)" },
+        { value: "default-policy", description: "Default session policy (ask | auto-edit | sandbox-auto)" },
+        { value: "sandbox-network", description: "Shell sandbox network (deny | allow)" },
+        { value: "sandbox-provider", description: "Sandbox backend (os | docker | podman | apple-container)" },
+        { value: "mcp-sandbox", description: "MCP stdio sandbox (auto | off)" },
+        { value: "architect-model", description: "Architect role model override (<model> | clear)" },
+        { value: "editor-model", description: "Editor role model override (<model> | clear)" },
+        { value: "prompt-caching", description: "Provider prompt caching (on | off)" },
+        { value: "compaction-summarizer", description: "Session compaction summarizer (on | off)" },
+        { value: "parent-tokens", description: "Parent token budget (0..10000000)" },
+        { value: "child-tokens", description: "Child token budget (0..10000000)" },
+        { value: "parent-usd", description: "Parent USD budget (0..1000)" },
+        { value: "child-usd", description: "Child USD budget (0..1000)" },
+        { value: "allow-unpriced", description: "Allow unpriced models under cost ceiling (on | off)" },
+        { value: "lazy-mcp", description: "Lazy MCP tool discovery (on | off)" },
+        { value: "lazy-threshold", description: "Lazy MCP discovery threshold (0..500)" },
+        { value: "exthost", description: "Extension host runtime (auto | bun | node | disabled)" },
+        { value: "reset", description: "Reset all live policy and runtime settings to defaults" },
+      ],
+    },
+  ],
   "/theme": [
     {
       kind: "value",

@@ -58,6 +58,21 @@ pub fn (mut app ExthostHTTPServer) editor_open(mut ctx Context) veb.Result {
 	return app.app.editor_open(mut ctx)
 }
 
+@['/v1/editor/edit'; post]
+pub fn (mut app ExthostHTTPServer) editor_edit(mut ctx Context) veb.Result {
+	return app.app.editor_edit(mut ctx)
+}
+
+@['/v1/editor/undo'; post]
+pub fn (mut app ExthostHTTPServer) editor_undo(mut ctx Context) veb.Result {
+	return app.app.editor_undo(mut ctx)
+}
+
+@['/v1/editor/redo'; post]
+pub fn (mut app ExthostHTTPServer) editor_redo(mut ctx Context) veb.Result {
+	return app.app.editor_redo(mut ctx)
+}
+
 @['/v1/lsp/diagnostics'; get]
 pub fn (mut app ExthostHTTPServer) get_lsp_diagnostics(mut ctx Context) veb.Result {
 	return app.app.get_lsp_diagnostics(mut ctx)
@@ -481,7 +496,47 @@ fn test_exthost_http_api_and_editor_open_integration() {
 	assert cmd_resp.status_code == 200, cmd_resp.body
 	cmd_decoded := json2.decode[ExtensionCommandResult](cmd_resp.body) or { panic(err) }
 	assert cmd_decoded.executed
-	assert cmd_decoded.result_json.contains('"via-http"')
+	assert cmd_decoded.result_json.contains('"args":["via-http"]')
+
+	// Multi-arg command execution forwards flat arguments (not nested arrays).
+	push_diag_target := os.join_path(ws_dir, 'push_diag.ts')
+	os.write_file(push_diag_target, 'export const clean = 1;\n') or { panic(err) }
+	push_payload := json2.encode(map[string]json2.Any{
+		'command':    json2.Any('veasel.smoke.pushDiag')
+		'session_id': json2.Any(session.id)
+		'args':       json2.Any([
+			json2.Any(push_diag_target),
+			json2.Any(0),
+			json2.Any(2),
+			json2.Any(7),
+			json2.Any('multi-arg-diag'),
+		])
+	})
+	push_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/extensions/commands/execute'
+		method: .post
+		header: hdr
+		data:   push_payload
+	) or { panic(err) }
+	assert push_resp.status_code == 200, push_resp.body
+	push_decoded := json2.decode[ExtensionCommandResult](push_resp.body) or { panic(err) }
+	assert push_decoded.executed
+	assert push_decoded.result_json.contains('"pushed":true')
+
+	mut found_push_diag := false
+	for _ in 0 .. 40 {
+		diag_resp := http.fetch(
+			url:    'http://127.0.0.1:${port}/v1/lsp/diagnostics?session_id=${session.id}&path=push_diag.ts'
+			header: hdr
+		) or { panic(err) }
+		assert diag_resp.status_code == 200
+		if diag_resp.body.contains('SMOKE_CMD') && diag_resp.body.contains('multi-arg-diag') {
+			found_push_diag = true
+			break
+		}
+		time.sleep(25 * time.millisecond)
+	}
+	assert found_push_diag
 
 	// Diagnostics pushed by extension surface on /v1/lsp/diagnostics.
 	mut found_diag := false
@@ -498,6 +553,110 @@ fn test_exthost_http_api_and_editor_open_integration() {
 		time.sleep(25 * time.millisecond)
 	}
 	assert found_diag
+
+	// Full-buffer (>2000 lines) edit, undo, and redo sync to extension host.
+	mut long_lines := []string{cap: 2050}
+	for i in 0 .. 2050 {
+		long_lines << 'const line_${i} = ${i};'
+	}
+	long_initial := long_lines.join('\n') + '\n'
+	os.write_file(os.join_path(ws_dir, 'long_doc.ts'), long_initial) or { panic(err) }
+	long_open_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/editor/open'
+		method: .post
+		header: hdr
+		data:   json2.encode(EditorOpenInput{
+			session_id: session.id
+			path:       'long_doc.ts'
+		})
+	) or { panic(err) }
+	assert long_open_resp.status_code == 200, long_open_resp.body
+	long_snap := json2.decode[EditorBufferSnapshot](long_open_resp.body) or { panic(err) }
+
+	// Append SMOKE_WARN past line 2000 so truncated viewport sync would miss it.
+	append_offset := long_initial.len
+	edit_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/editor/edit'
+		method: .post
+		header: hdr
+		data:   json2.encode(EditorEditInput{
+			buffer_id:        long_snap.buffer_id
+			expected_version: long_snap.version
+			edits:            [
+				TextEdit{
+					start_byte: append_offset
+					end_byte:   append_offset
+					new_text:   'const tail = "SMOKE_WARN";\n'
+				},
+			]
+		})
+	) or { panic(err) }
+	assert edit_resp.status_code == 200, edit_resp.body
+
+	mut found_long_diag := false
+	for _ in 0 .. 40 {
+		diag_resp := http.fetch(
+			url:    'http://127.0.0.1:${port}/v1/lsp/diagnostics?session_id=${session.id}&path=long_doc.ts'
+			header: hdr
+		) or { panic(err) }
+		assert diag_resp.status_code == 200
+		if diag_resp.body.contains('SMOKE001') {
+			found_long_diag = true
+			break
+		}
+		time.sleep(25 * time.millisecond)
+	}
+	assert found_long_diag
+
+	// Undo clears the diagnostic via notify_document_changed.
+	undo_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/editor/undo'
+		method: .post
+		header: hdr
+		data:   json2.encode(EditorBufferIDInput{
+			buffer_id: long_snap.buffer_id
+		})
+	) or { panic(err) }
+	assert undo_resp.status_code == 200, undo_resp.body
+	mut cleared_after_undo := false
+	for _ in 0 .. 40 {
+		diag_resp := http.fetch(
+			url:    'http://127.0.0.1:${port}/v1/lsp/diagnostics?session_id=${session.id}&path=long_doc.ts'
+			header: hdr
+		) or { panic(err) }
+		assert diag_resp.status_code == 200
+		if !diag_resp.body.contains('SMOKE001') {
+			cleared_after_undo = true
+			break
+		}
+		time.sleep(25 * time.millisecond)
+	}
+	assert cleared_after_undo
+
+	// Redo restores the diagnostic via notify_document_changed.
+	redo_resp := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/editor/redo'
+		method: .post
+		header: hdr
+		data:   json2.encode(EditorBufferIDInput{
+			buffer_id: long_snap.buffer_id
+		})
+	) or { panic(err) }
+	assert redo_resp.status_code == 200, redo_resp.body
+	mut restored_after_redo := false
+	for _ in 0 .. 40 {
+		diag_resp := http.fetch(
+			url:    'http://127.0.0.1:${port}/v1/lsp/diagnostics?session_id=${session.id}&path=long_doc.ts'
+			header: hdr
+		) or { panic(err) }
+		assert diag_resp.status_code == 200
+		if diag_resp.body.contains('SMOKE001') {
+			restored_after_redo = true
+			break
+		}
+		time.sleep(25 * time.millisecond)
+	}
+	assert restored_after_redo
 
 	// Restart & Stop endpoints work cleanly.
 	restart_resp := http.fetch(

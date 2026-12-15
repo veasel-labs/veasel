@@ -751,7 +751,7 @@ fn (b &PtyVtBackend) current_pwd() string {
 
 fn (mut b PtyVtBackend) format(fmt string) string {
 	if fmt == 'vt' {
-		return b.raw_vt
+		return sanitize_utf8_string(b.raw_vt)
 	}
 	grid := b.active_grid()
 	mut lines := []string{}

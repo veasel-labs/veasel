@@ -24,8 +24,126 @@ pub:
 	selected      bool
 }
 
+pub fn sanitize_utf8_string(raw string) string {
+	if raw.len == 0 {
+		return raw
+	}
+	mut i := 0
+	mut valid := true
+	for i < raw.len {
+		b0 := raw[i]
+		if b0 < 0x80 {
+			i++
+			continue
+		}
+		if b0 >= 0xc2 && b0 <= 0xdf {
+			if i + 1 < raw.len && (raw[i + 1] & 0xc0) == 0x80 {
+				i += 2
+				continue
+			}
+		} else if b0 >= 0xe0 && b0 <= 0xef {
+			if i + 2 < raw.len {
+				b1 := raw[i + 1]
+				b2 := raw[i + 2]
+				ok_b1 := if b0 == 0xe0 {
+					b1 >= 0xa0 && b1 <= 0xbf
+				} else if b0 == 0xed {
+					b1 >= 0x80 && b1 <= 0x9f
+				} else {
+					(b1 & 0xc0) == 0x80
+				}
+				if ok_b1 && (b2 & 0xc0) == 0x80 {
+					i += 3
+					continue
+				}
+			}
+		} else if b0 >= 0xf0 && b0 <= 0xf4 {
+			if i + 3 < raw.len {
+				b1 := raw[i + 1]
+				b2 := raw[i + 2]
+				b3 := raw[i + 3]
+				ok_b1 := if b0 == 0xf0 {
+					b1 >= 0x90 && b1 <= 0xbf
+				} else if b0 == 0xf4 {
+					b1 >= 0x80 && b1 <= 0x8f
+				} else {
+					(b1 & 0xc0) == 0x80
+				}
+				if ok_b1 && (b2 & 0xc0) == 0x80 && (b3 & 0xc0) == 0x80 {
+					i += 4
+					continue
+				}
+			}
+		}
+		valid = false
+		break
+	}
+	if valid {
+		return raw
+	}
+	mut out := []u8{cap: raw.len + 16}
+	i = 0
+	for i < raw.len {
+		b0 := raw[i]
+		if b0 < 0x80 {
+			out << b0
+			i++
+			continue
+		}
+		if b0 >= 0xc2 && b0 <= 0xdf && i + 1 < raw.len && (raw[i + 1] & 0xc0) == 0x80 {
+			out << b0
+			out << raw[i + 1]
+			i += 2
+			continue
+		}
+		if b0 >= 0xe0 && b0 <= 0xef && i + 2 < raw.len {
+			b1 := raw[i + 1]
+			b2 := raw[i + 2]
+			ok_b1 := if b0 == 0xe0 {
+				b1 >= 0xa0 && b1 <= 0xbf
+			} else if b0 == 0xed {
+				b1 >= 0x80 && b1 <= 0x9f
+			} else {
+				(b1 & 0xc0) == 0x80
+			}
+			if ok_b1 && (b2 & 0xc0) == 0x80 {
+				out << b0
+				out << b1
+				out << b2
+				i += 3
+				continue
+			}
+		}
+		if b0 >= 0xf0 && b0 <= 0xf4 && i + 3 < raw.len {
+			b1 := raw[i + 1]
+			b2 := raw[i + 2]
+			b3 := raw[i + 3]
+			ok_b1 := if b0 == 0xf0 {
+				b1 >= 0x90 && b1 <= 0xbf
+			} else if b0 == 0xf4 {
+				b1 >= 0x80 && b1 <= 0x8f
+			} else {
+				(b1 & 0xc0) == 0x80
+			}
+			if ok_b1 && (b2 & 0xc0) == 0x80 && (b3 & 0xc0) == 0x80 {
+				out << b0
+				out << b1
+				out << b2
+				out << b3
+				i += 4
+				continue
+			}
+		}
+		out << u8(0xef)
+		out << u8(0xbf)
+		out << u8(0xbd)
+		i++
+	}
+	return out.bytestr()
+}
+
 pub fn (c PtyVtCell) to_json() string {
-	return '{"x":${c.x},"text":${json2.encode(c.text)},"fg":${json2.encode(c.fg)},"bg":${json2.encode(c.bg)},"bold":${c.bold},"italic":${c.italic},"underline":${c.underline},"faint":${c.faint},"inverse":${c.inverse},"strikethrough":${c.strikethrough},"selected":${c.selected}}'
+	return '{"x":${c.x},"text":${json2.encode(sanitize_utf8_string(c.text))},"fg":${json2.encode(c.fg)},"bg":${json2.encode(c.bg)},"bold":${c.bold},"italic":${c.italic},"underline":${c.underline},"faint":${c.faint},"inverse":${c.inverse},"strikethrough":${c.strikethrough},"selected":${c.selected}}'
 }
 
 pub struct PtyVtRow {
@@ -40,7 +158,7 @@ pub fn (r PtyVtRow) to_json() string {
 	for cell in r.cells {
 		cell_parts << cell.to_json()
 	}
-	return '{"y":${r.y},"text":${json2.encode(r.text)},"cells":[${cell_parts.join(',')}]}'
+	return '{"y":${r.y},"text":${json2.encode(sanitize_utf8_string(r.text))},"cells":[${cell_parts.join(',')}]}'
 }
 
 pub struct PtyVtCursor {
@@ -65,7 +183,7 @@ pub:
 }
 
 pub fn (ev PtyVtOscEvent) to_json() string {
-	return '{"kind":${json2.encode(ev.kind)},"value":${json2.encode(ev.value)},"title":${json2.encode(ev.title)},"body":${json2.encode(ev.body)}}'
+	return '{"kind":${json2.encode(sanitize_utf8_string(ev.kind))},"value":${json2.encode(sanitize_utf8_string(ev.value))},"title":${json2.encode(sanitize_utf8_string(ev.title))},"body":${json2.encode(sanitize_utf8_string(ev.body))}}'
 }
 
 pub struct PtyVtSnapshot {
@@ -105,13 +223,13 @@ pub fn (s PtyVtSnapshot) to_json() string {
 	fields << '"screen":${json2.encode(s.screen)}'
 	fields << '"scrollbackRows":${s.scrollback_rows}'
 	fields << '"totalRows":${s.total_rows}'
-	fields << '"title":${json2.encode(s.title)}'
-	fields << '"pwd":${json2.encode(s.pwd)}'
+	fields << '"title":${json2.encode(sanitize_utf8_string(s.title))}'
+	fields << '"pwd":${json2.encode(sanitize_utf8_string(s.pwd))}'
 	fields << '"fgDefault":${json2.encode(s.fg_default)}'
 	fields << '"bgDefault":${json2.encode(s.bg_default)}'
 	fields << '"cursor":${s.cursor.to_json()}'
-	fields << '"plainText":${json2.encode(s.plain_text)}'
-	fields << '"vtSequence":${json2.encode(s.vt_sequence)}'
+	fields << '"plainText":${json2.encode(sanitize_utf8_string(s.plain_text))}'
+	fields << '"vtSequence":${json2.encode(sanitize_utf8_string(s.vt_sequence))}'
 	fields << '"rowsData":[${row_parts.join(',')}]'
 	fields << '"oscEvents":[${osc_parts.join(',')}]'
 	return '{${fields.join(',')}}'

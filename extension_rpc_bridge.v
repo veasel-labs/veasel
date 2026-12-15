@@ -125,10 +125,6 @@ pub fn utf16_line_col_to_utf8_byte_col(line_text string, utf16_col int) int {
 // HostSync FIFO Framer & RPC Multiplexer over 13-byte BE PersistentProtocol
 // ============================================================================
 
-struct ExthostOutgoingBytes {
-	data []u8
-}
-
 struct ExthostHandshakeInfo {
 	ready   bool
 	runtime string
@@ -144,7 +140,8 @@ mut:
 	conn           &ExtensionIpcConn
 	mu             &sync.Mutex = sync.new_mutex()
 	write_mu       &sync.Mutex = sync.new_mutex()
-	outgoing_chan  chan ExthostOutgoingBytes
+	outgoing_queue [][]u8
+	out_notify     chan bool
 	handshake_chan chan bool
 	workers        &sync.WaitGroup = sync.new_waitgroup()
 	pending        map[u32]chan ExtensionRpcMessage
@@ -167,7 +164,8 @@ pub fn new_extension_rpc_bridge(conn &ExtensionIpcConn, expected_auth string, ha
 		conn:           unsafe { conn }
 		mu:             sync.new_mutex()
 		write_mu:       sync.new_mutex()
-		outgoing_chan:  chan ExthostOutgoingBytes{cap: exthost_outgoing_queue_cap}
+		outgoing_queue: [][]u8{}
+		out_notify:     chan bool{cap: 1}
 		handshake_chan: chan bool{cap: 1}
 		workers:        sync.new_waitgroup()
 		pending:        map[u32]chan ExtensionRpcMessage{}
@@ -213,10 +211,13 @@ fn (mut b ExtensionRpcBridge) enqueue_raw_frame(wire []u8) ! {
 		b.mu.unlock()
 		return error('extension host bridge is closed')
 	}
-	b.mu.unlock()
-	b.outgoing_chan <- ExthostOutgoingBytes{
-		data: wire
+	if b.outgoing_queue.len >= exthost_outgoing_queue_cap {
+		b.mu.unlock()
+		return error('extension host outgoing queue is full')
 	}
+	b.outgoing_queue << wire
+	b.mu.unlock()
+	b.out_notify.try_push(true)
 }
 
 fn (mut b ExtensionRpcBridge) queue_regular_payload(payload []u8) ! {
@@ -225,16 +226,21 @@ fn (mut b ExtensionRpcBridge) queue_regular_payload(payload []u8) ! {
 		b.mu.unlock()
 		return error('extension host bridge is closed')
 	}
-	frame_id := b.next_frame_id
-	b.next_frame_id++
-	ack := b.last_recv_id
-	b.mu.unlock()
-
-	frame := new_regular_extension_frame(frame_id, ack, payload)
-	wire := encode_extension_frame(frame)!
-	b.outgoing_chan <- ExthostOutgoingBytes{
-		data: wire
+	if b.outgoing_queue.len >= exthost_outgoing_queue_cap {
+		b.mu.unlock()
+		return error('extension host outgoing queue is full')
 	}
+	frame_id := b.next_frame_id
+	ack := b.last_recv_id
+	frame := new_regular_extension_frame(frame_id, ack, payload)
+	wire := encode_extension_frame(frame) or {
+		b.mu.unlock()
+		return err
+	}
+	b.next_frame_id++
+	b.outgoing_queue << wire
+	b.mu.unlock()
+	b.out_notify.try_push(true)
 }
 
 fn (mut b ExtensionRpcBridge) queue_ack(ack_id u32) {
@@ -367,6 +373,7 @@ pub fn (mut b ExtensionRpcBridge) close() {
 	}
 	b.stop_requested = true
 	b.closed = true
+	b.outgoing_queue.clear()
 	mut pending_copy := map[u32]chan ExtensionRpcMessage{}
 	for req_id, ch in b.pending {
 		pending_copy[req_id] = ch
@@ -387,7 +394,7 @@ pub fn (mut b ExtensionRpcBridge) close() {
 		b.write_mu.unlock()
 	}
 
-	b.outgoing_chan.close()
+	b.out_notify.try_push(true)
 	b.conn.shutdown()
 
 	for req_id, ch in pending_copy {
@@ -428,16 +435,46 @@ fn exthost_writer_loop(mut b ExtensionRpcBridge) {
 		b.workers.done()
 	}
 	for {
-		item := <-b.outgoing_chan or { break }
-		b.write_mu.lock()
-		b.conn.write_all(item.data) or {
-			b.write_mu.unlock()
-			b.mu.lock()
-			b.stop_requested = true
+		mut batch := [][]u8{}
+		b.mu.lock()
+		if b.closed || b.stop_requested {
 			b.mu.unlock()
 			break
 		}
-		b.write_mu.unlock()
+		if b.outgoing_queue.len > 0 {
+			batch = b.outgoing_queue.clone()
+			b.outgoing_queue.clear()
+		}
+		b.mu.unlock()
+
+		if batch.len == 0 {
+			select {
+				_ := <-b.out_notify {
+					continue
+				}
+				25 * time.millisecond {
+					continue
+				}
+			}
+		}
+
+		mut failed := false
+		for wire in batch {
+			b.write_mu.lock()
+			b.conn.write_all(wire) or {
+				b.write_mu.unlock()
+				b.mu.lock()
+				b.stop_requested = true
+				b.outgoing_queue.clear()
+				b.mu.unlock()
+				failed = true
+				break
+			}
+			b.write_mu.unlock()
+		}
+		if failed {
+			break
+		}
 	}
 }
 

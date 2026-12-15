@@ -291,6 +291,16 @@ fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
 		}
 		flush_stdout()
 	}
+	C.veasel_reset_shutdown_signal()
+	os.signal_opt(.term, veasel_shutdown_signal_handler) or {}
+	os.signal_opt(.int, veasel_shutdown_signal_handler) or {}
+	stop_signal_watcher := chan bool{cap: 1}
+	watcher_thread := spawn watch_serve_shutdown_signals(mut app, mut store, mut mobile,
+		stop_signal_watcher)
+	defer {
+		stop_signal_watcher.try_push(true)
+		watcher_thread.wait()
+	}
 	family := if opts.bind_ip.contains(':') { net.AddrFamily.ip6 } else { net.AddrFamily.ip }
 	if opts.tls_cert.len > 0 {
 		veb.run_at[App, Context](mut app,
@@ -304,6 +314,24 @@ fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
 		)!
 	} else {
 		veb.run_at[App, Context](mut app, host: opts.bind_ip, family: family, port: port)!
+	}
+}
+
+fn watch_serve_shutdown_signals(mut app App, mut store Store, mut mobile MobileAuthState, stop_ch chan bool) {
+	for {
+		select {
+			_ := <-stop_ch {
+				return
+			}
+			25 * time.millisecond {
+				if C.veasel_get_shutdown_signal() != 0 {
+					app.close()
+					store.close() or { eprintln('veasel: unable to close session store') }
+					mobile.reset()
+					exit(0)
+				}
+			}
+		}
 	}
 }
 

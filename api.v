@@ -3495,7 +3495,9 @@ pub fn (app &App) editor_open(mut ctx Context) veb.Result {
 	}
 	mut exthost := app.extension_host
 	abs_path := os.join_path(session.directory, snapshot.path)
-	full_text := if snapshot.start_line == 0 && snapshot.end_line >= snapshot.line_count {
+	full_text := if doc_state := mgr.get_full_document_state(snapshot.buffer_id) {
+		doc_state.text
+	} else if snapshot.start_line == 0 && snapshot.end_line >= snapshot.line_count {
 		snapshot.lines.join('\n')
 	} else {
 		read_editor_text_file(abs_path) or { snapshot.lines.join('\n') }
@@ -3562,15 +3564,7 @@ pub fn (app &App) editor_edit(mut ctx Context) veb.Result {
 		}
 		return json_request_error(mut ctx, err.msg())
 	}
-	mut exthost := app.extension_host
-	if exthost.is_running() {
-		if snap := mgr.get_buffer(buffer_id, 0, max_editor_viewport_lines) {
-			if session := app.store.get_session(snap.session_id) {
-				exthost.notify_document_changed(os.join_path(session.directory, snap.path),
-					snap.lines.join('\n'), snap.version, snap.dirty)
-			}
-		}
-	}
+	app.sync_exthost_buffer_changed(buffer_id)
 	return ctx.json(result)
 }
 
@@ -3595,6 +3589,9 @@ pub fn (app &App) editor_undo(mut ctx Context) veb.Result {
 			})
 		}
 		return json_server_error(mut ctx, err.msg())
+	}
+	if result.applied {
+		app.sync_exthost_buffer_changed(buffer_id)
 	}
 	return ctx.json(result)
 }
@@ -3621,7 +3618,24 @@ pub fn (app &App) editor_redo(mut ctx Context) veb.Result {
 		}
 		return json_server_error(mut ctx, err.msg())
 	}
+	if result.applied {
+		app.sync_exthost_buffer_changed(buffer_id)
+	}
 	return ctx.json(result)
+}
+
+fn (app &App) sync_exthost_buffer_changed(buffer_id string) {
+	mut exthost := app.extension_host
+	if !exthost.is_running() {
+		return
+	}
+	mut mgr := app.editor_manager
+	if state := mgr.get_full_document_state(buffer_id) {
+		if session := app.store.get_session(state.session_id) {
+			exthost.notify_document_changed(os.join_path(session.directory, state.path),
+				state.text, state.version, state.dirty)
+		}
+	}
 }
 
 @['/v1/editor/save'; post]

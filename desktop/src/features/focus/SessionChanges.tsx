@@ -138,30 +138,35 @@ export function DiffLines({
           selectedLine.line === entry.lineNumber &&
           selectedLine.preview === entry.text;
         return onSelectLine ? (
-          <button
+          <div
             key={entry.index}
-            type="button"
-            className={styles.diffLineButton}
+            className={styles.diffLineRow}
             data-change={entry.change}
             data-selected={active ? 'true' : undefined}
-            aria-label={
-              entry.isHeader
-                ? `Ask worker about ${path} header ${entry.index + 1}`
-                : entry.change === 'removed'
-                  ? `Ask worker about ${path} removed line ${entry.lineNumber}`
-                  : `Ask worker about ${path} line ${entry.lineNumber}`
-            }
-            onClick={() =>
-              onSelectLine({
-                path,
-                line: entry.lineNumber,
-                hunk: entry.hunk,
-                preview: entry.text,
-              })
-            }
           >
-            {`${entry.text}\n`}
-          </button>
+            <button
+              type="button"
+              className={styles.diffLineButton}
+              aria-label={
+                entry.isHeader
+                  ? `Ask worker about ${path} header ${entry.index + 1}`
+                  : entry.change === 'removed'
+                    ? `Ask worker about ${path} removed line ${entry.lineNumber}`
+                    : `Ask worker about ${path} line ${entry.lineNumber}`
+              }
+              onClick={() =>
+                onSelectLine({
+                  path,
+                  line: entry.lineNumber,
+                  hunk: entry.hunk,
+                  preview: entry.text,
+                })
+              }
+            >
+              {entry.isHeader ? '' : entry.lineNumber}
+            </button>
+            <span className={styles.diffLineCode}>{entry.text}</span>
+          </div>
         ) : (
           <span key={entry.index} data-change={entry.change}>
             {`${entry.text}\n`}
@@ -214,24 +219,28 @@ function SplitDiffPreview({
         return (
           <div key={`row-${index}`} className={styles.splitDiffRow}>
             {row.left && onSelectLine ? (
-              <button
-                type="button"
+              <div
                 className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
                 data-change={row.left.kind}
                 data-selected={leftSelected ? 'true' : undefined}
-                aria-label={`Ask worker about ${path} left line ${leftLineNum}`}
-                onClick={() =>
-                  onSelectLine({
-                    path,
-                    line: leftLineNum,
-                    hunk: hunkPatch,
-                    preview: row.left?.text ?? '',
-                  })
-                }
               >
-                <span className={styles.splitLineNum}>{row.left.oldLine ?? ''}</span>
+                <button
+                  type="button"
+                  className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
+                  aria-label={`Ask worker about ${path} left line ${leftLineNum}`}
+                  onClick={() =>
+                    onSelectLine({
+                      path,
+                      line: leftLineNum,
+                      hunk: hunkPatch,
+                      preview: row.left?.text ?? '',
+                    })
+                  }
+                >
+                  {row.left.oldLine ?? ''}
+                </button>
                 <code>{row.left.text}</code>
-              </button>
+              </div>
             ) : (
               <div className={styles.splitDiffCell} data-change={row.left?.kind}>
                 <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
@@ -239,24 +248,28 @@ function SplitDiffPreview({
               </div>
             )}
             {row.right && onSelectLine ? (
-              <button
-                type="button"
+              <div
                 className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
                 data-change={row.right.kind}
                 data-selected={rightSelected ? 'true' : undefined}
-                aria-label={`Ask worker about ${path} line ${rightLineNum}`}
-                onClick={() =>
-                  onSelectLine({
-                    path,
-                    line: rightLineNum,
-                    hunk: hunkPatch,
-                    preview: row.right?.text ?? '',
-                  })
-                }
               >
-                <span className={styles.splitLineNum}>{row.right.newLine ?? ''}</span>
+                <button
+                  type="button"
+                  className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
+                  aria-label={`Ask worker about ${path} line ${rightLineNum}`}
+                  onClick={() =>
+                    onSelectLine({
+                      path,
+                      line: rightLineNum,
+                      hunk: hunkPatch,
+                      preview: row.right?.text ?? '',
+                    })
+                  }
+                >
+                  {row.right.newLine ?? ''}
+                </button>
                 <code>{row.right.text}</code>
-              </button>
+              </div>
             ) : (
               <div className={styles.splitDiffCell} data-change={row.right?.kind}>
                 <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>

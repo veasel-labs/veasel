@@ -531,35 +531,58 @@
 }
 
 .diffPreview span[data-change='added'],
-.diffPreview button[data-change='added'] {
+.diffPreview div[data-change='added'] {
   background: var(--diff-added-bg);
   color: var(--diff-added-fg);
 }
 
 .diffPreview span[data-change='removed'],
-.diffPreview button[data-change='removed'] {
+.diffPreview div[data-change='removed'] {
   background: var(--diff-removed-bg);
   color: var(--diff-removed-fg);
 }
 
-.diffLineButton {
-  display: block;
-  width: 100%;
+.diffLineRow {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
   padding: 0 var(--space-1);
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  white-space: pre;
-  cursor: pointer;
 }
 
-.diffLineButton:hover {
+.diffLineRow:hover {
   background: var(--surface-hover);
 }
 
-.diffLineButton[data-selected='true'],
+.diffLineButton {
+  flex: 0 0 2.25rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-terminal-muted);
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+  user-select: none;
+}
+
+.diffLineButton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.diffLineButton:focus-visible {
+  outline: 1px solid var(--accent-gold);
+}
+
+.diffLineCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre;
+}
+
+.diffLineRow[data-selected='true'],
 .splitDiffCellButton[data-selected='true'] {
   outline: 1px solid var(--accent-gold);
   background: var(--surface-selected);
@@ -1977,17 +2000,29 @@
 }
 
 .splitDiffCellButton {
-  width: 100%;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  position: relative;
 }
 
 .splitDiffCellButton:hover {
   background: var(--surface-hover);
+}
+
+.splitLineNumButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.splitLineNumButton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.splitLineNumButton:focus-visible {
+  outline: 1px solid var(--accent-gold);
 }
 
 .diffCommentComposer {

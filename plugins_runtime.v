@@ -220,9 +220,61 @@ mut:
 	allowed_tools map[string]bool
 }
 
+struct WorkerAttributionContext {
+pub:
+	active              bool
+	worker_token        string
+	worker_token_id     string
+	session_id          string
+	parent_session_id   string
+	teamwork_run_id     string
+	worker_id           string
+	allowed_mcp_servers []string
+}
+
+fn canonical_mcp_server_key(plugin_name string, server_name string) string {
+	p := plugin_name.trim_space()
+	s := server_name.trim_space()
+	if p.len == 0 {
+		return s
+	}
+	return '${p}/${s}'
+}
+
+fn worker_attribution_allows_server(attr WorkerAttributionContext, plugin_name string,
+	server_name string) bool {
+	if !attr.active {
+		return true
+	}
+	key := canonical_mcp_server_key(plugin_name, server_name)
+	mut in_list := false
+	for allowed in attr.allowed_mcp_servers {
+		if allowed == key || (plugin_name.trim_space().len > 0 && allowed == server_name) {
+			in_list = true
+			break
+		}
+	}
+	if !in_list {
+		return false
+	}
+	if attr.worker_token.len > 0 {
+		mut wa := worker_auth_state()
+		ok, claims := wa.verify(attr.worker_token)
+		if !ok {
+			return false
+		}
+		if key !in claims.allowed_mcp_servers
+			&& !(plugin_name.trim_space().len > 0 && server_name in claims.allowed_mcp_servers) {
+			return false
+		}
+	}
+	return true
+}
+
 struct SessionSkillContext {
-	instructions string
-	tool_policy  AgentToolPolicy
+	instructions       string
+	tool_policy        AgentToolPolicy
+	worker_attribution WorkerAttributionContext
 mut:
 	resource_access []AgentSkillResourceAccess
 }

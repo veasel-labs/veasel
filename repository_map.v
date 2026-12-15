@@ -133,6 +133,14 @@ struct RepositoryMapSymbol {
 	kind string
 }
 
+pub struct RepositorySymbolSpan {
+pub:
+	name       string
+	kind       string
+	start_line int
+	end_line   int
+}
+
 struct RepositoryMapEntry {
 mut:
 	path       string
@@ -676,8 +684,8 @@ fn repository_map_symbol_from_line(line string) ?(string, string) {
 
 fn repository_map_symbol_from_prefix(line string, prefix string, kind string) ?(string, string) {
 	mut rest := line[prefix.len..]
-	if prefix == 'func ' && rest.starts_with('(') {
-		// Go method: func (receiver Type) Method(...). Balance nested function
+	if prefix in ['func ', 'fn ', 'pub fn '] && rest.starts_with('(') {
+		// Go/V method: func/fn (receiver Type) Method(...). Balance nested function
 		// types in generic receivers, e.g. Box[func(int)].
 		close_receiver := repository_map_go_receiver_end(rest) or { return none }
 		rest = rest[close_receiver + 1..]
@@ -1052,4 +1060,427 @@ fn maybe_attach_repository_map_focus_with_cache(mut messages []ChatMessage, root
 		}
 		ranked_paths: result.ranked_paths
 	}
+}
+
+struct PendingSymbolSpan {
+	name          string
+	kind          string
+	start_line    int
+	open_depth    int
+	has_brace     bool
+	paren_balance int
+}
+
+fn extract_symbol_spans(path string, content string) []RepositorySymbolSpan {
+	if content.len == 0 {
+		return []RepositorySymbolSpan{}
+	}
+	lower := path.to_lower().replace('\\', '/')
+	if lower.ends_with('.py') || lower.ends_with('.pyi') {
+		return extract_python_symbol_spans(content)
+	}
+	return extract_brace_symbol_spans(lower, content)
+}
+
+fn python_line_indent(line string) int {
+	mut indent := 0
+	for ch in line {
+		if ch == ` ` {
+			indent++
+		} else if ch == `\t` {
+			indent += 4
+		} else {
+			break
+		}
+	}
+	return indent
+}
+
+fn python_triple_quote_delta(line string, in_triple string) string {
+	mut state := in_triple
+	mut i := 0
+	for i < line.len {
+		if state.len == 0 && line[i] == `#` {
+			break
+		}
+		if state.len == 0 && (line[i] == `"` || line[i] == `'`) {
+			q := line[i]
+			if i + 2 < line.len && line[i + 1] == q && line[i + 2] == q {
+				state = if q == `"` { '"""' } else { "'''" }
+				i += 3
+				continue
+			}
+			// Skip single-line quote
+			i++
+			for i < line.len {
+				if line[i] == `\\` && i + 1 < line.len {
+					i += 2
+					continue
+				}
+				if line[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if state.len == 3 && i + 2 < line.len && line[i..i + 3] == state {
+			state = ''
+			i += 3
+			continue
+		}
+		i++
+	}
+	return state
+}
+
+struct PythonOpenSymbol {
+	name       string
+	kind       string
+	start_line int
+	indent     int
+mut:
+	last_body_line int
+}
+
+fn extract_python_symbol_spans(content string) []RepositorySymbolSpan {
+	lines := content.split_into_lines()
+	mut spans := []RepositorySymbolSpan{}
+	mut stack := []PythonOpenSymbol{}
+	mut in_triple := ''
+	for idx, raw in lines {
+		line_num := idx + 1
+		trimmed := raw.trim_space()
+		if in_triple.len > 0 {
+			if stack.len > 0 {
+				stack[stack.len - 1].last_body_line = line_num
+			}
+			in_triple = python_triple_quote_delta(raw, in_triple)
+			continue
+		}
+		if trimmed.len == 0 || trimmed.starts_with('#') {
+			continue
+		}
+		indent := python_line_indent(raw)
+		for stack.len > 0 && indent <= stack[stack.len - 1].indent {
+			top := stack.pop()
+			spans << RepositorySymbolSpan{
+				name:       top.name
+				kind:       top.kind
+				start_line: top.start_line
+				end_line:   if top.last_body_line >= top.start_line {
+					top.last_body_line
+				} else {
+					top.start_line
+				}
+			}
+		}
+		if !trimmed.starts_with('@') {
+			if kind, name := repository_map_symbol_from_line(trimmed) {
+				if kind in ['def', 'async def', 'class'] {
+					stack << PythonOpenSymbol{
+						name:           name
+						kind:           kind
+						start_line:     line_num
+						indent:         indent
+						last_body_line: line_num
+					}
+					in_triple = python_triple_quote_delta(raw, in_triple)
+					continue
+				}
+			}
+		}
+		for s_idx in 0 .. stack.len {
+			stack[s_idx].last_body_line = line_num
+		}
+		in_triple = python_triple_quote_delta(raw, in_triple)
+	}
+	for stack.len > 0 {
+		top := stack.pop()
+		spans << RepositorySymbolSpan{
+			name:       top.name
+			kind:       top.kind
+			start_line: top.start_line
+			end_line:   if top.last_body_line >= top.start_line {
+				top.last_body_line
+			} else {
+				top.start_line
+			}
+		}
+	}
+	spans.sort(a.start_line < b.start_line)
+	return spans
+}
+
+fn is_c_control_keyword(ident string) bool {
+	return ident in ['if', 'else', 'for', 'while', 'switch', 'case', 'default', 'return', 'sizeof',
+		'typeof', 'alignof', 'catch', 'throw', 'do', 'try', 'namespace', 'using']
+}
+
+fn extract_c_style_function_symbol(trimmed string) ?(string, string) {
+	if trimmed.len == 0 || trimmed.starts_with('#') || trimmed.starts_with('//')
+		|| trimmed.starts_with('/*') || trimmed.starts_with('*') || trimmed.starts_with('typedef ') {
+		return none
+	}
+	paren_idx := trimmed.index('(') or { return none }
+	eq_idx := trimmed.index('=') or { -1 }
+	if eq_idx >= 0 && eq_idx < paren_idx {
+		return none
+	}
+	prefix := trimmed[..paren_idx].trim_space()
+	if prefix.len == 0 {
+		return none
+	}
+	// Walk backwards from end of prefix to grab the identifier before `(`.
+	mut end := prefix.len
+	for end > 0 && prefix[end - 1] in [` `, `\t`, `*`, `&`] {
+		end--
+	}
+	mut start := end
+	for start > 0 && is_repository_map_ident_byte(prefix[start - 1]) {
+		start--
+	}
+	if start == end {
+		return none
+	}
+	name := prefix[start..end]
+	if is_c_control_keyword(name) || !is_repository_map_ident_token(name) {
+		return none
+	}
+	// Require a return type/modifier before the function name (e.g., `int add(...)` or `void foo(...)`)
+	// unless it's C++ ctor/dtor, to avoid matching function calls like `foo(a);`.
+	before_name := prefix[..start].trim_space()
+	if before_name.len == 0 {
+		return none
+	}
+	if trimmed.ends_with(';') && !trimmed.contains('{') {
+		return none
+	}
+	return 'fn', name
+}
+
+fn extract_ts_method_symbol(trimmed string, brace_depth int) ?(string, string) {
+	if brace_depth <= 0 || trimmed.len == 0 || trimmed.starts_with('//')
+		|| trimmed.starts_with('/*') || trimmed.starts_with('*') {
+		return none
+	}
+	mut clean := trimmed
+	for modifier in ['public ', 'private ', 'protected ', 'static ', 'async ', 'readonly ', 'override ',
+		'get ', 'set '] {
+		if clean.starts_with(modifier) {
+			clean = clean[modifier.len..].trim_space()
+		}
+	}
+	paren_idx := clean.index('(') or { return none }
+	if paren_idx == 0 {
+		return none
+	}
+	name := clean[..paren_idx].trim_space()
+	if is_c_control_keyword(name) || !is_repository_map_ident_token(name) {
+		return none
+	}
+	if !clean.contains('{') {
+		return none
+	}
+	return 'method', name
+}
+
+fn extract_brace_symbol_spans(lower_path string, content string) []RepositorySymbolSpan {
+	is_c_like := lower_path.ends_with('.c') || lower_path.ends_with('.h')
+		|| lower_path.ends_with('.cpp') || lower_path.ends_with('.cc')
+		|| lower_path.ends_with('.cxx') || lower_path.ends_with('.hpp')
+		|| lower_path.ends_with('.hh')
+	is_ts_like := lower_path.ends_with('.ts') || lower_path.ends_with('.tsx')
+		|| lower_path.ends_with('.js') || lower_path.ends_with('.jsx')
+		|| lower_path.ends_with('.mjs') || lower_path.ends_with('.cjs')
+
+	lines := content.split_into_lines()
+	mut spans := []RepositorySymbolSpan{}
+	mut stack := []PendingSymbolSpan{}
+	mut brace_depth := 0
+	mut in_block_comment := false
+	mut in_backtick := false
+
+	for idx, raw in lines {
+		line_num := idx + 1
+		trimmed := raw.trim_space()
+
+		// If a previous declaration had no brace and this line is not `{` and not continuation of its signature,
+		// close the previous single-line declaration at its own start_line.
+		if !in_block_comment && !in_backtick && stack.len > 0 && !stack[stack.len - 1].has_brace {
+			top := stack[stack.len - 1]
+			if top.paren_balance == 0 && trimmed.len > 0 && !trimmed.starts_with('{')
+				&& !trimmed.starts_with('where ') && !trimmed.starts_with('->') {
+				finished := stack.pop()
+				spans << RepositorySymbolSpan{
+					name:       finished.name
+					kind:       finished.kind
+					start_line: finished.start_line
+					end_line:   finished.start_line
+				}
+			}
+		}
+
+		if !in_block_comment && !in_backtick && trimmed.len > 0 && !trimmed.starts_with('//')
+			&& !trimmed.starts_with('/*') && !trimmed.starts_with('*') && !trimmed.starts_with('@')
+			&& !trimmed.starts_with('#') {
+			mut matched_kind := ''
+			mut matched_name := ''
+			if kind, name := repository_map_symbol_from_line(trimmed) {
+				if kind != 'module' && (brace_depth == 0 || !kind.ends_with('const')) {
+					matched_kind = kind
+					matched_name = name
+				}
+			} else if is_c_like && brace_depth == 0 {
+				if kind, name := extract_c_style_function_symbol(trimmed) {
+					matched_kind = kind
+					matched_name = name
+				}
+			} else if is_ts_like && brace_depth > 0 {
+				if kind, name := extract_ts_method_symbol(trimmed, brace_depth) {
+					matched_kind = kind
+					matched_name = name
+				}
+			}
+			if matched_name.len > 0 {
+				stack << PendingSymbolSpan{
+					name:          matched_name
+					kind:          matched_kind
+					start_line:    line_num
+					open_depth:    brace_depth
+					has_brace:     false
+					paren_balance: 0
+				}
+			}
+		}
+
+		mut in_quote := u8(0)
+		mut escaped := false
+		mut i := 0
+		for i < raw.len {
+			ch := raw[i]
+			if in_block_comment {
+				if ch == `*` && i + 1 < raw.len && raw[i + 1] == `/` {
+					in_block_comment = false
+					i += 2
+					continue
+				}
+				i++
+				continue
+			}
+			if in_backtick {
+				if ch == `\\` && i + 1 < raw.len {
+					i += 2
+					continue
+				}
+				if ch == `\`` {
+					in_backtick = false
+				}
+				i++
+				continue
+			}
+			if in_quote != 0 {
+				if escaped {
+					escaped = false
+					i++
+					continue
+				}
+				if ch == `\\` {
+					escaped = true
+					i++
+					continue
+				}
+				if ch == in_quote {
+					in_quote = 0
+				}
+				i++
+				continue
+			}
+			if ch == `/` && i + 1 < raw.len {
+				if raw[i + 1] == `/` {
+					break
+				}
+				if raw[i + 1] == `*` {
+					in_block_comment = true
+					i += 2
+					continue
+				}
+			}
+			if ch == `\`` {
+				in_backtick = true
+				i++
+				continue
+			}
+			if ch == `"` || ch == `'` {
+				in_quote = ch
+				i++
+				continue
+			}
+			if ch == `(` && stack.len > 0 && !stack[stack.len - 1].has_brace {
+				top := stack[stack.len - 1]
+				stack[stack.len - 1] = PendingSymbolSpan{
+					...top
+					paren_balance: top.paren_balance + 1
+				}
+			} else if ch == `)` && stack.len > 0 && !stack[stack.len - 1].has_brace {
+				top := stack[stack.len - 1]
+				if top.paren_balance > 0 {
+					stack[stack.len - 1] = PendingSymbolSpan{
+						...top
+						paren_balance: top.paren_balance - 1
+					}
+				}
+			} else if ch == `{` {
+				if stack.len > 0 && !stack[stack.len - 1].has_brace
+					&& stack[stack.len - 1].open_depth == brace_depth {
+					top := stack[stack.len - 1]
+					stack[stack.len - 1] = PendingSymbolSpan{
+						...top
+						has_brace: true
+					}
+				}
+				brace_depth++
+			} else if ch == `}` {
+				if brace_depth > 0 {
+					brace_depth--
+				}
+				for stack.len > 0 && stack[stack.len - 1].has_brace
+					&& stack[stack.len - 1].open_depth == brace_depth {
+					closed := stack.pop()
+					spans << RepositorySymbolSpan{
+						name:       closed.name
+						kind:       closed.kind
+						start_line: closed.start_line
+						end_line:   line_num
+					}
+				}
+			} else if ch == `;` && stack.len > 0 && !stack[stack.len - 1].has_brace
+				&& stack[stack.len - 1].open_depth == brace_depth {
+				finished := stack.pop()
+				spans << RepositorySymbolSpan{
+					name:       finished.name
+					kind:       finished.kind
+					start_line: finished.start_line
+					end_line:   line_num
+				}
+			}
+			i++
+		}
+	}
+	for stack.len > 0 {
+		rem := stack.pop()
+		spans << RepositorySymbolSpan{
+			name:       rem.name
+			kind:       rem.kind
+			start_line: rem.start_line
+			end_line:   if rem.has_brace && lines.len >= rem.start_line {
+				lines.len
+			} else {
+				rem.start_line
+			}
+		}
+	}
+	spans.sort(a.start_line < b.start_line)
+	return spans
 }

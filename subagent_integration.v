@@ -288,6 +288,14 @@ fn (app &App) propose_subagent_integration(parent_session_id string,
 			}
 			continue
 		}
+		store.check_symbol_intent_conflicts_in_root(parent.directory, path, candidate.content,
+			run.child_session_id, '') or {
+			conflicts << SubagentIntegrationConflict{
+				path:   path
+				reason: err.msg()
+			}
+			continue
+		}
 		draft := prepare_workspace_edit(parent.directory, path, candidate.content) or {
 			conflicts << SubagentIntegrationConflict{
 				path:   path

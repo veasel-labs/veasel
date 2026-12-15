@@ -92,6 +92,8 @@ store_open_test.v
 subagent_child_shell_test.v
 subagent_http_routing_test.v
 subagent_runtime_test.v
+symbol_locks_test.v
+task_ledger_test.v
 teamwork_test.v
 tool_spill_test.v
 trace_redaction_test.v

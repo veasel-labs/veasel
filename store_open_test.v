@@ -23,3 +23,16 @@ fn test_open_store_corrupt_file_reports_path_and_preserves_it() {
 	}
 	assert false, 'open_store accepted a corrupt database file'
 }
+
+fn test_open_store_applies_migration_49_tables() {
+	mut store := open_store(':memory:') or { panic(err) }
+	defer { store.close() or {} }
+	assert store.db.q_int('SELECT MAX(version) FROM schema_migrations') or { panic(err) } == latest_schema_version
+	assert latest_schema_version >= 49
+	for table in ['work_tasks', 'work_task_edges', 'symbol_intent_locks', 'mcp_worker_audit'] {
+		count := store.db.q_int("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '${table}'") or {
+			panic(err)
+		}
+		assert count == 1, 'missing table ${table}'
+	}
+}

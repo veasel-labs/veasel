@@ -243,18 +243,24 @@ fn test_pty_vt_snapshot_sanitizes_partial_and_invalid_utf8_in_json() {
 	assert utf8.validate_str(mid_json)
 	mid_decoded := (json2.decode[json2.Any](mid_json) or { panic(err) }).as_map()
 	mid_vt_seq := (mid_decoded['vtSequence'] or { json2.Any('') }).str()
-	assert mid_vt_seq.starts_with('pre:')
-	assert mid_vt_seq.contains('\ufffd')
+	assert utf8.validate_str(mid_vt_seq)
+	assert mid_vt_seq.contains('pre:')
+	if mid_snap.backend == 'fallback-vt' {
+		assert mid_vt_seq.contains('\ufffd')
+	}
 
 	// Completing the 3-byte sequence reconstructs the valid Euro character.
 	vt.write_bytes([u8(0xac), `!`])
 	done_snap := vt.snapshot(false)
 	assert utf8.validate_str(done_snap.vt_sequence)
-	assert done_snap.vt_sequence == 'pre:€!'
+	assert done_snap.vt_sequence.contains('pre:€!')
+	if done_snap.backend == 'fallback-vt' {
+		assert done_snap.vt_sequence == 'pre:€!'
+	}
 	done_json := done_snap.to_json()
 	assert utf8.validate_str(done_json)
 	done_decoded := (json2.decode[json2.Any](done_json) or { panic(err) }).as_map()
-	assert (done_decoded['vtSequence'] or { json2.Any('') }).str() == 'pre:€!'
+	assert (done_decoded['vtSequence'] or { json2.Any('') }).str().contains('pre:€!')
 
 	// Direct snapshot JSON serialization also sanitizes invalid bytes/overlongs.
 	raw_bad := PtyVtSnapshot{

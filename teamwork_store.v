@@ -89,6 +89,63 @@ fn migrate_teamwork(mut db sqlite.DB) ! {
 	db.commit()!
 }
 
+fn migrate_refinery_and_verification(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	for table in ['teamwork_runs', 'teamwork_tasks'] {
+		for col in [
+			['spec_review_status', "TEXT NOT NULL DEFAULT ''"],
+			['spec_review_summary', "TEXT NOT NULL DEFAULT ''"],
+			['quality_review_status', "TEXT NOT NULL DEFAULT ''"],
+			['quality_review_summary', "TEXT NOT NULL DEFAULT ''"],
+			['verification_stage', "TEXT NOT NULL DEFAULT ''"],
+		] {
+			add_column_if_missing(db, table, col[0], col[1])!
+		}
+	}
+	db.exec("CREATE TABLE IF NOT EXISTS teamwork_merge_queue (
+		id TEXT PRIMARY KEY,
+		team_id TEXT NOT NULL,
+		member_id TEXT NOT NULL,
+		branch TEXT NOT NULL,
+		worktree_path TEXT NOT NULL,
+		position INTEGER NOT NULL,
+		status TEXT NOT NULL CHECK (status IN ('queued', 'rebasing', 'verifying', 'merged', 'conflict', 'failed')),
+		conflict_detail TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS teamwork_merge_queue_team_pos ON teamwork_merge_queue (team_id, position, created_at, id)')!
+	db.exec("CREATE TABLE IF NOT EXISTS ci_remediation_runs (
+		id TEXT PRIMARY KEY,
+		team_id TEXT NOT NULL DEFAULT '',
+		session_id TEXT NOT NULL DEFAULT '',
+		pr_ref TEXT NOT NULL DEFAULT '',
+		attempt INTEGER NOT NULL,
+		max_attempts INTEGER NOT NULL,
+		status TEXT NOT NULL,
+		diagnostic_excerpt TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS ci_remediation_runs_team ON ci_remediation_runs (team_id, session_id, created_at DESC, id)')!
+	db.exec("CREATE TABLE IF NOT EXISTS diff_comments (
+		id TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL,
+		team_id TEXT NOT NULL DEFAULT '',
+		worker_id TEXT NOT NULL DEFAULT '',
+		path TEXT NOT NULL,
+		line INTEGER NOT NULL,
+		hunk TEXT NOT NULL,
+		comment TEXT NOT NULL,
+		status TEXT NOT NULL,
+		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS diff_comments_session ON diff_comments (session_id, created_at DESC, id)')!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (50)')!
+	db.commit()!
+}
+
 fn recover_interrupted_teamwork_runs(mut db sqlite.DB) ! {
 	db.begin()!
 	defer { db.rollback() or {} }
@@ -141,28 +198,33 @@ fn insert_teamwork_event_unlocked(mut db sqlite.DB, session_id string, event_typ
 	])!
 }
 
-const teamwork_run_select = 'SELECT id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, summary, error, cancel_requested, created_at, updated_at, interview_generating, interview_round, interview_ready_to_launch, interview_questions_json, interview_answers_json, interview_error FROM teamwork_runs'
+const teamwork_run_select = 'SELECT id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, summary, error, cancel_requested, created_at, updated_at, interview_generating, interview_round, interview_ready_to_launch, interview_questions_json, interview_answers_json, interview_error, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage FROM teamwork_runs'
 
 fn teamwork_run_from_row(row sqlite.Row) TeamworkRun {
 	return TeamworkRun{
-		id:               row.val(0)
-		request_id:       row.val(1)
-		session_id:       row.val(2)
-		goal:             row.val(3)
-		refined_brief:    row.val(4)
-		status:           row.val(5)
-		phase_label:      row.val(6)
-		phase_index:      row.val(7).int()
-		phase_total:      row.val(8).int()
-		skip_interview:   row.val(9).int() == 1
-		execution_policy: row.val(10)
-		target_provider:  row.val(11)
-		target_model:     row.val(12)
-		summary:          row.val(13)
-		error:            row.val(14)
-		cancel_requested: row.val(15).int() == 1
-		created_at:       row.val(16)
-		updated_at:       row.val(17)
+		id:                     row.val(0)
+		request_id:             row.val(1)
+		session_id:             row.val(2)
+		goal:                   row.val(3)
+		refined_brief:          row.val(4)
+		status:                 row.val(5)
+		phase_label:            row.val(6)
+		phase_index:            row.val(7).int()
+		phase_total:            row.val(8).int()
+		skip_interview:         row.val(9).int() == 1
+		execution_policy:       row.val(10)
+		target_provider:        row.val(11)
+		target_model:           row.val(12)
+		summary:                row.val(13)
+		error:                  row.val(14)
+		cancel_requested:       row.val(15).int() == 1
+		created_at:             row.val(16)
+		updated_at:             row.val(17)
+		spec_review_status:     row.val(24)
+		spec_review_summary:    row.val(25)
+		quality_review_status:  row.val(26)
+		quality_review_summary: row.val(27)
+		verification_stage:     row.val(28)
 	}
 }
 
@@ -210,20 +272,25 @@ fn teamwork_task_from_row(row sqlite.Row) TeamworkTask {
 	owned_paths := json2.decode[[]string](row.val(8)) or { []string{} }
 	depends_on := json2.decode[[]string](row.val(9)) or { []string{} }
 	return TeamworkTask{
-		id:              row.val(0)
-		team_id:         row.val(1)
-		seq:             row.val(2).int()
-		title:           row.val(3)
-		description:     row.val(4)
-		role:            row.val(5)
-		assigned_member: row.val(6)
-		subagent_run_id: row.val(7)
-		owned_paths:     owned_paths
-		depends_on:      depends_on
-		status:          row.val(10)
-		note:            row.val(11)
-		created_at:      row.val(12)
-		updated_at:      row.val(13)
+		id:                     row.val(0)
+		team_id:                row.val(1)
+		seq:                    row.val(2).int()
+		title:                  row.val(3)
+		description:            row.val(4)
+		role:                   row.val(5)
+		assigned_member:        row.val(6)
+		subagent_run_id:        row.val(7)
+		owned_paths:            owned_paths
+		depends_on:             depends_on
+		status:                 row.val(10)
+		note:                   row.val(11)
+		created_at:             row.val(12)
+		updated_at:             row.val(13)
+		spec_review_status:     row.val(14)
+		spec_review_summary:    row.val(15)
+		quality_review_status:  row.val(16)
+		quality_review_summary: row.val(17)
+		verification_stage:     row.val(18)
 	}
 }
 
@@ -255,7 +322,7 @@ fn (mut store Store) get_teamwork_snapshot_unlocked(session_id string, team_id s
 	for row in member_rows {
 		members << teamwork_member_from_row(row)
 	}
-	task_rows := store.db.exec_param_many('SELECT id, team_id, seq, title, description, role, assigned_member, subagent_run_id, owned_paths_json, depends_on_json, status, note, created_at, updated_at FROM teamwork_tasks WHERE team_id = ? ORDER BY seq',
+	task_rows := store.db.exec_param_many('SELECT id, team_id, seq, title, description, role, assigned_member, subagent_run_id, owned_paths_json, depends_on_json, status, note, created_at, updated_at, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage FROM teamwork_tasks WHERE team_id = ? ORDER BY seq',
 		[team_id])!
 	mut tasks := []TeamworkTask{cap: task_rows.len}
 	for row in task_rows {
@@ -267,12 +334,16 @@ fn (mut store Store) get_teamwork_snapshot_unlocked(session_id string, team_id s
 	for row in board_rows {
 		board << teamwork_board_post_from_row(row)
 	}
+	merge_queue := store.list_refinery_queue_unlocked(team_id)!
+	ci_remediations := store.list_ci_remediation_runs_unlocked(team_id)!
 	return TeamworkRunSnapshot{
-		run:       run
-		interview: interview
-		members:   members
-		tasks:     tasks
-		board:     board
+		run:             run
+		interview:       interview
+		members:         members
+		tasks:           tasks
+		board:           board
+		merge_queue:     merge_queue
+		ci_remediations: ci_remediations
 	}
 }
 
@@ -868,4 +939,145 @@ fn build_teamwork_refined_brief(goal string, answers []TeamworkInterviewAnswer) 
 		lines << '- ${ans.question_id}: ${ans.answer.trim_space()}'
 	}
 	return truncate_utf8_bytes(lines.join('\n'), max_teamwork_prompt_bytes)
+}
+
+fn (mut store Store) record_teamwork_spec_review(team_id string, session_id string, task_id string,
+	passed bool, summary string) !TeamworkRunSnapshot {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.db.begin()!
+	defer { store.db.rollback() or {} }
+	status := if passed { 'passed' } else { 'failed' }
+	stage := if passed { 'spec_review' } else { 'failed' }
+	bounded := truncate_utf8_bytes(summary.trim_space(), 4096)
+	quality_reset := if passed { '' } else { 'skipped' }
+	_ = store.db.exec_param_many('UPDATE teamwork_runs SET spec_review_status = ?, spec_review_summary = ?, quality_review_status = ?, quality_review_summary = ?, verification_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND session_id = ?',
+		[status, bounded, quality_reset, '', stage, team_id, session_id])!
+	if task_id.len > 0 {
+		_ = store.db.exec_param_many('UPDATE teamwork_tasks SET spec_review_status = ?, spec_review_summary = ?, quality_review_status = ?, quality_review_summary = ?, verification_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND team_id = ?',
+			[status, bounded, quality_reset, '', stage, task_id, team_id])!
+	}
+	_ = store.append_teamwork_board_post_unlocked(team_id, session_id, 'coordinator', 'review',
+		'[spec_review: ${status}] ${bounded}', if task_id.len > 0 { [task_id] } else { []string{} })!
+	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.verification_updated',
+		EventData{
+			teamwork_id:      team_id
+			teamwork_task_id: task_id
+			teamwork_stage:   'spec_review'
+			teamwork_status:  status
+			error:            if passed { '' } else { bounded }
+		})!
+	snapshot := store.get_teamwork_snapshot_unlocked(session_id, team_id)!
+	store.db.commit()!
+	store.notify_events_published()
+	return snapshot
+}
+
+fn (mut store Store) record_teamwork_quality_review(team_id string, session_id string, task_id string,
+	passed bool, summary string) !TeamworkRunSnapshot {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.db.begin()!
+	defer { store.db.rollback() or {} }
+	run_rows := store.db.exec_param_many('SELECT spec_review_status FROM teamwork_runs WHERE id = ? AND session_id = ?',
+		[team_id, session_id])!
+	if run_rows.len != 1 {
+		return error('teamwork run not found')
+	}
+	if run_rows[0].val(0) != 'passed' {
+		return error('spec_review_must_pass_first')
+	}
+	status := if passed { 'passed' } else { 'failed' }
+	stage := if passed { 'verified' } else { 'failed' }
+	bounded := truncate_utf8_bytes(summary.trim_space(), 4096)
+	_ = store.db.exec_param_many('UPDATE teamwork_runs SET quality_review_status = ?, quality_review_summary = ?, verification_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND session_id = ?',
+		[status, bounded, stage, team_id, session_id])!
+	if task_id.len > 0 {
+		_ = store.db.exec_param_many('UPDATE teamwork_tasks SET quality_review_status = ?, quality_review_summary = ?, verification_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND team_id = ?',
+			[status, bounded, stage, task_id, team_id])!
+	}
+	_ = store.append_teamwork_board_post_unlocked(team_id, session_id, 'coordinator', 'review',
+		'[quality_review: ${status}] ${bounded}', if task_id.len > 0 {
+			[task_id]
+		} else {
+			[]string{}
+		})!
+	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.verification_updated',
+		EventData{
+			teamwork_id:      team_id
+			teamwork_task_id: task_id
+			teamwork_stage:   'quality_review'
+			teamwork_status:  status
+			error:            if passed { '' } else { bounded }
+		})!
+	snapshot := store.get_teamwork_snapshot_unlocked(session_id, team_id)!
+	store.db.commit()!
+	store.notify_events_published()
+	return snapshot
+}
+
+pub struct DiffComment {
+pub:
+	id                string
+	session_id        string
+	team_id           string @[omitempty]
+	worker_id         string @[omitempty]
+	path              string
+	line              int
+	hunk              string
+	comment           string
+	status            string
+	created_at        string
+	target_session_id string @[omitempty]
+	dispatched        bool   @[omitempty]
+}
+
+fn diff_comment_from_row(row sqlite.Row) DiffComment {
+	return DiffComment{
+		id:         row.val(0)
+		session_id: row.val(1)
+		team_id:    row.val(2)
+		worker_id:  row.val(3)
+		path:       row.val(4)
+		line:       row.val(5).int()
+		hunk:       row.val(6)
+		comment:    row.val(7)
+		status:     row.val(8)
+		created_at: row.val(9)
+	}
+}
+
+fn (mut store Store) create_diff_comment(session_id string, team_id string, worker_id string,
+	path string, line int, hunk string, comment string, status string) !DiffComment {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.db.begin()!
+	defer { store.db.rollback() or {} }
+	id := uuid.new_v4().str()
+	_ = store.db.exec_param_many('INSERT INTO diff_comments (id, session_id, team_id, worker_id, path, line, hunk, comment, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		[id, session_id, team_id, worker_id, path, line.str(), truncate_utf8_bytes(hunk, 8192),
+			truncate_utf8_bytes(comment, 4096), status])!
+	insert_teamwork_event_unlocked(mut store.db, session_id, 'diff.comment_created', EventData{
+		diff_comment_id: id
+		teamwork_id:     team_id
+		teamwork_member: worker_id
+		status:          status
+	})!
+	rows := store.db.exec_param('SELECT id, session_id, team_id, worker_id, path, line, hunk, comment, status, created_at FROM diff_comments WHERE id = ?',
+		[id][0])!
+	store.db.commit()!
+	store.notify_events_published()
+	return diff_comment_from_row(rows[0])
+}
+
+fn (mut store Store) list_diff_comments(session_id string) ![]DiffComment {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param('SELECT id, session_id, team_id, worker_id, path, line, hunk, comment, status, created_at FROM diff_comments WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200',
+		session_id)!
+	mut out := []DiffComment{cap: rows.len}
+	for row in rows {
+		out << diff_comment_from_row(row)
+	}
+	return out
 }

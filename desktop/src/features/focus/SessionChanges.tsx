@@ -3,10 +3,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusBridge } from '../../data/focus';
 import {
   approveWorkspaceEdit,
+  createDiffComment,
   getWorkspaceEdit,
+  listDiffComments,
   listWorkspaceEdits,
   rejectWorkspaceEdit,
+  TeamworkApiError,
   useResolvedVeaselBackendUrl,
+  type DiffComment,
+  type DiffCommentCreateResponse,
 } from '../../data/teamwork';
 import type { FocusGitChange } from '../../types/focus';
 import { Button } from '../../ui';
@@ -29,50 +34,251 @@ function describe(change: FocusGitChange): string {
   return STATE_LABEL[code] ?? 'changed';
 }
 
-export function DiffLines({ path, diff }: { path: string; diff: string }) {
+interface SelectedDiffLine {
+  path: string;
+  line: number;
+  hunk: string;
+  preview: string;
+}
+
+interface UnifiedLineMeta {
+  index: number;
+  text: string;
+  lineNumber: number;
+  hunk: string;
+  change?: 'added' | 'removed';
+  isHeader?: boolean;
+}
+
+function buildUnifiedLineMeta(diff: string): UnifiedLineMeta[] {
+  const rawLines = diff.split('\n');
+  const hunks = parseDiffHunks(diff);
+  const hunkHeaderRe = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
+  let currentHunkHeader = '';
+  let oldLine = 1;
+  let newLine = 1;
+
+  const findPatch = (header: string) => {
+    if (!header) return hunks[0]?.patchText ?? diff;
+    return hunks.find((h) => h.header === header)?.patchText ?? header;
+  };
+
+  return rawLines.map((text, index) => {
+    const match = hunkHeaderRe.exec(text);
+    if (match) {
+      currentHunkHeader = text;
+      oldLine = Number.parseInt(match[1] ?? '1', 10);
+      newLine = Number.parseInt(match[2] ?? '1', 10);
+      return {
+        index,
+        text,
+        lineNumber: newLine,
+        hunk: findPatch(currentHunkHeader),
+        isHeader: true,
+      };
+    }
+    if (text.startsWith('+') && !text.startsWith('+++')) {
+      const lineNumber = newLine;
+      newLine += 1;
+      return {
+        index,
+        text,
+        lineNumber,
+        hunk: findPatch(currentHunkHeader),
+        change: 'added',
+      };
+    }
+    if (text.startsWith('-') && !text.startsWith('---')) {
+      const lineNumber = oldLine;
+      oldLine += 1;
+      return {
+        index,
+        text,
+        lineNumber,
+        hunk: findPatch(currentHunkHeader),
+        change: 'removed',
+      };
+    }
+    const isMetaHeader =
+      text.startsWith('diff --git ') || text.startsWith('index ') || text.startsWith('--- ') || text.startsWith('+++ ');
+    const lineNumber = currentHunkHeader && !isMetaHeader ? newLine : index + 1;
+    if (currentHunkHeader && !isMetaHeader) {
+      oldLine += 1;
+      newLine += 1;
+    }
+    return {
+      index,
+      text,
+      lineNumber,
+      hunk: findPatch(currentHunkHeader),
+      isHeader: isMetaHeader,
+    };
+  });
+}
+
+export function DiffLines({
+  path,
+  diff,
+  selectedLine,
+  onSelectLine,
+}: {
+  path: string;
+  diff: string;
+  selectedLine?: SelectedDiffLine | null;
+  onSelectLine?: (line: SelectedDiffLine) => void;
+}) {
+  const lines = useMemo(() => buildUnifiedLineMeta(diff), [diff]);
   return (
     <pre className={styles.diffPreview} aria-label={`Changes to ${path}`}>
-      {diff.split('\n').map((line, index) => (
-        <span
-          key={index}
-          data-change={
-            line.startsWith('+') && !line.startsWith('+++')
-              ? 'added'
-              : line.startsWith('-') && !line.startsWith('---')
-                ? 'removed'
-                : undefined
-          }
-        >
-          {`${line}\n`}
-        </span>
-      ))}
+      {lines.map((entry) => {
+        const active =
+          selectedLine !== null &&
+          selectedLine !== undefined &&
+          selectedLine.path === path &&
+          selectedLine.line === entry.lineNumber &&
+          selectedLine.preview === entry.text;
+        return onSelectLine ? (
+          <div
+            key={entry.index}
+            className={styles.diffLineRow}
+            data-change={entry.change}
+            data-selected={active ? 'true' : undefined}
+          >
+            <button
+              type="button"
+              className={styles.diffLineButton}
+              aria-label={
+                entry.isHeader
+                  ? `Ask worker about ${path} header ${entry.index + 1}`
+                  : entry.change === 'removed'
+                    ? `Ask worker about ${path} removed line ${entry.lineNumber}`
+                    : `Ask worker about ${path} line ${entry.lineNumber}`
+              }
+              onClick={() =>
+                onSelectLine({
+                  path,
+                  line: entry.lineNumber,
+                  hunk: entry.hunk,
+                  preview: entry.text,
+                })
+              }
+            >
+              {entry.isHeader ? '' : entry.lineNumber}
+            </button>
+            <span className={styles.diffLineCode}>{entry.text}</span>
+          </div>
+        ) : (
+          <span key={entry.index} data-change={entry.change}>
+            {`${entry.text}\n`}
+          </span>
+        );
+      })}
     </pre>
   );
 }
 
-function SplitDiffPreview({ path, diff }: { path: string; diff: string }) {
+function SplitDiffPreview({
+  path,
+  diff,
+  selectedLine,
+  onSelectLine,
+}: {
+  path: string;
+  diff: string;
+  selectedLine?: SelectedDiffLine | null;
+  onSelectLine?: (line: SelectedDiffLine) => void;
+}) {
   const rows = useMemo(() => buildSplitDiffRows(diff), [diff]);
+  const hunks = useMemo(() => parseDiffHunks(diff), [diff]);
+  let currentHunk = hunks[0]?.patchText ?? diff;
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable diff region must be keyboard-reachable
     <div className={styles.splitDiff} role="region" aria-label={`Changes to ${path}`} tabIndex={0}>
-      {rows.map((row, index) =>
-        row.kind === 'hunk' ? (
-          <div key={`hunk-${index}`} className={styles.splitDiffHunk}>
-            {row.header}
-          </div>
-        ) : (
+      {rows.map((row, index) => {
+        if (row.kind === 'hunk') {
+          currentHunk = hunks.find((h) => h.header === row.header)?.patchText ?? row.header ?? currentHunk;
+          return (
+            <div key={`hunk-${index}`} className={styles.splitDiffHunk}>
+              {row.header}
+            </div>
+          );
+        }
+        const hunkPatch = currentHunk;
+        const leftLineNum = row.left?.oldLine ?? row.left?.newLine ?? index + 1;
+        const rightLineNum = row.right?.newLine ?? row.right?.oldLine ?? index + 1;
+        const leftSelected =
+          Boolean(selectedLine) &&
+          selectedLine?.path === path &&
+          selectedLine?.line === leftLineNum &&
+          selectedLine?.preview === (row.left?.text ?? '');
+        const rightSelected =
+          Boolean(selectedLine) &&
+          selectedLine?.path === path &&
+          selectedLine?.line === rightLineNum &&
+          selectedLine?.preview === (row.right?.text ?? '');
+        return (
           <div key={`row-${index}`} className={styles.splitDiffRow}>
-            <div className={styles.splitDiffCell} data-change={row.left?.kind}>
-              <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
-              <code>{row.left?.text ?? ''}</code>
-            </div>
-            <div className={styles.splitDiffCell} data-change={row.right?.kind}>
-              <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>
-              <code>{row.right?.text ?? ''}</code>
-            </div>
+            {row.left && onSelectLine ? (
+              <div
+                className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
+                data-change={row.left.kind}
+                data-selected={leftSelected ? 'true' : undefined}
+              >
+                <button
+                  type="button"
+                  className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
+                  aria-label={`Ask worker about ${path} left line ${leftLineNum}`}
+                  onClick={() =>
+                    onSelectLine({
+                      path,
+                      line: leftLineNum,
+                      hunk: hunkPatch,
+                      preview: row.left?.text ?? '',
+                    })
+                  }
+                >
+                  {row.left.oldLine ?? ''}
+                </button>
+                <code>{row.left.text}</code>
+              </div>
+            ) : (
+              <div className={styles.splitDiffCell} data-change={row.left?.kind}>
+                <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
+                <code>{row.left?.text ?? ''}</code>
+              </div>
+            )}
+            {row.right && onSelectLine ? (
+              <div
+                className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
+                data-change={row.right.kind}
+                data-selected={rightSelected ? 'true' : undefined}
+              >
+                <button
+                  type="button"
+                  className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
+                  aria-label={`Ask worker about ${path} line ${rightLineNum}`}
+                  onClick={() =>
+                    onSelectLine({
+                      path,
+                      line: rightLineNum,
+                      hunk: hunkPatch,
+                      preview: row.right?.text ?? '',
+                    })
+                  }
+                >
+                  {row.right.newLine ?? ''}
+                </button>
+                <code>{row.right.text}</code>
+              </div>
+            ) : (
+              <div className={styles.splitDiffCell} data-change={row.right?.kind}>
+                <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>
+                <code>{row.right?.text ?? ''}</code>
+              </div>
+            )}
           </div>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }
@@ -91,6 +297,10 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
   const [actionError, setActionError] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [selectedLine, setSelectedLine] = useState<SelectedDiffLine | null>(null);
+  const [commentText, setCommentText] = useState('');
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [commentReceipt, setCommentReceipt] = useState<DiffCommentCreateResponse | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -98,6 +308,10 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
     setSelectedProposalId(null);
     setActionError(null);
     setCopyFeedback(null);
+    setSelectedLine(null);
+    setCommentText('');
+    setCommentError(null);
+    setCommentReceipt(null);
   }, [threadId]);
 
   useEffect(() => () => void (copyTimer.current && clearTimeout(copyTimer.current)), []);
@@ -142,6 +356,52 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
     retry: false,
   });
 
+  const changes = useQuery({
+    queryKey: ['focus', 'git', threadId, 'changes'],
+    queryFn: async () => {
+      const result = await bridge?.gitChanges(threadId);
+      if (!result) throw new Error('Sessions run inside the Veasel Desktop app.');
+      if (!result.ok) throw new Error(result.error);
+      return result.value;
+    },
+    enabled: bridge !== undefined,
+    staleTime: 0,
+    retry: false,
+  });
+  const first = changes.data?.changes[0];
+  const active = useMemo(
+    () => selected ?? (first ? { path: first.path, staged: changeStaged(first) } : null),
+    [selected, first],
+  );
+  const diffCommentsQuery = useQuery({
+    queryKey: ['diff-comments', threadId],
+    queryFn: () => listDiffComments(threadId, { baseUrl }).catch(() => [] as DiffComment[]),
+    enabled: Boolean(baseUrl && active),
+    staleTime: 0,
+    retry: false,
+  });
+
+  const askWorkerMutation = useMutation({
+    mutationFn: (payload: { path: string; line: number; hunk: string; comment: string }) =>
+      createDiffComment(threadId, payload, { baseUrl }),
+    onSuccess: async (response) => {
+      setCommentError(null);
+      setCommentReceipt(response);
+      setCommentText('');
+      setSelectedLine(null);
+      await queryClient.invalidateQueries({ queryKey: ['diff-comments', threadId] });
+    },
+    onError: (err) => {
+      if (err instanceof TeamworkApiError && err.status === 409) {
+        setCommentError(
+          `Active turn running (409): ${err.message}. Wait for the current turn to complete and try again.`,
+        );
+      } else {
+        setCommentError(err instanceof Error ? err.message : String(err));
+      }
+    },
+  });
+
   const pendingProposals = (edits.data ?? []).filter((edit) => edit.status === 'pending');
   const activeProposal = pendingProposals.find((edit) => edit.id === selectedProposalId) ?? null;
 
@@ -183,21 +443,6 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
       setActionError(err instanceof Error ? err.message : String(err));
     },
   });
-
-  const changes = useQuery({
-    queryKey: ['focus', 'git', threadId, 'changes'],
-    queryFn: async () => {
-      const result = await bridge?.gitChanges(threadId);
-      if (!result) throw new Error('Sessions run inside the Veasel Desktop app.');
-      if (!result.ok) throw new Error(result.error);
-      return result.value;
-    },
-    enabled: bridge !== undefined,
-    staleTime: 0,
-    retry: false,
-  });
-  const first = changes.data?.changes[0];
-  const active = selected ?? (first ? { path: first.path, staged: changeStaged(first) } : null);
   const diff = useQuery({
     queryKey: ['focus', 'git', threadId, 'diff', active?.path ?? '', active?.staged ?? false],
     queryFn: async () => {
@@ -217,6 +462,15 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
   const activeFullPath = active ? resolveSessionFilePath(threadCwd, active.path) : null;
   const canOpenExternal = Boolean(activeFullPath && typeof window !== 'undefined' && window.atk?.openPath);
   const diffHunks = useMemo(() => (diff.data?.diff ? parseDiffHunks(diff.data.diff) : []), [diff.data?.diff]);
+  const activeComments = useMemo(
+    () => (diffCommentsQuery.data ?? []).filter((entry) => !active || entry.path === active.path),
+    [active, diffCommentsQuery.data],
+  );
+  const handleSelectLine = (line: SelectedDiffLine) => {
+    setSelectedLine(line);
+    setCommentError(null);
+    setCommentReceipt(null);
+  };
 
   const pendingSection =
     pendingProposals.length > 0 ? (
@@ -429,10 +683,102 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
               </div>
             ) : null}
             {diffMode === 'split' && diff.data.diff ? (
-              <SplitDiffPreview path={active.path} diff={diff.data.diff} />
+              <SplitDiffPreview
+                path={active.path}
+                diff={diff.data.diff}
+                selectedLine={selectedLine}
+                onSelectLine={handleSelectLine}
+              />
             ) : (
-              <DiffLines path={active.path} diff={diff.data.diff || '(no textual changes)'} />
+              <DiffLines
+                path={active.path}
+                diff={diff.data.diff || '(no textual changes)'}
+                selectedLine={selectedLine}
+                onSelectLine={handleSelectLine}
+              />
             )}
+            {selectedLine ? (
+              <form
+                className={styles.diffCommentComposer}
+                aria-label="Ask Worker diff comment"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const trimmed = commentText.trim();
+                  if (!trimmed) return;
+                  askWorkerMutation.mutate({
+                    path: selectedLine.path,
+                    line: selectedLine.line,
+                    hunk: selectedLine.hunk,
+                    comment: trimmed,
+                  });
+                }}
+              >
+                <div className={styles.diffCommentHeader}>
+                  <strong>
+                    Ask Worker · {selectedLine.path}:{selectedLine.line}
+                  </strong>
+                  <code className={styles.diffCommentPreview}>{selectedLine.preview}</code>
+                </div>
+                <textarea
+                  aria-label="Diff comment"
+                  rows={2}
+                  value={commentText}
+                  onChange={(event) => setCommentText(event.target.value)}
+                  placeholder="Ask the owning worker or active session about this line…"
+                />
+                {commentError ? (
+                  <p className={styles.proposalError} role="alert">
+                    {commentError}
+                  </p>
+                ) : null}
+                <div className={styles.diffCommentActions}>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={!commentText.trim() || askWorkerMutation.isPending}
+                    busy={askWorkerMutation.isPending}
+                    busyLabel="Sending…"
+                  >
+                    Ask Worker
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={askWorkerMutation.isPending}
+                    onClick={() => {
+                      setSelectedLine(null);
+                      setCommentError(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : null}
+            {commentReceipt ? (
+              <p className={styles.diffFeedback} role="status">
+                Comment saved for {commentReceipt.path}:{commentReceipt.line} · routed to{' '}
+                {commentReceipt.worker_id ? `worker ${commentReceipt.worker_id}` : 'Focus session'} (
+                {commentReceipt.status}).
+              </p>
+            ) : null}
+            {activeComments.length > 0 ? (
+              <section className={styles.diffCommentsThread} aria-label="Diff comments">
+                <h3 className={styles.threadGroup}>Diff Comments ({activeComments.length})</h3>
+                <ul className={styles.diffCommentsList}>
+                  {activeComments.map((entry) => (
+                    <li key={entry.id} className={styles.diffCommentItem}>
+                      <span className={styles.diffCommentMeta}>
+                        {entry.path}:{entry.line} · {entry.worker_id || 'Focus session'} · {entry.status}
+                      </span>
+                      <p className={styles.diffCommentBody}>{entry.comment}</p>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
           </>
         ) : null}
       </section>

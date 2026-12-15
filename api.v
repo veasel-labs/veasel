@@ -358,6 +358,8 @@ pub struct App {
 	goal_verifier_dispatches    map[string]bool
 	teamwork_mutex              &sync.Mutex
 	teamwork_cancels            map[string]TeamworkCancelEntry
+	refinery_mutex              &sync.Mutex
+	refinery_locks              map[string]&sync.Mutex
 	cli_provider_cache          &ProviderCliStatusCache
 	editor_manager              &EditorSessionManager
 mut:
@@ -429,6 +431,8 @@ fn new_app(store &Store, plugin_directory string) &App {
 		goal_verifier_dispatches:    map[string]bool{}
 		teamwork_mutex:              sync.new_mutex()
 		teamwork_cancels:            map[string]TeamworkCancelEntry{}
+		refinery_mutex:              sync.new_mutex()
+		refinery_locks:              map[string]&sync.Mutex{}
 		cli_provider_cache:          new_provider_cli_status_cache()
 		editor_manager:              editor_mgr
 	}

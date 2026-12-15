@@ -530,14 +530,62 @@
   overflow: auto;
 }
 
-.diffPreview span[data-change='removed'] {
+.diffPreview span[data-change='added'],
+.diffPreview div[data-change='added'] {
+  background: var(--diff-added-bg);
+  color: var(--diff-added-fg);
+}
+
+.diffPreview span[data-change='removed'],
+.diffPreview div[data-change='removed'] {
   background: var(--diff-removed-bg);
   color: var(--diff-removed-fg);
 }
 
-.diffPreview span[data-change='added'] {
-  background: var(--diff-added-bg);
-  color: var(--diff-added-fg);
+.diffLineRow {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 0 var(--space-1);
+}
+
+.diffLineRow:hover {
+  background: var(--surface-hover);
+}
+
+.diffLineButton {
+  flex: 0 0 2.25rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-terminal-muted);
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+  user-select: none;
+}
+
+.diffLineButton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.diffLineButton:focus-visible {
+  outline: 1px solid var(--accent-gold);
+}
+
+.diffLineCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre;
+}
+
+.diffLineRow[data-selected='true'],
+.splitDiffCellButton[data-selected='true'] {
+  outline: 1px solid var(--accent-gold);
+  background: var(--surface-selected);
 }
 
 .toolReason {
@@ -1949,6 +1997,108 @@
   color: var(--text-terminal-muted);
   text-align: right;
   user-select: none;
+}
+
+.splitDiffCellButton {
+  position: relative;
+}
+
+.splitDiffCellButton:hover {
+  background: var(--surface-hover);
+}
+
+.splitLineNumButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.splitLineNumButton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.splitLineNumButton:focus-visible {
+  outline: 1px solid var(--accent-gold);
+}
+
+.diffCommentComposer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--accent-gold);
+  border-radius: var(--radius-md);
+  background: var(--surface-panel);
+}
+
+.diffCommentHeader {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.diffCommentPreview {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diffCommentComposer textarea {
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  resize: vertical;
+}
+
+.diffCommentActions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.diffCommentsThread {
+  margin-top: var(--space-3);
+}
+
+.diffCommentsList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diffCommentItem {
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+}
+
+.diffCommentMeta {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+}
+
+.diffCommentBody {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
 }
 
 /* ---------- Wave 2: Fleet Attention Triage & World Toggle ---------- */

@@ -24,15 +24,24 @@ fn test_open_store_corrupt_file_reports_path_and_preserves_it() {
 	assert false, 'open_store accepted a corrupt database file'
 }
 
-fn test_open_store_applies_migration_49_tables() {
+fn test_open_store_applies_migration_50_tables() {
 	mut store := open_store(':memory:') or { panic(err) }
 	defer { store.close() or {} }
 	assert store.db.q_int('SELECT MAX(version) FROM schema_migrations') or { panic(err) } == latest_schema_version
-	assert latest_schema_version >= 49
-	for table in ['work_tasks', 'work_task_edges', 'symbol_intent_locks', 'mcp_worker_audit'] {
+	assert latest_schema_version >= 50
+	for table in ['work_tasks', 'work_task_edges', 'symbol_intent_locks', 'mcp_worker_audit',
+		'teamwork_merge_queue', 'ci_remediation_runs', 'diff_comments'] {
 		count := store.db.q_int("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '${table}'") or {
 			panic(err)
 		}
 		assert count == 1, 'missing table ${table}'
+	}
+	for tbl in ['teamwork_runs', 'teamwork_tasks'] {
+		cols := store.db.exec('PRAGMA table_info(${tbl})') or { panic(err) }
+		names := cols.map(it.val(1))
+		for expected_col in ['spec_review_status', 'spec_review_summary', 'quality_review_status',
+			'quality_review_summary', 'verification_stage'] {
+			assert expected_col in names, 'missing ${tbl}.${expected_col}'
+		}
 	}
 }

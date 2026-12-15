@@ -416,6 +416,39 @@ test.describe('Focus /teamwork end-to-end renderer flows', () => {
         return;
       }
 
+      if (path === `/v1/sessions/${SESSION_ID}/diff-comments` && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([]),
+        });
+        return;
+      }
+
+      if (path === `/v1/sessions/${SESSION_ID}/diff-comments` && method === 'POST') {
+        const body = request.postDataJSON() as { path: string; line: number; hunk: string; comment: string };
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'dc-e2e-1',
+            session_id: SESSION_ID,
+            team_id: TEAM_ID,
+            worker_id: 'implementer-1',
+            path: body.path,
+            line: body.line,
+            hunk: body.hunk,
+            comment: body.comment,
+            status: 'dispatched',
+            created_at: '2026-12-10T00:02:00.000Z',
+            target_session_id: 'sub-sess-1',
+            dispatched: true,
+            routed_to: 'teamwork_worker',
+          }),
+        });
+        return;
+      }
+
       await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"unhandled mock"}' });
     });
 
@@ -457,6 +490,15 @@ test.describe('Focus /teamwork end-to-end renderer flows', () => {
     await page.getByRole('button', { name: 'Approve' }).click();
 
     await expect(page.getByRole('heading', { name: /Pending proposals/ })).toBeHidden();
+
+    // Line-level Ask Worker diff review on applied file
+    const diffLineBtn = page.getByRole('button', { name: 'Ask worker about src/feature.ts line 1' });
+    await expect(diffLineBtn).toBeVisible();
+    await diffLineBtn.click();
+    await page.getByRole('textbox', { name: 'Diff comment' }).fill('Document this exported constant');
+    await page.getByRole('button', { name: 'Ask Worker', exact: true }).click();
+    await expect(page.getByText(/routed to worker implementer-1/)).toBeVisible();
+
     expect(interviewLaunchCalls).toBe(1);
     expect(pageErrors).toEqual([]);
   });

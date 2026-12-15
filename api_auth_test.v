@@ -447,6 +447,14 @@ fn test_every_declared_route_rejects_unauthenticated_requests_and_runs_no_handle
 	assert 'GET /v1/locks/symbols' in routes
 	assert 'POST /v1/locks/symbols' in routes
 	assert 'DELETE /v1/locks/symbols' in routes
+	assert 'POST /v1/sessions/canary/teamwork/canary/verify' in routes
+	assert 'GET /v1/sessions/canary/teamwork/canary/refinery/queue' in routes
+	assert 'POST /v1/sessions/canary/teamwork/canary/refinery/queue' in routes
+	assert 'POST /v1/sessions/canary/teamwork/canary/refinery/process' in routes
+	assert 'GET /v1/sessions/canary/teamwork/canary/remediate-ci' in routes
+	assert 'POST /v1/sessions/canary/teamwork/canary/remediate-ci' in routes
+	assert 'GET /v1/sessions/canary/diff-comments' in routes
+	assert 'POST /v1/sessions/canary/diff-comments' in routes
 	admission_rows := store.admitted_goals() or { panic(err) }
 	assert admission_rows.len == 0
 	auth_test_goal_round_trip(port, token)

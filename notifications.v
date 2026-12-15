@@ -233,6 +233,7 @@ fn build_notification_payload(ev Event, secrets []string) ?NotificationPayload {
 				'shell_command' { 'shell command approval' }
 				'cli_tool_approval' { 'CLI tool approval' }
 				'mcp_tool_call' { 'MCP tool call approval' }
+				'ci_remediation' { 'CI remediation review' }
 				else { 'user input or approval' }
 			}
 			detail := if ev.data.error.len > 0 {
@@ -244,6 +245,7 @@ fn build_notification_payload(ev Event, secrets []string) ?NotificationPayload {
 				event:        'session.needs_you'
 				session_id:   ev.session_id
 				operation_id: ev.data.operation_id
+				teamwork_id:  ev.data.teamwork_id
 				title:        'Veasel needs your input'
 				message:      redact_trace_text('Session ${ev.session_id} requires ${kind_label}${detail}.',
 					secrets)
@@ -261,6 +263,7 @@ fn build_notification_payload(ev Event, secrets []string) ?NotificationPayload {
 				event:        'session.failed'
 				session_id:   ev.session_id
 				operation_id: ev.data.operation_id
+				teamwork_id:  ev.data.teamwork_id
 				title:        'Veasel session failed'
 				message:      redact_trace_text('Session ${ev.session_id} failed: ${err_text}',
 					secrets)
@@ -281,6 +284,7 @@ fn build_notification_payload(ev Event, secrets []string) ?NotificationPayload {
 				event:        'session.failed'
 				session_id:   ev.session_id
 				operation_id: ev.data.operation_id
+				teamwork_id:  ev.data.teamwork_id
 				title:        'Veasel session failed'
 				message:      redact_trace_text('Session ${ev.session_id} failed: ${err_text}',
 					secrets)

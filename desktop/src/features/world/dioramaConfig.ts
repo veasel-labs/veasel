@@ -1,0 +1,291 @@
+export type DioramaSceneId = 'village' | 'studio' | 'forge';
+
+export type HeroArchetypeId = 'architect' | 'implementer' | 'reviewer' | 'security';
+
+export interface HeroArchetype {
+  readonly id: HeroArchetypeId;
+  readonly name: string;
+  readonly roleTitle: string;
+  readonly portrait: string;
+  readonly accent: string;
+  readonly workstationId: string;
+  readonly description: string;
+}
+
+export interface VillageHotspot {
+  readonly id: 'observatory' | 'forge' | 'guild-hall' | 'library';
+  readonly label: string;
+  readonly subtitle: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly targetScene?: DioramaSceneId;
+  readonly routePath?: '/mission-control' | '/library' | '/providers' | '/focus';
+  readonly accent: string;
+}
+
+export interface StudioWorkstation {
+  readonly id: string;
+  readonly label: string;
+  readonly subtitle: string;
+  readonly archetype: HeroArchetypeId;
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface ForgeStation {
+  readonly id: 'furnace' | 'anvil' | 'smithing-bench' | 'quench-trough';
+  readonly label: string;
+  readonly subtitle: string;
+  readonly x: number;
+  readonly y: number;
+  readonly accent: string;
+}
+
+export interface DioramaSceneMeta {
+  readonly id: DioramaSceneId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly subtitle: string;
+  readonly shortcut: string;
+  readonly artUrl: string;
+  readonly alt: string;
+}
+
+const BASE = typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : './';
+
+export function worldArtUrl(file: string): string {
+  const prefix = BASE.endsWith('/') ? BASE : `${BASE}/`;
+  return `${prefix}world-art/${file}`;
+}
+
+export const DIORAMA_SCENES: readonly DioramaSceneMeta[] = [
+  {
+    id: 'village',
+    label: 'Engineering Village',
+    shortLabel: 'Village',
+    subtitle: 'Lantern-lit workspace grounds',
+    shortcut: '1',
+    artUrl: worldArtUrl('village.webp'),
+    alt: 'Isometric HD-2D village map with Observatory Tower, Refinery Forge, Guild Studio, and Arcane Library',
+  },
+  {
+    id: 'studio',
+    label: 'Guild Studio',
+    shortLabel: 'Studio',
+    subtitle: 'Active project workstations & live agent sessions',
+    shortcut: '2',
+    artUrl: worldArtUrl('studio.webp'),
+    alt: 'Isometric cutaway guild studio with Architecture Table, Alchemy Bench, Code Desk, and Tinker Bench',
+  },
+  {
+    id: 'forge',
+    label: 'Refinery Forge',
+    shortLabel: 'Forge',
+    subtitle: 'CI checks, merge queue & build verification',
+    shortcut: '3',
+    artUrl: worldArtUrl('forge.webp'),
+    alt: 'Isometric cutaway stone forge with CI Furnace, Merge Anvil, Patch Bench, and Release Quench Trough',
+  },
+] as const;
+
+export function getDioramaScene(id: DioramaSceneId): DioramaSceneMeta {
+  return DIORAMA_SCENES.find((scene) => scene.id === id) ?? DIORAMA_SCENES[0]!;
+}
+
+export const HERO_ARCHETYPES: readonly HeroArchetype[] = [
+  {
+    id: 'architect',
+    name: 'Architect',
+    roleTitle: 'Systems & Planning',
+    portrait: worldArtUrl('portrait-architect.webp'),
+    accent: '#6CC4F0',
+    workstationId: 'architecture-table',
+    description: 'Plans architecture, decomposes goals, and aligns worktrees before implementation.',
+  },
+  {
+    id: 'implementer',
+    name: 'Implementer',
+    roleTitle: 'Build & Craft',
+    portrait: worldArtUrl('portrait-implementer.webp'),
+    accent: '#F2A949',
+    workstationId: 'code-desk',
+    description: 'Writes production code, refactors modules, and executes live workspace edits.',
+  },
+  {
+    id: 'reviewer',
+    name: 'Reviewer',
+    roleTitle: 'Verification & Quality',
+    portrait: worldArtUrl('portrait-reviewer.webp'),
+    accent: '#57D19A',
+    workstationId: 'alchemy-bench',
+    description: 'Runs test suites, verifies diffs, and audits regressions before merge.',
+  },
+  {
+    id: 'security',
+    name: 'Security',
+    roleTitle: 'Guardrails & Ops',
+    portrait: worldArtUrl('portrait-security.webp'),
+    accent: '#E3B06B',
+    workstationId: 'tinker-bench',
+    description: 'Watches approvals, command policies, MCP permissions, and CI gates.',
+  },
+] as const;
+
+export function getHeroArchetype(id: HeroArchetypeId): HeroArchetype {
+  return HERO_ARCHETYPES.find((hero) => hero.id === id) ?? HERO_ARCHETYPES[1]!;
+}
+
+/**
+ * Deterministically maps a live backend session to one of the 4 hero portraits
+ * based on its real title/role/provider or index fallback.
+ */
+export function resolveSessionArchetype(
+  session: { title?: string | null; provider?: string | null; id: string },
+  index: number,
+): HeroArchetype {
+  const hay = `${session.title ?? ''} ${session.provider ?? ''}`.toLowerCase();
+  if (/arch|plan|design|spec|trd|prd|goal/.test(hay)) return getHeroArchetype('architect');
+  if (/review|test|qa|verify|audit|lint|check/.test(hay)) return getHeroArchetype('reviewer');
+  if (/sec|guard|auth|policy|ops|infra|forge|ci|merge/.test(hay)) return getHeroArchetype('security');
+  if (/impl|fix|feat|build|code|ui|refact|claude|codex|opencode/.test(hay) && index % 4 === 1) {
+    return getHeroArchetype('implementer');
+  }
+  const order: readonly HeroArchetypeId[] = ['implementer', 'architect', 'reviewer', 'security'];
+  return getHeroArchetype(order[index % order.length]!);
+}
+
+export const VILLAGE_HOTSPOTS: readonly VillageHotspot[] = [
+  {
+    id: 'observatory',
+    label: 'Observatory Tower',
+    subtitle: 'Mission Control & Telemetry',
+    x: 44.5,
+    y: 25.5,
+    width: 15,
+    height: 36,
+    routePath: '/mission-control',
+    accent: '#76C7F0',
+  },
+  {
+    id: 'forge',
+    label: 'Refinery Forge',
+    subtitle: 'CI, Merge Queue & Builds',
+    x: 31,
+    y: 53.5,
+    width: 24,
+    height: 32,
+    targetScene: 'forge',
+    accent: '#F59E42',
+  },
+  {
+    id: 'guild-hall',
+    label: 'Guild Studio',
+    subtitle: 'Active Project & Agents',
+    x: 66,
+    y: 39.5,
+    width: 23,
+    height: 38,
+    targetScene: 'studio',
+    accent: '#F0C060',
+  },
+  {
+    id: 'library',
+    label: 'Arcane Library',
+    subtitle: 'Skills, MCP & Extensions',
+    x: 81,
+    y: 71.5,
+    width: 22,
+    height: 33,
+    routePath: '/library',
+    accent: '#6BD4A2',
+  },
+] as const;
+
+export const STUDIO_WORKSTATIONS: readonly StudioWorkstation[] = [
+  {
+    id: 'architecture-table',
+    label: 'Architecture Table',
+    subtitle: 'Blueprints & Goal Planning',
+    archetype: 'architect',
+    x: 47,
+    y: 41,
+  },
+  {
+    id: 'alchemy-bench',
+    label: 'Alchemy & Testing Bench',
+    subtitle: 'Verification & Review',
+    archetype: 'reviewer',
+    x: 28,
+    y: 55,
+  },
+  {
+    id: 'code-desk',
+    label: 'Code Desk',
+    subtitle: 'Implementation & Edits',
+    archetype: 'implementer',
+    x: 42,
+    y: 73,
+  },
+  {
+    id: 'tinker-bench',
+    label: 'Tinker & Security Bench',
+    subtitle: 'Tools, MCP & Guardrails',
+    archetype: 'security',
+    x: 58,
+    y: 76,
+  },
+  // Overflow slots for >4 live sessions
+  {
+    id: 'hearth-dais',
+    label: 'Hearthside Briefing',
+    subtitle: 'Active Session Overflow',
+    archetype: 'architect',
+    x: 56,
+    y: 47,
+  },
+  {
+    id: 'supply-stall',
+    label: 'Provision Stall',
+    subtitle: 'Active Session Overflow',
+    archetype: 'implementer',
+    x: 74,
+    y: 53,
+  },
+] as const;
+
+export const FORGE_STATIONS: readonly ForgeStation[] = [
+  {
+    id: 'furnace',
+    label: 'CI & Build Furnace',
+    subtitle: 'Active CI remediation & build checks',
+    x: 43,
+    y: 37,
+    accent: '#F97316',
+  },
+  {
+    id: 'anvil',
+    label: 'Merge Anvil',
+    subtitle: 'Refinery merge queue & verification gate',
+    x: 50,
+    y: 56,
+    accent: '#F5B041',
+  },
+  {
+    id: 'smithing-bench',
+    label: 'Patch & Worktree Bench',
+    subtitle: 'Active git worktrees & staged changes',
+    x: 32,
+    y: 50,
+    accent: '#76C7F0',
+  },
+  {
+    id: 'quench-trough',
+    label: 'Release Quench',
+    subtitle: 'Completed & merged artifacts',
+    x: 69,
+    y: 63,
+    accent: '#57D19A',
+  },
+] as const;

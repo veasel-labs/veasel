@@ -1,0 +1,1429 @@
+/* ==========================================================================
+   Veasel World — HD-2D Isometric Diorama & RPG-Instrument Command Surface
+   ========================================================================== */
+
+.worldShell {
+  --diorama-bg: #0b0e14;
+  --diorama-panel: rgba(17, 20, 27, 0.95);
+  --diorama-panel-solid: #11141b;
+  --diorama-panel-elevated: rgba(24, 29, 39, 0.96);
+  --diorama-gold: #e5a94c;
+  --diorama-gold-bright: #f6ca78;
+  --diorama-gold-dim: rgba(229, 169, 76, 0.38);
+  --diorama-gold-soft: rgba(229, 169, 76, 0.14);
+  --diorama-ink: #f5efe4;
+  --diorama-ink-muted: #c8bda9;
+  --diorama-ink-subtle: #a39988;
+  --diorama-working: #4ade80;
+  --diorama-urgent: #fbbf24;
+  --diorama-review: #60a5fa;
+  --diorama-danger: #f87171;
+  --diorama-font-display: 'Silkscreen', 'IBM Plex Mono', monospace;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: radial-gradient(circle at 50% 35%, #141925 0%, var(--diorama-bg) 72%);
+  color: var(--diorama-ink);
+  overflow: hidden;
+  user-select: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Top RPG Hero Portrait Roster Bar ---------- */
+
+.rosterBar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: linear-gradient(180deg, rgba(14, 17, 24, 0.97) 0%, rgba(17, 20, 27, 0.92) 100%);
+  border-bottom: 1px solid var(--diorama-gold-dim);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.rosterBrand {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 170px;
+}
+
+.rosterTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rosterTitle {
+  margin: 0;
+  font-family: var(--diorama-font-display);
+  font-size: 0.95rem;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  color: var(--diorama-gold-bright);
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.exitProjectChip {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--diorama-gold-dim);
+  background: var(--diorama-gold-soft);
+  color: var(--diorama-gold-bright);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.exitProjectChip:hover,
+.exitProjectChip:focus-visible {
+  border-color: var(--diorama-gold-bright);
+  background: rgba(229, 169, 76, 0.25);
+  outline: none;
+}
+
+.sceneSwitcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(9, 11, 16, 0.85);
+  border: 1px solid rgba(229, 169, 76, 0.28);
+}
+
+.scenePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--diorama-ink-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.scenePill:hover {
+  color: var(--diorama-ink);
+  background: rgba(229, 169, 76, 0.1);
+}
+
+.scenePill[data-active='true'] {
+  background: linear-gradient(180deg, rgba(229, 169, 76, 0.24) 0%, rgba(168, 112, 34, 0.22) 100%);
+  border-color: var(--diorama-gold);
+  color: var(--diorama-gold-bright);
+  box-shadow: inset 0 1px 0 rgba(255, 232, 179, 0.25);
+}
+
+.scenePill:focus-visible {
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 1px;
+}
+
+.sceneShortcut {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.65rem;
+  color: var(--diorama-gold-bright);
+}
+
+/* ---------- Hero Portrait Strip ---------- */
+
+.heroRoster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0;
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.heroCard {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 8px;
+  border: 1px solid rgba(229, 169, 76, 0.34);
+  background: linear-gradient(180deg, rgba(24, 29, 40, 0.92) 0%, rgba(15, 18, 25, 0.95) 100%);
+  color: var(--diorama-ink);
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+  max-width: 196px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 226, 164, 0.14),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+  transition:
+    transform 130ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.heroCard:hover {
+  transform: translateY(-1px);
+  border-color: var(--diorama-gold-bright);
+  box-shadow:
+    0 0 0 1px rgba(246, 202, 120, 0.35),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.heroCard[data-selected='true'] {
+  border-color: var(--diorama-gold-bright);
+  background: linear-gradient(180deg, rgba(44, 37, 24, 0.96) 0%, rgba(21, 22, 30, 0.97) 100%);
+  box-shadow:
+    0 0 0 1px var(--diorama-gold-bright),
+    0 0 16px rgba(229, 169, 76, 0.28);
+}
+
+.heroCard[data-tone='urgent'] {
+  border-color: rgba(251, 191, 36, 0.78);
+}
+
+.heroCard:focus-visible {
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 2px;
+}
+
+.heroPortraitFrame {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  border: 2px solid var(--diorama-gold);
+  background: #0d1017;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.65);
+}
+
+.heroPortraitImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.heroStatusDot {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1.5px solid #0b0e14;
+  background: #7c8598;
+}
+
+.heroStatusDot[data-tone='working'] {
+  background: var(--diorama-working);
+  box-shadow: 0 0 6px var(--diorama-working);
+}
+
+.heroStatusDot[data-tone='urgent'] {
+  background: var(--diorama-urgent);
+  box-shadow: 0 0 8px var(--diorama-urgent);
+  animation: diorama-pulse 1.4s ease-in-out infinite;
+}
+
+.heroStatusDot[data-tone='review'] {
+  background: var(--diorama-review);
+}
+
+.heroCountBadge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(11, 14, 20, 0.92);
+  border: 1px solid rgba(229, 169, 76, 0.55);
+  color: var(--diorama-gold-bright);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-align: center;
+}
+
+.heroCardCopy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.heroCardName {
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--diorama-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.heroCardMeta {
+  font-size: 0.69rem;
+  color: var(--diorama-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.heroCardMeta[data-tone='urgent'] {
+  color: var(--diorama-urgent);
+  font-weight: 600;
+}
+
+.heroCardMeta[data-tone='working'] {
+  color: var(--diorama-working);
+}
+
+/* ---------- Roster Telemetry Pills ---------- */
+
+.rosterStatusArea {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.urgentJumpPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.72);
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  font-size: 0.74rem;
+  font-weight: 650;
+  text-decoration: none;
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.urgentJumpPill:hover,
+.urgentJumpPill:focus-visible {
+  background: rgba(251, 191, 36, 0.26);
+  border-color: #fde68a;
+  outline: none;
+}
+
+.urgentPulseDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--diorama-urgent);
+  flex-shrink: 0;
+  animation: diorama-pulse 1.3s ease-in-out infinite;
+}
+
+.telemetryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 19, 27, 0.85);
+  font-size: 0.72rem;
+  color: var(--diorama-ink-muted);
+}
+
+.telemetryPill[data-tone='working'] {
+  border-color: rgba(74, 222, 128, 0.42);
+  color: #bbf7d0;
+}
+
+.telemetryPill[data-tone='review'] {
+  border-color: rgba(96, 165, 250, 0.42);
+  color: #bfdbfe;
+}
+
+/* ---------- Main Stage & Diorama Canvas ---------- */
+
+.stageContainer {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.stageViewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px 18px 66px;
+  overflow: hidden;
+}
+
+.stageCanvasFrame {
+  position: relative;
+  width: 100%;
+  max-width: 1360px;
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(229, 169, 76, 0.34);
+  background: #0b0e14;
+  box-shadow:
+    0 20px 60px rgba(0, 0, 0, 0.65),
+    inset 0 0 0 1px rgba(255, 232, 180, 0.08);
+}
+
+.stageArt {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+}
+
+.particlesCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.stageVignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(8, 10, 15, 0.52) 100%);
+}
+
+.hotspotLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+
+/* ---------- Village Building Hotspots ---------- */
+
+.buildingHotspot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  border-radius: 18px;
+}
+
+.buildingHalo {
+  position: absolute;
+  inset: -4%;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(246, 198, 108, 0.32) 0%,
+    rgba(229, 169, 76, 0.1) 48%,
+    transparent 72%
+  );
+  opacity: 0;
+  transition: opacity 180ms ease;
+  pointer-events: none;
+}
+
+.buildingHotspot:hover .buildingHalo,
+.buildingHotspot:focus-visible .buildingHalo,
+.buildingHotspot[data-selected='true'] .buildingHalo {
+  opacity: 1;
+}
+
+.buildingHotspot:focus-visible {
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 2px;
+}
+
+.buildingPlate {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: rgba(14, 17, 24, 0.9);
+  border: 1px solid rgba(229, 169, 76, 0.52);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 228, 170, 0.18);
+  transition:
+    transform 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.buildingHotspot:hover .buildingPlate,
+.buildingHotspot[data-selected='true'] .buildingPlate {
+  transform: translateY(-3px);
+  border-color: var(--diorama-gold-bright);
+  background: rgba(20, 24, 34, 0.96);
+}
+
+.buildingName {
+  font-family: var(--diorama-font-display);
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  color: var(--diorama-gold-bright);
+  white-space: nowrap;
+}
+
+.buildingMetaRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.buildingBadge {
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--diorama-ink-muted);
+}
+
+.buildingBadge[data-tone='working'] {
+  color: #86efac;
+}
+
+.buildingBadge[data-tone='urgent'] {
+  color: #fde68a;
+}
+
+.buildingEnterHint {
+  font-size: 0.65rem;
+  color: var(--diorama-gold);
+  opacity: 0.9;
+}
+
+/* ---------- Guild Studio Live Agent Tokens & Workstations ---------- */
+
+.agentToken {
+  position: absolute;
+  transform: translate(-50%, -62%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  animation: diorama-bob 3.2s ease-in-out infinite;
+}
+
+.agentToken[data-tone='working'] {
+  animation-duration: 1.9s;
+}
+
+.agentToken:focus-visible {
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+
+.speechBubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(14, 17, 24, 0.94);
+  border: 1px solid rgba(229, 169, 76, 0.55);
+  color: var(--diorama-ink);
+  font-size: 0.68rem;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.speechBubble[data-tone='urgent'] {
+  border-color: var(--diorama-urgent);
+  background: rgba(45, 31, 10, 0.96);
+  color: #fef3c7;
+}
+
+.speechBubble[data-tone='working'] {
+  border-color: rgba(74, 222, 128, 0.65);
+}
+
+.speechDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #9ca3af;
+}
+
+.speechDot[data-tone='working'] {
+  background: var(--diorama-working);
+  box-shadow: 0 0 6px var(--diorama-working);
+}
+
+.speechDot[data-tone='urgent'] {
+  background: var(--diorama-urgent);
+  animation: diorama-pulse 1.2s ease-in-out infinite;
+}
+
+.speechDot[data-tone='review'] {
+  background: var(--diorama-review);
+}
+
+.speechHarness {
+  color: var(--diorama-ink-muted);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.63rem;
+}
+
+.agentTokenFrame {
+  width: 50px;
+  height: 50px;
+  border-radius: 10px;
+  border: 2px solid var(--diorama-gold);
+  background: #0d1017;
+  overflow: hidden;
+  box-shadow:
+    0 8px 20px rgba(0, 0, 0, 0.72),
+    0 0 0 2px rgba(11, 14, 20, 0.85);
+  transition: transform 140ms ease, border-color 140ms ease;
+}
+
+.agentToken:hover .agentTokenFrame,
+.agentToken[data-selected='true'] .agentTokenFrame {
+  transform: scale(1.07);
+  border-color: var(--diorama-gold-bright);
+  box-shadow:
+    0 0 18px rgba(246, 202, 120, 0.45),
+    0 8px 22px rgba(0, 0, 0, 0.75);
+}
+
+.agentTokenImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.agentTokenName {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(11, 14, 20, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--diorama-ink);
+  font-size: 0.7rem;
+  font-weight: 600;
+  max-width: 150px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workstationMarker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 169, 76, 0.44);
+  background: rgba(14, 17, 24, 0.86);
+  color: var(--diorama-ink);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.52);
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.workstationMarker:hover,
+.workstationMarker[data-selected='true'] {
+  transform: translate(-50%, -54%);
+  border-color: var(--diorama-gold-bright);
+  color: var(--diorama-gold-bright);
+}
+
+.workstationBeacon {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--diorama-gold);
+  box-shadow: 0 0 8px rgba(229, 169, 76, 0.75);
+}
+
+.sceneEmptyBanner {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: var(--diorama-panel);
+  border: 1px solid var(--diorama-gold-dim);
+  color: var(--diorama-ink-muted);
+  font-size: 0.78rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+}
+
+.sceneEmptyAction {
+  color: var(--diorama-gold-bright);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.sceneEmptyAction:hover,
+.sceneEmptyAction:focus-visible {
+  text-decoration: underline;
+  outline: none;
+}
+
+/* ---------- Refinery Forge Stations ---------- */
+
+.forgeMarker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.forgePulse {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--hotspot-accent, var(--diorama-gold));
+  border: 2px solid #0b0e14;
+  box-shadow: 0 0 12px var(--hotspot-accent, var(--diorama-gold));
+}
+
+.forgeMarker[data-tone='working'] .forgePulse {
+  animation: diorama-pulse 1.5s ease-in-out infinite;
+}
+
+.forgePlate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: rgba(14, 17, 24, 0.92);
+  border: 1px solid rgba(229, 169, 76, 0.48);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.62);
+}
+
+.forgeMarker:hover .forgePlate,
+.forgeMarker[data-selected='true'] .forgePlate {
+  border-color: var(--diorama-gold-bright);
+  background: rgba(24, 28, 38, 0.96);
+}
+
+.forgePlateName {
+  font-family: var(--diorama-font-display);
+  font-size: 0.7rem;
+  color: var(--diorama-gold-bright);
+  white-space: nowrap;
+}
+
+.forgePlateCount {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--diorama-ink-muted);
+}
+
+/* ---------- Floating RPG-Instrument Inspector Panel ---------- */
+
+.inspectorPanel {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 25;
+  width: min(360px, calc(100% - 32px));
+  max-height: calc(100% - 88px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--diorama-panel);
+  border: 1px solid rgba(229, 169, 76, 0.54);
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 228, 170, 0.16);
+  color: var(--diorama-ink);
+  user-select: text;
+}
+
+.inspectorHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inspectorIdentity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.inspectorPortraitFrame {
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  border: 2px solid var(--diorama-gold);
+  background: #0d1017;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.inspectorPortraitImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.inspectorTitleBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.inspectorEyebrow {
+  font-family: var(--diorama-font-display);
+  font-size: 0.64rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--diorama-gold);
+}
+
+.inspectorTitle {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--diorama-ink);
+  word-break: break-word;
+}
+
+.inspectorSubtitle {
+  font-size: 0.76rem;
+  color: var(--diorama-ink-muted);
+}
+
+.inspectorClose {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--diorama-ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.inspectorClose:hover,
+.inspectorClose:focus-visible {
+  border-color: var(--diorama-gold);
+  color: var(--diorama-ink);
+  outline: none;
+}
+
+.statusChip {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--diorama-ink-muted);
+}
+
+.statusChip[data-tone='working'] {
+  background: rgba(74, 222, 128, 0.16);
+  color: #bbf7d0;
+}
+
+.statusChip[data-tone='urgent'] {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fef3c7;
+}
+
+.statusChip[data-tone='review'] {
+  background: rgba(96, 165, 250, 0.18);
+  color: #dbeafe;
+}
+
+.inspectorDescription {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--diorama-ink-muted);
+}
+
+.inspectorStats {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(9, 12, 18, 0.76);
+  border: 1px solid rgba(229, 169, 76, 0.2);
+}
+
+.inspectorStats dt {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--diorama-ink-subtle);
+  margin-bottom: 2px;
+}
+
+.inspectorStats dd {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--diorama-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inspectorSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inspectorSectionTitle {
+  margin: 0;
+  font-family: var(--diorama-font-display);
+  font-size: 0.68rem;
+  letter-spacing: 0.03em;
+  color: var(--diorama-gold-bright);
+}
+
+.inspectorError {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(248, 113, 113, 0.15);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 0.75rem;
+}
+
+.inspectorEmptyNote {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--diorama-ink-muted);
+}
+
+.approvalList,
+.lineageList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.approvalCard {
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: rgba(45, 31, 10, 0.55);
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.approvalMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.approvalKind {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(251, 191, 36, 0.24);
+  color: #fde68a;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.approvalTitle {
+  font-size: 0.78rem;
+  color: var(--diorama-ink);
+}
+
+.approvalDetail {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--diorama-ink-muted);
+  word-break: break-word;
+}
+
+.approvalActions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.approveBtn,
+.denyBtn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.approveBtn {
+  border: 1px solid rgba(74, 222, 128, 0.65);
+  background: rgba(34, 197, 94, 0.22);
+  color: #dcfce7;
+}
+
+.approveBtn:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.34);
+}
+
+.denyBtn {
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fee2e2;
+}
+
+.denyBtn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.28);
+}
+
+.lineageItem {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.74rem;
+}
+
+.lineageTag {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--diorama-gold-soft);
+  color: var(--diorama-gold-bright);
+  font-size: 0.64rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.lineageText {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--diorama-ink);
+}
+
+.lineageState {
+  font-size: 0.68rem;
+  color: var(--diorama-ink-muted);
+  flex-shrink: 0;
+}
+
+.inventoryChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.inventoryChip {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(229, 169, 76, 0.12);
+  border: 1px solid rgba(229, 169, 76, 0.32);
+  color: var(--diorama-ink);
+  font-size: 0.7rem;
+  font-weight: 550;
+}
+
+.inspectorActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(229, 169, 76, 0.2);
+}
+
+.primaryActionBtn,
+.secondaryActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 0.76rem;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.primaryActionBtn {
+  border: 1px solid var(--diorama-gold);
+  background: linear-gradient(180deg, rgba(229, 169, 76, 0.3) 0%, rgba(168, 112, 34, 0.32) 100%);
+  color: #fff7e6;
+}
+
+.primaryActionBtn:hover,
+.primaryActionBtn:focus-visible {
+  border-color: var(--diorama-gold-bright);
+  background: linear-gradient(180deg, rgba(229, 169, 76, 0.42) 0%, rgba(168, 112, 34, 0.44) 100%);
+  outline: none;
+}
+
+.secondaryActionBtn {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--diorama-ink);
+}
+
+.secondaryActionBtn:hover,
+.secondaryActionBtn:focus-visible {
+  border-color: var(--diorama-gold-dim);
+  background: rgba(255, 255, 255, 0.11);
+  outline: none;
+}
+
+/* ---------- Bottom RPG Action Hotbar ---------- */
+
+.hotbar {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 11px;
+  background: var(--diorama-panel);
+  border: 1px solid rgba(229, 169, 76, 0.48);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 228, 170, 0.16);
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+}
+
+.hotbarGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hotbarDivider {
+  width: 1px;
+  height: 22px;
+  background: rgba(229, 169, 76, 0.25);
+  flex-shrink: 0;
+}
+
+.hotbarSlot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--diorama-ink-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 130ms ease,
+    background-color 130ms ease,
+    color 130ms ease;
+}
+
+.hotbarSlot:hover,
+.hotbarSlot:focus-visible {
+  border-color: var(--diorama-gold);
+  background: rgba(229, 169, 76, 0.14);
+  color: var(--diorama-ink);
+  outline: none;
+}
+
+.hotbarSlot[data-active='true'] {
+  border-color: var(--diorama-gold-bright);
+  background: rgba(229, 169, 76, 0.22);
+  color: var(--diorama-gold-bright);
+}
+
+.hotbarSlotAccent {
+  border-color: rgba(229, 169, 76, 0.46);
+  background: rgba(229, 169, 76, 0.16);
+  color: var(--diorama-gold-bright);
+}
+
+.hotbarKey {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(11, 14, 20, 0.9);
+  border: 1px solid rgba(229, 169, 76, 0.42);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: var(--diorama-gold-bright);
+}
+
+.hotbarLabel {
+  line-height: 1;
+}
+
+/* ---------- Workspace Prompt & Status Banners ---------- */
+
+.workspacePromptBanner {
+  position: relative;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 10px 16px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(25, 30, 42, 0.94);
+  border: 1px solid rgba(229, 169, 76, 0.5);
+  color: var(--diorama-ink);
+}
+
+.workspacePromptCopy h2 {
+  margin: 0 0 2px;
+  font-size: 0.88rem;
+  color: var(--diorama-gold-bright);
+}
+
+.workspacePromptCopy p {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--diorama-ink-muted);
+}
+
+.statusToast {
+  position: absolute;
+  left: 16px;
+  bottom: 66px;
+  z-index: 21;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--diorama-panel);
+  border: 1px solid rgba(229, 169, 76, 0.42);
+  color: var(--diorama-ink-muted);
+  font-size: 0.74rem;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+}
+
+/* ---------- Accessible Table Fallback View ---------- */
+
+.tableViewWrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 84px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tableSection {
+  border-radius: 10px;
+  background: var(--diorama-panel);
+  border: 1px solid rgba(229, 169, 76, 0.34);
+  padding: 14px;
+}
+
+.tableSectionTitle {
+  margin: 0 0 10px;
+  font-family: var(--diorama-font-display);
+  font-size: 0.82rem;
+  color: var(--diorama-gold-bright);
+}
+
+.accessibleTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.accessibleTable th,
+.accessibleTable td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.accessibleTable th {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--diorama-ink-subtle);
+}
+
+.accessibleTable td {
+  color: var(--diorama-ink);
+}
+
+.tableLink {
+  color: var(--diorama-gold-bright);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.tableLink:hover,
+.tableLink:focus-visible {
+  text-decoration: underline;
+  outline: none;
+}
+
+/* ---------- Animations & Reduced Motion ---------- */
+
+@keyframes diorama-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes diorama-bob {
+  0%,
+  100% {
+    transform: translate(-50%, -62%);
+  }
+  50% {
+    transform: translate(-50%, -66%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heroStatusDot[data-tone='urgent'],
+  .urgentPulseDot,
+  .speechDot[data-tone='urgent'],
+  .forgeMarker[data-tone='working'] .forgePulse,
+  .agentToken {
+    animation: none;
+  }
+
+  .scenePill,
+  .heroCard,
+  .buildingHalo,
+  .buildingPlate,
+  .agentTokenFrame,
+  .workstationMarker,
+  .hotbarSlot {
+    transition: none;
+  }
+}
+
+:global([data-motion='reduced']) .heroStatusDot[data-tone='urgent'],
+:global([data-motion='reduced']) .urgentPulseDot,
+:global([data-motion='reduced']) .speechDot[data-tone='urgent'],
+:global([data-motion='reduced']) .forgeMarker[data-tone='working'] .forgePulse,
+:global([data-motion='reduced']) .agentToken {
+  animation: none;
+}
+
+:global([data-motion='reduced']) .scenePill,
+:global([data-motion='reduced']) .heroCard,
+:global([data-motion='reduced']) .buildingHalo,
+:global([data-motion='reduced']) .buildingPlate,
+:global([data-motion='reduced']) .agentTokenFrame,
+:global([data-motion='reduced']) .workstationMarker,
+:global([data-motion='reduced']) .hotbarSlot {
+  transition: none;
+}

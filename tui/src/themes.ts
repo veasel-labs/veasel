@@ -43,6 +43,8 @@ export type Theme = {
   shellBg: string
   panelBg: string
   panelBorder: string
+  hearthBorder: string
+  hearthAccent: string
   headerBg: string
   headerBorder: string
   headerTitle: string
@@ -85,6 +87,8 @@ const colorKeys = [
   "shellBg",
   "panelBg",
   "panelBorder",
+  "hearthBorder",
+  "hearthAccent",
   "headerBg",
   "headerBorder",
   "headerTitle",
@@ -125,10 +129,12 @@ export const themes: Record<BuiltinThemeId, Theme> = {
   obsidian: {
     id: "obsidian",
     name: "Obsidian",
-    description: "Instrument-grade obsidian canvas with Signal Amber and Steel Cyan accents",
+    description: "Obsidian & Hearth canvas with Signal Amber, warm bronze, and Steel Cyan accents",
     shellBg: "#0b0d11",
     panelBg: "#11141b",
     panelBorder: "#262c38",
+    hearthBorder: "#78481c",
+    hearthAccent: "#e5a145",
     headerBg: "#11141b",
     headerBorder: "#f59e0b",
     headerTitle: "#eef2f6",
@@ -182,6 +188,8 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     shellBg: "#0b0e12",
     panelBg: "#11161d",
     panelBorder: "#242e38",
+    hearthBorder: "#2b4f4a",
+    hearthAccent: "#e6c07b",
     headerBg: "#11161d",
     headerBorder: "#242e38",
     headerTitle: "#9af7c9",
@@ -235,6 +243,8 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     shellBg: "#100e0c",
     panelBg: "#181410",
     panelBorder: "#3a3228",
+    hearthBorder: "#6e4b2a",
+    hearthAccent: "#e5a85c",
     headerBg: "#1c1712",
     headerBorder: "#4a3c2a",
     headerTitle: "#f0b56a",
@@ -288,6 +298,8 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     shellBg: "#0b0e14",
     panelBg: "#11161f",
     panelBorder: "#2a3444",
+    hearthBorder: "#3b4f6b",
+    hearthAccent: "#e6be6c",
     headerBg: "#141a24",
     headerBorder: "#334155",
     headerTitle: "#93c5fd",
@@ -341,6 +353,8 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     shellBg: "#000000",
     panelBg: "#0a0a0a",
     panelBorder: "#333333",
+    hearthBorder: "#555555",
+    hearthAccent: "#e5e5e5",
     headerBg: "#111111",
     headerBorder: "#444444",
     headerTitle: "#f5f5f5",
@@ -394,6 +408,8 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     shellBg: "#061012",
     panelBg: "#0b171a",
     panelBorder: "#1f3a3e",
+    hearthBorder: "#1f595e",
+    hearthAccent: "#fbbf24",
     headerBg: "#0e1c20",
     headerBorder: "#245055",
     headerTitle: "#5eead4",
@@ -447,6 +463,8 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     shellBg: "#f8fafc",
     panelBg: "#ffffff",
     panelBorder: "#cbd5e1",
+    hearthBorder: "#b45309",
+    hearthAccent: "#7c3f0c",
     headerBg: "#f1f5f9",
     headerBorder: "#92400e",
     headerTitle: "#0f172a",
@@ -500,6 +518,8 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     shellBg: "#ffffff",
     panelBg: "#ffffff",
     panelBorder: "#000000",
+    hearthBorder: "#000000",
+    hearthAccent: "#7a5200",
     headerBg: "#ffffff",
     headerBorder: "#000000",
     headerTitle: "#000000",

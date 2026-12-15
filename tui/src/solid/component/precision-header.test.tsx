@@ -8,6 +8,8 @@ import {
   contextMeterColor,
   formatContextMeter,
   formatWorkspaceBadge,
+  heroRoleGlyph,
+  resolveHeroRoleBadge,
 } from "./precision-header"
 
 const setups: Array<Awaited<ReturnType<typeof testRender>>> = []
@@ -19,11 +21,23 @@ afterEach(() => {
 })
 
 describe("PrecisionHeader", () => {
-  test("formats context meter bar and clamps out-of-range values", () => {
-    expect(formatContextMeter(0.34).text).toBe("━━──── 34%")
-    expect(formatContextMeter(0.5).text).toBe("━━━─── 50%")
-    expect(formatContextMeter(1.5).text).toBe("━━━━━━ 100%")
-    expect(formatContextMeter(-0.2).text).toBe("────── 0%")
+  test("formats stepped Context / Mana gauge bar and clamps out-of-range values", () => {
+    expect(formatContextMeter(0.34).text).toBe("██░░░░ 34%")
+    expect(formatContextMeter(0.4).text).toBe("██▒░░░ 40%")
+    expect(formatContextMeter(0.48).text).toBe("██▓░░░ 48%")
+    expect(formatContextMeter(0.5).text).toBe("███░░░ 50%")
+    expect(formatContextMeter(1.5).text).toBe("██████ 100%")
+    expect(formatContextMeter(-0.2).text).toBe("░░░░░░ 0%")
+  })
+
+  test("resolves hero archetype role badges cleanly", () => {
+    expect(resolveHeroRoleBadge("architect").text).toBe("◈ Architect")
+    expect(resolveHeroRoleBadge("implementer").text).toBe("⚒ Implementer")
+    expect(resolveHeroRoleBadge("reviewer").text).toBe("◉ Reviewer")
+    expect(resolveHeroRoleBadge("security").text).toBe("⛨ Security")
+    expect(resolveHeroRoleBadge("veasel").text).toBe("◆ Veasel")
+    expect(resolveHeroRoleBadge(undefined).text).toBe("◆ Veasel")
+    expect(heroRoleGlyph("coder")).toBe("⚒")
   })
 
   test("maps context meter colors across normal, warn, and high utilization", () => {
@@ -39,14 +53,15 @@ describe("PrecisionHeader", () => {
     expect(compactModelBadge("gpt-5")).toBe("gpt-5")
   })
 
-  test("renders 1-line Obsidian header with brand, workspace, model, meter, and live status", async () => {
+  test("renders 1-line Obsidian header with brand, workspace, role badge, model, meter, and live status", async () => {
     const setup = await testRender(
       () => (
         <PrecisionHeader
           directory="/home/user/veasel"
           branch="main"
+          agentRole="architect"
           modelBadge="anthropic/claude-sonnet-4-6"
-          contextRatio={0.34}
+          contextRatio={0.48}
           status="● streaming"
         />
       ),
@@ -58,8 +73,9 @@ describe("PrecisionHeader", () => {
     const firstLine = (setup.captureCharFrame().split("\n")[0] ?? "").trimEnd()
     expect(firstLine).toContain("◆ VEASEL")
     expect(firstLine).toContain("veasel:main")
+    expect(firstLine).toContain("◈ Architect")
     expect(firstLine).toContain("claude-sonnet-4-6")
-    expect(firstLine).toContain("━━──── 34%")
+    expect(firstLine).toContain("██▓░░░ 48%")
     expect(firstLine).toContain("● streaming")
     expect(firstLine.length).toBeLessThanOrEqual(120)
   })

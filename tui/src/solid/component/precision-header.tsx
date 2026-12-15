@@ -22,7 +22,54 @@ export function headerStatusColor(text: string, colors: Theme): string {
   return colors.localStatus
 }
 
-/** Render a compact 6-cell context usage bar: `━━━─── 34%`. */
+export type HeroRoleTone = "brand" | "hearthAccent" | "localStatus" | "statusWarn"
+
+export type HeroRoleBadge = {
+  glyph: string
+  label: string
+  text: string
+  tone: HeroRoleTone
+}
+
+/** Resolve a role or agent identifier into a crisp Obsidian & Hearth archetype badge. */
+export function resolveHeroRoleBadge(role?: string): HeroRoleBadge {
+  const clean = role?.trim() ?? ""
+  const normalized = clean.toLowerCase()
+  if (!normalized || normalized === "veasel" || normalized === "assistant") {
+    return { glyph: "◆", label: "Veasel", text: "◆ Veasel", tone: "localStatus" }
+  }
+  if (normalized.includes("architect") || normalized === "plan" || normalized.includes("planner")) {
+    return { glyph: "◈", label: "Architect", text: "◈ Architect", tone: "hearthAccent" }
+  }
+  if (
+    normalized.includes("implement")
+    || normalized.includes("coder")
+    || normalized.includes("builder")
+    || normalized === "auto-edit"
+    || normalized === "sandbox-auto"
+  ) {
+    return { glyph: "⚒", label: "Implementer", text: "⚒ Implementer", tone: "brand" }
+  }
+  if (normalized.includes("review") || normalized.includes("explorer")) {
+    return { glyph: "◉", label: "Reviewer", text: "◉ Reviewer", tone: "localStatus" }
+  }
+  if (normalized.includes("security") || normalized.includes("audit") || normalized.includes("guard")) {
+    return { glyph: "⛨", label: "Security", text: "⛨ Security", tone: "statusWarn" }
+  }
+  return { glyph: "◆", label: clean, text: `◆ ${clean}`, tone: "hearthAccent" }
+}
+
+/** Return the archetype glyph for a role/agent label without rewriting the label text. */
+export function heroRoleGlyph(role?: string): string {
+  return resolveHeroRoleBadge(role).glyph
+}
+
+/** Map a resolved hero role badge to a WCAG-AA theme color token. */
+export function heroRoleColor(badge: HeroRoleBadge, colors: Theme): string {
+  return colors[badge.tone]
+}
+
+/** Render a stepped 6-cell Context / Mana gauge (`█▓▒░`) with clear numeric `%`. */
 export function formatContextMeter(ratio: number, width = 6): {
   filled: string
   empty: string
@@ -31,9 +78,17 @@ export function formatContextMeter(ratio: number, width = 6): {
 } {
   const clamped = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0
   const cells = Math.max(2, Math.round(width))
-  const filledCount = Math.round(clamped * cells)
-  const filled = "━".repeat(filledCount)
-  const empty = "─".repeat(cells - filledCount)
+  const total = clamped * cells
+  const fullCount = Math.floor(total)
+  const remainder = total - fullCount
+  let partial = ""
+  if (fullCount < cells) {
+    if (remainder >= 0.65) partial = "▓"
+    else if (remainder >= 0.25) partial = "▒"
+  }
+  const filled = `${"█".repeat(Math.min(cells, fullCount))}${partial}`
+  const emptyCount = Math.max(0, cells - Math.min(cells, fullCount) - (partial ? 1 : 0))
+  const empty = "░".repeat(emptyCount)
   const percent = `${Math.round(clamped * 100)}%`
   return { filled, empty, percent, text: `${filled}${empty} ${percent}` }
 }
@@ -73,6 +128,8 @@ export type PrecisionHeaderProps = {
   branch?: string
   /** Optional active model or harness badge (shown on wide terminals). */
   modelBadge?: string
+  /** Optional active agent archetype role (e.g. architect, implementer, reviewer, security). */
+  agentRole?: string
   /** Optional context window utilization in [0, 1]. Omitted unless real data exists. */
   contextRatio?: number
   /** Show `· inline` indicator when running in main-screen inline mode. */
@@ -93,7 +150,11 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
   const showInline = () => Boolean(props.inlineMode) && cols() >= 56
   const workspaceBadge = createMemo(() => formatWorkspaceBadge(props.directory, props.branch))
   const modelBadge = createMemo(() => compactModelBadge(props.modelBadge))
+  const roleBadge = createMemo(() =>
+    props.agentRole?.trim() ? resolveHeroRoleBadge(props.agentRole) : undefined,
+  )
   const showWorkspace = () => Boolean(workspaceBadge()) && cols() >= 72
+  const showRole = () => Boolean(roleBadge()) && cols() >= 88
   const showModel = () => Boolean(modelBadge()) && cols() >= 104
   const showMeter = () => props.contextRatio !== undefined && cols() >= 76
 
@@ -105,6 +166,7 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
     // "◆ VEASEL" = 8 cells
     let width = 8
     if (showWorkspace()) width += 3 + workspaceBadge().length
+    if (showRole() && roleBadge()) width += 3 + roleBadge()!.text.length
     if (showModel()) width += 3 + modelBadge().length
     if (showInline()) width += 9
     if (showMeter() && meter()) width += 2 + meter()!.text.length
@@ -135,6 +197,16 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
         <Show when={showWorkspace()}>
           <span style={{ fg: colors.muted }}> · </span>
           <span style={{ fg: colors.headerMeta }}>{workspaceBadge()}</span>
+        </Show>
+        <Show when={showRole() && roleBadge()}>
+          {(badge) => (
+            <>
+              <span style={{ fg: colors.muted }}> · </span>
+              <span style={{ fg: heroRoleColor(badge(), colors) }}>
+                <strong>{badge().text}</strong>
+              </span>
+            </>
+          )}
         </Show>
         <Show when={showModel()}>
           <span style={{ fg: colors.muted }}> · </span>

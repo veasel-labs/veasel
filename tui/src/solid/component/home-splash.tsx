@@ -54,7 +54,7 @@ export function homeSplashCompact(width: number, height: number): boolean {
 }
 
 /**
- * Empty-home composition: original pixel companion + brand + one clear CTA path.
+ * Empty-home composition: original pixel companion + Obsidian & Hearth Workshop card.
  */
 export function HomeSplash(props: HomeSplashProps) {
   const colors = useSolidTheme()
@@ -65,7 +65,11 @@ export function HomeSplash(props: HomeSplashProps) {
     compactDirectory(directory(), props.directoryMaxWidth ?? 64)
   const compact = () =>
     props.compact ?? homeSplashCompact(dimensions().width, dimensions().height)
-  const connectLine = `/connect · ${paletteShortcut.label} commands · /theme`
+  const showCrestFlanks = () => dimensions().width >= 44
+  const loadoutLine = () =>
+    dimensions().width >= 54
+      ? `/connect · /code · /tasks · /theme · ${paletteShortcut.label}`
+      : `/connect · ${paletteShortcut.label} · /theme`
   const reviewLine = `${activityToggleShortcut.label} activity · ${reviewShortcut.label} reviews`
   const portraitPairs = Array.from(
     { length: Math.ceil(VEASEL_PORTRAIT_ROWS.length / 2) },
@@ -86,15 +90,16 @@ export function HomeSplash(props: HomeSplashProps) {
     >
       <box width="100%" flexDirection="column" alignItems="center" flexShrink={0}>
         <text wrapMode="none">
+          <Show when={showCrestFlanks()}>
+            <span style={{ fg: colors.hearthAccent }}>{"── "}</span>
+          </Show>
           <span style={{ fg: colors.brand }}><strong>◆</strong></span>
           <span style={{ fg: colors.headerTitle }}><strong> VEASEL</strong></span>
+          <Show when={showCrestFlanks()}>
+            <span style={{ fg: colors.hearthAccent }}>{" ──"}</span>
+          </Show>
         </text>
-        {!compact() && (
-          <text fg={colors.headerMeta}>{visibleDirectory()}</text>
-        )}
-        {compact() && (
-          <text fg={colors.headerMeta}>{visibleDirectory()}</text>
-        )}
+        <text fg={colors.headerMeta}>{visibleDirectory()}</text>
       </box>
 
       <box flexDirection="column" alignItems="center" flexShrink={0}>
@@ -120,7 +125,7 @@ export function HomeSplash(props: HomeSplashProps) {
         fallback={
           <box flexDirection="column" alignItems="center" flexShrink={0}>
             <text fg={colors.body}>/connect model · n new session</text>
-            <text fg={colors.muted}>{connectLine}</text>
+            <text fg={colors.hearthAccent}>{loadoutLine()}</text>
             <text fg={colors.muted}>{reviewLine}</text>
           </box>
         }
@@ -133,15 +138,22 @@ export function HomeSplash(props: HomeSplashProps) {
           paddingRight={2}
           border
           borderStyle="rounded"
-          borderColor={colors.panelBorder}
+          borderColor={colors.hearthBorder}
+          title=" ◈ WORKSHOP "
+          titleColor={colors.hearthAccent}
           backgroundColor={colors.shellBg}
         >
-          <text fg={colors.body}>
-            <span style={{ fg: colors.brand }}>› </span>
+          <text fg={colors.body} wrapMode="none">
+            <span style={{ fg: colors.brand }}><strong>› </strong></span>
             /connect to choose a model · n new session
           </text>
-          <text fg={colors.muted}>{connectLine}</text>
-          <text fg={colors.muted}>{reviewLine}</text>
+          <text wrapMode="none">
+            <span style={{ fg: colors.hearthBorder }}>────────── </span>
+            <span style={{ fg: colors.hearthAccent }}>◆</span>
+            <span style={{ fg: colors.hearthBorder }}> ──────────</span>
+          </text>
+          <text fg={colors.hearthAccent} wrapMode="none">{loadoutLine()}</text>
+          <text fg={colors.muted} wrapMode="none">{reviewLine}</text>
         </box>
       </Show>
     </box>

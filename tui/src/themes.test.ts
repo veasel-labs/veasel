@@ -92,6 +92,7 @@ describe("TUI themes", () => {
       ["body", ["shellBg", "panelBg"]],
       ["muted", ["shellBg", "panelBg"]],
       ["brand", ["shellBg", "panelBg", "headerBg", "inputFocusBg"]],
+      ["hearthAccent", ["shellBg", "panelBg", "headerBg", "inputFocusBg"]],
       ["headerTitle", ["headerBg"]],
       ["headerMeta", ["headerBg"]],
       ["localStatus", ["headerBg", "shellBg"]],
@@ -135,6 +136,8 @@ describe("TUI themes", () => {
   test("ships the Veasel Obsidian look as the default theme", () => {
     expect(defaultThemeId).toBe("obsidian")
     expect(themes.obsidian.brand).toBe("#f59e0b")
+    expect(themes.obsidian.hearthBorder).toBe("#78481c")
+    expect(themes.obsidian.hearthAccent).toBe("#e5a145")
     expect(themes.obsidian.headerTitle).toBe("#eef2f6")
     expect(themes.obsidian.shellBg).toBe("#0b0d11")
     expect(themes.obsidian.localStatus).toBe("#38bdf8")

@@ -43,12 +43,13 @@ export type ActivitySummary = {
   errorCount: number
 }
 
-/** Optional structured tool fields on a transcript message (Solid grouping). */
+/** Optional structured tool and archetype fields on a transcript message (Solid grouping). */
 export type ToolAwareMessage = TranscriptMessage & {
   toolName?: string
   toolStatus?: ToolCallStatus
   toolId?: string
   durationMs?: number
+  agentRole?: string
 }
 
 function isToolRole(role: string): boolean {

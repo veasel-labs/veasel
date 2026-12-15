@@ -25,3 +25,30 @@ for (const width of [32, 56, 100]) {
     } finally { setup.renderer.destroy() }
   })
 }
+
+test("transcript renders hero archetype role badges and framed diff notices", async () => {
+  const setup = await testRender(() => (
+    <SolidTranscript
+      notice={[
+        "@@ -1,2 +1,2 @@",
+        "-const oldVal = 1",
+        "+const newVal = 2",
+      ].join("\n")}
+      messages={[
+        { role: "assistant", agentRole: "architect", content: "Plan locked." },
+        { role: "assistant", agentRole: "security", content: "Audit clear." },
+      ]}
+      cols={80}
+    />
+  ), { width: 80, height: 24 })
+  try {
+    await renderMarkdownFrame(setup)
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("◈ Architect")
+    expect(frame).toContain("⛨ Security")
+    expect(frame).toContain("@@ -1,2 +1,2 @@")
+    expect(frame).toContain("│")
+  } finally {
+    setup.renderer.destroy()
+  }
+})

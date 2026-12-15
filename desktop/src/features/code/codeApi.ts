@@ -211,6 +211,16 @@ export function normalizeLspSeverity(raw: unknown): LspDiagnosticSeverity {
   }
 }
 
+export class VeaselHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'VeaselHttpError';
+  }
+}
+
 async function veaselRequest<T>(path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<T> {
   const base = await resolveVeaselBackendUrl();
   if (!base) throw new Error('Veasel backend is not connected.');
@@ -237,7 +247,7 @@ async function veaselRequest<T>(path: string, init: RequestInit = {}, fetcher: t
         : typeof errObj?.message === 'string'
           ? errObj.message
           : `HTTP ${response.status}`;
-    throw new Error(detail);
+    throw new VeaselHttpError(response.status, detail);
   }
   return parsed as T;
 }
@@ -477,6 +487,78 @@ export async function fetchSessionGitDiff(
     diff: typeof raw?.diff === 'string' ? raw.diff : '',
     truncated: Boolean(raw?.truncated),
   };
+}
+
+export interface GitHunkActionResult {
+  readonly mode: 'git-index' | 'patch-selection';
+  readonly path: string;
+  readonly staged: boolean;
+  readonly hunkIndex: number;
+}
+
+export async function stageSessionGitHunk(
+  sessionId: string,
+  payload: { path: string; staged: boolean; hunkIndex: number; patch: string },
+  fetcher: typeof fetch = fetch,
+): Promise<GitHunkActionResult> {
+  try {
+    await veaselRequest(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/workspace/git/stage-hunk`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          path: payload.path,
+          staged: payload.staged,
+          hunk: payload.hunkIndex,
+          patch: payload.patch,
+        }),
+      },
+      fetcher,
+    );
+    return {
+      mode: 'git-index',
+      path: payload.path,
+      staged: payload.staged,
+      hunkIndex: payload.hunkIndex,
+    };
+  } catch (err) {
+    if (err instanceof VeaselHttpError && (err.status === 404 || err.status === 405 || err.status === 501)) {
+      return {
+        mode: 'patch-selection',
+        path: payload.path,
+        staged: payload.staged,
+        hunkIndex: payload.hunkIndex,
+      };
+    }
+    throw err;
+  }
+}
+
+export async function discardSessionGitHunk(
+  sessionId: string,
+  payload: { path: string; hunkIndex: number; patch: string },
+  fetcher: typeof fetch = fetch,
+): Promise<{ mode: 'git-checkout' | 'unsupported'; path: string; hunkIndex: number }> {
+  try {
+    await veaselRequest(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/workspace/git/discard-hunk`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          path: payload.path,
+          hunk: payload.hunkIndex,
+          patch: payload.patch,
+        }),
+      },
+      fetcher,
+    );
+    return { mode: 'git-checkout', path: payload.path, hunkIndex: payload.hunkIndex };
+  } catch (err) {
+    if (err instanceof VeaselHttpError && (err.status === 404 || err.status === 405 || err.status === 501)) {
+      return { mode: 'unsupported', path: payload.path, hunkIndex: payload.hunkIndex };
+    }
+    throw err;
+  }
 }
 
 export async function fetchLspDiagnostics(

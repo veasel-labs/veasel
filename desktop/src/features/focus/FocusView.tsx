@@ -27,6 +27,9 @@ import { useTerminalSessions } from '../../data/terminal';
 import { OPEN_TERMINAL_DOCK_EVENT } from '../../shell/events';
 import type { FocusPermissionMode, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Button, ConfirmAction, PixelIcon } from '../../ui';
+import { BrowserPreviewPane } from '../code/BrowserPreviewPane';
+import { NewSessionDialog } from '../terminal/NewSessionDialog';
+import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
 import { BranchToolbar } from './BranchToolbar';
 import { Conversation } from './Conversation';
 import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels';
@@ -183,8 +186,12 @@ function Header({
   models,
   inspectorOpen,
   inspectorTab,
+  ptyMode,
+  previewOpen,
   teamworkActive,
   onToggleInspector,
+  onTogglePty,
+  onTogglePreview,
   onOpenTeamwork,
   onOpenTerminal,
   onError,
@@ -195,8 +202,12 @@ function Header({
   models: ReadonlyArray<{ id: string; label: string }>;
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
+  ptyMode: boolean;
+  previewOpen: boolean;
   teamworkActive: boolean;
   onToggleInspector: () => void;
+  onTogglePty: () => void;
+  onTogglePreview: () => void;
   onOpenTeamwork: () => void;
   onOpenTerminal: () => void;
   onError: (message: string) => void;
@@ -305,6 +316,25 @@ function Header({
             </select>
           </label>
         ) : null}
+        <Button
+          variant={ptyMode ? 'primary' : 'ghost'}
+          size="sm"
+          onClick={onTogglePty}
+          aria-pressed={ptyMode}
+          title="Switch between Agent Chat and integrated PTY terminal (Ctrl+Shift+T)"
+        >
+          <PixelIcon name="terminal" size={12} />
+          {ptyMode ? 'Chat' : 'PTY'}
+        </Button>
+        <Button
+          variant={previewOpen ? 'primary' : 'ghost'}
+          size="sm"
+          onClick={onTogglePreview}
+          aria-pressed={previewOpen}
+          title="Toggle split loopback browser preview"
+        >
+          Preview
+        </Button>
         <Button variant="ghost" size="sm" onClick={onOpenTerminal} title="Open a terminal in this project">
           <PixelIcon name="terminal" size={12} />
           Terminal
@@ -492,6 +522,8 @@ export default function FocusView() {
   const [teamworkForceGoal, setTeamworkForceGoal] = useState(false);
   const [teamworkDefaults, setTeamworkDefaults] = useState<TeamworkModalDefaults | null>(null);
   const [findOpenRequestId, setFindOpenRequestId] = useState(0);
+  const [ptyByThread, setPtyByThread] = useState<Record<string, boolean>>({});
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     const query = window.matchMedia(WIDE_WINDOW);
@@ -503,6 +535,31 @@ export default function FocusView() {
 
   const requested = params.get('thread');
   const active = threads.find((thread) => thread.id === requested) ?? null;
+  const ptyMode = active ? Boolean(ptyByThread[active.id]) : false;
+
+  const togglePtyMode = useCallback(() => {
+    if (!active) return;
+    setPtyByThread((prev) => {
+      const nextValue = !prev[active.id];
+      if (!nextValue) {
+        requestAnimationFrame(() => document.getElementById('focus-composer')?.focus());
+      }
+      return { ...prev, [active.id]: nextValue };
+    });
+  }, [active]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing) return;
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 't') {
+        event.preventDefault();
+        togglePtyMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, togglePtyMode]);
   const teamwork = useTeamworkSession(active?.id ?? null);
   const teamworkActive = isTeamworkActive(teamwork.snapshot?.run.status);
   const operationsQuery = useFocusOperations();
@@ -606,6 +663,7 @@ export default function FocusView() {
       showError('The terminal could not be opened in this folder.');
       return;
     }
+    setPtyByThread((prev) => ({ ...prev, [thread.id]: true }));
     window.dispatchEvent(new Event(OPEN_TERMINAL_DOCK_EVENT));
   };
 
@@ -666,7 +724,11 @@ export default function FocusView() {
   const provider = providers.data?.find((entry) => entry.id === active?.provider);
 
   return (
-    <div className={styles.focus} data-inspector={active && inspectorOpen ? 'open' : 'closed'}>
+    <div
+      className={styles.focus}
+      data-inspector={active && inspectorOpen ? 'open' : 'closed'}
+      data-preview={active && previewOpen ? 'open' : 'closed'}
+    >
       <ThreadList
         threads={threads}
         activeId={active?.id ?? null}
@@ -699,6 +761,8 @@ export default function FocusView() {
               models={provider?.models ?? []}
               inspectorOpen={inspectorOpen}
               inspectorTab={inspectorTab}
+              ptyMode={ptyMode}
+              previewOpen={previewOpen}
               teamworkActive={teamworkActive}
               onToggleInspector={() => {
                 if (inspectorOpen && inspectorTab === 'changes') {
@@ -708,6 +772,8 @@ export default function FocusView() {
                   setInspectorOpen(true);
                 }
               }}
+              onTogglePty={togglePtyMode}
+              onTogglePreview={() => setPreviewOpen((open) => !open)}
               onOpenTeamwork={() => {
                 if (teamwork.snapshot) {
                   if (inspectorOpen && inspectorTab === 'teamwork') {
@@ -732,13 +798,52 @@ export default function FocusView() {
               }}
               onOpenFind={() => setFindOpenRequestId((id) => id + 1)}
             />
-            <Conversation
-              thread={active}
-              provider={provider}
-              onError={showError}
-              onTeamworkCommand={(cmd) => void handleTeamworkCommand(cmd)}
-              findOpenRequestId={findOpenRequestId}
-            />
+            <div className={styles.conversationStageHost} hidden={ptyMode}>
+              <Conversation
+                thread={active}
+                provider={provider}
+                onError={showError}
+                onTeamworkCommand={(cmd) => void handleTeamworkCommand(cmd)}
+                findOpenRequestId={findOpenRequestId}
+              />
+            </div>
+            {ptyMode ? (
+              <section className={styles.ptyStage} aria-label="Integrated terminal">
+                <div className={styles.ptyStageBar}>
+                  <div className={styles.ptyStageGroup}>
+                    <span className={styles.ptyStageTitle}>Integrated PTY (libghostty-vt)</span>
+                    <TerminalTabs />
+                  </div>
+                  <div className={styles.ptyStageGroup}>
+                    {terminals.available ? (
+                      <Button size="sm" variant="secondary" onClick={() => void openTerminal(active)}>
+                        New PTY
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="ghost" onClick={togglePtyMode}>
+                      Back to Chat (Ctrl+Shift+T)
+                    </Button>
+                  </div>
+                </div>
+                <div className={styles.ptyStageHost}>
+                  {!terminals.available ? (
+                    <p className={styles.quiet}>
+                      Integrated libghostty-vt PTY terminals require the native desktop bridge.
+                    </p>
+                  ) : terminals.sessions.length > 0 ? (
+                    <TerminalHost />
+                  ) : (
+                    <div className={styles.ptyStageEmpty}>
+                      <p className={styles.quiet}>No active PTY terminal session for this thread.</p>
+                      <Button size="sm" variant="primary" onClick={() => void openTerminal(active)}>
+                        Start PTY Terminal
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                <NewSessionDialog />
+              </section>
+            ) : null}
           </>
         ) : requested && !loaded ? (
           <p className={styles.quiet}>Loading sessions…</p>
@@ -796,6 +901,11 @@ export default function FocusView() {
             }
           }}
         />
+      ) : null}
+      {active && previewOpen ? (
+        <aside className={styles.previewSidebar} aria-label="Split browser preview">
+          <BrowserPreviewPane threadId={active.id} onClose={() => setPreviewOpen(false)} />
+        </aside>
       ) : null}
       <TeamworkModal
         open={teamworkModalOpen}

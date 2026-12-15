@@ -8,6 +8,7 @@ import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
 import {
   activateExtensionHost,
+  discardSessionGitHunk,
   executeExtensionCommand,
   fetchExtensionHostStatus,
   fetchExtensionsCatalog,
@@ -19,6 +20,7 @@ import {
   readSessionWorkspaceFile,
   restartExtensionHost,
   saveSessionWorkspaceFile,
+  stageSessionGitHunk,
   stopExtensionHost,
   type EditorCapabilities,
   type ExtensionCatalogEntry,
@@ -26,7 +28,9 @@ import {
   type GitChangeEntry,
   type LspDiagnosticItem,
 } from './codeApi';
+import { BrowserPreviewPane } from './BrowserPreviewPane';
 import { CodeEditorSurface, GitDiffSurface } from './CodeEditorSurface';
+import { applyReverseHunkToText, HunkStagingPanel, type UnifiedDiffHunk } from './HunkStagingPanel';
 import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge, type FileTreeNode } from './fileTree';
 import styles from './code.module.css';
 
@@ -185,10 +189,16 @@ export default function CodeView() {
   const [saving, setSaving] = useState(false);
   const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
 
-  // Diff viewer state
+  // Diff viewer & hunk staging state
   const [diffMode, setDiffMode] = useState(false);
   const [diffStaged, setDiffStaged] = useState(false);
+  const [diffViewMode, setDiffViewMode] = useState<'hunks' | 'raw'>('hunks');
+  const [diffRefreshTick, setDiffRefreshTick] = useState(0);
   const [diffState, setDiffState] = useState<DiffState | null>(null);
+
+  // Split browser preview & Chat/Editor-to-PTY quick toggle
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [ptyMode, setPtyMode] = useState(false);
 
   // Quick-open (Ctrl+P)
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
@@ -366,7 +376,7 @@ export default function CodeView() {
     return () => {
       cancelled = true;
     };
-  }, [activeTabPath, diffMode, diffStaged, selectedSessionId]);
+  }, [activeTabPath, diffMode, diffRefreshTick, diffStaged, selectedSessionId]);
 
   // Fetch LSP diagnostics when backend advertises `/v1/lsp/*`.
   useEffect(() => {
@@ -522,11 +532,16 @@ export default function CodeView() {
     [activeTabPath],
   );
 
-  // Global keyboard shortcuts for Code Workbench: Ctrl+P (Quick Open), Ctrl+S (Save), Ctrl+` (Drawer)
+  // Global keyboard shortcuts for Code Workbench: Ctrl+P (Quick Open), Ctrl+S (Save), Ctrl+` (Drawer), Ctrl+Shift+T (PTY)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 't') {
+        event.preventDefault();
+        setPtyMode((current) => !current);
+        return;
+      }
       if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
         event.preventDefault();
         setQuickOpenVisible((open) => !open);
@@ -558,6 +573,87 @@ export default function CodeView() {
       requestAnimationFrame(() => quickOpenInputRef.current?.focus());
     }
   }, [quickOpenVisible]);
+
+  const handleStageHunk = useCallback(
+    async (hunk: UnifiedDiffHunk, nextStaged: boolean) => {
+      if (!selectedSessionId || !activeTab) return;
+      const result = await stageSessionGitHunk(selectedSessionId, {
+        path: activeTab.path,
+        staged: nextStaged,
+        hunkIndex: hunk.index,
+        patch: hunk.patchText,
+      });
+      if (result.mode === 'git-index') {
+        pushReceipt({
+          tone: 'ok',
+          title: `${nextStaged ? 'Staged' : 'Unstaged'} hunk #${hunk.index + 1}`,
+          detail: activeTab.path,
+        });
+        const updated = await fetchSessionGitChanges(selectedSessionId).catch(() => null);
+        if (updated) {
+          setGitBranch(updated.branch);
+          setGitChanges(updated.changes);
+        }
+        setDiffRefreshTick((tick) => tick + 1);
+      } else {
+        pushReceipt({
+          tone: 'ok',
+          title: nextStaged ? `Selected hunk #${hunk.index + 1}` : `Deselected hunk #${hunk.index + 1}`,
+          detail: `${activeTab.path} (patch buffer)`,
+        });
+      }
+    },
+    [activeTab, pushReceipt, selectedSessionId],
+  );
+
+  const handleDiscardHunk = useCallback(
+    async (hunk: UnifiedDiffHunk) => {
+      if (!selectedSessionId || !activeTab) return;
+      const backendResult = await discardSessionGitHunk(selectedSessionId, {
+        path: activeTab.path,
+        hunkIndex: hunk.index,
+        patch: hunk.patchText,
+      });
+      if (backendResult.mode === 'unsupported') {
+        const latest = await readSessionWorkspaceFile(selectedSessionId, activeTab.path, capabilities);
+        const reverted = applyReverseHunkToText(latest.content, hunk);
+        if (reverted === null) {
+          throw new Error('Working file has diverged from this hunk; revert manually in the editor.');
+        }
+        const saved = await saveSessionWorkspaceFile(selectedSessionId, activeTab.path, reverted, capabilities, fetch, {
+          bufferId: latest.bufferId,
+          byteLen: latest.byteLen,
+          version: latest.version,
+        });
+        setTabs((prev) =>
+          prev.map((tab) =>
+            tab.path === activeTab.path
+              ? {
+                  ...tab,
+                  content: reverted,
+                  savedContent: reverted,
+                  bufferId: saved.bufferId ?? tab.bufferId,
+                  byteLen: saved.byteLen ?? tab.byteLen,
+                  version: saved.version ?? tab.version,
+                }
+              : tab,
+          ),
+        );
+      }
+      pushReceipt({
+        tone: 'ok',
+        title: `Discarded hunk #${hunk.index + 1}`,
+        detail: activeTab.path,
+      });
+      const updated = await fetchSessionGitChanges(selectedSessionId).catch(() => null);
+      if (updated) {
+        setGitBranch(updated.branch);
+        setGitChanges(updated.changes);
+      }
+      setDiffRefreshTick((tick) => tick + 1);
+    },
+    [activeTab, capabilities, pushReceipt, selectedSessionId],
+  );
 
   const visibleFiles = useMemo(() => {
     const base = explorerMode === 'changed' ? gitChanges.map((c) => c.path) : files;
@@ -647,6 +743,25 @@ export default function CodeView() {
           >
             <span>Go to File</span>
             <kbd className={styles.kbdHint}>Ctrl+P</kbd>
+          </Button>
+          <Button
+            size="sm"
+            variant={ptyMode ? 'primary' : 'ghost'}
+            aria-pressed={ptyMode}
+            onClick={() => setPtyMode((current) => !current)}
+            title="Toggle Editor/Diff and integrated PTY terminal (Ctrl+Shift+T)"
+          >
+            <span>{ptyMode ? 'Editor / Diff' : 'PTY'}</span>
+            <kbd className={styles.kbdHint}>Ctrl+Shift+T</kbd>
+          </Button>
+          <Button
+            size="sm"
+            variant={previewOpen ? 'primary' : 'ghost'}
+            aria-pressed={previewOpen}
+            onClick={() => setPreviewOpen((open) => !open)}
+            title="Toggle port-aware split browser preview"
+          >
+            Preview
           </Button>
           <Button
             size="sm"
@@ -800,9 +915,27 @@ export default function CodeView() {
                       {diffMode ? 'Show Editor' : 'Git Diff'}
                     </Button>
                     {diffMode ? (
-                      <Button size="sm" variant="ghost" onClick={() => setDiffStaged((s) => !s)}>
-                        {diffStaged ? 'Staged' : 'Working Tree'}
-                      </Button>
+                      <>
+                        <Button size="sm" variant="ghost" onClick={() => setDiffStaged((s) => !s)}>
+                          {diffStaged ? 'Staged' : 'Working Tree'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={diffViewMode === 'hunks' ? 'primary' : 'ghost'}
+                          aria-pressed={diffViewMode === 'hunks'}
+                          onClick={() => setDiffViewMode('hunks')}
+                        >
+                          Hunks
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={diffViewMode === 'raw' ? 'primary' : 'ghost'}
+                          aria-pressed={diffViewMode === 'raw'}
+                          onClick={() => setDiffViewMode('raw')}
+                        >
+                          Raw
+                        </Button>
+                      </>
                     ) : null}
                   </>
                 ) : null}
@@ -834,8 +967,8 @@ export default function CodeView() {
             </div>
           ) : null}
 
-          {/* Editor / Diff Host */}
-          <div className={styles.editorHost}>
+          {/* Editor / Diff Host (kept mounted when PTY mode is active to preserve buffer & scroll state) */}
+          <div className={styles.editorHost} hidden={ptyMode}>
             {!activeTab ? (
               <div className={styles.editorPlaceholder}>
                 <p>Select a file from the Explorer or press Ctrl+P to jump straight to any file.</p>
@@ -856,14 +989,34 @@ export default function CodeView() {
             ) : activeTab.error ? (
               <div className={styles.editorPlaceholder}>Unable to open file: {activeTab.error}</div>
             ) : diffMode ? (
-              <GitDiffSurface
-                path={activeTab.path}
-                diff={diffState?.diff ?? ''}
-                staged={diffStaged}
-                truncated={diffState?.truncated}
-                loading={diffState?.loading}
-                error={diffState?.error}
-              />
+              diffViewMode === 'hunks' ? (
+                <HunkStagingPanel
+                  path={activeTab.path}
+                  diff={diffState?.diff ?? ''}
+                  staged={diffStaged}
+                  truncated={diffState?.truncated}
+                  loading={diffState?.loading}
+                  error={diffState?.error}
+                  onStageHunk={handleStageHunk}
+                  onDiscardHunk={handleDiscardHunk}
+                  onCopyPatch={(patchText, label) => {
+                    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(patchText).then(() => {
+                        pushReceipt({ tone: 'ok', title: `Copied ${label}`, detail: activeTab.path });
+                      });
+                    }
+                  }}
+                />
+              ) : (
+                <GitDiffSurface
+                  path={activeTab.path}
+                  diff={diffState?.diff ?? ''}
+                  staged={diffStaged}
+                  truncated={diffState?.truncated}
+                  loading={diffState?.loading}
+                  error={diffState?.error}
+                />
+              )
             ) : (
               <CodeEditorSurface
                 path={activeTab.path}
@@ -877,6 +1030,43 @@ export default function CodeView() {
               />
             )}
           </div>
+
+          {ptyMode ? (
+            <section className={styles.ptyMainPane} aria-label="Integrated terminal">
+              <div className={styles.terminalSubBar}>
+                <div className={styles.topBarGroup}>
+                  <span className={styles.explorerTitle}>Integrated PTY (libghostty-vt)</span>
+                  <TerminalTabs />
+                </div>
+                <div className={styles.topBarGroup}>
+                  {terminal.available ? (
+                    <Button size="sm" variant="secondary" onClick={() => terminal.setCreating(true)}>
+                      New terminal
+                    </Button>
+                  ) : null}
+                  <Button size="sm" variant="ghost" onClick={() => setPtyMode(false)}>
+                    Back to Editor (Ctrl+Shift+T)
+                  </Button>
+                </div>
+              </div>
+              <div className={styles.terminalHostBox}>
+                {!terminal.available ? (
+                  <div className={styles.editorPlaceholder}>
+                    Local PTY terminals require the native Vulpi desktop bridge.
+                  </div>
+                ) : terminal.sessions.length > 0 ? (
+                  <TerminalHost />
+                ) : (
+                  <div className={styles.editorPlaceholder}>
+                    <p>No active PTY terminal session.</p>
+                    <Button size="sm" variant="secondary" onClick={() => terminal.setCreating(true)}>
+                      Start terminal
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : null}
 
           {/* Collapsible Bottom Drawer: Terminal + Diagnostics */}
           <aside className={styles.drawer} data-open={drawerOpen} aria-label="Workbench drawer">
@@ -939,7 +1129,11 @@ export default function CodeView() {
                         </Button>
                       </div>
                       <div className={styles.terminalHostBox}>
-                        {terminal.sessions.length > 0 ? (
+                        {ptyMode ? (
+                          <div className={styles.editorPlaceholder}>
+                            <p>Terminal is active in the main PTY view (press Ctrl+Shift+T to switch back).</p>
+                          </div>
+                        ) : terminal.sessions.length > 0 ? (
                           <TerminalHost />
                         ) : (
                           <div className={styles.editorPlaceholder}>
@@ -1147,6 +1341,22 @@ export default function CodeView() {
             </div>
           </footer>
         </div>
+
+        {previewOpen ? (
+          <aside className={styles.previewSplitColumn} aria-label="Split browser preview">
+            <BrowserPreviewPane
+              threadId={selectedSessionId}
+              onSendToPrompt={(_prompt, element) => {
+                pushReceipt({
+                  tone: 'ok',
+                  title: 'Sent element to Focus composer',
+                  detail: element.selector,
+                });
+              }}
+              onClose={() => setPreviewOpen(false)}
+            />
+          </aside>
+        ) : null}
       </div>
 
       {/* Ctrl+P Go-to-File Quick Switcher */}

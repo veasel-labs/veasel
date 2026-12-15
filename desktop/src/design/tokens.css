@@ -142,6 +142,13 @@
   --border-chrome: rgba(226, 232, 240, 0.08);
   --border-notice: rgba(245, 158, 11, 0.32);
 
+  /* Obsidian & Hearth instrument bevels */
+  --hearth-border: rgba(245, 158, 11, 0.22);
+  --hearth-border-strong: rgba(245, 158, 11, 0.48);
+  --hearth-glow: 0 0 0 1px rgba(245, 158, 11, 0.16), 0 8px 24px rgba(0, 0, 0, 0.42);
+  --hearth-bevel: inset 0 1px 0 rgba(251, 191, 36, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.32);
+  --hearth-surface: linear-gradient(180deg, rgba(245, 158, 11, 0.045) 0%, transparent 52%);
+
   --accent-amber: #f59e0b;
   --accent-amber-hover: #fbbf24;
   --accent-amber-subtle: rgba(245, 158, 11, 0.12);
@@ -249,6 +256,13 @@
   --border-strong: #94a3b8;
   --border-chrome: #e2e8f0;
   --border-notice: rgba(180, 83, 9, 0.3);
+
+  /* Daylight Paper instrument bevels */
+  --hearth-border: rgba(180, 83, 9, 0.22);
+  --hearth-border-strong: rgba(180, 83, 9, 0.44);
+  --hearth-glow: 0 0 0 1px rgba(180, 83, 9, 0.12), 0 6px 18px rgba(15, 23, 42, 0.08);
+  --hearth-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.8), inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  --hearth-surface: linear-gradient(180deg, rgba(180, 83, 9, 0.03) 0%, transparent 52%);
 
   --accent-amber: #b45309;
   --accent-amber-hover: #92400e;

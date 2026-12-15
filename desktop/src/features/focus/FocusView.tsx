@@ -26,7 +26,7 @@ import {
 import { useTerminalSessions } from '../../data/terminal';
 import { OPEN_TERMINAL_DOCK_EVENT } from '../../shell/events';
 import type { FocusPermissionMode, FocusProviderStatus, FocusThread } from '../../types/focus';
-import { Button, ConfirmAction, PixelIcon } from '../../ui';
+import { AgentPortrait, Button, ConfirmAction, PixelIcon, type AgentPortraitStatus } from '../../ui';
 import { BrowserPreviewPane } from '../code/BrowserPreviewPane';
 import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
@@ -54,6 +54,22 @@ import styles from './focus.module.css';
 const WIDE_WINDOW = '(min-width: 78.0625rem)';
 
 type InspectorTab = 'changes' | 'teamwork';
+
+function threadPortraitStatus(
+  threadStatus: FocusThread['status'],
+  attentionState?: FleetAttentionSummary['state'],
+): AgentPortraitStatus {
+  if (attentionState === 'needs_you' || threadStatus === 'awaiting-approval' || threadStatus === 'awaiting-input') {
+    return 'needs_you';
+  }
+  if (attentionState === 'stalled' || threadStatus === 'error') {
+    return 'error';
+  }
+  if (attentionState === 'working' || threadStatus === 'running') {
+    return 'running';
+  }
+  return 'idle';
+}
 
 function ThreadList({
   threads,
@@ -153,7 +169,11 @@ function ThreadList({
                     onClick={() => onSelect(thread.id)}
                     title={attention.state !== 'idle' ? `${attention.label}: ${attention.reason}` : undefined}
                   >
-                    <span className={styles.threadLamp} aria-hidden="true" />
+                    <AgentPortrait
+                      seed={`${thread.title} ${thread.provider} ${thread.id}`}
+                      size={24}
+                      status={threadPortraitStatus(thread.status, attention.state)}
+                    />
                     <span className={styles.threadBody}>
                       <span className={styles.threadTitle}>{threadTitle(thread)}</span>
                       {attention.state !== 'idle' ? (
@@ -241,40 +261,47 @@ function Header({
 
   return (
     <header className={styles.header}>
-      <div className={styles.headerMain}>
-        {renaming ? (
-          <input
-            className={styles.titleInput}
-            aria-label="Session name"
-            value={title}
-            ref={(element) => element?.focus()}
-            onChange={(event) => setTitle(event.target.value)}
-            onBlur={() => {
-              setRenaming(false);
-              if (title.trim() && title !== thread.title) void patch({ title });
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') event.currentTarget.blur();
-              if (event.key === 'Escape') {
-                setTitle(thread.title);
+      <div className={styles.headerIdentity}>
+        <AgentPortrait
+          seed={`${thread.title} ${thread.provider} ${thread.id}`}
+          size={32}
+          status={threadPortraitStatus(thread.status)}
+        />
+        <div className={styles.headerMain}>
+          {renaming ? (
+            <input
+              className={styles.titleInput}
+              aria-label="Session name"
+              value={title}
+              ref={(element) => element?.focus()}
+              onChange={(event) => setTitle(event.target.value)}
+              onBlur={() => {
                 setRenaming(false);
-              }
-            }}
-          />
-        ) : (
-          <h1 className={styles.title}>
-            <button
-              type="button"
-              onClick={() => setRenaming(true)}
-              title={`${threadTitle(thread)} — Rename this session`}
-            >
-              {threadTitle(thread)}
-            </button>
-          </h1>
-        )}
-        <p className={styles.headerPath} title={thread.cwd}>
-          {thread.projectName ?? thread.cwd}
-        </p>
+                if (title.trim() && title !== thread.title) void patch({ title });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+                if (event.key === 'Escape') {
+                  setTitle(thread.title);
+                  setRenaming(false);
+                }
+              }}
+            />
+          ) : (
+            <h1 className={styles.title}>
+              <button
+                type="button"
+                onClick={() => setRenaming(true)}
+                title={`${threadTitle(thread)} — Rename this session`}
+              >
+                {threadTitle(thread)}
+              </button>
+            </h1>
+          )}
+          <p className={styles.headerPath} title={thread.cwd}>
+            {thread.projectName ?? thread.cwd}
+          </p>
+        </div>
       </div>
       <div className={styles.headerControls}>
         <label className={styles.inlineSelect}>

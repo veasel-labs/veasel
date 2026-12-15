@@ -18,7 +18,9 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   background: var(--surface-chrome-raised);
-  border-bottom: 2px solid var(--border-default);
+  background-image: var(--hearth-surface);
+  border-bottom: 1px solid var(--border-chrome);
+  box-shadow: var(--hearth-bevel);
 }
 
 .topBarGroup {
@@ -34,9 +36,15 @@
   padding: 0 var(--space-2);
   background: var(--surface-sunken);
   color: var(--text-primary);
-  border: 2px solid var(--border-default);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.sessionSelect:hover {
+  border-color: var(--hearth-border);
 }
 
 .workspacePath {
@@ -55,10 +63,12 @@
   gap: var(--space-1);
   padding: 2px var(--space-2);
   background: var(--surface-raised);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--hearth-border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--hearth-bevel);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
-  color: var(--accent-gold);
+  color: var(--accent-amber);
   white-space: nowrap;
 }
 
@@ -90,7 +100,7 @@
   max-width: 24rem;
   flex: none;
   background: var(--surface-panel);
-  border-right: 2px solid var(--border-default);
+  border-right: 1px solid var(--border-subtle);
   min-height: 0;
 }
 
@@ -142,15 +152,21 @@
   background: var(--surface-sunken);
   color: var(--text-muted);
   border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 
 .modeBtn[data-active='true'] {
   background: var(--surface-selected);
   color: var(--text-primary);
-  border-color: var(--accent-gold);
+  border-color: var(--hearth-border-strong);
+  box-shadow: var(--hearth-bevel);
 }
 
 .treeScroll {
@@ -185,6 +201,7 @@
 .treeRow[data-active='true'] {
   background: var(--surface-selected);
   color: var(--text-primary);
+  box-shadow: inset 2px 0 var(--accent-amber);
 }
 
 .treeChevron {
@@ -263,7 +280,7 @@
   flex: none;
   align-items: stretch;
   background: var(--surface-chrome);
-  border-bottom: 2px solid var(--border-default);
+  border-bottom: 1px solid var(--border-subtle);
   overflow-x: auto;
   min-height: 2.125rem;
 }
@@ -275,12 +292,17 @@
   padding: 0 var(--space-3);
   background: var(--surface-chrome);
   color: var(--text-muted);
+  border-top: 2px solid transparent;
   border-right: 1px solid var(--border-subtle);
   border-bottom: 2px solid transparent;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 
 .tabItem:hover {
@@ -290,8 +312,10 @@
 
 .tabItem[data-active='true'] {
   background: var(--surface-sunken);
+  background-image: var(--hearth-surface);
   color: var(--text-primary);
-  border-bottom-color: var(--accent-gold);
+  border-top-color: var(--accent-amber);
+  border-bottom-color: var(--hearth-border);
 }
 
 .dirtyDot {

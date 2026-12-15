@@ -49,17 +49,18 @@ pub fn (app &App) health(mut ctx Context) veb.Result {
 pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 	mut features := ['sessions.create', 'sessions.list', 'sessions.get', 'events.sse', 'events.replay',
 		'plugins.catalog', 'plugins.links', 'plugins.components', 'mcp.servers.configured',
-		'mcp.credentials', 'mcp.oauth', 'skills.discovery', 'skills.project.trust', 'sessions.skills',
-		'sessions.skills.invoke', 'sessions.mcp_servers', 'workspace.files', 'workspace.read',
-		'workspace.search', 'workspace.read_batch', 'workspace.hashline_edit',
-		'workspace.repository_map', 'workspace.git.worktrees', 'workspace.edits.review',
-		'workspace.edits.approve', 'workspace.edits.reject', 'workspace.commands.propose',
-		'workspace.commands.review', 'workspace.commands.approve', 'workspace.commands.reject',
-		'sessions.operations.list', 'sessions.operations.global_list', 'sessions.operations.result',
-		'sessions.operations.trace.atif_v1_8', 'sessions.operations.durable_queue', 'sessions.teamwork',
-		'sessions.teamwork.refinery', 'sessions.teamwork.ci_remediation', 'sessions.diff_comments',
-		'sessions.usage.prompt_cache', 'sessions.usage.reasoning', 'session_tree', 'agent.acp.v2',
-		'agent.a2a.agent_card', 'mcp.protocol.2026_07_28', 'editor', 'lsp', 'extensions.host']
+		'mcp.credentials', 'mcp.oauth', 'mcp.registry.validate', 'sandbox.providers', 'skills.discovery',
+		'skills.project.trust', 'sessions.skills', 'sessions.skills.invoke', 'sessions.mcp_servers',
+		'workspace.files', 'workspace.read', 'workspace.search', 'workspace.read_batch',
+		'workspace.hashline_edit', 'workspace.repository_map', 'workspace.git.worktrees',
+		'workspace.edits.review', 'workspace.edits.approve', 'workspace.edits.reject',
+		'workspace.commands.propose', 'workspace.commands.review', 'workspace.commands.approve',
+		'workspace.commands.reject', 'sessions.operations.list', 'sessions.operations.global_list',
+		'sessions.operations.result', 'sessions.operations.trace.atif_v1_8',
+		'sessions.operations.durable_queue', 'sessions.teamwork', 'sessions.teamwork.refinery',
+		'sessions.teamwork.ci_remediation', 'sessions.diff_comments', 'sessions.usage.prompt_cache',
+		'sessions.usage.reasoning', 'session_tree', 'agent.acp.v2', 'agent.a2a.agent_card',
+		'mcp.protocol.2026_07_28', 'editor', 'lsp', 'extensions.host']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}

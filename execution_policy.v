@@ -595,16 +595,16 @@ fn (app &App) execution_policy_forbidden_reason(policy ExecutionPolicyTurn) ?str
 			return none
 		}
 		.auto_edit {
-			if app.allow_auto_edit {
+			if app.auto_edit_allowed() {
 				return none
 			}
-			return 'Auto-edit execution policy is disabled; start Veasel with VEASEL_ALLOW_AUTO_EDIT=1 (or VEASEL_ALLOW_AUTONOMOUS_EXECUTION=1)'
+			return 'Auto-edit execution policy is disabled; enable Auto-Edit in Settings → Execution Policy or start Veasel with VEASEL_ALLOW_AUTO_EDIT=1'
 		}
 		.sandbox_auto {
-			if app.allow_autonomous {
+			if app.autonomous_allowed() {
 				return none
 			}
-			return 'Sandbox-auto / autonomous tool execution is disabled; start Veasel explicitly with VEASEL_ALLOW_AUTONOMOUS_EXECUTION=1 for the isolated benchmark policy'
+			return 'Sandbox-auto / autonomous tool execution is disabled; enable it in Settings → Execution Policy or start Veasel with VEASEL_ALLOW_AUTONOMOUS_EXECUTION=1'
 		}
 	}
 }

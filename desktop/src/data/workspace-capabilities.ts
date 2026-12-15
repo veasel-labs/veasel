@@ -66,6 +66,62 @@ export interface McpCatalog {
   servers: ConfiguredMcpServer[];
 }
 
+export type DefaultExecutionPolicy = 'ask' | 'auto-edit' | 'sandbox-auto';
+
+export interface ExecutionPolicySettingsView {
+  allow_auto_edit: boolean;
+  allow_autonomous: boolean;
+  default_policy: DefaultExecutionPolicy;
+  effective_allow_auto_edit: boolean;
+  effective_allow_autonomous: boolean;
+  env_allow_auto_edit: boolean;
+  env_allow_autonomous: boolean;
+}
+
+export interface ExecutionPolicySettingsInput {
+  allow_auto_edit?: boolean;
+  allow_autonomous?: boolean;
+  default_policy?: DefaultExecutionPolicy;
+}
+
+export async function getExecutionPolicy(options?: {
+  baseUrl?: string | null;
+  fetcher?: typeof fetch;
+}): Promise<ExecutionPolicySettingsView> {
+  const fetcher = options?.fetcher ?? fetch;
+  const base = options?.baseUrl ?? (await resolveVeaselBackendUrl());
+  if (!base) throw new Error('Veasel backend is not connected.');
+  const response = await fetcher(`${base.replace(/\/$/, '')}/v1/config/execution-policy`, {
+    headers: { Accept: 'application/json' },
+  });
+  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+  if (!response.ok) {
+    const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
+    throw new Error(`Veasel API request failed: ${detail}`);
+  }
+  return body as ExecutionPolicySettingsView;
+}
+
+export async function updateExecutionPolicy(
+  input: ExecutionPolicySettingsInput,
+  options?: { baseUrl?: string | null; fetcher?: typeof fetch },
+): Promise<ExecutionPolicySettingsView> {
+  const fetcher = options?.fetcher ?? fetch;
+  const base = options?.baseUrl ?? (await resolveVeaselBackendUrl());
+  if (!base) throw new Error('Veasel backend is not connected.');
+  const response = await fetcher(`${base.replace(/\/$/, '')}/v1/config/execution-policy`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+  if (!response.ok) {
+    const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
+    throw new Error(`Execution policy was not updated: ${detail}`);
+  }
+  return body as ExecutionPolicySettingsView;
+}
+
 export async function veaselGet<T>(path: string, fetcher: typeof fetch = fetch): Promise<T> {
   const base = await resolveVeaselBackendUrl();
   if (!base) throw new Error('Veasel backend is not connected.');

@@ -201,6 +201,43 @@ describe("VeaselApiClient sendMessage", () => {
     await client.sendMessage("sess-1", "hi", "op-1", undefined, "ask")
     expect(JSON.parse(body)).toEqual({ content: "hi" })
   })
+
+  test("gets and updates execution policy via /v1/config/execution-policy", async () => {
+    const seen: Array<{ url: string; method: string; body?: string }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? String(init.body) : undefined,
+      })
+      return new Response(JSON.stringify({
+        allow_auto_edit: true,
+        allow_autonomous: false,
+        default_policy: "auto-edit",
+        effective_allow_auto_edit: true,
+        effective_allow_autonomous: false,
+        env_allow_auto_edit: false,
+        env_allow_autonomous: false,
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }) as typeof fetch
+
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const got = await client.getExecutionPolicy()
+    expect(got.effective_allow_auto_edit).toBe(true)
+    const updated = await client.updateExecutionPolicy({ allow_auto_edit: true, default_policy: "auto-edit" })
+    expect(updated.default_policy).toBe("auto-edit")
+    expect(seen).toEqual([
+      { url: "http://127.0.0.1:4097/v1/config/execution-policy", method: "GET", body: undefined },
+      {
+        url: "http://127.0.0.1:4097/v1/config/execution-policy",
+        method: "POST",
+        body: JSON.stringify({ allow_auto_edit: true, default_policy: "auto-edit" }),
+      },
+    ])
+  })
 })
 
 describe("VeaselApiClient turn lifecycle events", () => {

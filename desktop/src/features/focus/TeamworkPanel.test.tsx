@@ -249,10 +249,27 @@ describe('Conversation /teamwork slash interception', () => {
 
 describe('TeamworkModal', () => {
   it('supports goal entry and multi-turn scoping interview with Skip & Launch, Submit Answers, and Launch Team', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
+    const executionPolicyPayload = {
+      allow_auto_edit: true,
+      allow_autonomous: false,
+      default_policy: 'ask',
+      effective_allow_auto_edit: true,
+      effective_allow_autonomous: false,
+      env_allow_auto_edit: false,
+      env_allow_autonomous: false,
+    };
+    let postCall = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/v1/config/execution-policy')) {
+        return new Response(JSON.stringify(executionPolicyPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      postCall += 1;
+      if (postCall === 1) {
+        return new Response(
           JSON.stringify(
             makeSnapshot({
               run: {
@@ -272,23 +289,22 @@ describe('TeamworkModal', () => {
             }),
           ),
           { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify(
+          makeSnapshot({
+            run: {
+              ...makeSnapshot().run,
+              status: 'planning',
+              phase_label: 'Planning',
+              phase_index: 2,
+            },
+          }),
         ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify(
-            makeSnapshot({
-              run: {
-                ...makeSnapshot().run,
-                status: 'planning',
-                phase_label: 'Planning',
-                phase_index: 2,
-              },
-            }),
-          ),
-          { status: 202, headers: { 'Content-Type': 'application/json' } },
-        ),
+        { status: 202, headers: { 'Content-Type': 'application/json' } },
       );
+    });
 
     vi.stubGlobal('fetch', fetchMock);
     const queryClient = makeQueryClient();
@@ -323,8 +339,7 @@ describe('TeamworkModal', () => {
     await user.click(skipBtn);
     await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(1));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
+    expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:4097/v1/sessions/th_team00001/teamwork/team-1/interview',
       expect.objectContaining({
         method: 'POST',
@@ -529,12 +544,26 @@ describe('TeamworkModal', () => {
   });
 
   it('creates a thread via bridge.createThread before POST /teamwork when no thread is active', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify(makeSnapshot({ run: { ...makeSnapshot().run, status: 'planning' } })), {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/v1/config/execution-policy')) {
+        return new Response(
+          JSON.stringify({
+            allow_auto_edit: true,
+            allow_autonomous: false,
+            default_policy: 'ask',
+            effective_allow_auto_edit: true,
+            effective_allow_autonomous: false,
+            env_allow_auto_edit: false,
+            env_allow_autonomous: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify(makeSnapshot({ run: { ...makeSnapshot().run, status: 'planning' } })), {
         status: 202,
         headers: { 'Content-Type': 'application/json' },
-      }),
-    );
+      });
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     const createdThread = baseThread({ id: 'th_created_1' });
@@ -571,6 +600,189 @@ describe('TeamworkModal', () => {
       'http://127.0.0.1:4097/v1/sessions/th_created_1/teamwork',
       expect.objectContaining({ method: 'POST' }),
     );
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(1));
+  });
+
+  it('auto-enables Auto-Edit via POST /v1/config/execution-policy before launching Teamwork when effective_allow_auto_edit is false', async () => {
+    const callOrder: string[] = [];
+    let policyState = {
+      allow_auto_edit: false,
+      allow_autonomous: false,
+      default_policy: 'ask',
+      effective_allow_auto_edit: false,
+      effective_allow_autonomous: false,
+      env_allow_auto_edit: false,
+      env_allow_autonomous: false,
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      callOrder.push(`${method} ${url}`);
+      if (url.endsWith('/v1/config/execution-policy') && method === 'GET') {
+        return new Response(JSON.stringify(policyState), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/config/execution-policy') && method === 'POST') {
+        policyState = {
+          ...policyState,
+          allow_auto_edit: true,
+          effective_allow_auto_edit: true,
+        };
+        return new Response(JSON.stringify(policyState), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify(
+          makeSnapshot({
+            run: {
+              ...makeSnapshot().run,
+              status: 'planning',
+              execution_policy: 'auto-edit',
+            },
+          }),
+        ),
+        { status: 202, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const store = new FocusStore(undefined);
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={store}>
+          <TeamworkModal
+            open
+            onClose={vi.fn()}
+            thread={baseThread({ permissionMode: 'accept-edits' })}
+            snapshot={null}
+            baseUrl="http://127.0.0.1:4097"
+            forceGoalEntry
+            onLaunched={onLaunched}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    const toggle = await screen.findByRole('checkbox', {
+      name: /Teamwork edits files in isolated Git worktrees \(requires Auto-Edit\)/,
+    });
+    expect(toggle).toBeChecked();
+
+    await user.type(screen.getByLabelText('Teamwork goal'), 'Refactor API routes');
+    await user.click(screen.getByRole('button', { name: 'Skip Interview & Launch' }));
+
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(1));
+    expect(callOrder).toEqual([
+      'GET http://127.0.0.1:4097/v1/config/execution-policy',
+      'POST http://127.0.0.1:4097/v1/config/execution-policy',
+      'POST http://127.0.0.1:4097/v1/sessions/th_team00001/teamwork',
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:4097/v1/config/execution-policy',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ allow_auto_edit: true }),
+      }),
+    );
+  });
+
+  it('offers 1-click Enable Auto-Edit & Retry when Teamwork launch fails with a policy error', async () => {
+    let policyEnabled = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/v1/config/execution-policy') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            allow_auto_edit: policyEnabled,
+            allow_autonomous: false,
+            default_policy: 'ask',
+            effective_allow_auto_edit: policyEnabled,
+            effective_allow_autonomous: false,
+            env_allow_auto_edit: false,
+            env_allow_autonomous: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/config/execution-policy') && method === 'POST') {
+        policyEnabled = true;
+        return new Response(
+          JSON.stringify({
+            allow_auto_edit: true,
+            allow_autonomous: false,
+            default_policy: 'ask',
+            effective_allow_auto_edit: true,
+            effective_allow_autonomous: false,
+            env_allow_auto_edit: false,
+            env_allow_autonomous: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (!policyEnabled) {
+        return new Response(
+          JSON.stringify({
+            error:
+              'Auto-edit execution policy is disabled; enable Auto-Edit in Settings → Execution Policy or start Veasel with VEASEL_ALLOW_AUTO_EDIT=1',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify(
+          makeSnapshot({
+            run: {
+              ...makeSnapshot().run,
+              status: 'planning',
+              execution_policy: 'auto-edit',
+            },
+          }),
+        ),
+        { status: 202, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const store = new FocusStore(undefined);
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={store}>
+          <TeamworkModal
+            open
+            onClose={vi.fn()}
+            thread={baseThread({ permissionMode: 'accept-edits' })}
+            snapshot={null}
+            baseUrl="http://127.0.0.1:4097"
+            forceGoalEntry
+            onLaunched={onLaunched}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    const toggle = await screen.findByRole('checkbox', {
+      name: /Teamwork edits files in isolated Git worktrees \(requires Auto-Edit\)/,
+    });
+    await user.click(toggle);
+    expect(toggle).not.toBeChecked();
+
+    await user.type(screen.getByLabelText('Teamwork goal'), 'Build retry flow');
+    await user.click(screen.getByRole('button', { name: 'Skip Interview & Launch' }));
+
+    const retryBtn = await screen.findByRole('button', { name: 'Enable Auto-Edit & Retry' });
+    await user.click(retryBtn);
+
     await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(1));
   });
 });

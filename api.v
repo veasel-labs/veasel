@@ -376,21 +376,22 @@ mut:
 	teamwork_closing bool
 	notifications    &NotificationDispatcher = unsafe { nil }
 pub:
-	store                 &Store
-	plugin_directory      string
-	plugin_data_directory string
-	model_settings        &ModelSettingsState
-	configured_mcp        &ConfiguredMCPState
-	plugin_components     &PluginComponentState
-	mcp_credentials       &MCPCredentialState
-	mcp_oauth_pending     &MCPOAuthPendingState
-	mcp_oauth_refresh     &MCPOAuthRefreshState
-	allow_autonomous      bool
-	allow_auto_edit       bool
-	turn_facts            &TurnFactsRegistry
-	lsp_manager           &LSPManager
-	extension_host        &ExtensionHostManager
-	mcp_lazy_sessions     &MCPLazySessionRegistry
+	store                     &Store
+	plugin_directory          string
+	plugin_data_directory     string
+	model_settings            &ModelSettingsState
+	execution_policy_settings &ExecutionPolicySettingsState
+	configured_mcp            &ConfiguredMCPState
+	plugin_components         &PluginComponentState
+	mcp_credentials           &MCPCredentialState
+	mcp_oauth_pending         &MCPOAuthPendingState
+	mcp_oauth_refresh         &MCPOAuthRefreshState
+	allow_autonomous          bool
+	allow_auto_edit           bool
+	turn_facts                &TurnFactsRegistry
+	lsp_manager               &LSPManager
+	extension_host            &ExtensionHostManager
+	mcp_lazy_sessions         &MCPLazySessionRegistry
 }
 
 fn new_app(store &Store, plugin_directory string) &App {
@@ -409,6 +410,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 		plugin_directory:            plugin_directory
 		plugin_data_directory:       os.join_path(os.dir(os.real_path(plugin_directory)), 'plugin-data')
 		model_settings:              new_model_settings_state(store.model_settings_path())
+		execution_policy_settings:   new_execution_policy_settings_state(store.execution_policy_settings_path())
 		configured_mcp:              new_configured_mcp_state(store.configured_mcp_path())
 		plugin_components:           new_plugin_component_state(store.plugin_components_path())
 		mcp_credentials:             new_mcp_credential_state(store.mcp_credentials_path())

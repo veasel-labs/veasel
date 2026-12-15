@@ -87,10 +87,10 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		features << 'shell.sandbox.unsandboxed_opt_in'
 	}
 	features << 'agent.execution_policy'
-	if app.allow_auto_edit {
+	if app.auto_edit_allowed() {
 		features << 'agent.execution_policy.auto_edit'
 	}
-	if app.allow_autonomous {
+	if app.autonomous_allowed() {
 		features << 'agent.execution_policy.sandbox_auto'
 	}
 	if mcp_stdio_unsandboxed_capability() {
@@ -143,6 +143,26 @@ pub fn (app &App) update_model_settings(mut ctx Context) veb.Result {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(app.model_settings_view())
+}
+
+@['/v1/config/execution-policy'; get]
+pub fn (app &App) get_execution_policy_settings(mut ctx Context) veb.Result {
+	return ctx.json(app.execution_policy_settings_view())
+}
+
+@['/v1/config/execution-policy'; post]
+pub fn (app &App) update_execution_policy_settings(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 4_096 {
+		return json_request_error(mut ctx, 'execution policy settings request is too large')
+	}
+	input := json2.decode[ExecutionPolicySettingsInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'execution policy settings request is invalid')
+	}
+	mut state := app.execution_policy_settings
+	state.update(input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(app.execution_policy_settings_view())
 }
 
 @['/v1/config/models'; get]

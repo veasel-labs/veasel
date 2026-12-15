@@ -1372,6 +1372,67 @@
   padding-top: var(--space-2);
 }
 
+.teamworkPolicyBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--accent-gold);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  background-image: var(--hearth-surface);
+}
+
+.teamworkPolicyBox[data-state='ready'] {
+  border-left-color: var(--status-ok-fg);
+}
+
+.teamworkPolicyHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.teamworkPolicyToggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.teamworkPolicyToggle input[type='checkbox'] {
+  margin-top: 2px;
+  accent-color: var(--accent-gold);
+}
+
+.teamworkPolicyHint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.teamworkErrorBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-notice);
+  border-left: 3px solid var(--status-err-fg);
+  border-radius: var(--radius-md);
+  background: var(--surface-notice);
+}
+
+.teamworkErrorBox .startError {
+  margin: 0;
+}
+
 .teamworkEmpty {
   display: flex;
   flex-direction: column;

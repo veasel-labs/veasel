@@ -4,12 +4,14 @@ import {
   ConfirmAction,
   EmptyState,
   ErrorState,
+  Field,
   Grid,
   KeyValue,
   LoadingState,
   Mono,
   PageHeader,
   Panel,
+  Select,
   Stack,
   StatusBadge,
   Table,
@@ -17,12 +19,16 @@ import {
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
   authStatusLabel,
+  getExecutionPolicy,
   mcpPath,
   providerAuthTone,
   skillsPath,
   setMcpServerEnabled,
+  updateExecutionPolicy,
   veaselGet,
   type CliProviderStatus,
+  type DefaultExecutionPolicy,
+  type ExecutionPolicySettingsInput,
   type McpCatalog,
   type SkillCatalog,
 } from '../../data/workspace-capabilities';
@@ -31,6 +37,19 @@ import styles from './providers.module.css';
 export default function ProvidersView() {
   const { context } = useSessionContext();
   const queryClient = useQueryClient();
+  const executionPolicy = useQuery({
+    queryKey: ['veasel', 'execution-policy'],
+    queryFn: () => getExecutionPolicy(),
+    retry: false,
+  });
+  const updatePolicy = useMutation({
+    mutationFn: (input: ExecutionPolicySettingsInput) => updateExecutionPolicy(input),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['veasel', 'execution-policy'], updated);
+      void queryClient.invalidateQueries({ queryKey: ['veasel', 'execution-policy'] });
+      void queryClient.invalidateQueries({ queryKey: ['veasel', 'capabilities'] });
+    },
+  });
   const toggleMcp = useMutation({
     mutationFn: ({ server, enabled }: { server: McpCatalog['servers'][number]; enabled: boolean }) =>
       setMcpServerEnabled(server, context.workspace, enabled),
@@ -52,6 +71,7 @@ export default function ProvidersView() {
     retry: false,
   });
   const refresh = () => {
+    void executionPolicy.refetch();
     void providers.refetch();
     void skills.refetch();
     void mcp.refetch();
@@ -70,6 +90,168 @@ export default function ProvidersView() {
         }
       />
       <Stack>
+        <Panel
+          title="Execution Policy & Autonomy"
+          meta="Configured live without restarting Veasel or setting environment variables"
+        >
+          {executionPolicy.isPending ? <LoadingState label="Loading execution policy settings" /> : null}
+          {executionPolicy.isError ? (
+            <div className={styles.connectionState}>
+              <ErrorState
+                title="Execution policy settings are unavailable"
+                error={executionPolicy.error}
+                guidance="The Veasel backend is not responding, so execution policy settings could not be loaded."
+                onRetry={() => void executionPolicy.refetch()}
+                retryLabel="Retry connection"
+              />
+            </div>
+          ) : null}
+          {executionPolicy.data ? (
+            <div className={styles.policyLayout}>
+              <div className={styles.policyDefaultRow}>
+                <Field
+                  label="Default execution policy"
+                  hint="Default mode used for new sessions unless overridden per turn."
+                >
+                  {(control) => (
+                    <Select
+                      {...control}
+                      value={executionPolicy.data.default_policy}
+                      disabled={updatePolicy.isPending}
+                      onChange={(event) =>
+                        updatePolicy.mutate({
+                          default_policy: event.target.value as DefaultExecutionPolicy,
+                        })
+                      }
+                    >
+                      <option value="ask">Ask before edits</option>
+                      <option value="auto-edit">Auto-Edit</option>
+                      <option value="sandbox-auto">Autonomous (OS sandbox)</option>
+                    </Select>
+                  )}
+                </Field>
+              </div>
+
+              <div className={styles.policyCards}>
+                <article
+                  className={styles.policyCard}
+                  data-enabled={executionPolicy.data.effective_allow_auto_edit ? 'true' : 'false'}
+                >
+                  <header className={styles.policyCardHeader}>
+                    <div>
+                      <h3>Allow Auto-Edit</h3>
+                      <span className={styles.description}>Teamwork &amp; workspace edits</span>
+                    </div>
+                    <StatusBadge
+                      tone={
+                        executionPolicy.data.env_allow_auto_edit
+                          ? 'info'
+                          : executionPolicy.data.effective_allow_auto_edit
+                            ? 'ok'
+                            : 'idle'
+                      }
+                      label={
+                        executionPolicy.data.env_allow_auto_edit
+                          ? 'Enabled by env'
+                          : executionPolicy.data.effective_allow_auto_edit
+                            ? 'Enabled'
+                            : 'Disabled'
+                      }
+                    />
+                  </header>
+                  <p className={styles.summary}>
+                    Allows Teamwork and Auto-Edit turns to apply file edits inside the workspace and isolated Git
+                    worktrees. Shell commands and MCP tool calls still require approval.
+                  </p>
+                  <div className={styles.policyCardActions}>
+                    <Button
+                      role="switch"
+                      aria-checked={executionPolicy.data.effective_allow_auto_edit}
+                      aria-label="Allow Auto-Edit (Teamwork & workspace edits)"
+                      variant={executionPolicy.data.allow_auto_edit ? 'secondary' : 'primary'}
+                      size="sm"
+                      disabled={updatePolicy.isPending || executionPolicy.data.env_allow_auto_edit}
+                      busy={updatePolicy.isPending}
+                      onClick={() =>
+                        updatePolicy.mutate({
+                          allow_auto_edit: !executionPolicy.data.allow_auto_edit,
+                        })
+                      }
+                    >
+                      {executionPolicy.data.env_allow_auto_edit
+                        ? 'Locked by VEASEL_ALLOW_AUTO_EDIT'
+                        : executionPolicy.data.allow_auto_edit
+                          ? 'Disable Auto-Edit'
+                          : 'Enable Auto-Edit'}
+                    </Button>
+                  </div>
+                </article>
+
+                <article
+                  className={styles.policyCard}
+                  data-enabled={executionPolicy.data.effective_allow_autonomous ? 'true' : 'false'}
+                >
+                  <header className={styles.policyCardHeader}>
+                    <div>
+                      <h3>Allow Autonomous Execution</h3>
+                      <span className={styles.description}>OS-sandboxed shell + edits</span>
+                    </div>
+                    <StatusBadge
+                      tone={
+                        executionPolicy.data.env_allow_autonomous
+                          ? 'info'
+                          : executionPolicy.data.effective_allow_autonomous
+                            ? 'ok'
+                            : 'idle'
+                      }
+                      label={
+                        executionPolicy.data.env_allow_autonomous
+                          ? 'Enabled by env'
+                          : executionPolicy.data.effective_allow_autonomous
+                            ? 'Enabled'
+                            : 'Disabled'
+                      }
+                    />
+                  </header>
+                  <p className={styles.summary}>
+                    Permits edits and shell commands to run without prompts under the fail-closed OS sandbox
+                    (Bubblewrap, Seatbelt, or AppContainer). Commands are denied if no sandbox backend is available;
+                    enable only in trusted or isolated workspaces.
+                  </p>
+                  <div className={styles.policyCardActions}>
+                    <Button
+                      role="switch"
+                      aria-checked={executionPolicy.data.effective_allow_autonomous}
+                      aria-label="Allow Autonomous Execution (OS-sandboxed shell + edits)"
+                      variant={executionPolicy.data.allow_autonomous ? 'danger' : 'secondary'}
+                      size="sm"
+                      disabled={updatePolicy.isPending || executionPolicy.data.env_allow_autonomous}
+                      busy={updatePolicy.isPending}
+                      onClick={() =>
+                        updatePolicy.mutate({
+                          allow_autonomous: !executionPolicy.data.allow_autonomous,
+                        })
+                      }
+                    >
+                      {executionPolicy.data.env_allow_autonomous
+                        ? 'Locked by VEASEL_ALLOW_AUTONOMOUS_EXECUTION'
+                        : executionPolicy.data.allow_autonomous
+                          ? 'Disable Autonomous'
+                          : 'Enable Autonomous'}
+                    </Button>
+                  </div>
+                </article>
+              </div>
+
+              {updatePolicy.isError ? (
+                <p className={styles.notice} role="alert">
+                  {updatePolicy.error.message}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </Panel>
+
         <Panel title="Coding providers" meta="Detected on this machine through their supported CLI status contracts">
           {providers.isPending ? <LoadingState label="Checking installed provider CLIs" /> : null}
           {providers.isError ? (

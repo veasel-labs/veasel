@@ -104,3 +104,56 @@
 .footnote {
   max-width: 74ch;
 }
+
+.policyLayout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.policyDefaultRow {
+  max-width: 24rem;
+}
+
+.policyCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--space-3);
+}
+
+.policyCard {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  background-image: var(--hearth-surface);
+  box-shadow: var(--shadow-chip), var(--hearth-bevel);
+}
+
+.policyCard[data-enabled='true'] {
+  border-left-color: var(--status-ok-fg);
+}
+
+.policyCardHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.policyCardHeader h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.policyCardActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}

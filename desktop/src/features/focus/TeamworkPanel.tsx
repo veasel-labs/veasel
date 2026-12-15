@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
+import { getExecutionPolicy, updateExecutionPolicy } from '../../data/workspace-capabilities';
 import {
   cancelTeamworkRun,
   createTeamworkRun,
@@ -78,6 +79,17 @@ function phaseStepState(
   return 'upcoming';
 }
 
+function classifyExecutionPolicyError(message: string | null): 'auto-edit' | 'autonomous' | null {
+  if (!message) return null;
+  if (message.includes('VEASEL_ALLOW_AUTONOMOUS_EXECUTION') || message.includes('Sandbox-auto / autonomous')) {
+    return 'autonomous';
+  }
+  if (message.includes('VEASEL_ALLOW_AUTO_EDIT') || message.includes('Auto-edit execution policy is disabled')) {
+    return 'auto-edit';
+  }
+  return null;
+}
+
 export interface TeamworkModalDefaults {
   initialPrompt?: string;
   skipInterview?: boolean;
@@ -128,6 +140,9 @@ export function TeamworkModal({
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
+  const [enableAutoEditOnLaunch, setEnableAutoEditOnLaunch] = useState(true);
+  const [lastSkipInterview, setLastSkipInterview] = useState(false);
+  const [enablingPolicy, setEnablingPolicy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
 
@@ -144,6 +159,7 @@ export function TeamworkModal({
     if (!open) {
       setLocalSnapshot(null);
       setError(null);
+      setEnablingPolicy(false);
       interviewSubmittingRef.current = false;
       return;
     }
@@ -152,6 +168,9 @@ export function TeamworkModal({
     setProviderId(defaults?.providerId ?? '');
     setModel(defaults?.model ?? '');
     setMode(defaults?.mode ?? 'ask');
+    setEnableAutoEditOnLaunch(true);
+    setLastSkipInterview(Boolean(defaults?.skipInterview));
+    setEnablingPolicy(false);
     setRadioValues({});
     setTextValues({});
     setAdditionalNotes('');
@@ -191,6 +210,21 @@ export function TeamworkModal({
   }, [forceGoalEntry, localSnapshot, snapshot]);
 
   const isInterviewing = effectiveSnapshot?.run.status === 'interviewing';
+  const showGoalForm = !isInterviewing && (!effectiveSnapshot || forceGoalEntry);
+  const executionPolicyQuery = useQuery({
+    queryKey: ['veasel', 'execution-policy'],
+    queryFn: () => getExecutionPolicy({ baseUrl }),
+    enabled: open && showGoalForm && !localSnapshot && Boolean(baseUrl),
+    retry: false,
+  });
+  const executionPolicyData =
+    executionPolicyQuery.data &&
+    typeof executionPolicyQuery.data === 'object' &&
+    !Array.isArray(executionPolicyQuery.data) &&
+    typeof executionPolicyQuery.data.effective_allow_auto_edit === 'boolean'
+      ? executionPolicyQuery.data
+      : null;
+
   const activeProject = selectStartProject(usableProjects, project);
   const activeProvider = readyProviders.find((entry) => entry.id === providerId) ?? readyProviders[0];
 
@@ -221,14 +255,35 @@ export function TeamworkModal({
               : 'Install a supported coding agent to start.'
             : null;
 
-  const canStartGoal = Boolean(goal.trim()) && newSessionBlocker === null && !launching;
+  const canStartGoal = Boolean(goal.trim()) && newSessionBlocker === null && !launching && !enablingPolicy;
+  const policyErrorKind = classifyExecutionPolicyError(error);
 
-  const handleLaunchGoal = async (skipInterview: boolean) => {
+  const handleLaunchGoal = async (skipInterview: boolean, forceEnablePolicy?: 'auto-edit' | 'autonomous') => {
     const trimmed = goal.trim();
     if (!trimmed || launching) return;
     setError(null);
+    setLastSkipInterview(skipInterview);
     setLaunching(true);
+    if (forceEnablePolicy) {
+      setEnablingPolicy(true);
+    }
     try {
+      if (forceEnablePolicy === 'autonomous') {
+        const updatedPolicy = await updateExecutionPolicy(
+          { allow_autonomous: true, allow_auto_edit: true },
+          { baseUrl },
+        );
+        queryClient.setQueryData(['veasel', 'execution-policy'], updatedPolicy);
+        void queryClient.invalidateQueries({ queryKey: ['veasel', 'execution-policy'], refetchType: 'inactive' });
+      } else if (
+        forceEnablePolicy === 'auto-edit' ||
+        (executionPolicyData && !executionPolicyData.effective_allow_auto_edit && enableAutoEditOnLaunch)
+      ) {
+        const updatedPolicy = await updateExecutionPolicy({ allow_auto_edit: true }, { baseUrl });
+        queryClient.setQueryData(['veasel', 'execution-policy'], updatedPolicy);
+        void queryClient.invalidateQueries({ queryKey: ['veasel', 'execution-policy'], refetchType: 'inactive' });
+      }
+
       let targetThreadId = thread?.id ?? null;
       let policyMode: FocusPermissionMode | string = thread?.permissionMode ?? mode;
 
@@ -278,6 +333,7 @@ export function TeamworkModal({
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setLaunching(false);
+      setEnablingPolicy(false);
     }
   };
 
@@ -656,6 +712,48 @@ export function TeamworkModal({
             />
           </label>
 
+          {executionPolicyData ? (
+            <div
+              className={styles.teamworkPolicyBox}
+              data-state={executionPolicyData.effective_allow_auto_edit ? 'ready' : 'needs-auto-edit'}
+            >
+              <div className={styles.teamworkPolicyHeader}>
+                <strong>Execution Policy</strong>
+                <span
+                  className={styles.teamworkStatusPill}
+                  data-status={executionPolicyData.effective_allow_auto_edit ? 'completed' : 'waiting'}
+                >
+                  {executionPolicyData.effective_allow_autonomous
+                    ? 'Autonomous enabled'
+                    : executionPolicyData.effective_allow_auto_edit
+                      ? 'Auto-Edit enabled'
+                      : 'Ask before edits'}
+                </span>
+              </div>
+              {!executionPolicyData.effective_allow_auto_edit ? (
+                <>
+                  <label className={styles.teamworkPolicyToggle}>
+                    <input
+                      type="checkbox"
+                      checked={enableAutoEditOnLaunch}
+                      onChange={(event) => setEnableAutoEditOnLaunch(event.target.checked)}
+                    />
+                    <span>Teamwork edits files in isolated Git worktrees (requires Auto-Edit)</span>
+                  </label>
+                  <p className={styles.teamworkPolicyHint}>
+                    {enableAutoEditOnLaunch
+                      ? 'Auto-Edit will be enabled and saved automatically when you launch Teamwork.'
+                      : 'Enable Auto-Edit so Teamwork workers can edit isolated worktree files.'}
+                  </p>
+                </>
+              ) : (
+                <p className={styles.teamworkPolicyHint}>
+                  Workers can edit files inside isolated Git worktrees without restarting Veasel.
+                </p>
+              )}
+            </div>
+          ) : null}
+
           {newSessionBlocker ? (
             <p className={styles.startHint} role="status">
               {newSessionBlocker}
@@ -663,9 +761,21 @@ export function TeamworkModal({
           ) : null}
 
           {error ? (
-            <p className={styles.startError} role="alert">
-              {error}
-            </p>
+            <div className={styles.teamworkErrorBox} role="alert">
+              <p className={styles.startError}>{error}</p>
+              {policyErrorKind ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={launching || enablingPolicy}
+                  busy={enablingPolicy}
+                  busyLabel="Enabling…"
+                  onClick={() => void handleLaunchGoal(lastSkipInterview, policyErrorKind)}
+                >
+                  {policyErrorKind === 'autonomous' ? 'Enable Autonomous & Retry' : 'Enable Auto-Edit & Retry'}
+                </Button>
+              ) : null}
+            </div>
           ) : null}
 
           <div className={styles.teamworkModalActions}>

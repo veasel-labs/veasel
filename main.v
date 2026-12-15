@@ -325,7 +325,7 @@ fn watch_serve_shutdown_signals(mut app App, mut store Store, mut mobile MobileA
 			}
 			25 * time.millisecond {
 				if C.veasel_get_shutdown_signal() != 0 {
-					app.close()
+					app.close_sidecars_on_signal()
 					store.close() or { eprintln('veasel: unable to close session store') }
 					mobile.reset()
 					exit(0)

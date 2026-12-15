@@ -703,6 +703,19 @@ fn (mut app App) close() {
 	shell_slots.destroy()
 }
 
+fn (mut app App) close_sidecars_on_signal() {
+	if app.notifications != unsafe { nil } {
+		mut dispatcher := app.notifications
+		dispatcher.stop()
+		app.notifications = unsafe { nil }
+	}
+	app.close_shell_operations()
+	mut lsp := app.lsp_manager
+	lsp.close()
+	mut exthost := app.extension_host
+	exthost.close()
+}
+
 @['/v1/sessions/:id/workspace/edits'; get]
 pub fn (app &App) list_workspace_edits(mut ctx Context, id string) veb.Result {
 	_ := app.store.get_session(id) or {

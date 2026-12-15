@@ -154,6 +154,16 @@ pub:
 	query string
 }
 
+struct StructuralSearchInput {
+pub:
+	session_id  string @[json: 'session_id'; omitempty]
+	directory   string @[omitempty]
+	pattern     string
+	lang        string @[omitempty]
+	path        string @[omitempty]
+	max_results int    @[json: 'max_results'; omitempty]
+}
+
 struct LSPPositionInput {
 pub:
 	session_id string @[json: 'session_id'; omitempty]
@@ -1246,6 +1256,35 @@ pub fn (app &App) post_lsp_definition(mut ctx Context) veb.Result {
 	return ctx.json(result)
 }
 
+@['/v1/workspace/structural-search'; post]
+pub fn (app &App) post_workspace_structural_search(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Structural search request exceeds the size limit')
+	}
+	input := json2.decode[StructuralSearchInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Request body must be valid JSON')
+	}
+	root, _ := app.resolve_lsp_workspace_root(input.session_id, input.directory) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	if root.len == 0 {
+		return json_request_error(mut ctx, 'session_id or directory is required')
+	}
+	result := workspace_structural_search(root, StructuralSearchOptions{
+		pattern:     input.pattern
+		lang:        input.lang
+		path:        input.path
+		max_results: input.max_results
+	}) or { return json_request_error(mut ctx, err.msg()) }
+	return ctx.json(result)
+}
+
 @['/v1/plugins'; get]
 pub fn (app &App) list_plugins(mut ctx Context) veb.Result {
 	project_directory := project_directory_for_skills(ctx.query['directory'] or { '' })
@@ -1453,6 +1492,34 @@ pub fn (app &App) remove_configured_mcp_server(mut ctx Context, name string) veb
 	return ctx.json(ConfiguredMCPRemoval{
 		removed: name
 	})
+}
+
+@['/v1/mcp/registry/validate'; get]
+pub fn (app &App) validate_mcp_registry(mut ctx Context) veb.Result {
+	result := validate_mcp_registry_query_params(ctx.query) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/mcp/registry/parse'; post]
+pub fn (app &App) parse_mcp_registry(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_mcp_registry_document_bytes {
+		return json_request_error(mut ctx, 'MCP registry document exceeds the size limit')
+	}
+	query_expected := ctx.query['expected_sha256'] or { '' }
+	raw_doc, expected_sha256 := decode_mcp_registry_parse_request(ctx.req.data, query_expected) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	result := parse_and_verify_mcp_registry_server_json(raw_doc, expected_sha256) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(result)
+}
+
+@['/v1/sandbox/providers'; get]
+pub fn (app &App) list_sandbox_providers(mut ctx Context) veb.Result {
+	return ctx.json(probe_sandbox_providers())
 }
 
 @['/v1/plugins/links'; get]

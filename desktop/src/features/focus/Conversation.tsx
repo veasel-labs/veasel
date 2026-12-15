@@ -12,6 +12,12 @@ import { useFocusBridge, useFocusStore, useFocusTimeline } from '../../data/focu
 import { parseTeamworkCommand, type TeamworkParsedCommand } from '../../data/teamwork';
 import type { FocusApprovalDecision, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Button, PixelIcon } from '../../ui';
+import {
+  appendPromptText,
+  consumePendingPromptInjection,
+  FOCUS_INJECT_PROMPT_EVENT,
+  type FocusInjectPromptDetail,
+} from './composerBridge';
 import { approvalQuestion, MODE_OPTIONS, relativeTime, STATUS_LABEL } from './labels';
 import { Markdown } from './Markdown';
 import { usePromptStash } from './promptStashStore';
@@ -396,7 +402,13 @@ export function Conversation({
 
   useEffect(() => {
     activeThreadId.current = thread.id;
-    setDraft(focusStore.getDraft(thread.id));
+    let initialDraft = focusStore.getDraft(thread.id);
+    const pending = consumePendingPromptInjection(thread.id);
+    if (pending) {
+      initialDraft = appendPromptText(initialDraft, pending.text);
+      focusStore.setDraft(thread.id, initialDraft);
+    }
+    setDraft(initialDraft);
     setStashOpen(false);
     setDragActive(false);
     setFindOpen(false);
@@ -405,6 +417,28 @@ export function Conversation({
     setFindFilterOnly(false);
     pinned.current = true;
     composer.current?.focus();
+  }, [focusStore, thread.id]);
+
+  useEffect(() => {
+    const onInjectPrompt = (event: Event) => {
+      const detail = (event as CustomEvent<FocusInjectPromptDetail | undefined>).detail;
+      if (!detail || !detail.text) return;
+      if (detail.threadId && detail.threadId !== thread.id) return;
+      consumePendingPromptInjection(thread.id);
+      if (detail.persistedToStore && detail.threadId === thread.id) {
+        setDraft(focusStore.getDraft(thread.id));
+      } else {
+        const current = focusStore.getDraft(thread.id);
+        const next = appendPromptText(current, detail.text);
+        setDraft(next);
+        focusStore.setDraft(thread.id, next);
+      }
+      if (detail.focusComposer !== false) {
+        requestAnimationFrame(() => composer.current?.focus());
+      }
+    };
+    window.addEventListener(FOCUS_INJECT_PROMPT_EVENT, onInjectPrompt);
+    return () => window.removeEventListener(FOCUS_INJECT_PROMPT_EVENT, onInjectPrompt);
   }, [focusStore, thread.id]);
 
   useEffect(() => {

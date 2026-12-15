@@ -16,6 +16,14 @@
   grid-template-columns: 15rem minmax(0, 1fr) minmax(22rem, 34%);
 }
 
+.focus[data-preview='open'][data-inspector='closed'] {
+  grid-template-columns: 15rem minmax(0, 1fr) minmax(22rem, 38%);
+}
+
+.focus[data-preview='open'][data-inspector='open'] {
+  grid-template-columns: 15rem minmax(0, 1fr) minmax(20rem, 26%) minmax(20rem, 30%);
+}
+
 /* ---------- Sessions list ---------- */
 
 .threads {
@@ -2208,4 +2216,83 @@
 .worldToggleLink:hover {
   background: var(--surface-hover);
   border-color: var(--accent-gold);
+}
+
+/* ---------- Chat-to-PTY Quick Toggle & Split Preview ---------- */
+
+.conversationStageHost {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.conversationStageHost[hidden] {
+  display: none;
+}
+
+.ptyStage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-terminal);
+}
+
+.ptyStageBar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--surface-chrome-raised);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.ptyStageGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ptyStageTitle {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--text-secondary);
+}
+
+.ptyStageHost {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ptyStageEmpty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+}
+
+.previewSidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border-default);
+  background: var(--surface-panel);
 }

@@ -51,6 +51,7 @@ mcp_oauth_flow_test.v
 mcp_oauth_listener_test.v
 mcp_oauth_test.v
 mcp_oauth_tokens_test.v
+mcp_registry_client_test.v
 mcp_stdio_fail_closed_test.v
 mobile_pairing_test.v
 model_context_test.v
@@ -83,6 +84,7 @@ provider_retry_after_test.v
 provider_usage_test.v
 refinery_queue_test.v
 repository_map_recall_test.v
+sandbox_provider_test.v
 session_compaction_test.v
 session_operation_order_test.v
 session_preferences_test.v
@@ -91,6 +93,7 @@ session_turn_failure_test.v
 shadow_checkpoint_test.v
 skills_discovery_test.v
 store_open_test.v
+structural_search_test.v
 subagent_child_shell_test.v
 subagent_http_routing_test.v
 subagent_runtime_test.v

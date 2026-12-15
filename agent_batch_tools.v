@@ -40,8 +40,8 @@ pub:
 fn batch_read_tools_definition() AgentToolDefinition {
 	return AgentToolDefinition{
 		name:           'batch_read_tools'
-		description:    'Execute up to 16 read-only workspace tools (workspace_read_file/workspace_read, workspace_search, workspace_list_files/workspace_list, workspace_git_status, workspace_git_diff) in a single round-trip with execution-policy enforcement and bounded output.'
-		raw_parameters: '{"type":"object","properties":{"calls":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string"},"tool":{"type":"string","enum":["workspace_read_file","workspace_read","workspace_search","workspace_list_files","workspace_list","workspace_git_status","workspace_git_diff"]},"arguments":{"type":"object"}},"required":["tool"]}}},"required":["calls"]}'
+		description:    'Execute up to 16 read-only workspace tools (workspace_read_file/workspace_read, workspace_search, workspace_structural_search, workspace_list_files/workspace_list, workspace_git_status, workspace_git_diff) in a single round-trip with execution-policy enforcement and bounded output.'
+		raw_parameters: '{"type":"object","properties":{"calls":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string"},"tool":{"type":"string","enum":["workspace_read_file","workspace_read","workspace_search","workspace_structural_search","workspace_list_files","workspace_list","workspace_git_status","workspace_git_diff"]},"arguments":{"type":"object"}},"required":["tool"]}}},"required":["calls"]}'
 	}
 }
 
@@ -52,6 +52,7 @@ fn batch_read_tool_canonical_name(name string) ?string {
 	return match name.trim_space() {
 		'workspace_read_file', 'workspace_read' { 'workspace_read_file' }
 		'workspace_search' { 'workspace_search' }
+		'workspace_structural_search' { 'workspace_structural_search' }
 		'workspace_list_files', 'workspace_list' { 'workspace_list_files' }
 		'workspace_git_status' { 'workspace_git_status' }
 		'workspace_git_diff' { 'workspace_git_diff' }
@@ -61,7 +62,8 @@ fn batch_read_tool_canonical_name(name string) ?string {
 
 fn batch_read_tool_target_arg(canonical_tool string, args map[string]json2.Any) string {
 	return match canonical_tool {
-		'workspace_read_file', 'workspace_list_files', 'workspace_git_diff' {
+		'workspace_read_file', 'workspace_list_files', 'workspace_git_diff',
+		'workspace_structural_search' {
 			string_tool_argument(args, 'path') or { '' }
 		}
 		'workspace_search' {
@@ -135,6 +137,13 @@ fn execute_single_batch_read_tool(root string, canonical_tool string, args map[s
 				return error('The workspace search query is invalid.')
 			}
 			return json2.encode[WorkspaceSearchResult](search)
+		}
+		'workspace_structural_search' {
+			opts := parse_structural_search_tool_arguments(args)!
+			search := workspace_structural_search(root, opts) or {
+				return error('Workspace structural search failed: ${err.msg()}')
+			}
+			return json2.encode[StructuralSearchResult](search)
 		}
 		'workspace_list_files' {
 			if args.len > 1 {

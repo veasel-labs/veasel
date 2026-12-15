@@ -105,12 +105,40 @@ fn validate_ci_remediation_git_args(args []string) ! {
 	}
 }
 
+fn escape_ci_diagnostics_tag(text string) string {
+	target := ci_diagnostics_close.to_lower()
+	if text.len < target.len {
+		return text
+	}
+	mut chunks := []string{}
+	mut last := 0
+	mut i := 0
+	for i <= text.len - target.len {
+		if text[i] == `<` && text[i..i + target.len].to_lower() == target {
+			if i > last {
+				chunks << text[last..i]
+			}
+			chunks << '[closed-tag]'
+			i += target.len
+			last = i
+			continue
+		}
+		i++
+	}
+	if last == 0 {
+		return text
+	}
+	if last < text.len {
+		chunks << text[last..]
+	}
+	return chunks.join('')
+}
+
 fn format_untrusted_ci_diagnostics(pr_ref string, logs string, review_comments []string) (string, string) {
 	secrets := trace_secret_env_values()
 	safe_pr := redact_trace_text(pr_ref.trim_space(), secrets)
 	bounded_logs := truncate_utf8_bytes(logs, max_ci_logs_bytes)
-	safe_logs := redact_trace_text(bounded_logs, secrets).replace(ci_diagnostics_close,
-		'[closed-tag]')
+	safe_logs := escape_ci_diagnostics_tag(redact_trace_text(bounded_logs, secrets))
 	mut parts := []string{}
 	if safe_pr.len > 0 {
 		parts << 'PR/Check Ref: ${safe_pr}'
@@ -121,8 +149,8 @@ fn format_untrusted_ci_diagnostics(pr_ref string, logs string, review_comments [
 	if review_comments.len > 0 {
 		mut comment_lines := ['PR Review Comments:']
 		for comment in review_comments {
-			cleaned := redact_trace_text(truncate_utf8_bytes(comment.trim_space(), 2048),
-				secrets).replace(ci_diagnostics_close, '[closed-tag]')
+			cleaned := escape_ci_diagnostics_tag(redact_trace_text(truncate_utf8_bytes(comment.trim_space(),
+				2048), secrets))
 			if cleaned.len > 0 {
 				comment_lines << '- ${cleaned}'
 			}
@@ -314,13 +342,15 @@ fn (app &App) trigger_ci_remediation(session_id string, team_id string,
 			false, ''
 		}
 	}
-	is_final_attempt := (prior_attempts + 1) >= max_attempts && !dispatched && dispatch_err.len > 0
-	status := if is_final_attempt {
+	is_final_attempt := (prior_attempts + 1) >= max_attempts && !dispatched
+	status := if dispatched {
+		'dispatched'
+	} else if is_final_attempt {
 		'needs_you'
 	} else if dispatch_err.len > 0 {
 		'failed'
 	} else {
-		'dispatched'
+		'no_model'
 	}
 	run, all_runs := store.record_ci_remediation_attempt(team_id, session_id, pr_ref,
 		max_attempts, status, excerpt, is_final_attempt)!

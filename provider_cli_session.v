@@ -105,12 +105,43 @@ pub fn run_claude_cli_turn(command string, cwd string, permission_mode string,
 pub fn run_claude_cli_turn_observed(command string, cwd string, permission_mode string,
 	resume_session_id string, user_text string, timeout_ms int,
 	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn, facts &TurnFacts, cancel CliCancelFn) !ProviderCliTurnResult {
+	return run_claude_cli_turn_observed_with_env(command, cwd, permission_mode, resume_session_id,
+		user_text, timeout_ms, on_text_delta, decide, facts, cancel, map[string]string{})
+}
+
+fn worker_cli_child_env(extra_env map[string]string, worker_token string) map[string]string {
+	mut env := extra_env.clone()
+	if worker_token.len > 0 {
+		env[worker_token_env] = worker_token
+	}
+	return env
+}
+
+fn apply_worker_cli_env(mut process os.Process, extra_env map[string]string) {
+	if extra_env.len == 0 {
+		return
+	}
+	mut merged := os.environ()
+	for key, value in extra_env {
+		merged[key] = value
+	}
+	if (extra_env[worker_token_env] or { '' }).len > 0 {
+		merged.delete(api_token_env)
+	}
+	process.set_environment(merged)
+}
+
+pub fn run_claude_cli_turn_observed_with_env(command string, cwd string, permission_mode string,
+	resume_session_id string, user_text string, timeout_ms int,
+	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn, facts &TurnFacts, cancel CliCancelFn,
+	extra_env map[string]string) !ProviderCliTurnResult {
 	mut observed := unsafe { facts }
 	if facts != unsafe { nil } {
 		observed.set_effects_observed(true)
 	}
 	mut process := os.new_process(command)
 	process.set_args(claude_cli_args(permission_mode, resume_session_id))
+	apply_worker_cli_env(mut process, extra_env)
 	if cwd.len > 0 {
 		process.set_work_folder(cwd)
 	}
@@ -384,9 +415,7 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		} else {
 			map[string]string{}
 		}
-		if config.worker_token.len > 0 {
-			acp_env[worker_token_env] = config.worker_token
-		}
+		acp_env = worker_cli_child_env(acp_env, config.worker_token)
 		acp_turn := run_acp_cli_turn_cancellable_with_env(spec.exec, ['acp'], cwd,
 			acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,
 			timeout_ms, on_text_delta, decide, config.cli_cancel, acp_env)!
@@ -403,9 +432,10 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		}
 	}
 	if spec.protocol == 'app-server' {
-		codex_turn := run_codex_cli_turn_cancellable_observed(spec.exec, cwd, permission_mode,
-			cli_model, safe_resume_id, prompt, timeout_ms, on_text_delta, decide, config.cli_cancel,
-			config.turn_facts)!
+		codex_env := worker_cli_child_env(map[string]string{}, config.worker_token)
+		codex_turn := run_codex_cli_turn_cancellable_observed_with_env(spec.exec, cwd,
+			permission_mode, cli_model, safe_resume_id, prompt, timeout_ms, on_text_delta,
+			decide, config.cli_cancel, config.turn_facts, codex_env)!
 		if codex_turn.outcome != 'completed' {
 			return error(codex_cli_turn_error(spec.name, codex_turn.outcome))
 		}
@@ -421,8 +451,10 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 			provider_attempts: 1
 		}
 	}
-	turn := run_claude_cli_turn_observed(spec.exec, cwd, permission_mode, safe_resume_id,
-		prompt, timeout_ms, on_text_delta, decide, config.turn_facts, config.cli_cancel)!
+	claude_env := worker_cli_child_env(map[string]string{}, config.worker_token)
+	turn := run_claude_cli_turn_observed_with_env(spec.exec, cwd, permission_mode, safe_resume_id,
+		prompt, timeout_ms, on_text_delta, decide, config.turn_facts, config.cli_cancel,
+		claude_env)!
 	if turn.outcome != 'completed' {
 		return error('installed CLI ${spec.name} turn ${turn.outcome}')
 	}

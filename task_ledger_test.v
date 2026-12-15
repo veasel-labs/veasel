@@ -325,4 +325,20 @@ fn test_headless_tasks_cli_parsing_and_http_json_round_trip() {
 	assert graph.tasks.len == 2
 	assert graph.edges.len == 1
 	assert graph.ready_ids == ['cli-2']
+
+	// Verify veasel tasks helper prefers VEASEL_WORKER_TOKEN over api-token on disk.
+	prior_wt := os.getenv_opt(worker_token_env)
+	os.setenv(worker_token_env, 'vwk_preferred_worker_token', true)
+	defer {
+		if v := prior_wt {
+			os.setenv(worker_token_env, v, true)
+		} else {
+			os.unsetenv(worker_token_env)
+		}
+	}
+	disk_dir := os.join_path(root, 'fake-data')
+	os.mkdir_all(disk_dir) or { panic(err) }
+	os.write_file(os.join_path(disk_dir, api_token_file_name), 'z'.repeat(64)) or { panic(err) }
+	os.chmod(os.join_path(disk_dir, api_token_file_name), 0o600) or {}
+	assert (discover_headless_tasks_auth_header(disk_dir) or { '' }) == 'Bearer vwk_preferred_worker_token'
 }

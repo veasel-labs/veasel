@@ -328,6 +328,7 @@ struct MobileAuthState {
 mut:
 	mu               sync.RwMutex
 	pairing_enabled  bool
+	scheme           string = 'http'
 	allowed_hosts    []string
 	allowed_origins  []string
 	store            &Store = unsafe { nil }
@@ -347,6 +348,7 @@ fn (mut m MobileAuthState) configure_pairing(bind_ip string, port int, scheme st
 	mut hosts := []string{}
 	mut origins := []string{}
 	norm_ip := bind_ip.trim_space().to_lower()
+	eff_scheme := if scheme == 'https' { 'https' } else { 'http' }
 	if norm_ip.len > 0 && norm_ip != '0.0.0.0' && norm_ip != '::' {
 		host_base := if norm_ip.contains(':') && !norm_ip.starts_with('[') {
 			'[${norm_ip}]'
@@ -357,7 +359,6 @@ fn (mut m MobileAuthState) configure_pairing(bind_ip string, port int, scheme st
 		if port > 0 {
 			hosts << '${host_base}:${port}'
 		}
-		eff_scheme := if scheme == 'https' { 'https' } else { 'http' }
 		origins << '${eff_scheme}://${host_base}'
 		if port > 0 {
 			origins << '${eff_scheme}://${host_base}:${port}'
@@ -365,6 +366,7 @@ fn (mut m MobileAuthState) configure_pairing(bind_ip string, port int, scheme st
 	}
 	m.mu.lock()
 	m.pairing_enabled = true
+	m.scheme = eff_scheme
 	m.allowed_hosts = hosts
 	m.allowed_origins = origins
 	m.store = unsafe { store }
@@ -376,6 +378,7 @@ fn (mut m MobileAuthState) configure_pairing(bind_ip string, port int, scheme st
 fn (mut m MobileAuthState) reset() {
 	m.mu.lock()
 	m.pairing_enabled = false
+	m.scheme = 'http'
 	m.allowed_hosts = []string{}
 	m.allowed_origins = []string{}
 	m.store = unsafe { nil }
@@ -393,6 +396,13 @@ fn (mut m MobileAuthState) is_pairing_enabled() bool {
 	enabled := m.pairing_enabled
 	m.mu.runlock()
 	return enabled
+}
+
+fn (mut m MobileAuthState) pairing_scheme() string {
+	m.mu.rlock()
+	scheme := m.scheme
+	m.mu.runlock()
+	return if scheme == 'https' { 'https' } else { 'http' }
 }
 
 fn (mut m MobileAuthState) server_key_material() ([]u8, string) {
@@ -491,7 +501,7 @@ fn (mut m MobileAuthState) record_pairing_failure(key string, now_unix i64) (boo
 	defer {
 		m.mu.unlock()
 	}
-	if m.rate_entries.len >= mobile_pairing_rate_limit_max_buckets {
+	if key !in m.rate_entries && m.rate_entries.len >= mobile_pairing_rate_limit_max_buckets {
 		mut expired := []string{}
 		for k, v in m.rate_entries {
 			if now_unix - v.window_start > mobile_pairing_window_seconds && v.locked_until <= now_unix {
@@ -502,7 +512,26 @@ fn (mut m MobileAuthState) record_pairing_failure(key string, now_unix i64) (boo
 			m.rate_entries.delete(k)
 		}
 		if m.rate_entries.len >= mobile_pairing_rate_limit_max_buckets {
-			m.rate_entries.clear()
+			mut unlocked_victim := ''
+			mut unlocked_oldest := i64(0)
+			mut locked_victim := ''
+			mut locked_earliest := i64(0)
+			for k, v in m.rate_entries {
+				if v.locked_until <= now_unix {
+					if unlocked_victim.len == 0 || v.window_start < unlocked_oldest {
+						unlocked_victim = k
+						unlocked_oldest = v.window_start
+					}
+				} else if locked_victim.len == 0 || v.locked_until < locked_earliest {
+					locked_victim = k
+					locked_earliest = v.locked_until
+				}
+			}
+			if unlocked_victim.len > 0 {
+				m.rate_entries.delete(unlocked_victim)
+			} else if locked_victim.len > 0 {
+				m.rate_entries.delete(locked_victim)
+			}
 		}
 	}
 	mut entry := m.rate_entries[key] or {

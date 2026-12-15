@@ -896,6 +896,10 @@
 
   async function completePairing(code, serverPubKey, label) {
     clearStatus();
+    var pinnedSpk = (serverPubKey || '').trim();
+    if (!pinnedSpk) {
+      throw new Error('Server public key (#spk) is required from QR code to verify pairing.');
+    }
     var kp = await generateKeyPair();
     var res = await fetch('/v1/mobile/pair/complete', {
       method: 'POST',
@@ -910,9 +914,12 @@
     if (!res.ok) {
       throw new Error(body.error || ('Pairing failed (HTTP ' + res.status + ')'));
     }
+    if (body.server_pubkey && body.server_pubkey.trim() !== pinnedSpk) {
+      throw new Error('Server public key mismatch: pairing response key does not match pinned #spk.');
+    }
     var tempSession = {
       deviceId: body.device_id,
-      serverPubKey: body.server_pubkey || serverPubKey.trim(),
+      serverPubKey: pinnedSpk,
       privSeedB64u: kp.privSeedB64u,
       pubB64u: kp.pubB64u,
       jwkPriv: kp.jwkPriv

@@ -1286,11 +1286,39 @@ fn extract_ts_method_symbol(trimmed string, brace_depth int) ?(string, string) {
 	return 'method', name
 }
 
+fn repository_map_char_literal_end(raw string, start int) ?int {
+	if start + 2 < raw.len && raw[start + 1] != `'` && raw[start + 1] != `\\`
+		&& raw[start + 2] == `'` {
+		return start + 3
+	}
+	if start + 1 < raw.len && raw[start + 1] == `\\` {
+		if start + 3 < raw.len && raw[start + 3] == `'` {
+			return start + 4
+		}
+		if start + 5 < raw.len && raw[start + 2] == `x` && raw[start + 5] == `'` {
+			return start + 6
+		}
+		if start + 4 < raw.len && raw[start + 2] == `u` && raw[start + 3] == `{` {
+			limit := if start + 14 < raw.len { start + 14 } else { raw.len }
+			for j in start + 4 .. limit {
+				if raw[j] == `}` && j + 1 < raw.len && raw[j + 1] == `'` {
+					return j + 2
+				}
+				if raw[j] == ` ` || raw[j] == `\t` {
+					break
+				}
+			}
+		}
+	}
+	return none
+}
+
 fn extract_brace_symbol_spans(lower_path string, content string) []RepositorySymbolSpan {
 	is_c_like := lower_path.ends_with('.c') || lower_path.ends_with('.h')
 		|| lower_path.ends_with('.cpp') || lower_path.ends_with('.cc')
 		|| lower_path.ends_with('.cxx') || lower_path.ends_with('.hpp')
 		|| lower_path.ends_with('.hh')
+	is_char_literal_lang := lower_path.ends_with('.rs') || is_c_like
 	is_ts_like := lower_path.ends_with('.ts') || lower_path.ends_with('.tsx')
 		|| lower_path.ends_with('.js') || lower_path.ends_with('.jsx')
 		|| lower_path.ends_with('.mjs') || lower_path.ends_with('.cjs')
@@ -1412,7 +1440,20 @@ fn extract_brace_symbol_spans(lower_path string, content string) []RepositorySym
 				i++
 				continue
 			}
-			if ch == `"` || ch == `'` {
+			if ch == `"` {
+				in_quote = ch
+				i++
+				continue
+			}
+			if ch == `'` {
+				if is_char_literal_lang {
+					if end_pos := repository_map_char_literal_end(raw, i) {
+						i = end_pos
+					} else {
+						i++
+					}
+					continue
+				}
 				in_quote = ch
 				i++
 				continue

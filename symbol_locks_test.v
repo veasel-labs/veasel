@@ -458,4 +458,76 @@ fn test_worker_token_mcp_attribution_audit_and_http_least_privilege_acl() {
 	locked := json2.decode[SymbolIntentLock](r_lock.body) or { panic(err) }
 	// Server forces worker_id from verified token claims, ignoring spoofed body worker_id!
 	assert locked.worker_id == 'implementer-1'
+
+	// Path traversal & absolute paths MUST fail closed with 400 Bad Request, not 201 Created.
+	for bad_path in ['../../etc/passwd', '/etc/passwd', './../etc/passwd', 'dir\\file.v'] {
+		r_bad := http.fetch(
+			url:    'http://127.0.0.1:${port}/v1/locks/symbols'
+			method: .post
+			header: w_hdr
+			data:   json2.encode(SymbolLockAcquireInput{
+				path:        bad_path
+				symbol_name: '*'
+			})
+		) or { panic(err) }
+		assert r_bad.status_code == 400, 'path ${bad_path} must return 400, got ${r_bad.status_code}'
+	}
+
+	// Literal './' prefix strips cleanly to valid relative path.
+	r_dot_slash := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/locks/symbols'
+		method: .post
+		header: w_hdr
+		data:   json2.encode(SymbolLockAcquireInput{
+			path:        './b.v'
+			symbol_name: 'bar'
+		})
+	) or { panic(err) }
+	assert r_dot_slash.status_code == 201
+	dot_locked := json2.decode[SymbolIntentLock](r_dot_slash.body) or { panic(err) }
+	assert dot_locked.path == 'b.v'
+}
+
+fn test_standalone_subagent_lock_identity_matches_minted_worker_id() {
+	root := os.join_path(os.temp_dir(), 'veasel-standalone-subagent-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	workspace := symbol_locks_init_test_repo(root)
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	parent := store.create_session(SessionInput{ title: 'Parent', directory: workspace }) or {
+		panic(err)
+	}
+	parent_op := uuid.new_v4().str()
+	_ = store.create_session_operation(parent.id, parent_op) or { panic(err) }
+	run := store.create_subagent_run(parent.id, parent_op, 'standalone-1', 'implementer', 1,
+		'Standalone Impl', workspace) or { panic(err) }
+	derived_worker_id := 'implementer-${run.id[..8]}'
+
+	_ = store.acquire_symbol_intent_lock_in_root(workspace, SymbolLockAcquireInput{
+		session_id:  run.child_session_id
+		worker_id:   derived_worker_id
+		path:        'mod.v'
+		symbol_name: 'alpha'
+	}) or { panic(err) }
+
+	// Same standalone subagent editing its own locked symbol must NOT self-conflict.
+	own_edit := 'module main\n\nfn alpha() int {\n\treturn 42\n}\n\nfn beta() int {\n\treturn 2\n}\n'
+	store.check_symbol_intent_conflicts_in_root(workspace, 'mod.v', own_edit, run.child_session_id,
+		'') or { panic('standalone subagent holding lock must not self-conflict: ${err}') }
+
+	// Different worker editing alpha still conflicts.
+	mut conflicted := false
+	store.check_symbol_intent_conflicts_in_root(workspace, 'mod.v', own_edit, '', 'other-worker') or {
+		conflicted = err.msg().contains(derived_worker_id)
+	}
+	assert conflicted
+
+	// Verify worker CLI env helper strips VEASEL_API_TOKEN and sets VEASEL_WORKER_TOKEN.
+	env_map := worker_cli_child_env({
+		'CUSTOM_FLAG': '1'
+	}, 'vwk_test_token')
+	assert env_map[worker_token_env] == 'vwk_test_token'
+	assert env_map['CUSTOM_FLAG'] == '1'
 }

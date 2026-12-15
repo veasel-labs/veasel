@@ -62,7 +62,17 @@ pub:
 }
 
 fn normalize_symbol_lock_path(raw string) string {
-	return raw.trim_space().replace('\\', '/').trim_left('./').trim_right('/')
+	mut clean := raw.trim_space()
+	if clean.contains('\\') || clean.starts_with('/') {
+		return clean
+	}
+	for clean.starts_with('./') {
+		clean = clean[2..]
+	}
+	for clean.len > 1 && clean.ends_with('/') {
+		clean = clean[..clean.len - 1]
+	}
+	return clean
 }
 
 fn symbol_lock_from_row(row sqlite.Row) SymbolIntentLock {
@@ -136,9 +146,15 @@ fn (mut store Store) acquire_symbol_intent_lock_at(root string, input SymbolLock
 	if worker_id.len == 0 || worker_id.len > 128 {
 		return error('worker_id is required')
 	}
-	rel_path := normalize_symbol_lock_path(input.path)
-	if rel_path.len == 0 || rel_path.len > 4096 || os.is_abs_path(rel_path)
-		|| rel_path.contains('\x00') {
+	raw_path := input.path.trim_space()
+	if raw_path.len == 0 || raw_path.len > 4096 || raw_path.contains('\x00')
+		|| raw_path.contains('\\') || raw_path.starts_with('/') || os.is_abs_path(raw_path)
+		|| raw_path.split('/').any(it == '..') {
+		return error('path must be a non-empty relative path')
+	}
+	rel_path := normalize_symbol_lock_path(raw_path)
+	if rel_path.len == 0 || rel_path.len > 4096 || rel_path.starts_with('/')
+		|| os.is_abs_path(rel_path) || rel_path.contains('\x00') {
 		return error('path must be a non-empty relative path')
 	}
 	for seg in rel_path.split('/') {
@@ -361,19 +377,25 @@ fn (mut store Store) resolve_actor_worker_identity_unlocked(session_id string) (
 	if session_id.trim_space().len == 0 {
 		return '', ''
 	}
-	rows := store.db.exec_param_many('SELECT id, parent_session_id FROM subagent_runs WHERE child_session_id = ? LIMIT 1',
+	rows := store.db.exec_param_many('SELECT id, parent_session_id, agent_id FROM subagent_runs WHERE child_session_id = ? LIMIT 1',
 		[session_id]) or { return session_id, '' }
 	if rows.len != 1 {
 		return '', session_id
 	}
 	run_id := rows[0].val(0)
 	parent_sid := rows[0].val(1)
+	agent_id := rows[0].val(2).trim_space()
+	fallback_worker := if agent_id.len > 0 && run_id.len >= 8 {
+		'${agent_id}-${run_id[..8]}'
+	} else {
+		run_id
+	}
 	m_rows := store.db.exec_param_many('SELECT name FROM teamwork_members WHERE subagent_run_id = ? LIMIT 1',
-		[run_id]) or { return run_id, parent_sid }
+		[run_id]) or { return fallback_worker, parent_sid }
 	if m_rows.len == 1 {
 		return m_rows[0].val(0), parent_sid
 	}
-	return run_id, parent_sid
+	return fallback_worker, parent_sid
 }
 
 fn (mut store Store) check_symbol_intent_conflicts_for_edit(relative_path string, old_content string,

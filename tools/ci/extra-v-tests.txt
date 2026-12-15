@@ -93,6 +93,7 @@ session_turn_failure_test.v
 shadow_checkpoint_test.v
 skills_discovery_test.v
 store_open_test.v
+structural_search_test.v
 subagent_child_shell_test.v
 subagent_http_routing_test.v
 subagent_runtime_test.v

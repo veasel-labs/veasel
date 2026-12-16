@@ -153,23 +153,71 @@ export interface MessageResponse {
   message: string;
 }
 
-/** Workspace people/<id>.json, validated by the V backend before persistence. */
+export type PersonHarnessId =
+  | 'veasel'
+  | 'claude-code'
+  | 'codex'
+  | 'opencode'
+  | 'agy'
+  | 'copilot-cli'
+  | 'cursor-agent'
+  | 'muse'
+  | 'pi'
+  | 'goose'
+  | 'aider'
+  | 'qwen-code'
+  | 'custom';
+
+export type PersonPermissionMode = 'ask' | 'accept-edits' | 'plan' | 'bypass';
+
+export interface PersonPermissions {
+  allow_tools?: string[];
+  deny_tools?: string[];
+  allow_auto_edit?: boolean;
+  allow_autonomous?: boolean;
+}
+
+export interface PersonAvatar {
+  character?: string;
+  accent?: string;
+  sprite?: string;
+  outfit?: string;
+  hat?: string;
+  accessory?: string;
+}
+
+export interface PersonBudget {
+  max_tokens?: number;
+  max_cost_usd?: number;
+  max_seconds?: number;
+}
+
+/** Workspace people/<id>.json + Veasel SQLite person_configs, merged transparently by /v1/people*. */
 export interface Person {
   spec: 'agent-toolkit/person@1';
   id: string;
   name: string;
   role: string;
   goal: string;
+  notes?: string;
   archived: boolean;
   definition_id?: string;
-  avatar?: { character?: string; accent?: string };
+  avatar?: PersonAvatar;
+  harness?: PersonHarnessId;
+  custom_command?: string;
+  cli_flags?: string[];
+  system_prompt?: string;
   preferred_provider?: string;
   preferred_model?: string;
+  permission_mode?: PersonPermissionMode;
+  permissions?: PersonPermissions;
   capabilities?: string[];
   skills?: string[];
   mcp_servers?: string[];
+  studio_bindings?: string[];
+  project_bindings?: string[];
   isolation?: 'inherited' | 'worktree' | 'session';
-  budget?: { max_tokens?: number; max_cost_usd?: number; max_seconds?: number };
+  budget?: PersonBudget;
   import_source?: {
     spec: 'munder-difflin/hire@1';
     id?: string;
@@ -180,6 +228,29 @@ export interface Person {
     original_character?: string;
     original_accent?: string;
   };
+}
+
+export interface PersonWriteOptions {
+  confirm_bypass?: boolean;
+}
+
+export interface PersonStartRequest {
+  workspace: string;
+  directory?: string;
+  project_id?: string;
+  provider?: string;
+  model?: string;
+  harness?: PersonHarnessId | string;
+  custom_command?: string;
+  cli_flags?: string[];
+  system_prompt?: string;
+  permission_mode?: PersonPermissionMode;
+  permissions?: PersonPermissions;
+  skills?: string[];
+  mcp_servers?: string[];
+  budget?: PersonBudget;
+  confirm_bypass?: boolean;
+  pty_id?: string;
 }
 
 export interface PeopleResponse {
@@ -235,6 +306,16 @@ export interface PersonStartResponse {
     created_at: string;
     preferred_provider?: string;
     preferred_model?: string;
+    permission_mode?: string;
+    person_id?: string;
+    harness?: string;
+    custom_command?: string;
+    cli_flags?: string[];
+    system_prompt?: string;
+    permissions?: PersonPermissions;
+    skills?: string[];
+    mcp_servers?: string[];
+    budget?: PersonBudget;
   };
 }
 
@@ -545,6 +626,154 @@ export interface ModelInfo {
 export interface ModelsResponse {
   ok: boolean;
   models: ModelInfo[];
+}
+
+export interface ModelProviderPreset {
+  id: string;
+  name: string;
+  description: string;
+  protocol: 'openai-compatible' | 'openai-responses' | 'anthropic' | 'gemini' | 'installed-cli' | string;
+  base_url: string;
+  environment_key: string;
+  documentation_url?: string;
+  requires_api_key: boolean;
+}
+
+export interface ModelProfileState {
+  model: string;
+  base_url: string;
+  api_key_saved: boolean;
+  max_output_tokens: number;
+}
+
+export interface ModelSettingsCliStatus {
+  id: string;
+  name: string;
+  exec: string;
+  protocol: string;
+  installed: boolean;
+  version: string;
+  auth_probe_present: boolean;
+  auth_state: 'verified' | 'signed-out' | 'probe-present' | 'probe-missing' | 'unknown';
+  auth_method?: string;
+  account_mode?: string;
+  auth_error?: string;
+  permission_modes: string[];
+  session_resume_verified: boolean;
+  usage_reporting: string;
+  status?: 'verified' | 'experimental' | 'blocked' | string;
+  launchable?: boolean;
+  launch_reason?: string;
+}
+
+export interface ModelSettingsView {
+  active_provider: string;
+  active_model?: string;
+  active_provider_source?: string;
+  profiles: Record<string, ModelProfileState>;
+  providers: ModelProviderPreset[];
+  secret_store: 'keychain' | 'file' | string;
+  secret_store_error?: string;
+  configured_providers?: string[];
+  cli_providers?: ModelSettingsCliStatus[];
+  model_ready?: boolean;
+}
+
+export interface ModelSettingsInput {
+  provider: string;
+  model: string;
+  base_url: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  max_output_tokens?: number;
+}
+
+export interface ModelCatalogEntry {
+  id: string;
+  name: string;
+  input_per_mtok?: number;
+  output_per_mtok?: number;
+  cost_unit?: string;
+  context_tokens?: number;
+  data_use_notice?: string;
+}
+
+export interface ModelCatalogView {
+  provider: string;
+  models: ModelCatalogEntry[];
+}
+
+export interface ModelCatalogInput {
+  provider: string;
+  base_url?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+}
+
+export interface DiscoveredSkillSummary {
+  key: string;
+  name: string;
+  description: string;
+  source: string;
+  scope: string;
+  root: string;
+  allowed_tools_declared: boolean;
+  allowed_tools: string[];
+}
+
+export interface DiscoveredSkillRoot {
+  path: string;
+  source: string;
+  scope: string;
+  label: string;
+}
+
+export interface DiscoveredSkillsCatalog {
+  skills: DiscoveredSkillSummary[];
+  diagnostics: Array<{ code?: string; message?: string; severity?: string }>;
+  roots: DiscoveredSkillRoot[];
+}
+
+export interface ConfiguredMcpServerView {
+  name: string;
+  scope: 'user' | 'project' | 'project-import' | string;
+  config_file?: string;
+  enabled: boolean;
+  transport: 'stdio' | 'streamable-http' | string;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env_keys?: string[];
+  url_origin?: string;
+  header_names?: string[];
+  credential?: string;
+}
+
+export interface ConfiguredMcpCatalog {
+  scope: 'user' | 'mixed' | string;
+  path?: string;
+  project_path?: string;
+  import_paths?: string[];
+  servers: ConfiguredMcpServerView[];
+}
+
+export interface PluginLibraryEntryView {
+  id: string;
+  version: string;
+  license: string;
+  trust: string;
+  review: string;
+  installable: boolean;
+  installable_reason: string;
+  opt_in_required: boolean;
+  permissions_summary: string;
+  installed: boolean;
+  review_provenance_valid?: boolean;
+}
+
+export interface PluginLibraryCatalogView {
+  name: string;
+  entries: PluginLibraryEntryView[];
 }
 
 export interface SwarmRecipeView {

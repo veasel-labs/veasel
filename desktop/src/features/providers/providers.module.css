@@ -253,3 +253,118 @@
   font-weight: 500;
   color: var(--text-primary);
 }
+
+.catalogLayout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.catalogToolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.catalogSearchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.catalogSearchRow > :first-child {
+  flex: 1 1 18rem;
+}
+
+.catalogScopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.catalogSplit {
+  display: grid;
+  grid-template-columns: minmax(16rem, 0.9fr) minmax(20rem, 1.1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.catalogList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 28rem;
+  overflow: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.catalogItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  border-left: 3px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalogItem[data-selected='true'] {
+  border-color: var(--border-strong);
+  border-left-color: var(--accent-gold);
+  background: var(--surface-selected);
+}
+
+.catalogItemTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.catalogItemBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.catalogDetail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  background-image: var(--hearth-surface);
+  box-shadow: var(--shadow-chip), var(--hearth-bevel);
+}
+
+.catalogCheckbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.catalogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+@media (max-width: 920px) {
+  .catalogSplit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

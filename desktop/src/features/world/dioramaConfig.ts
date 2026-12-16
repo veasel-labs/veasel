@@ -286,6 +286,44 @@ export function resolveCreativeWorkstationId(roleOrName: string): CreativeWorkst
   return 'director-desk';
 }
 
+export function resolveForgeStationId(haystack: string): ForgeStation['id'] {
+  const hay = haystack.toLowerCase();
+  if (/ci|test|build|lint|check|remed|furnace/.test(hay)) return 'furnace';
+  if (/merge|pr|queue|anvil|review/.test(hay)) return 'anvil';
+  if (/quench|release|done|deploy|ship/.test(hay)) return 'quench-trough';
+  return 'smithing-bench';
+}
+
+export function resolvePersonStudioScenes(
+  studioBindings?: readonly string[] | null,
+  role?: string | null,
+): DioramaSceneId[] {
+  const scenes = new Set<DioramaSceneId>();
+  for (const raw of studioBindings ?? []) {
+    const token = raw.trim().toLowerCase();
+    if (!token) continue;
+    if (token === 'village' || token === 'engineering-village') scenes.add('village');
+    else if (token === 'studio' || token === 'guild-studio' || token === 'engineering') scenes.add('studio');
+    else if (token === 'forge' || token === 'refinery-forge') scenes.add('forge');
+    else if (token === 'creative-studio' || token === 'social-studio' || token === 'creative' || token === 'social') {
+      scenes.add('creative-studio');
+    }
+  }
+  if (scenes.size > 0) return [...scenes];
+
+  // Fallback by role when explicit studio_bindings are unset: always visible on village grounds + role room
+  scenes.add('village');
+  const lower = (role ?? '').toLowerCase();
+  if (/creative|director|social|media|video|audio|brand|community|edit|motion/.test(lower)) {
+    scenes.add('creative-studio');
+  } else if (/forge|ci|release|sec|ops|infra|audit|merge|deploy/.test(lower)) {
+    scenes.add('forge');
+  } else {
+    scenes.add('studio');
+  }
+  return [...scenes];
+}
+
 export const STUDIO_WORKSTATIONS: readonly StudioWorkstation[] = [
   {
     id: 'architecture-table',

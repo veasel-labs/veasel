@@ -208,28 +208,279 @@ function defaultEventStream(url: string, onEvent: (type: string, data: string) =
 /** How often a running turn is checked for new or decided approvals. */
 const APPROVAL_POLL_MS = 1_000;
 
-const PROVIDER_IDS: FocusProviderId[] = ['claude', 'codex', 'opencode', 'muse', 'cursor-agent'];
+const PROVIDER_IDS: FocusProviderId[] = ['claude', 'codex', 'opencode', 'muse', 'cursor-agent', 'agy', 'copilot-cli'];
+
+const CLI_LABELS: Record<string, string> = {
+  claude: 'Claude Code',
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  muse: 'Muse',
+  'cursor-agent': 'Cursor Agent',
+  agy: 'Antigravity CLI (agy)',
+  'copilot-cli': 'GitHub Copilot CLI',
+  pi: 'Pi',
+  goose: 'Goose',
+  aider: 'Aider',
+  'qwen-code': 'Qwen Code',
+  veasel: 'Veasel',
+};
+
+const WIRED_CLI_PROTOCOLS = new Set([
+  'stream-json',
+  'app-server',
+  'acp',
+  'cursor-stream-json',
+  'agy-stream-json',
+  'copilot-headless',
+  'pi-json',
+  'goose-headless',
+  'aider-headless',
+  'qwen-stream-json',
+]);
+
+const KNOWN_PROVIDER_IDS = new Set<string>([
+  'claude',
+  'claude-code',
+  'codex',
+  'opencode',
+  'muse',
+  'cursor-agent',
+  'agy',
+  'gemini-cli',
+  'copilot-cli',
+  'pi',
+  'goose',
+  'aider',
+  'qwen-code',
+  'veasel',
+  'custom',
+  // Catalog HTTP providers (synced with docs/openapi.yaml ModelSettings provider enum)
+  '302-ai',
+  '302ai',
+  'abacus',
+  'abliteration-ai',
+  'above',
+  'agentrouter',
+  'agnes',
+  'ai-router',
+  'ai21',
+  'aiand',
+  'aimlapi',
+  'ainetcafe',
+  'aixy',
+  'aki-io',
+  'alibaba',
+  'alibaba-cn',
+  'alibaba-coding-plan',
+  'alibaba-coding-plan-cn',
+  'alibaba-token-plan',
+  'alibaba-token-plan-cn',
+  'ambient',
+  'amd',
+  'anthropic',
+  'anyapi',
+  'arcee',
+  'atomic-chat',
+  'auriko',
+  'bailing',
+  'baseten',
+  'bee',
+  'berget',
+  'blueclaw',
+  'bothub',
+  'cerebras',
+  'chutes',
+  'clarifai',
+  'claudinio',
+  'cline-pass',
+  'cloudferro-sherlock',
+  'cloudflare-workers-ai',
+  'coralbricks',
+  'cortecs',
+  'crof',
+  'crossmodel',
+  'crusoe',
+  'daoxe',
+  'dashscope',
+  'deepinfra',
+  'deepseek',
+  'digitalocean',
+  'dinference',
+  'drun',
+  'ebcloud',
+  'echo',
+  'edenai',
+  'empiriolabs',
+  'engy',
+  'evroc',
+  'fastrouter',
+  'fireworks',
+  'fireworks-ai',
+  'friendli',
+  'frogbot',
+  'gemini',
+  'github-copilot',
+  'gmi-cloud',
+  'gmicloud',
+  'greenpt',
+  'groq',
+  'helicone',
+  'hetzner',
+  'hpc-ai',
+  'huggingface',
+  'hyper',
+  'hyperbolic',
+  'iflowcn',
+  'impossibl',
+  'inception',
+  'inceptron',
+  'inco',
+  'inference',
+  'inferx',
+  'io-net',
+  'iteracompute',
+  'jalapeno',
+  'jiekou',
+  'kenari',
+  'kilo',
+  'kimi-code-plan-cn',
+  'kimi-code-plan-global',
+  'klokintegration',
+  'kosmik',
+  'kuae-cloud-coding-plan',
+  'lilac',
+  'llama',
+  'llama-cpp',
+  'llmgateway',
+  'llmgateway-providers',
+  'llmtech',
+  'llmtr',
+  'lmstudio',
+  'localai',
+  'longcat',
+  'lowrouter',
+  'lucidquery',
+  'meganova',
+  'melious',
+  'meta',
+  'minimax',
+  'mistral',
+  'mixlayer',
+  'moark',
+  'modal',
+  'model-oracle-ai',
+  'modelis',
+  'modelscope',
+  'moonshot',
+  'moonshotai',
+  'moonshotai-cn',
+  'morph',
+  'nan',
+  'nano-gpt',
+  'nearai',
+  'nebius',
+  'neuralwatt',
+  'nova',
+  'novita',
+  'novita-ai',
+  'nvidia',
+  'oci',
+  'ofox',
+  'ollama',
+  'ollama-cloud',
+  'openai',
+  'openai-compatible',
+  'openai-responses',
+  'opencode-go',
+  'openreason',
+  'openrouter',
+  'opper',
+  'orcarouter',
+  'ovhcloud',
+  'pareto',
+  'pendra',
+  'perplexity',
+  'pioneer',
+  'poe',
+  'poolside',
+  'prime',
+  'qihang-ai',
+  'qiniu-ai',
+  'regolo-ai',
+  'requesty',
+  'routing-run',
+  'runinfra',
+  'sakana',
+  'sambanova',
+  'sarvam',
+  'scaleway',
+  'scnet-token-plan',
+  'scx-ai',
+  'sensenova',
+  'siliconflow',
+  'siliconflow-cn',
+  'stackit',
+  'stepfun',
+  'stepfun-ai',
+  'stepfun-ai-step-plan',
+  'stepfun-step-plan',
+  'submodel',
+  'synthetic',
+  'tempr',
+  'tencent-coding-plan',
+  'tencent-token-plan',
+  'tencent-tokenhub',
+  'tensorx',
+  'the-grid-ai',
+  'tinfoil',
+  'together',
+  'tokengo',
+  'tokenrouter',
+  'trustedrouter',
+  'umans-ai',
+  'umans-ai-coding-plan',
+  'unorouter',
+  'upstage',
+  'vancine',
+  'venice',
+  'vercel',
+  'vispark',
+  'vllm',
+  'volcengine',
+  'volcengine-coding-plan',
+  'vultr',
+  'wallaby',
+  'wandb',
+  'xai',
+  'xiaomi',
+  'xiaomi-token-plan-ams',
+  'xiaomi-token-plan-cn',
+  'xiaomi-token-plan-sgp',
+  'xpersona',
+  'zai',
+  'zai-coding-plan',
+  'zeldoc',
+  'zenifra',
+  'zenmux',
+  'zhipuai',
+  'zhipuai-coding-plan',
+]);
 
 const PERMISSION_MODES: FocusPermissionMode[] = ['ask', 'accept-edits', 'plan', 'bypass'];
 
 function toVeaselProviderId(provider: FocusThreadProviderId): string | null {
+  if (!provider || provider === 'unknown') return null;
   if (provider === 'claude') return 'claude-code';
-  if (provider === 'codex' || provider === 'opencode' || provider === 'muse' || provider === 'cursor-agent')
-    return provider;
-  return null;
+  return provider;
 }
 
-/** Veasel CLI provider ids (`claude-code`, …) collapse to Focus provider ids. */
+/** Veasel CLI provider ids (`claude-code`, …) and configured HTTP provider ids collapse to Focus provider ids. */
 export function toFocusProviderId(veaselProvider: string | null | undefined): FocusProviderId | 'unknown' {
+  if (!veaselProvider) return 'unknown';
   if (veaselProvider === 'claude-code' || veaselProvider === 'claude') return 'claude';
-  if (
-    veaselProvider === 'codex' ||
-    veaselProvider === 'opencode' ||
-    veaselProvider === 'muse' ||
-    veaselProvider === 'cursor-agent'
-  ) {
-    return veaselProvider;
-  }
+  if (veaselProvider === 'gemini-cli' || veaselProvider === 'agy') return 'agy';
+  if (KNOWN_PROVIDER_IDS.has(veaselProvider)) return veaselProvider as FocusProviderId;
   return 'unknown';
 }
 
@@ -613,22 +864,13 @@ export function createVeaselFocusBridge(options: {
   }
 
   return {
-    // Provider facts come from GET /v1/providers/cli. Only native CLI status
-    // commands can map sign-in to 'ready'; file presence alone stays unknown.
+    // Provider facts come from GET /v1/providers/cli and GET /v1/config/model.
+    // Only native CLI status commands can map sign-in to 'ready'; file presence alone stays unknown.
     async providers(): Promise<FocusProviderStatus[]> {
       const checkedAt = new Date().toISOString();
       const fallback: FocusProviderStatus[] = PROVIDER_IDS.map((id) => ({
         id,
-        label:
-          id === 'claude'
-            ? 'Claude Code'
-            : id === 'codex'
-              ? 'Codex'
-              : id === 'muse'
-                ? 'Muse'
-                : id === 'cursor-agent'
-                  ? 'Cursor Agent'
-                  : 'OpenCode',
+        label: CLI_LABELS[id] ?? id,
         installed: false,
         binary: null,
         version: null,
@@ -638,61 +880,189 @@ export function createVeaselFocusBridge(options: {
         models: [],
         capabilities: {
           sessions: id !== 'cursor-agent',
-          approvals: id !== 'cursor-agent',
-          interrupt: id !== 'cursor-agent',
+          approvals: true,
+          interrupt: true,
           resume: id !== 'cursor-agent',
           modelSwitch: false,
         },
-        launchBlocker:
-          id === 'cursor-agent'
-            ? 'Cursor Agent is discovered but not launchable until Veasel implements ACP authenticate(cursor_login) and verifies permission handling.'
-            : null,
+        launchBlocker: id === 'cursor-agent' ? 'Cursor Agent requires verified launch gate.' : null,
+        category: 'cli',
         checkedAt,
       }));
-      const statuses = await request<VeaselCliProviderStatus[]>('/v1/providers/cli').catch(() => null);
-      if (!statuses || !Array.isArray(statuses)) return fallback;
-      return fallback.map((base) => {
-        const status = statuses.find(
-          (entry) => entry.id === base.id || (entry.id === 'claude-code' && base.id === 'claude'),
-        );
-        if (!status) return base;
-        return {
-          ...base,
-          installed: status.installed,
-          binary: status.installed ? status.exec : null,
-          version: status.version || null,
-          auth:
-            status.auth_state === 'verified'
-              ? ('ready' as const)
-              : status.auth_state === 'signed-out'
-                ? ('signed-out' as const)
-                : ('unknown' as const),
-          authDetail: providerAuthDetail(status),
-          launchBlocker:
-            status.id === 'cursor-agent' && status.launchable !== true
-              ? status.launch_reason || 'Veasel has not verified Cursor ACP authentication and permission handling.'
-              : status.launchable === false
-                ? status.launch_reason || 'This runner is not launchable.'
-                : null,
-          signInHint:
-            status.auth_state === 'signed-out'
-              ? status.id === 'claude-code'
-                ? 'claude'
-                : status.id === 'codex'
-                  ? 'codex login'
-                  : null
+      const [statuses, modelSettings] = await Promise.all([
+        request<VeaselCliProviderStatus[]>('/v1/providers/cli').catch(() => null),
+        request<{
+          active_provider?: string;
+          active_model?: string;
+          configured_providers?: string[];
+          profiles?: Record<string, { model?: string; base_url?: string; api_key_saved?: boolean }>;
+          providers?: Array<{ id: string; name: string; requires_api_key?: boolean }>;
+        }>('/v1/config/model').catch(() => null),
+      ]);
+
+      const cliList: FocusProviderStatus[] = [];
+      if (statuses && Array.isArray(statuses)) {
+        const seenCli = new Set<string>();
+        const mapCliStatus = (status: VeaselCliProviderStatus): FocusProviderStatus => {
+          const focusId: FocusProviderId =
+            status.id === 'claude-code'
+              ? 'claude'
+              : status.id === 'gemini-cli'
+                ? 'agy'
+                : (status.id as FocusProviderId);
+          const launchable = status.id === 'cursor-agent' ? status.launchable === true : status.launchable !== false;
+          const wired = WIRED_CLI_PROTOCOLS.has(status.protocol);
+          return {
+            id: focusId,
+            label: status.name || CLI_LABELS[focusId] || focusId,
+            installed: status.installed,
+            binary: status.installed ? status.exec : null,
+            version: status.version || null,
+            auth:
+              status.auth_state === 'verified'
+                ? ('ready' as const)
+                : status.auth_state === 'signed-out'
+                  ? ('signed-out' as const)
+                  : ('unknown' as const),
+            authDetail: providerAuthDetail(status),
+            launchBlocker: !launchable
+              ? status.launch_reason ||
+                (status.id === 'cursor-agent'
+                  ? 'Cursor Agent launch gate is not verified.'
+                  : 'This runner is not launchable.')
               : null,
-          capabilities: {
-            ...base.capabilities,
-            // Only wired protocols may claim structured sessions.
-            sessions:
-              (status.id === 'cursor-agent' ? status.launchable === true : status.launchable !== false) &&
-              (status.protocol === 'stream-json' || status.protocol === 'app-server' || status.protocol === 'acp'),
-            resume: status.session_resume_verified,
-            permissionModes: PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode)),
-          },
+            signInHint:
+              status.auth_state === 'signed-out'
+                ? status.id === 'claude-code'
+                  ? 'claude'
+                  : status.id === 'codex'
+                    ? 'codex login'
+                    : status.id === 'agy'
+                      ? 'agy login'
+                      : status.id === 'copilot-cli'
+                        ? 'copilot'
+                        : status.id === 'cursor-agent'
+                          ? 'cursor-agent login'
+                          : status.id === 'muse'
+                            ? 'muse login'
+                            : null
+                : null,
+            models: [],
+            capabilities: {
+              sessions: launchable && wired,
+              approvals: true,
+              interrupt: true,
+              resume: status.session_resume_verified,
+              modelSwitch: false,
+              permissionModes: PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode)),
+            },
+            category: 'cli',
+            checkedAt,
+          };
         };
-      });
+
+        for (const base of fallback) {
+          const status = statuses.find(
+            (entry) => entry.id === base.id || (entry.id === 'claude-code' && base.id === 'claude'),
+          );
+          if (status) {
+            seenCli.add(status.id);
+            cliList.push(mapCliStatus(status));
+          } else {
+            cliList.push(base);
+          }
+        }
+        for (const status of statuses) {
+          if (seenCli.has(status.id)) continue;
+          seenCli.add(status.id);
+          KNOWN_PROVIDER_IDS.add(status.id);
+          cliList.push(mapCliStatus(status));
+        }
+      } else {
+        cliList.push(...fallback);
+      }
+
+      const cliModelTargets = cliList.filter((item) => item.installed && item.capabilities.sessions);
+      if (cliModelTargets.length > 0) {
+        const fetchedCliModels = await Promise.all(
+          cliModelTargets.map(async (item) => {
+            const queryProvider = toVeaselProviderId(item.id) ?? item.id;
+            const cat = await request<{ models?: Array<{ id: string; name?: string }> }>(
+              `/v1/config/models?provider=${encodeURIComponent(queryProvider)}`,
+            ).catch(() => null);
+            return {
+              item,
+              models: Array.isArray(cat?.models)
+                ? cat.models.map((entry) => ({ id: entry.id, label: entry.name || entry.id }))
+                : [],
+            };
+          }),
+        );
+        for (const { item, models } of fetchedCliModels) {
+          if (models.length > 0) item.models = models;
+        }
+      }
+
+      if (modelSettings && Array.isArray(modelSettings.providers)) {
+        const installedCliIds = new Set(cliList.filter((item) => item.installed).map((item) => item.id));
+        const configured = new Set(modelSettings.configured_providers ?? []);
+        if (modelSettings.active_provider) configured.add(modelSettings.active_provider);
+
+        const httpPresets = modelSettings.providers.filter((preset) => {
+          KNOWN_PROVIDER_IDS.add(preset.id);
+          return !installedCliIds.has(preset.id) && configured.has(preset.id);
+        });
+
+        const httpCatalogResults = await Promise.all(
+          httpPresets.map(async (preset) => {
+            const cat = await request<{ models?: Array<{ id: string; name?: string }> }>(
+              `/v1/config/models?provider=${encodeURIComponent(preset.id)}`,
+            ).catch(() => null);
+            return [preset.id, Array.isArray(cat?.models) ? cat.models : []] as const;
+          }),
+        );
+        const httpCatalogMap = new Map<string, Array<{ id: string; name?: string }>>(httpCatalogResults);
+
+        for (const preset of httpPresets) {
+          const profile = modelSettings.profiles?.[preset.id];
+          const models: Array<{ id: string; label: string }> = [];
+          const seenModels = new Set<string>();
+          if (profile?.model) {
+            seenModels.add(profile.model);
+            models.push({ id: profile.model, label: profile.model });
+          }
+          for (const entry of httpCatalogMap.get(preset.id) ?? []) {
+            if (seenModels.has(entry.id)) continue;
+            seenModels.add(entry.id);
+            models.push({ id: entry.id, label: entry.name || entry.id });
+          }
+          cliList.push({
+            id: preset.id as FocusProviderId,
+            label: preset.name,
+            installed: true,
+            binary: null,
+            version: null,
+            auth: 'ready',
+            authDetail:
+              preset.id === modelSettings.active_provider ? 'Active HTTP AI provider' : 'Configured HTTP AI provider',
+            signInHint: null,
+            models,
+            capabilities: {
+              sessions: true,
+              approvals: true,
+              interrupt: true,
+              resume: true,
+              modelSwitch: true,
+              permissionModes: ['ask', 'accept-edits', 'plan', 'bypass'],
+            },
+            launchBlocker: null,
+            category: 'http',
+            checkedAt,
+          });
+        }
+      }
+
+      return cliList;
     },
 
     async listThreads(): Promise<FocusThread[]> {

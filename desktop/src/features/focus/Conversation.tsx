@@ -376,7 +376,8 @@ export function Conversation({
   const running =
     thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'awaiting-input';
   const waitingForTurn = (running && !provider?.capabilities?.sendWhileRunning) || Boolean(approval || userInput);
-  const providerLabel = provider?.label ?? 'The agent';
+  const providerLabel =
+    provider?.label ?? (thread.provider && thread.provider !== 'unknown' ? thread.provider : 'The agent');
 
   const registerTurnRef = useCallback((turnNumber: number, node: HTMLElement | null) => {
     if (node) turnRefs.current.set(turnNumber, node);

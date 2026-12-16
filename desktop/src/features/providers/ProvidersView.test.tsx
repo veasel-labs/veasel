@@ -395,3 +395,172 @@ describe('ProvidersView Runtime & Workspace Controls panel', () => {
     expect(within(panel).getByLabelText('Extension host runtime')).not.toBeDisabled();
   });
 });
+
+describe('ProvidersView AI Providers & Models (/connect parity)', () => {
+  it('merges HTTP providers and agy CLI harness, fetches live models, and persists API key/model updates', async () => {
+    const postedModels: Array<Record<string, unknown>> = [];
+    let modelState = {
+      active_provider: 'anthropic',
+      active_model: 'claude-sonnet-4-5',
+      secret_store: 'keychain',
+      configured_providers: ['anthropic'],
+      model_ready: true,
+      profiles: {
+        anthropic: {
+          model: 'claude-sonnet-4-5',
+          base_url: 'https://api.anthropic.com',
+          api_key_saved: true,
+          max_output_tokens: 0,
+        },
+      },
+      providers: [
+        {
+          id: 'anthropic',
+          name: 'Anthropic',
+          description: 'Claude Messages API',
+          protocol: 'anthropic',
+          base_url: 'https://api.anthropic.com',
+          environment_key: 'ANTHROPIC_API_KEY',
+          requires_api_key: true,
+        },
+        {
+          id: 'openrouter',
+          name: 'OpenRouter',
+          description: 'Multi-model gateway',
+          protocol: 'openai-compatible',
+          base_url: 'https://openrouter.ai/api/v1',
+          environment_key: 'OPENROUTER_API_KEY',
+          requires_api_key: true,
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/v1/config/execution-policy')) {
+        return new Response(
+          JSON.stringify({
+            allow_auto_edit: false,
+            allow_autonomous: false,
+            default_policy: 'ask',
+            effective_allow_auto_edit: false,
+            effective_allow_autonomous: false,
+            env_allow_auto_edit: false,
+            env_allow_autonomous: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/providers/cli')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'agy',
+              name: 'Antigravity CLI',
+              exec: 'agy',
+              protocol: 'acp',
+              installed: true,
+              version: '1.5.30',
+              auth_probe_present: true,
+              auth_state: 'probe-present',
+              auth_method: '',
+              account_mode: '',
+              auth_error: '',
+              permission_modes: ['ask', 'accept-edits', 'plan', 'bypass'],
+              session_resume_verified: true,
+              usage_reporting: 'adapter-reported',
+              launchable: true,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/config/model') && method === 'GET') {
+        return new Response(JSON.stringify(modelState), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/config/model') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        postedModels.push(body);
+        modelState = {
+          ...modelState,
+          active_provider: String(body.provider),
+          active_model: String(body.model),
+          configured_providers: ['anthropic', String(body.provider)],
+        };
+        return new Response(JSON.stringify(modelState), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/config/models')) {
+        return new Response(
+          JSON.stringify({
+            provider: 'openrouter',
+            models: [
+              {
+                id: 'openai/gpt-5',
+                name: 'GPT-5 via OpenRouter',
+                context_tokens: 128000,
+                input_per_mtok: 2.5,
+                output_per_mtok: 10,
+                cost_unit: 'usd_per_million_tokens',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/skills')) {
+        return new Response(JSON.stringify({ skills: [], diagnostics: [], roots: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/mcp-servers')) {
+        return new Response(JSON.stringify({ scope: 'user', servers: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const panel = await screen.findByRole('region', { name: 'AI Providers & Models' });
+    expect(await within(panel).findByRole('option', { name: /Antigravity CLI/ })).toBeInTheDocument();
+
+    const search = within(panel).getByLabelText('Search AI providers and CLI harnesses');
+    await user.type(search, 'openrouter');
+    const orOption = within(panel).getByRole('option', { name: /OpenRouter/ });
+    await user.click(orOption);
+
+    await user.type(within(panel).getByLabelText('API Key'), 'sk-or-test');
+    await user.click(within(panel).getByRole('button', { name: 'Fetch models' }));
+    const discoveredSelect = await within(panel).findByLabelText('Discovered models');
+    await user.selectOptions(discoveredSelect, 'openai/gpt-5');
+    await user.click(within(panel).getByRole('button', { name: 'Connect & Activate' }));
+
+    await waitFor(() =>
+      expect(postedModels).toContainEqual(
+        expect.objectContaining({
+          provider: 'openrouter',
+          model: 'openai/gpt-5',
+          api_key: 'sk-or-test',
+        }),
+      ),
+    );
+  });
+});

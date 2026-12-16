@@ -42,4 +42,31 @@ describe('providerBlocker', () => {
       'Cursor Agent is discovered but not launchable until ACP authentication and permission handling are verified.';
     expect(providerBlocker(provider({ id: 'cursor-agent', launchBlocker: reason }))).toBe(reason);
   });
+
+  it('allows launchable agy, copilot-cli, and configured HTTP AI providers', () => {
+    expect(providerBlocker(provider({ id: 'agy', label: 'Antigravity CLI (agy)' }))).toBeNull();
+    expect(providerBlocker(provider({ id: 'copilot-cli', label: 'GitHub Copilot CLI' }))).toBeNull();
+    expect(
+      providerBlocker(
+        provider({
+          id: 'anthropic',
+          label: 'Anthropic',
+          binary: null,
+          version: null,
+          auth: 'ready',
+          category: 'http',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      providerBlocker(
+        provider({
+          id: 'agy',
+          label: 'Antigravity CLI (agy)',
+          auth: 'signed-out',
+          signInHint: 'agy login',
+        }),
+      ),
+    ).toMatch(/agy login/);
+  });
 });

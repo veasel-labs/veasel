@@ -1,9 +1,25 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useAgents, useLibrarySkills, useMcpProviders, useProviders } from '../../data/catalog';
+import {
+  useAgents,
+  useCliProviders,
+  useConfiguredMcpServers,
+  useDiscoveredSkills,
+  useModelSettings,
+  useProviderModels,
+} from '../../data/catalog';
+import { useProjects } from '../../data/projects';
+import { useStudios } from '../../data/studios';
 import { requireClient, useBackend } from '../../data/backend';
-import { errorMessage, type Person, type PersonSession } from '../../lib/api';
+import { PERSON_HARNESS_CATALOG, isReadyLocalCli } from '../../data/workspace-capabilities';
+import {
+  errorMessage,
+  type Person,
+  type PersonHarnessId,
+  type PersonPermissionMode,
+  type PersonSession,
+} from '../../lib/api';
 import { qk } from '../../lib/query/keys';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -27,7 +43,14 @@ import {
 import styles from './people.module.css';
 import { reviewMunderHire, type MunderReview } from './importMunder';
 import { PersonStartDialog } from './PersonStartDialog';
-import { personCharacter } from './avatar';
+import {
+  PERSON_ACCESSORIES,
+  PERSON_CHARACTERS,
+  PERSON_HATS,
+  PERSON_OUTFITS,
+  PERSON_SPRITES,
+  personCharacter,
+} from './avatar';
 import { personSessionStatusLabel } from '../../data/personSessionStatus';
 import { activePersonSessionsForWorkspace, selectActivePersonSession } from '../../data/personSessionScope';
 import { ReferenceMultiSelect, type ReferenceOption } from './ReferenceMultiSelect';
@@ -40,10 +63,60 @@ const blank: Person = {
   role: '',
   goal: '',
   archived: false,
+  harness: 'veasel',
+  permission_mode: 'ask',
+  isolation: 'inherited',
 };
+
+const ESCALATION_FLAGS = new Set([
+  '--dangerously-skip-permissions',
+  '--yolo',
+  '--allow-all-tools',
+  '--allow-all',
+  '--trust-all-tools',
+  '--force',
+  '-f',
+]);
+
+const STANDARD_STUDIO_OPTIONS: ReferenceOption[] = [
+  { value: 'engineering-village', label: 'Engineering Village', detail: 'village · main overview & patrol' },
+  { value: 'guild-studio', label: 'Guild Studio', detail: 'studio · focus sessions & workbenches' },
+  { value: 'refinery-forge', label: 'Refinery Forge', detail: 'forge · CI, worktrees & merge queue' },
+  { value: 'creative-studio', label: 'Creative & Social Studio', detail: 'creative-studio · media, brand & social' },
+];
 
 function optionalText(value: string): string | undefined {
   return value.trim() || undefined;
+}
+
+function parseCliFlagsInput(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const args: string[] = [];
+  const matcher = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^\s,]+)/g;
+  for (const match of trimmed.matchAll(matcher)) {
+    const token = (match[1] ?? match[2] ?? match[3] ?? '').replace(/\\(["'\\])/g, '$1').trim();
+    if (token) args.push(token);
+    if (args.length >= 32) break;
+  }
+  return args;
+}
+
+function parseCsvList(raw: string): string[] {
+  const seen = new Set<string>();
+  const items: string[] = [];
+  for (const part of raw.split(/[\n,]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    items.push(trimmed);
+    if (items.length >= 32) break;
+  }
+  return items;
+}
+
+function hasEscalationFlags(flags?: readonly string[]): boolean {
+  return (flags ?? []).some((flag) => ESCALATION_FLAGS.has(flag.split('=')[0]!.trim().toLowerCase()));
 }
 
 function isLivePersonSessionStatus(status: string): boolean {
@@ -51,6 +124,7 @@ function isLivePersonSessionStatus(status: string): boolean {
 }
 
 function PersonForm({
+  workspace,
   initial,
   existing,
   onSave,
@@ -58,33 +132,110 @@ function PersonForm({
   busy,
   error,
 }: {
+  workspace: string;
   initial: Person;
   existing: boolean;
-  onSave: (person: Person) => void;
+  onSave: (person: Person, confirmBypass: boolean) => void;
   onCancel: () => void;
   busy: boolean;
   error: unknown;
 }) {
   const [draft, setDraft] = useState<Person>(initial);
+  const [cliFlagsText, setCliFlagsText] = useState((initial.cli_flags ?? []).join(' '));
+  const [allowToolsText, setAllowToolsText] = useState((initial.permissions?.allow_tools ?? []).join(', '));
+  const [denyToolsText, setDenyToolsText] = useState((initial.permissions?.deny_tools ?? []).join(', '));
+  const [confirmBypass, setConfirmBypass] = useState(initial.permission_mode === 'bypass');
+
   const agents = useAgents();
-  const skills = useLibrarySkills();
-  const mcpProviders = useMcpProviders();
-  const providers = useProviders();
-  const skillOptions: ReferenceOption[] = (skills.data?.skills ?? []).map((skill) => ({
-    value: skill.id,
+  const skillsQuery = useDiscoveredSkills(workspace);
+  const mcpQuery = useConfiguredMcpServers(workspace);
+  const cliProvidersQuery = useCliProviders();
+  const modelSettingsQuery = useModelSettings();
+  const studiosQuery = useStudios(workspace);
+  const projectsQuery = useProjects(workspace);
+
+  const modelLookupProvider =
+    draft.preferred_provider?.trim() ||
+    (draft.harness && draft.harness !== 'veasel' && draft.harness !== 'custom' ? draft.harness : '') ||
+    modelSettingsQuery.data?.active_provider ||
+    '';
+  const modelsQuery = useProviderModels(modelLookupProvider, {
+    enabled: Boolean(modelLookupProvider) && draft.harness !== 'custom',
+  });
+
+  const skillOptions: ReferenceOption[] = (skillsQuery.data?.skills ?? []).map((skill) => ({
+    value: skill.key || skill.name,
     label: skill.name,
-    detail: `${skill.domain} · ${skill.id}`,
+    detail: `${skill.source} · ${skill.scope}`,
   }));
-  const mcpOptions: ReferenceOption[] = (mcpProviders.data?.providers ?? []).map((provider) => ({
-    value: provider.id,
-    label: provider.display_name || provider.id,
-    detail: provider.id,
+  const mcpOptions: ReferenceOption[] = (mcpQuery.data?.servers ?? []).map((server) => ({
+    value: server.name,
+    label: server.name,
+    detail: `${server.transport} · ${server.scope}${server.enabled ? '' : ' · disabled'}`,
   }));
+  const studioOptions: ReferenceOption[] = useMemo(() => {
+    const map = new Map<string, ReferenceOption>();
+    for (const std of STANDARD_STUDIO_OPTIONS) map.set(std.value, std);
+    for (const studio of studiosQuery.data?.studios ?? []) {
+      map.set(studio.id, {
+        value: studio.id,
+        label: studio.name,
+        detail: `${studio.id}${studio.enabled ? '' : ' · disabled'}`,
+      });
+    }
+    return [...map.values()];
+  }, [studiosQuery.data]);
+  const projectOptions: ReferenceOption[] = (projectsQuery.data?.projects ?? []).map((proj) => ({
+    value: proj.name || proj.id || proj.target,
+    label: proj.name || proj.id || proj.target,
+    detail: proj.target,
+  }));
+
+  const cliProviders = useMemo(() => cliProvidersQuery.data ?? [], [cliProvidersQuery.data]);
+  const httpProviders = useMemo(() => modelSettingsQuery.data?.providers ?? [], [modelSettingsQuery.data]);
+  const configuredSet = useMemo(() => {
+    const s = new Set(modelSettingsQuery.data?.configured_providers ?? []);
+    if (modelSettingsQuery.data?.active_provider) s.add(modelSettingsQuery.data.active_provider);
+    return s;
+  }, [modelSettingsQuery.data]);
+  const discoveredModels = useMemo(() => modelsQuery.data?.models ?? [], [modelsQuery.data]);
+
   const editing = existing;
+  const parsedFlags = useMemo(() => parseCliFlagsInput(cliFlagsText), [cliFlagsText]);
+  const needsBypassConfirm = draft.permission_mode === 'bypass' || hasEscalationFlags(parsedFlags);
+
   const update = (patch: Partial<Person>) => setDraft((current) => ({ ...current, ...patch }));
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    onSave(draft);
+    const allowTools = parseCsvList(allowToolsText);
+    const denyTools = parseCsvList(denyToolsText);
+    const permissions =
+      allowTools.length > 0 ||
+      denyTools.length > 0 ||
+      draft.permissions?.allow_auto_edit !== undefined ||
+      draft.permissions?.allow_autonomous !== undefined
+        ? {
+            ...(allowTools.length > 0 ? { allow_tools: allowTools } : {}),
+            ...(denyTools.length > 0 ? { deny_tools: denyTools } : {}),
+            ...(draft.permissions?.allow_auto_edit !== undefined
+              ? { allow_auto_edit: draft.permissions.allow_auto_edit }
+              : {}),
+            ...(draft.permissions?.allow_autonomous !== undefined
+              ? { allow_autonomous: draft.permissions.allow_autonomous }
+              : {}),
+          }
+        : undefined;
+    const nextPerson: Person = {
+      ...draft,
+      notes: optionalText(draft.notes ?? ''),
+      preferred_model: optionalText(draft.preferred_model ?? ''),
+      system_prompt: optionalText(draft.system_prompt ?? ''),
+      cli_flags: parsedFlags,
+      custom_command: optionalText(draft.custom_command ?? ''),
+      permissions,
+    };
+    onSave(nextPerson, confirmBypass);
   };
 
   return (
@@ -118,7 +269,10 @@ function PersonForm({
             />
           )}
         </Field>
-        <Field label="Role" hint="A durable description such as creative-director, community-manager, or reviewer.">
+        <Field
+          label="Role"
+          hint="A durable description such as architect, implementer, creative-director, or reviewer."
+        >
           {(control) => (
             <TextInput
               {...control}
@@ -160,117 +314,161 @@ function PersonForm({
           />
         )}
       </Field>
-      <details className={styles.details}>
-        <summary>Runner and appearance</summary>
+      <Field label="Notes" hint="Optional collaborator notes (up to 8,192 chars, never secrets).">
+        {(control) => (
+          <textarea
+            {...control}
+            className={styles.textarea}
+            maxLength={8192}
+            rows={2}
+            value={draft.notes ?? ''}
+            onChange={(event) => update({ notes: event.target.value })}
+          />
+        )}
+      </Field>
+
+      <details className={styles.details} open>
+        <summary>Harness, provider &amp; system prompt</summary>
         <div className={styles.formGrid}>
-          <Field label="Preferred runner">
+          <Field label="Harness" hint="Execution runtime used for sessions.">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.harness ?? 'veasel'}
+                onChange={(event) => update({ harness: event.target.value as PersonHarnessId })}
+              >
+                {PERSON_HARNESS_CATALOG.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                    {item.experimental ? ' (experimental)' : ''}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <Field label="Preferred provider" hint="Any installed CLI harness or 200+ HTTP AI providers.">
             {(control) => (
               <Select
                 {...control}
                 value={draft.preferred_provider ?? ''}
                 onChange={(event) => update({ preferred_provider: optionalText(event.target.value) })}
               >
-                <option value="">Choose when starting</option>
-                {providers.data?.providers.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {provider.id}
-                    {provider.available ? '' : ' · unavailable'}
-                  </option>
-                ))}
+                <option value="">Use harness / workspace default</option>
+                <optgroup label="CLI Harnesses">
+                  {cliProviders.map((cli) => (
+                    <option key={cli.id} value={cli.id}>
+                      {cli.name} ({cli.id}) ·{' '}
+                      {isReadyLocalCli(cli) ? 'ready' : cli.installed ? cli.auth_state : 'missing'}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="AI HTTP Providers">
+                  {httpProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.id}){configuredSet.has(p.id) ? ' · configured' : ''}
+                    </option>
+                  ))}
+                </optgroup>
               </Select>
             )}
           </Field>
-          <Field label="Preferred model">
+          <Field label="Preferred model" hint="Live models from /v1/config/models or type a custom model ID.">
+            {(control) => (
+              <div className={styles.modelCombo}>
+                {discoveredModels.length > 0 ? (
+                  <Select
+                    aria-label="Discovered models"
+                    value={
+                      discoveredModels.some((m) => m.id === (draft.preferred_model ?? ''))
+                        ? (draft.preferred_model ?? '')
+                        : ''
+                    }
+                    onChange={(event) => update({ preferred_model: optionalText(event.target.value) })}
+                  >
+                    <option value="">Provider default</option>
+                    {discoveredModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
+                      </option>
+                    ))}
+                  </Select>
+                ) : null}
+                <TextInput
+                  {...control}
+                  mono
+                  value={draft.preferred_model ?? ''}
+                  onChange={(event) => update({ preferred_model: event.target.value })}
+                  placeholder="Model ID (e.g. claude-sonnet-4-5 or default)"
+                />
+              </div>
+            )}
+          </Field>
+          <Field
+            label="Custom command"
+            hint={
+              draft.harness === 'custom'
+                ? 'Required single executable token (argv-only, no shell).'
+                : 'Used when harness is custom.'
+            }
+          >
             {(control) => (
               <TextInput
                 {...control}
-                value={draft.preferred_model ?? ''}
-                onChange={(event) => update({ preferred_model: optionalText(event.target.value) })}
-                placeholder="Model ID"
+                mono
+                required={draft.harness === 'custom'}
+                maxLength={256}
+                value={draft.custom_command ?? ''}
+                placeholder="e.g. /usr/local/bin/my-agent"
+                onChange={(event) => update({ custom_command: event.target.value })}
               />
             )}
           </Field>
-          <Field label="Character" hint="Appearance is saved even while this Person is offline.">
-            {(control) => (
-              <Select
-                {...control}
-                value={draft.avatar?.character ?? ''}
-                onChange={(event) =>
-                  update({ avatar: { ...draft.avatar, character: optionalText(event.target.value) } })
-                }
-              >
-                <option value="">Default</option>
-                <option value="scout">Scout</option>
-                <option value="maker">Maker</option>
-                <option value="scholar">Scholar</option>
-                <option value="keeper">Keeper</option>
-              </Select>
-            )}
-          </Field>
-          <Field label="Accent color">
+          <Field label="CLI flags" hint="Space-separated discrete argv flags (max 32). Protocol flags are protected.">
             {(control) => (
               <TextInput
                 {...control}
-                type="color"
-                value={draft.avatar?.accent ?? '#56a6a0'}
-                onChange={(event) => update({ avatar: { ...draft.avatar, accent: event.target.value } })}
+                mono
+                value={cliFlagsText}
+                placeholder="e.g. --verbose --max-turns 10"
+                onChange={(event) => setCliFlagsText(event.target.value)}
               />
             )}
           </Field>
         </div>
+        <Field label="System prompt" hint="Prepended to every session turn for this Person (up to 16,384 chars).">
+          {(control) => (
+            <textarea
+              {...control}
+              className={styles.textarea}
+              maxLength={16384}
+              rows={3}
+              value={draft.system_prompt ?? ''}
+              placeholder="Custom instructions, persona rules, and verification discipline…"
+              onChange={(event) => update({ system_prompt: event.target.value })}
+            />
+          )}
+        </Field>
       </details>
+
       <details className={styles.details}>
-        <summary>Capabilities and limits</summary>
+        <summary>Permissions, isolation &amp; budget</summary>
         <div className={styles.formGrid}>
-          <Field
-            label="Capability references"
-            hint="Adding a reference does not grant permissions or install anything."
-          >
+          <Field label="Permission mode">
             {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.capabilities ?? []}
-                options={[]}
-                allowCustom
-                emptyLabel="Add capability tags if needed."
-                onChange={(capabilities) => update({ capabilities })}
-              />
-            )}
-          </Field>
-          <Field
-            label="Skills"
-            hint="Choose from the real Toolkit catalog. Selecting a Skill reference does not install it."
-          >
-            {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.skills ?? []}
-                options={skillOptions}
-                allowCustom
-                groupLabel="Available Skills"
-                loading={skills.isLoading}
-                error={skills.isError ? errorMessage(skills.error) : undefined}
-                emptyLabel="The Toolkit Skill catalog has no entries."
-                onChange={(selectedSkills) => update({ skills: selectedSkills })}
-              />
-            )}
-          </Field>
-          <Field
-            label="MCP servers"
-            hint="Choose from known provider templates. Saving a reference never enables or starts an MCP server."
-          >
-            {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.mcp_servers ?? []}
-                options={mcpOptions}
-                allowCustom
-                groupLabel="Available MCP servers"
-                loading={mcpProviders.isLoading}
-                error={mcpProviders.isError ? errorMessage(mcpProviders.error) : undefined}
-                emptyLabel="No MCP provider templates are available."
-                onChange={(mcp_servers) => update({ mcp_servers })}
-              />
+              <Select
+                {...control}
+                value={draft.permission_mode ?? 'ask'}
+                onChange={(event) => {
+                  const nextMode = event.target.value as PersonPermissionMode;
+                  update({ permission_mode: nextMode });
+                  if (nextMode !== 'bypass') setConfirmBypass(false);
+                }}
+              >
+                <option value="ask">Ask before edits</option>
+                <option value="accept-edits">Accept edits</option>
+                <option value="plan">Plan only</option>
+                <option value="bypass">Bypass (unrestricted)</option>
+              </Select>
             )}
           </Field>
           <Field label="Isolation">
@@ -286,6 +484,48 @@ function PersonForm({
               </Select>
             )}
           </Field>
+          <Field label="Allow tools" hint="Comma-separated tool allow patterns (max 32).">
+            {(control) => (
+              <TextInput
+                {...control}
+                mono
+                value={allowToolsText}
+                placeholder="e.g. Read, Edit, Bash(git status)"
+                onChange={(event) => setAllowToolsText(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Deny tools" hint="Comma-separated fail-closed tool deny patterns (max 32).">
+            {(control) => (
+              <TextInput
+                {...control}
+                mono
+                value={denyToolsText}
+                placeholder="e.g. Bash(rm *)"
+                onChange={(event) => setDenyToolsText(event.target.value)}
+              />
+            )}
+          </Field>
+          <label className={styles.checkboxRow}>
+            <input
+              type="checkbox"
+              checked={Boolean(draft.permissions?.allow_auto_edit)}
+              onChange={(event) =>
+                update({ permissions: { ...draft.permissions, allow_auto_edit: event.target.checked } })
+              }
+            />
+            <span>Allow auto-edit for this Person</span>
+          </label>
+          <label className={styles.checkboxRow}>
+            <input
+              type="checkbox"
+              checked={Boolean(draft.permissions?.allow_autonomous)}
+              onChange={(event) =>
+                update({ permissions: { ...draft.permissions, allow_autonomous: event.target.checked } })
+              }
+            />
+            <span>Allow autonomous sandboxed execution</span>
+          </label>
           <Field label="Max tokens" hint="Empty inherits the workspace limit.">
             {(control) => (
               <TextInput
@@ -345,7 +585,197 @@ function PersonForm({
             )}
           </Field>
         </div>
+        {needsBypassConfirm ? (
+          <label className={styles.policyAcknowledgement}>
+            <input
+              type="checkbox"
+              checked={confirmBypass}
+              onChange={(event) => setConfirmBypass(event.target.checked)}
+            />
+            <span>Confirm unrestricted bypass mode / escalation CLI flags. Required by backend safety validation.</span>
+          </label>
+        ) : null}
       </details>
+
+      <details className={styles.details}>
+        <summary>Skills, MCP servers &amp; capabilities</summary>
+        <div className={styles.formGrid}>
+          <Field
+            label="Capability references"
+            hint="Adding a reference does not grant permissions or install anything."
+          >
+            {(control) => (
+              <ReferenceMultiSelect
+                control={control}
+                values={draft.capabilities ?? []}
+                options={[]}
+                allowCustom
+                emptyLabel="Add capability tags if needed."
+                onChange={(capabilities) => update({ capabilities })}
+              />
+            )}
+          </Field>
+          <Field label="Skills" hint="Discovered from /v1/skills.">
+            {(control) => (
+              <ReferenceMultiSelect
+                control={control}
+                values={draft.skills ?? []}
+                options={skillOptions}
+                allowCustom
+                groupLabel="Available Skills"
+                loading={skillsQuery.isLoading}
+                error={skillsQuery.isError ? errorMessage(skillsQuery.error) : undefined}
+                emptyLabel="No discovered skills in this workspace."
+                onChange={(selectedSkills) => update({ skills: selectedSkills })}
+              />
+            )}
+          </Field>
+          <Field label="MCP servers" hint="Discovered from /v1/mcp-servers.">
+            {(control) => (
+              <ReferenceMultiSelect
+                control={control}
+                values={draft.mcp_servers ?? []}
+                options={mcpOptions}
+                allowCustom
+                groupLabel="Configured MCP servers"
+                loading={mcpQuery.isLoading}
+                error={mcpQuery.isError ? errorMessage(mcpQuery.error) : undefined}
+                emptyLabel="No MCP servers are configured."
+                onChange={(mcp_servers) => update({ mcp_servers })}
+              />
+            )}
+          </Field>
+        </div>
+      </details>
+
+      <details className={styles.details}>
+        <summary>World NPC appearance &amp; studio/project bindings</summary>
+        <div className={styles.formGrid}>
+          <Field label="Character">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.avatar?.character ?? ''}
+                onChange={(event) =>
+                  update({ avatar: { ...draft.avatar, character: optionalText(event.target.value) } })
+                }
+              >
+                <option value="">Default</option>
+                {PERSON_CHARACTERS.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <Field label="Accent color">
+            {(control) => (
+              <TextInput
+                {...control}
+                type="color"
+                value={draft.avatar?.accent ?? '#56a6a0'}
+                onChange={(event) => update({ avatar: { ...draft.avatar, accent: event.target.value } })}
+              />
+            )}
+          </Field>
+          <Field label="NPC sprite">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.avatar?.sprite ?? ''}
+                onChange={(event) => update({ avatar: { ...draft.avatar, sprite: optionalText(event.target.value) } })}
+              >
+                <option value="">Role default</option>
+                {PERSON_SPRITES.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <Field label="Outfit">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.avatar?.outfit ?? ''}
+                onChange={(event) => update({ avatar: { ...draft.avatar, outfit: optionalText(event.target.value) } })}
+              >
+                <option value="">Default</option>
+                {PERSON_OUTFITS.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <Field label="Hat">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.avatar?.hat ?? ''}
+                onChange={(event) => update({ avatar: { ...draft.avatar, hat: optionalText(event.target.value) } })}
+              >
+                <option value="">Default</option>
+                {PERSON_HATS.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <Field label="Accessory">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.avatar?.accessory ?? ''}
+                onChange={(event) =>
+                  update({ avatar: { ...draft.avatar, accessory: optionalText(event.target.value) } })
+                }
+              >
+                <option value="">Default</option>
+                {PERSON_ACCESSORIES.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <Field label="Studio bindings" hint="Rooms in /world where this Person appears.">
+            {(control) => (
+              <ReferenceMultiSelect
+                control={control}
+                values={draft.studio_bindings ?? []}
+                options={studioOptions}
+                allowCustom
+                groupLabel="Available Studios"
+                loading={studiosQuery.isLoading}
+                emptyLabel="No studios configured."
+                onChange={(studio_bindings) => update({ studio_bindings })}
+              />
+            )}
+          </Field>
+          <Field label="Project bindings" hint="Projects associated with this Person.">
+            {(control) => (
+              <ReferenceMultiSelect
+                control={control}
+                values={draft.project_bindings ?? []}
+                options={projectOptions}
+                allowCustom
+                groupLabel="Workspace Projects"
+                loading={projectsQuery.isLoading}
+                emptyLabel="No projects linked in this workspace."
+                onChange={(project_bindings) => update({ project_bindings })}
+              />
+            )}
+          </Field>
+        </div>
+      </details>
+
       {error ? (
         <p role="alert" className={styles.error}>
           {errorMessage(error)}. Review the highlighted fields and try again.
@@ -353,7 +783,13 @@ function PersonForm({
       ) : null}
       <div className={styles.formActions}>
         <ButtonRow>
-          <Button type="submit" variant="primary" busy={busy} busyLabel="Saving…">
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={needsBypassConfirm && !confirmBypass}
+            busy={busy}
+            busyLabel="Saving…"
+          >
             {editing ? 'Save changes' : 'Create Person'}
           </Button>
           <Button onClick={onCancel}>Cancel</Button>
@@ -436,10 +872,10 @@ export default function People() {
   });
 
   const save = useMutation({
-    mutationFn: (person: Person) =>
+    mutationFn: ({ person, confirmBypass }: { person: Person; confirmBypass?: boolean }) =>
       editing
-        ? requireClient(client).updatePerson(workspace, person)
-        : requireClient(client).createPerson(workspace, person),
+        ? requireClient(client).updatePerson(workspace, person, { confirm_bypass: confirmBypass })
+        : requireClient(client).createPerson(workspace, person, { confirm_bypass: confirmBypass }),
     onSuccess: (response) => {
       void queryClient.invalidateQueries({ queryKey: qk.people.list(workspace) });
       setSelectedId(response.person.id);
@@ -859,10 +1295,38 @@ export default function People() {
                   <dl>
                     <dt>Definition</dt>
                     <dd>{selected.definition_id || 'Choose when starting'}</dd>
+                    <dt>Harness</dt>
+                    <dd>
+                      {selected.harness || 'veasel'}
+                      {selected.harness === 'custom' && selected.custom_command ? ` · ${selected.custom_command}` : ''}
+                    </dd>
+                    {selected.cli_flags?.length ? (
+                      <>
+                        <dt>CLI flags</dt>
+                        <dd>{selected.cli_flags.join(' ')}</dd>
+                      </>
+                    ) : null}
                     <dt>Runner</dt>
                     <dd>{selectedBackendActiveSession?.provider || selected.preferred_provider || 'Default runner'}</dd>
                     <dt>Model</dt>
                     <dd>{selectedBackendActiveSession?.model || selected.preferred_model || 'Runner default'}</dd>
+                    <dt>Permission mode</dt>
+                    <dd>{selected.permission_mode || 'ask'}</dd>
+                    {selected.system_prompt ? (
+                      <>
+                        <dt>System prompt</dt>
+                        <dd>
+                          {selected.system_prompt.slice(0, 160)}
+                          {selected.system_prompt.length > 160 ? '…' : ''}
+                        </dd>
+                      </>
+                    ) : null}
+                    {selected.notes ? (
+                      <>
+                        <dt>Notes</dt>
+                        <dd>{selected.notes}</dd>
+                      </>
+                    ) : null}
                     <dt>Isolation</dt>
                     <dd>{selected.isolation || 'Inherited'}</dd>
                     <dt>Capabilities</dt>
@@ -871,6 +1335,25 @@ export default function People() {
                     <dd>{selected.skills?.join(', ') || 'None configured'}</dd>
                     <dt>MCP</dt>
                     <dd>{selected.mcp_servers?.join(', ') || 'None configured'}</dd>
+                    <dt>Studio bindings</dt>
+                    <dd>{selected.studio_bindings?.join(', ') || 'None configured'}</dd>
+                    <dt>Project bindings</dt>
+                    <dd>{selected.project_bindings?.join(', ') || 'None configured'}</dd>
+                    <dt>NPC appearance</dt>
+                    <dd>
+                      {[
+                        selected.avatar?.sprite,
+                        selected.avatar?.outfit,
+                        selected.avatar?.hat && selected.avatar.hat !== 'none' ? selected.avatar.hat : null,
+                        selected.avatar?.accessory && selected.avatar.accessory !== 'none'
+                          ? selected.avatar.accessory
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') ||
+                        selected.avatar?.character ||
+                        'Default'}
+                    </dd>
                     <dt>Budget</dt>
                     <dd>
                       {selected.budget
@@ -1005,9 +1488,10 @@ export default function People() {
       >
         <PersonForm
           key={editing?.id ?? importDraft?.id ?? 'new'}
+          workspace={workspace}
           initial={editing ?? importDraft ?? blank}
           existing={editing !== null}
-          onSave={(person) => save.mutate(person)}
+          onSave={(person, confirmBypass) => save.mutate({ person, confirmBypass })}
           onCancel={() => {
             setCreating(false);
             setEditing(null);
@@ -1060,7 +1544,7 @@ export default function People() {
                 variant="primary"
                 busy={save.isPending}
                 busyLabel="Saving…"
-                onClick={() => save.mutate(importReview.person)}
+                onClick={() => save.mutate({ person: importReview.person })}
               >
                 Save Person
               </Button>

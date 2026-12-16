@@ -1,17 +1,18 @@
 import type {
-  AgentsResponse,
   ArtifactListResponse,
   ArtifactRecord,
   ArtifactResponse,
   AttentionDecideInput,
   AttentionDecideResponse,
   AttentionListResponse,
+  ConfiguredMcpCatalog,
   ContinuousLoopRecord,
   CopilotProjectInstallResponse,
   CreativeAssetRecord,
   CreativeProjectManifest,
   CreativeQAReport,
   CreativeRenderJob,
+  DiscoveredSkillsCatalog,
   FeedbackDecideResponse,
   FeedbackDetailResponse,
   FeedbackFollowupResponse,
@@ -40,6 +41,11 @@ import type {
   MessageResponse,
   MobileDeviceRevokeResponse,
   MobilePairCreateResponse,
+  ModelCatalogInput,
+  ModelCatalogView,
+  ModelSettingsCliStatus,
+  ModelSettingsInput,
+  ModelSettingsView,
   ModelsResponse,
   MunderImportPreviewResponse,
   PairedDevice,
@@ -49,8 +55,11 @@ import type {
   PersonResponse,
   PersonSessionResponse,
   PersonSessionsResponse,
+  PersonStartRequest,
   PersonStartResponse,
+  PersonWriteOptions,
   PersistentIntent,
+  PluginLibraryCatalogView,
   ProjectGitDiffResponse,
   ProjectGitLogResponse,
   ProjectGitShowResponse,
@@ -274,8 +283,18 @@ export class ApiClient {
     });
   }
 
-  mcpProviders(): Promise<McpProvidersResponse> {
-    return this.json('GET', '/api/v1/mcp/providers');
+  async mcpProviders(directory?: string): Promise<McpProvidersResponse> {
+    const catalog = await this.configuredMcpServers(directory);
+    return {
+      ok: true,
+      message: '',
+      config_path: catalog.path ?? catalog.project_path ?? '',
+      providers: (catalog.servers ?? []).map((server) => ({
+        id: server.name,
+        display_name: server.name,
+        transport: server.transport,
+      })),
+    };
   }
 
   async sub<F extends SubFamily>(family: F, sub: SubCommand<F>, body?: SubBody<F>): Promise<CommandEnvelope> {
@@ -441,12 +460,70 @@ export class ApiClient {
     return toEnvelope(await this.json<unknown>('POST', fillPath('/api/v1/loops/{name}/schedule', { name })));
   }
 
-  agents(): Promise<AgentsResponse> {
-    return this.json('GET', '/api/v1/agents');
+  async agents(): Promise<{ ok: boolean; agents: Array<{ id: string; name: string; description?: string }> }> {
+    const library = await this.pluginLibrary().catch(() => ({ name: '', entries: [] }));
+    return {
+      ok: true,
+      agents: (library.entries ?? []).map((entry) => ({
+        id: entry.id,
+        name: entry.id,
+        description: `${entry.trust} · v${entry.version}`,
+      })),
+    };
   }
 
-  librarySkills(): Promise<LibrarySkillsResponse> {
-    return this.json('GET', '/api/v1/skills/catalog');
+  async librarySkills(directory?: string): Promise<LibrarySkillsResponse> {
+    const catalog = await this.discoveredSkills(directory);
+    const skills = (catalog.skills ?? []).map((skill) => ({
+      id: skill.key || skill.name,
+      name: skill.name,
+      domain: skill.source || skill.scope || 'workspace',
+      description: skill.description,
+    }));
+    return {
+      ok: true,
+      count: skills.length,
+      message: '',
+      skills,
+    };
+  }
+
+  modelSettings(): Promise<ModelSettingsView> {
+    return this.json('GET', '/api/v1/config/model' satisfies PathWith<'get'>);
+  }
+
+  updateModelSettings(input: ModelSettingsInput): Promise<ModelSettingsView> {
+    return this.json('POST', '/api/v1/config/model' satisfies PathWith<'post'>, { body: input });
+  }
+
+  providerModels(provider: string): Promise<ModelCatalogView> {
+    return this.json('GET', '/api/v1/config/models' satisfies PathWith<'get'>, {
+      query: { provider },
+    });
+  }
+
+  discoverProviderModels(input: ModelCatalogInput): Promise<ModelCatalogView> {
+    return this.json('POST', '/api/v1/config/models' satisfies PathWith<'post'>, { body: input });
+  }
+
+  cliProviders(): Promise<ModelSettingsCliStatus[]> {
+    return this.json('GET', '/api/v1/providers/cli' satisfies PathWith<'get'>);
+  }
+
+  discoveredSkills(directory?: string): Promise<DiscoveredSkillsCatalog> {
+    return this.json('GET', '/api/v1/skills' satisfies PathWith<'get'>, {
+      query: directory?.trim() ? { directory: directory.trim() } : undefined,
+    });
+  }
+
+  configuredMcpServers(directory?: string): Promise<ConfiguredMcpCatalog> {
+    return this.json('GET', '/api/v1/mcp-servers' satisfies PathWith<'get'>, {
+      query: directory?.trim() ? { directory: directory.trim() } : undefined,
+    });
+  }
+
+  pluginLibrary(): Promise<PluginLibraryCatalogView> {
+    return this.json('GET', '/api/v1/plugins/library' satisfies PathWith<'get'>);
   }
 
   projects(workspace?: string): Promise<ProjectListResponse> {
@@ -608,13 +685,19 @@ export class ApiClient {
     });
   }
 
-  createPerson(workspace: string, person: Person): Promise<PersonResponse> {
-    return this.json('POST', '/api/v1/people' satisfies PathWith<'post'>, { body: { workspace, person } });
+  createPerson(workspace: string, person: Person, options: PersonWriteOptions = {}): Promise<PersonResponse> {
+    const confirmBypass =
+      options.confirm_bypass !== undefined ? options.confirm_bypass : person.permission_mode === 'bypass';
+    return this.json('POST', '/api/v1/people' satisfies PathWith<'post'>, {
+      body: { workspace, person, ...(confirmBypass ? { confirm_bypass: true } : {}) },
+    });
   }
 
-  updatePerson(workspace: string, person: Person): Promise<PersonResponse> {
+  updatePerson(workspace: string, person: Person, options: PersonWriteOptions = {}): Promise<PersonResponse> {
+    const confirmBypass =
+      options.confirm_bypass !== undefined ? options.confirm_bypass : person.permission_mode === 'bypass';
     return this.json('PUT', fillPath('/api/v1/people/{id}' satisfies PathWith<'put'>, { id: person.id }), {
-      body: { workspace, person },
+      body: { workspace, person, ...(confirmBypass ? { confirm_bypass: true } : {}) },
     });
   }
 
@@ -647,12 +730,14 @@ export class ApiClient {
     return this.json('POST', '/api/v1/people/promote-ephemeral' satisfies PathWith<'post'>, { body: input });
   }
 
-  startPersonSession(
-    id: string,
-    input: { workspace: string; project_id?: string; provider?: string; model?: string; pty_id?: string },
-  ): Promise<PersonStartResponse> {
+  startPersonSession(id: string, input: PersonStartRequest): Promise<PersonStartResponse> {
+    const confirmBypass =
+      input.confirm_bypass !== undefined ? input.confirm_bypass : input.permission_mode === 'bypass';
     return this.json('POST', fillPath('/api/v1/people/{id}/start' satisfies PathWith<'post'>, { id }), {
-      body: input,
+      body: {
+        ...input,
+        ...(confirmBypass ? { confirm_bypass: true } : {}),
+      },
     });
   }
 
@@ -1243,12 +1328,60 @@ export class ApiClient {
     return this.json('GET', '/api/v1/tools');
   }
 
-  providers(): Promise<ProvidersResponse> {
-    return this.json('GET', '/api/v1/providers');
+  async providers(): Promise<ProvidersResponse> {
+    const [cli, modelSettings] = await Promise.all([
+      this.cliProviders().catch(() => [] as ModelSettingsCliStatus[]),
+      this.modelSettings().catch(() => null),
+    ]);
+    const list: ProvidersResponse['providers'] = [];
+    const seen = new Set<string>();
+    for (const item of cli) {
+      seen.add(item.id);
+      const launchable = item.id === 'cursor-agent' ? item.launchable === true : item.launchable !== false;
+      list.push({
+        id: item.id,
+        available: item.installed && launchable,
+        bin: item.exec || undefined,
+        display_name: item.name,
+      });
+    }
+    if (modelSettings) {
+      const configured = new Set(modelSettings.configured_providers ?? []);
+      if (modelSettings.active_provider) configured.add(modelSettings.active_provider);
+      for (const preset of modelSettings.providers ?? []) {
+        if (seen.has(preset.id)) continue;
+        seen.add(preset.id);
+        list.push({
+          id: preset.id,
+          available: configured.has(preset.id) || !preset.requires_api_key,
+          display_name: preset.name,
+        });
+      }
+    }
+    return { ok: true, providers: list };
   }
 
-  models(): Promise<ModelsResponse> {
-    return this.json('GET', '/api/v1/models');
+  async models(provider?: string): Promise<ModelsResponse> {
+    if (provider?.trim()) {
+      const catalog = await this.providerModels(provider.trim()).catch(() => ({ provider, models: [] }));
+      return {
+        ok: true,
+        models: (catalog.models ?? []).map((entry) => ({
+          runner: catalog.provider || provider.trim(),
+          profile: entry.name || entry.id,
+          model: entry.id,
+        })),
+      };
+    }
+    const settings = await this.modelSettings().catch(() => null);
+    if (!settings) return { ok: true, models: [] };
+    const entries: ModelsResponse['models'] = [];
+    for (const [runner, profile] of Object.entries(settings.profiles ?? {})) {
+      if (profile.model) {
+        entries.push({ runner, profile: 'saved', model: profile.model });
+      }
+    }
+    return { ok: true, models: entries };
   }
 
   swarms(): Promise<SwarmListResponse> {

@@ -122,11 +122,17 @@ export const qk = {
 
   catalog: {
     agents: () => ['agents', 'list'] as const,
-    librarySkills: () => ['skills', 'catalog'] as const,
+    librarySkills: (directory = '') => ['skills', 'discovered', directory] as const,
+    discoveredSkills: (directory = '') => ['skills', 'discovered', directory] as const,
+    pluginLibrary: () => ['plugins', 'library'] as const,
     tools: () => ['tools', 'list'] as const,
     providers: () => ['providers', 'list'] as const,
-    models: () => ['models', 'list'] as const,
-    mcp: () => ['mcp', 'providers'] as const,
+    cliProviders: () => ['providers', 'cli'] as const,
+    modelSettings: () => ['config', 'model'] as const,
+    models: (provider = '') => ['models', 'list', provider] as const,
+    providerModels: (provider: string) => ['config', 'models', provider] as const,
+    mcp: (directory = '') => ['mcp', 'servers', directory] as const,
+    mcpServers: (directory = '') => ['mcp', 'servers', directory] as const,
     installReceipts: () => ['inventory', 'install-receipts'] as const,
   },
 

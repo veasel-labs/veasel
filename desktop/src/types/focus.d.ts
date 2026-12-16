@@ -8,7 +8,20 @@
  * build (whose rootDir is electron/) and the renderer bundle.
  */
 
-export type FocusProviderId = 'claude' | 'codex' | 'opencode' | 'muse' | 'cursor-agent';
+export type FocusProviderId =
+  | 'claude'
+  | 'codex'
+  | 'opencode'
+  | 'muse'
+  | 'cursor-agent'
+  | 'agy'
+  | 'copilot-cli'
+  | 'pi'
+  | 'goose'
+  | 'aider'
+  | 'qwen-code'
+  | 'veasel'
+  | (string & {});
 
 /** Provider attached to an existing thread; canonical sessions may not record one. */
 export type FocusThreadProviderId = FocusProviderId | 'unknown';
@@ -53,6 +66,7 @@ export interface FocusProviderStatus {
   launchBlocker?: string | null;
   models: FocusModelOption[];
   capabilities: FocusProviderCapabilities;
+  category?: 'cli' | 'http';
   checkedAt: string;
 }
 

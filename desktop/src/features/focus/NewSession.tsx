@@ -297,7 +297,11 @@ export function NewSession({
               />
               <span className={styles.providerName}>
                 {provider.label}
-                {provider.version ? <span className={styles.providerVersion}>{provider.version}</span> : null}
+                {provider.version ? (
+                  <span className={styles.providerVersion}>{provider.version}</span>
+                ) : provider.category === 'http' ? (
+                  <span className={styles.providerVersion}>HTTP API</span>
+                ) : null}
               </span>
               <span className={styles.providerState}>{blocker ?? provider.authDetail}</span>
             </label>
@@ -305,21 +309,48 @@ export function NewSession({
         })}
       </fieldset>
 
-      {activeProvider && activeProvider.models.length > 0 ? (
-        <div className={styles.startField}>
-          <label htmlFor="focus-start-model">Model</label>
-          <select id="focus-start-model" value={model} onChange={(event) => setModel(event.target.value)}>
-            <option value="">Provider default</option>
-            {activeProvider.models
-              .filter((option) => option.id !== 'default')
-              .map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.description ? `${option.label} (${option.description})` : option.label}
-                </option>
-              ))}
-          </select>
-        </div>
-      ) : null}
+      {activeProvider
+        ? (() => {
+            const selectableModels = activeProvider.models.filter((option) => option.id !== 'default');
+            const matchesSelectOption = selectableModels.some((option) => option.id === model);
+            return (
+              <div className={styles.startField}>
+                <label htmlFor="focus-start-model">Model</label>
+                {selectableModels.length > 0 ? (
+                  <>
+                    <select
+                      id="focus-start-model"
+                      value={matchesSelectOption ? model : ''}
+                      onChange={(event) => setModel(event.target.value)}
+                    >
+                      <option value="">Provider default</option>
+                      {selectableModels.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.description ? `${option.label} (${option.description})` : option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      aria-label="Custom model ID (optional)"
+                      type="text"
+                      value={model}
+                      placeholder="Or type any custom model ID"
+                      onChange={(event) => setModel(event.target.value)}
+                    />
+                  </>
+                ) : (
+                  <input
+                    id="focus-start-model"
+                    type="text"
+                    value={model}
+                    placeholder="Provider default model"
+                    onChange={(event) => setModel(event.target.value)}
+                  />
+                )}
+              </div>
+            );
+          })()
+        : null}
 
       {error ? (
         <p className={styles.startError} role="alert">

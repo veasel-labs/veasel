@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,10 @@ import { ReceiptsProvider } from '../../ui';
 import People from './People';
 
 const peopleState = vi.hoisted(() => ({
-  createPerson: vi.fn(async (_ws: string, person: Record<string, unknown>) => ({ ok: true, person })),
+  createPerson: vi.fn(async (_ws: string, person: Record<string, unknown>, _opts?: Record<string, unknown>) => ({
+    ok: true,
+    person,
+  })),
   startPersonSession: vi.fn(async () => ({
     ok: true,
     session: {
@@ -41,6 +44,7 @@ vi.mock('../../data/backend', () => ({
             role: 'creative-director',
             goal: 'Plan briefs and storyboards',
             archived: false,
+            harness: 'agy',
             preferred_provider: 'claude',
           },
           {
@@ -79,11 +83,48 @@ vi.mock('../../data/backend', () => ({
         ],
       }),
       agents: async () => ({ ok: true, agents: [] }),
-      librarySkills: async () => ({ ok: true, count: 0, message: '', skills: [] }),
-      mcpProviders: async () => ({ ok: true, message: '', config_path: '', providers: [] }),
-      providers: async () => ({ ok: true, providers: [{ id: 'claude', available: true }] }),
-      models: async () => ({ ok: true, models: [{ runner: 'claude', profile: 'default', model: 'sonnet' }] }),
-      projects: async () => ({ ok: true, projects: [] }),
+      pluginLibrary: async () => ({ name: 'veasel', entries: [] }),
+      discoveredSkills: async () => ({ skills: [], diagnostics: [], roots: [] }),
+      configuredMcpServers: async () => ({ scope: 'user', servers: [] }),
+      cliProviders: async () => [
+        {
+          id: 'agy',
+          name: 'Antigravity CLI',
+          exec: 'agy',
+          protocol: 'acp',
+          installed: true,
+          version: '1.5.30',
+          auth_probe_present: true,
+          auth_state: 'probe-present',
+          permission_modes: ['ask', 'accept-edits', 'plan', 'bypass'],
+          session_resume_verified: true,
+          usage_reporting: 'adapter-reported',
+          launchable: true,
+        },
+      ],
+      modelSettings: async () => ({
+        active_provider: 'anthropic',
+        profiles: {},
+        providers: [
+          {
+            id: 'anthropic',
+            name: 'Anthropic',
+            description: 'Claude API',
+            protocol: 'anthropic',
+            base_url: 'https://api.anthropic.com',
+            environment_key: 'ANTHROPIC_API_KEY',
+            requires_api_key: true,
+          },
+        ],
+        secret_store: 'keychain',
+        configured_providers: ['anthropic'],
+      }),
+      providerModels: async () => ({
+        provider: 'anthropic',
+        models: [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+      }),
+      listStudios: async () => ({ ok: true, studios: [] }),
+      projects: async () => ({ ok: true, projects: [{ name: 'demo', target: '/ws/demo', status: 'ok' }] }),
       createPerson: peopleState.createPerson,
       startPersonSession: peopleState.startPersonSession,
       stopPersonSession: peopleState.stopPersonSession,
@@ -97,7 +138,13 @@ vi.mock('../../data/backend', () => ({
 }));
 
 vi.mock('../../data/terminal', () => ({
-  useTerminalSessions: () => ({ available: false, sessions: [], create: vi.fn() }),
+  useTerminalSessions: () => ({
+    available: true,
+    sessions: [],
+    create: vi.fn(),
+    stop: vi.fn(),
+    close: vi.fn(),
+  }),
 }));
 
 vi.mock('../../shell/useSessionContext', () => ({
@@ -139,6 +186,119 @@ describe('PeopleView', () => {
     await user.click(screen.getByRole('button', { name: 'Add Creative & Social Team' }));
     await waitFor(() => {
       expect(peopleState.createPerson).toHaveBeenCalled();
+    });
+  });
+
+  it('creates a Person with full in-app harness (agy), system prompt, CLI flags, and studio bindings', async () => {
+    const user = userEvent.setup();
+    renderPeople();
+
+    await screen.findAllByText('Creative Director');
+    await user.click(screen.getByRole('button', { name: 'Create Person' }));
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Antigravity Architect' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'agy-architect' } });
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'architect' } });
+    fireEvent.change(screen.getByLabelText('Goal'), { target: { value: 'Design resilient systems with agy' } });
+
+    await user.selectOptions(screen.getByLabelText('Harness'), 'agy');
+    fireEvent.change(screen.getByLabelText('CLI flags'), { target: { value: '--effort high' } });
+    fireEvent.change(screen.getByLabelText('System prompt'), { target: { value: 'Verify every boundary.' } });
+
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Create Person' }));
+
+    await waitFor(() => {
+      expect(peopleState.createPerson).toHaveBeenCalledWith(
+        '/ws',
+        expect.objectContaining({
+          id: 'agy-architect',
+          name: 'Antigravity Architect',
+          role: 'architect',
+          harness: 'agy',
+          cli_flags: ['--effort', 'high'],
+          system_prompt: 'Verify every boundary.',
+        }),
+        { confirm_bypass: false },
+      );
+    });
+  });
+
+  it('hides Start local PTY for custom harness and HTTP providers while keeping canonical Start Session primary', async () => {
+    const user = userEvent.setup();
+    renderPeople();
+
+    await screen.findAllByText('Creative Director');
+    // Select Copywriter (idle) or use director's Start button? Wait: director has active session, so select Copywriter!
+    await user.click(screen.getByRole('button', { name: /Social Copywriter/ }));
+    await user.click(screen.getByRole('button', { name: 'Start Social Copywriter' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: 'Start Session' })).toBeInTheDocument();
+    await user.selectOptions(within(dialog).getByLabelText('Harness'), 'agy');
+    await user.selectOptions(within(dialog).getByLabelText('Provider / Runner'), 'agy');
+    expect(within(dialog).getByRole('button', { name: 'Start local PTY' })).toBeInTheDocument();
+
+    await user.selectOptions(within(dialog).getByLabelText('Harness'), 'custom');
+    expect(within(dialog).queryByRole('button', { name: 'Start local PTY' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Start Session' })).toBeEnabled();
+
+    await user.selectOptions(within(dialog).getByLabelText('Harness'), 'veasel');
+    await user.selectOptions(within(dialog).getByLabelText('Provider / Runner'), 'anthropic');
+    expect(within(dialog).queryByRole('button', { name: 'Start local PTY' })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Start Session' }));
+
+    await waitFor(() => {
+      expect(peopleState.startPersonSession).toHaveBeenCalledWith(
+        'copywriter',
+        expect.objectContaining({
+          workspace: '/ws',
+          harness: 'veasel',
+          provider: 'anthropic',
+        }),
+      );
+    });
+  });
+
+  it('preserves spaces and newlines while typing in Notes, Preferred model, Custom command, and System prompt', async () => {
+    const user = userEvent.setup();
+    renderPeople();
+
+    await screen.findAllByText('Creative Director');
+    await user.click(screen.getByRole('button', { name: 'Create Person' }));
+
+    await user.type(screen.getByLabelText('Name'), 'Field Architect');
+    await user.type(screen.getByLabelText('ID'), 'field-architect');
+    await user.type(screen.getByLabelText('Role'), 'architect');
+    await user.type(screen.getByLabelText('Goal'), 'Verify interactive typing');
+    await user.type(screen.getByLabelText('Notes'), 'Line one{Enter}Line two with spaces');
+
+    await user.selectOptions(screen.getByLabelText('Harness'), 'custom');
+    await user.type(screen.getByLabelText('Custom command'), '/usr/bin/my-agent --mode fast');
+    await user.type(screen.getByLabelText('Preferred model'), 'claude sonnet custom');
+    await user.type(screen.getByLabelText('System prompt'), 'First instruction{Enter}Second instruction');
+
+    expect(screen.getByLabelText('Notes')).toHaveValue('Line one\nLine two with spaces');
+    expect(screen.getByLabelText('Custom command')).toHaveValue('/usr/bin/my-agent --mode fast');
+    expect(screen.getByLabelText('Preferred model')).toHaveValue('claude sonnet custom');
+    expect(screen.getByLabelText('System prompt')).toHaveValue('First instruction\nSecond instruction');
+
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Create Person' }));
+
+    await waitFor(() => {
+      expect(peopleState.createPerson).toHaveBeenCalledWith(
+        '/ws',
+        expect.objectContaining({
+          id: 'field-architect',
+          harness: 'custom',
+          notes: 'Line one\nLine two with spaces',
+          custom_command: '/usr/bin/my-agent --mode fast',
+          preferred_model: 'claude sonnet custom',
+          system_prompt: 'First instruction\nSecond instruction',
+        }),
+        { confirm_bypass: false },
+      );
     });
   });
 });

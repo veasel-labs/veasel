@@ -224,15 +224,18 @@ describe('ApiClient', () => {
     expect(calls[2]?.init?.body).toBe('{"workspace":"/workspace","status":"running","exit_code":-1}');
   });
 
-  it('loads MCP provider catalogue state from its typed endpoint', async () => {
+  it('loads configured MCP server catalog from its real typed endpoint', async () => {
     const response = await client({
       ok: true,
       message: '',
-      config_path: '/home/test/.config/agent-toolkit/mcp-config.json',
-      providers: [],
-    }).mcpProviders();
-    expect(response.config_path).toContain('mcp-config.json');
-    expect(calls[0]?.url).toBe('http://127.0.0.1:9/api/v1/mcp/providers');
+      config_path: '/home/test/.config/veasel/mcp-servers.json',
+      scope: 'user',
+      path: '/home/test/.config/veasel/mcp-servers.json',
+      servers: [{ name: 'filesystem', scope: 'user', enabled: true, transport: 'stdio' }],
+    }).mcpProviders('/workspace');
+    expect(response.config_path).toContain('mcp-servers.json');
+    expect(response.providers[0]?.id).toBe('filesystem');
+    expect(calls[0]?.url).toBe('http://127.0.0.1:9/api/v1/mcp-servers?directory=%2Fworkspace');
     expect(calls[0]?.init?.method).toBe('GET');
   });
 
@@ -325,12 +328,12 @@ describe('ApiClient', () => {
     expect(url.searchParams.get('types')).toBe('job.,loop.');
   });
 
-  it('reads the typed agents and tools catalogs', async () => {
-    const api = client({ ok: true, agents: [], tools: [] });
+  it('reads plugin library and tools catalogs from real backend routes', async () => {
+    const api = client({ ok: true, name: 'veasel', entries: [], tools: [] });
     await api.agents();
     await api.tools();
     expect(calls.map((call) => call.url)).toEqual([
-      'http://127.0.0.1:9/api/v1/agents',
+      'http://127.0.0.1:9/api/v1/plugins/library',
       'http://127.0.0.1:9/api/v1/tools',
     ]);
   });
@@ -359,12 +362,89 @@ describe('ApiClient', () => {
     expect(calls[0]?.init?.method).toBe('GET');
   });
 
-  it('reads the typed skill catalog with target compatibility and dependencies', async () => {
-    const api = client({ ok: true, count: 0, message: 'catalog metadata', skills: [] });
-    const catalog = await api.librarySkills();
-    expect(catalog.count).toBe(0);
-    expect(calls[0]?.url).toBe('http://127.0.0.1:9/api/v1/skills/catalog');
+  it('reads discovered skills from /api/v1/skills', async () => {
+    const api = client({
+      skills: [
+        {
+          key: 'agents/review',
+          name: 'review',
+          description: 'Review',
+          source: 'agents',
+          scope: 'user',
+          root: '/ws',
+          allowed_tools_declared: false,
+          allowed_tools: [],
+        },
+      ],
+      diagnostics: [],
+      roots: [],
+    });
+    const catalog = await api.librarySkills('/ws');
+    expect(catalog.count).toBe(1);
+    expect(catalog.skills[0]?.id).toBe('agents/review');
+    expect(calls[0]?.url).toBe('http://127.0.0.1:9/api/v1/skills?directory=%2Fws');
     expect(calls[0]?.init?.method).toBe('GET');
+  });
+
+  it('calls real model catalog, CLI provider, and confirm_bypass Person routes', async () => {
+    const api = client({
+      ok: true,
+      active_provider: 'anthropic',
+      profiles: {},
+      providers: [],
+      secret_store: 'keychain',
+      provider: 'anthropic',
+      models: [],
+      person: {
+        spec: 'agent-toolkit/person@1',
+        id: 'ada',
+        name: 'Ada',
+        role: 'architect',
+        goal: 'Plan',
+        archived: false,
+      },
+      session: { id: 'ps_1' },
+      veasel_session: { id: 'vs_1', title: 'Ada', directory: '/ws', created_at: '' },
+    });
+    await api.modelSettings();
+    await api.providerModels('anthropic');
+    await api.cliProviders();
+    await api.createPerson('/ws', {
+      spec: 'agent-toolkit/person@1',
+      id: 'ada',
+      name: 'Ada',
+      role: 'architect',
+      goal: 'Plan',
+      archived: false,
+      harness: 'agy',
+      permission_mode: 'bypass',
+    });
+    await api.updatePerson('/ws', {
+      spec: 'agent-toolkit/person@1',
+      id: 'ada',
+      name: 'Ada',
+      role: 'architect',
+      goal: 'Plan',
+      archived: false,
+      harness: 'agy',
+      permission_mode: 'bypass',
+    });
+    await api.startPersonSession('ada', {
+      workspace: '/ws',
+      harness: 'agy',
+      permission_mode: 'bypass',
+    });
+    expect(calls.map((call) => `${call.init?.method} ${call.url}`)).toEqual([
+      'GET http://127.0.0.1:9/api/v1/config/model',
+      'GET http://127.0.0.1:9/api/v1/config/models?provider=anthropic',
+      'GET http://127.0.0.1:9/api/v1/providers/cli',
+      'POST http://127.0.0.1:9/api/v1/people',
+      'PUT http://127.0.0.1:9/api/v1/people/ada',
+      'POST http://127.0.0.1:9/api/v1/people/ada/start',
+    ]);
+    expect(JSON.parse(String(calls[3]?.init?.body))).toMatchObject({ confirm_bypass: true });
+    expect(JSON.parse(String(calls[4]?.init?.body))).toMatchObject({ confirm_bypass: true });
+    expect(JSON.parse(String(calls[5]?.init?.body))).toMatchObject({ confirm_bypass: true, harness: 'agy' });
   });
 
   it('lists swarm runs and posts typed run actions', async () => {

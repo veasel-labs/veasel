@@ -181,6 +181,11 @@ fn test_creative_qa_attention_items_resolve_on_approve_and_reject() {
 		panic(err)
 	}
 	assert approved_job.qa_status == 'approved'
+	manifest_after := store.get_creative_project(cp.id) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert manifest_after.stage == 'delivery'
 
 	rejected_job := store.decide_creative_qa_render_job(cp.id, job2.id, false, 'Black frame at 00:05') or {
 		assert false, err.msg()

@@ -673,7 +673,11 @@ fn (mut store Store) decide_creative_qa_render_job(project_id string, job_id str
 		[next_qa, clean_note, now, project_id, job_id])!
 	store.mu.unlock()
 	next_stage := if approve {
-		if manifest.stage in ['brief', 'edit', 'render', 'qa'] { 'ready' } else { manifest.stage }
+		if manifest.stage in ['brief', 'edit', 'render', 'qa'] {
+			'delivery'
+		} else {
+			manifest.stage
+		}
 	} else {
 		'qa'
 	}

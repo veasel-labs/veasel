@@ -50,23 +50,6 @@ fn is_indexable_creative_asset_ext(name string) bool {
 	return false
 }
 
-fn sanitize_fts5_query(raw string) string {
-	mut tokens := []string{}
-	for part in raw.fields() {
-		mut clean := []u8{}
-		for ch in part {
-			if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
-				|| (ch >= `0` && ch <= `9`) || ch in [`_`, `-`] {
-				clean << ch
-			}
-		}
-		if clean.len > 0 {
-			tokens << '"${clean.bytestr()}"*'
-		}
-	}
-	return tokens.join(' AND ')
-}
-
 fn creative_asset_from_row(row sqlite.Row) CreativeAssetRecord {
 	tags := json2.decode[[]string](row.val(16)) or { []string{} }
 	return CreativeAssetRecord{
@@ -114,10 +97,12 @@ fn (mut store Store) upsert_creative_asset(asset CreativeAssetRecord) !CreativeA
 			asset.lufs.str(), asset.sha256, asset.origin_repo, asset.origin_commit_or_url,
 			asset.license, asset.rights_status, tags_json, asset.thumbnail_path,
 			asset.size_bytes.str(), asset.mtime_ns.str(), asset.indexed_at])!
-	_ = store.db.exec_param('DELETE FROM creative_assets_fts WHERE asset_id = ?', id)!
-	_ = store.db.exec_param_many('INSERT INTO creative_assets_fts (asset_id, rel_path, mime, origin_repo, license, rights_status, tags) VALUES (?, ?, ?, ?, ?, ?, ?)',
-		[id, asset.rel_path, asset.mime, asset.origin_repo, asset.license, asset.rights_status,
-			asset.tags.join(' ')])!
+	if sqlite_fts5_table_active(&store.db, 'creative_assets_fts') {
+		_ = store.db.exec_param('DELETE FROM creative_assets_fts WHERE asset_id = ?', id)!
+		_ = store.db.exec_param_many('INSERT INTO creative_assets_fts (asset_id, rel_path, mime, origin_repo, license, rights_status, tags) VALUES (?, ?, ?, ?, ?, ?, ?)',
+			[id, asset.rel_path, asset.mime, asset.origin_repo, asset.license, asset.rights_status,
+				asset.tags.join(' ')])!
+	}
 	store.db.commit()!
 	return CreativeAssetRecord{
 		...asset
@@ -131,11 +116,16 @@ fn (mut store Store) search_creative_assets(query string, rights string, mime_pr
 	mut joins := ''
 	mut filters := []string{}
 	mut params := []string{}
-	fts := sanitize_fts5_query(query)
-	if fts.len > 0 {
-		joins = ' JOIN creative_assets_fts f ON f.asset_id = a.id'
-		filters << 'creative_assets_fts MATCH ?'
-		params << fts
+	tokens := sanitize_search_tokens(query)
+	if tokens.len > 0 {
+		if sqlite_fts5_table_active(&store.db, 'creative_assets_fts') {
+			joins = ' JOIN creative_assets_fts f ON f.asset_id = a.id'
+			filters << 'creative_assets_fts MATCH ?'
+			params << sanitize_fts5_query(query)
+		} else {
+			append_like_token_filters(tokens, ['a.rel_path', 'a.mime', 'a.origin_repo', 'a.license',
+				'a.rights_status', 'a.tags_json'], mut filters, mut params)
+		}
 	}
 	if rights.trim_space().len > 0 {
 		filters << 'a.rights_status = ?'

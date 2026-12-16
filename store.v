@@ -60,6 +60,68 @@ fn add_column_if_missing(db &sqlite.DB, table string, column string, ddl string)
 	db.exec('ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}')!
 }
 
+fn sqlite_supports_fts5(db &sqlite.DB) bool {
+	rows := db.exec('PRAGMA compile_options') or { return false }
+	for row in rows {
+		if row.val(0).trim_space().to_upper() == 'ENABLE_FTS5' {
+			return true
+		}
+	}
+	return false
+}
+
+fn sqlite_table_exists(db &sqlite.DB, table_name string) bool {
+	rows := db.exec_param("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
+		table_name) or { return false }
+	return rows.len > 0
+}
+
+fn sqlite_fts5_table_active(db &sqlite.DB, table_name string) bool {
+	return sqlite_supports_fts5(db) && sqlite_table_exists(db, table_name)
+}
+
+fn sanitize_search_tokens(raw string) []string {
+	mut tokens := []string{}
+	for part in raw.fields() {
+		mut clean := []u8{}
+		for ch in part {
+			if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
+				|| (ch >= `0` && ch <= `9`) || ch in [`_`, `-`] {
+				clean << ch
+			}
+		}
+		if clean.len > 0 {
+			tokens << clean.bytestr()
+		}
+	}
+	return tokens
+}
+
+fn sanitize_fts5_query(raw string) string {
+	tokens := sanitize_search_tokens(raw)
+	if tokens.len == 0 {
+		return ''
+	}
+	mut quoted := []string{cap: tokens.len}
+	for tok in tokens {
+		quoted << '"${tok}"*'
+	}
+	return quoted.join(' AND ')
+}
+
+fn append_like_token_filters(tokens []string, columns []string, mut filters []string, mut params []string) {
+	for tok in tokens {
+		escaped := tok.to_lower().replace('!', '!!').replace('%', '!%').replace('_', '!_')
+		pattern := '%${escaped}%'
+		mut clauses := []string{cap: columns.len}
+		for col in columns {
+			clauses << "LOWER(${col}) LIKE ? ESCAPE '!'"
+			params << pattern
+		}
+		filters << '(${clauses.join(' OR ')})'
+	}
+}
+
 const valid_session_permission_modes = ['ask', 'accept-edits', 'plan', 'bypass']
 
 fn session_from_row(row sqlite.Row) Session {

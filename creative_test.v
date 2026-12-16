@@ -265,3 +265,67 @@ fn test_creative_media_http_range_and_fts5_asset_index() {
 	}
 	assert esc_resp.status_code == 403
 }
+
+fn test_creative_and_artifact_search_fallback_without_fts5_tables() {
+	root := creative_test_temp_dir('veasel-nofst-ws')
+	data_dir := creative_test_temp_dir('veasel-nofst-db')
+	defer { os.rmdir_all(root) or {} }
+	defer { os.rmdir_all(data_dir) or {} }
+
+	mut store := open_store(os.join_path(data_dir, 'veasel.db')) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	defer { store.close() or {} }
+
+	// Simulate SQLite builds without FTS5 (e.g. bundled sqlite3.c on Windows/Linux).
+	store.mu.lock()
+	_ = store.db.exec('DROP TABLE IF EXISTS creative_assets_fts') or { panic(err) }
+	_ = store.db.exec('DROP TABLE IF EXISTS artifacts_fts') or { panic(err) }
+	store.mu.unlock()
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:          'hornero-trailer'
+		name:        'Hornero Trailer'
+		kind:        'creative'
+		workspace:   root
+		directories: [root]
+	}) or { panic(err) }
+
+	logo_path := os.join_path(root, 'veasel_logo.png')
+	false_logo_path := os.join_path(root, 'veaselXlogo.png')
+	os.write_file(logo_path, 'PNG_DATA') or { panic(err) }
+	os.write_file(false_logo_path, 'PNG_DATA') or { panic(err) }
+
+	_ = store.scan_creative_assets_directory(root, 'hornero-trailer', 'veasel-labs/veasel',
+		'MIT', 'first-party-oss') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	hits := store.search_creative_assets('veasel_logo', 'first-party-oss', 'image/') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert hits.len == 1
+	assert hits[0].rel_path == 'veasel_logo.png'
+
+	art_path := os.join_path(root, 'hornero_master.mp4')
+	os.write_file(art_path, 'VIDEO_DATA') or { panic(err) }
+	art := store.upsert_artifact(ArtifactRecord{
+		project_id: 'hornero-trailer'
+		kind:       'video'
+		title:      'HorneroOS Flagship Master'
+		rel_path:   'hornero_master.mp4'
+		abs_path:   art_path
+		source_ref: 'HorneroOS/hornero'
+	}) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	art_hits := store.list_project_artifacts('hornero-trailer', 'video', 'Flagship') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert art_hits.len == 1
+	assert art_hits[0].id == art.id
+}

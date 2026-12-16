@@ -50,7 +50,9 @@ fn migrate_unified_artifacts(mut db sqlite.DB) ! {
 		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)")!
 	db.exec('CREATE INDEX IF NOT EXISTS artifacts_project_idx ON artifacts (project_id, kind, updated_at DESC)')!
-	db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS artifacts_fts USING fts5(artifact_id UNINDEXED, project_id UNINDEXED, kind, title, rel_path, source_ref)')!
+	if sqlite_supports_fts5(&db) {
+		db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS artifacts_fts USING fts5(artifact_id UNINDEXED, project_id UNINDEXED, kind, title, rel_path, source_ref)')!
+	}
 	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (59)')!
 	db.commit()!
 }
@@ -148,9 +150,11 @@ fn (mut store Store) upsert_artifact(input ArtifactRecord) !ArtifactRecord {
 		[rec.id, rec.project_id, rec.kind, rec.title, rec.rel_path, rec.abs_path, rec.mime, rec.sha256,
 			rec.size_bytes.str(), rec.source_ref, rec.parent_artifact_id, json2.encode(rec.metadata),
 			rec.created_at, rec.updated_at])!
-	_ = store.db.exec_param('DELETE FROM artifacts_fts WHERE artifact_id = ?', rec.id)!
-	_ = store.db.exec_param_many('INSERT INTO artifacts_fts (artifact_id, project_id, kind, title, rel_path, source_ref) VALUES (?, ?, ?, ?, ?, ?)',
-		[rec.id, rec.project_id, rec.kind, rec.title, rec.rel_path, rec.source_ref])!
+	if sqlite_fts5_table_active(&store.db, 'artifacts_fts') {
+		_ = store.db.exec_param('DELETE FROM artifacts_fts WHERE artifact_id = ?', rec.id)!
+		_ = store.db.exec_param_many('INSERT INTO artifacts_fts (artifact_id, project_id, kind, title, rel_path, source_ref) VALUES (?, ?, ?, ?, ?, ?)',
+			[rec.id, rec.project_id, rec.kind, rec.title, rec.rel_path, rec.source_ref])!
+	}
 	store.db.commit()!
 	store.mu.unlock()
 	store.publish_system_event('artifact.updated', EventData{
@@ -178,11 +182,16 @@ fn (mut store Store) list_project_artifacts(project_id string, kind string, quer
 	mut joins := ''
 	mut filters := []string{}
 	mut params := []string{}
-	fts := sanitize_fts5_query(query)
-	if fts.len > 0 {
-		joins = ' JOIN artifacts_fts f ON f.artifact_id = a.id'
-		filters << 'artifacts_fts MATCH ?'
-		params << fts
+	tokens := sanitize_search_tokens(query)
+	if tokens.len > 0 {
+		if sqlite_fts5_table_active(&store.db, 'artifacts_fts') {
+			joins = ' JOIN artifacts_fts f ON f.artifact_id = a.id'
+			filters << 'artifacts_fts MATCH ?'
+			params << sanitize_fts5_query(query)
+		} else {
+			append_like_token_filters(tokens, ['a.kind', 'a.title', 'a.rel_path', 'a.source_ref'],
+				mut filters, mut params)
+		}
 	}
 	if project_id.trim_space().len > 0 {
 		filters << 'a.project_id = ?'

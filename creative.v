@@ -149,7 +149,9 @@ fn migrate_creative_studio(mut db sqlite.DB) ! {
 	)")!
 	db.exec('CREATE INDEX IF NOT EXISTS creative_assets_sha ON creative_assets (sha256)')!
 	db.exec('CREATE INDEX IF NOT EXISTS creative_assets_rights ON creative_assets (rights_status)')!
-	db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS creative_assets_fts USING fts5(asset_id UNINDEXED, rel_path, mime, origin_repo, license, rights_status, tags)')!
+	if sqlite_supports_fts5(&db) {
+		db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS creative_assets_fts USING fts5(asset_id UNINDEXED, rel_path, mime, origin_repo, license, rights_status, tags)')!
+	}
 	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (54)')!
 	db.commit()!
 }

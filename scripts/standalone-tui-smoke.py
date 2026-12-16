@@ -626,7 +626,13 @@ def run_tui(
             return startup_ms
 
         os.write(terminal, b"s")
-        wait_for_markers((b"MODEL SETTINGS", b"All 210/210"), 5, "provider settings")
+        wait_for_markers((b"MODEL SETTINGS", b"All ", b"focus 1 of "), 5, "provider settings")
+        count_match = re.search(rb"All (\d+)/\1\b", visible_output())
+        if count_match is None or int(count_match.group(1)) < 210:
+            raise RuntimeError(
+                f"expected provider count >= 210 in MODEL SETTINGS: {visible_output()[-1_000:]!r}"
+            )
+        provider_total = count_match.group(1)
         for _ in range(5):
             os.write(terminal, b"\t")
             deadline = time.monotonic() + 0.2
@@ -643,7 +649,7 @@ def run_tui(
 
         output.clear()
         os.write(terminal, b"anthorpic")
-        wait_for_markers((b"1/210", b"Anthropic"), 5, "typo-tolerant provider search")
+        wait_for_markers((b"1/" + provider_total, b"Anthropic"), 5, "typo-tolerant provider search")
 
         # Exercise the packaged TUI, not only a mocked component: the filter
         # previously swallowed leading j/k/g and numeric keys as navigation.
@@ -656,7 +662,11 @@ def run_tui(
         ):
             output.clear()
             os.write(terminal, b"\x0c")  # Ctrl+L: clear filter
-            wait_for_markers((b"All 210/210",), 5, "the cleared provider filter")
+            wait_for_markers(
+                (b"All " + provider_total + b"/" + provider_total,),
+                5,
+                "the cleared provider filter",
+            )
             output.clear()
             os.write(terminal, query)
             wait_for_markers((result_label,), 5, f"provider filter query {query!r}")

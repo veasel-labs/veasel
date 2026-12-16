@@ -64,7 +64,7 @@ describe('ErrorState', () => {
   it('shows the server message and a plain-language next step', () => {
     render(<ErrorState error={new ApiError('network', 0, 'backend unreachable')} onRetry={() => undefined} />);
     expect(screen.getByRole('alert')).toHaveTextContent('backend unreachable');
-    expect(screen.getByRole('alert')).toHaveTextContent('restart it from Settings');
+    expect(screen.getByRole('alert')).toHaveTextContent('restart it from Providers');
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 });

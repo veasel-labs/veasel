@@ -37,10 +37,10 @@ export function errorMessage(error: unknown): string {
 
 /** Best next action for a failed request, phrased for people rather than status codes. */
 export function recoveryHint(error: unknown): string {
-  if (!(error instanceof ApiError)) return 'Try again. If it keeps failing, restart the backend from Settings.';
+  if (!(error instanceof ApiError)) return 'Try again. If it keeps failing, restart the backend from Providers.';
   switch (error.kind) {
     case 'network':
-      return 'The backend is not answering. Wait for it to restart, or restart it from Settings.';
+      return 'The backend is not answering. Wait for it to restart, or restart it from Providers.';
     case 'denied':
       // The released 1.35.0 backend predates the X-Atk-Desktop first-party gate.
       if (/cross-site/i.test(error.message)) {

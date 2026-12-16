@@ -53,7 +53,7 @@ Reproduce your setup across computers without duplicating runtime state or leaki
 
 | Symptom | First Check | Resolution |
 |---|---|---|
-| Studio tabs (`/creative` or `/social`) not visible | Open `/studios` or run `veasel studios list` | Enable `creative-studio` or `social-studio` live (no restart needed). |
+| Creative or Social tabs not active in Project Workbench | Open `/studios` or run `veasel studios list` | Enable `creative-studio` or `social-studio` live (no restart needed); Creative & Social live inside `/projects/:id` tabs, with `/creative` & `/social` preserved as project-scoped route aliases. |
 | Missing creative tool (`kdenlive-mcp`, `blender`, `creative-transcribe`) | Run `veasel studios doctor creative-studio` and `dots-creative-doctor --verify` | Run `dots-creative-setup --repair` or `veasel studios setup creative-studio --apply`. |
 | `faster-whisper` fails decoding MP3/MP4 on Python 3.14 | Check `creative-transcribe` / `creative_project.py` | Ensure `ffmpeg` is on `$PATH`; Veasel pre-decodes audio to 16 kHz mono PCM WAV before transcription. |
 | `.px.js` file refuses "Open in Native App" | Intentional `SEC-01` security boundary | Edit `.px.js` in **Code** (`/code`) and preview rendered PNGs/sprite sheets in **Creative** (`/creative`). |

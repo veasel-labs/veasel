@@ -8,7 +8,7 @@ Veasel keeps its default **Engineering** experience lightweight: when `creative-
 
 Toggle studio profiles live with zero environment variables or restarts:
 
-- **Desktop (Vulpi):** Open **Studios** (`/studios` or `Ctrl+K` -> `Studios`). Enabling `creative-studio` or `social-studio` immediately mounts `/creative` or `/social` in navigation.
+- **Desktop (Vulpi):** Open **Studios** (`/studios` or `Ctrl+K` -> `Studios`). Enabling `creative-studio` or `social-studio` activates studio capability checks and unlocks Creative Production & Distribution/Social tabs inside each `/projects/:id` Project Workbench (while `/creative` and `/social` remain accessible as project-scoped route aliases rather than permanent top-level navigation tabs).
 - **TUI (`veasel-tui`):** Run `/studios`, `/doctor`, `/intents`, or `/people` (also via `Ctrl+P`).
 - **CLI:**
   ```bash
@@ -32,16 +32,16 @@ Durable collaborators live in `<workspace>/people/<id>.json` (`agent-toolkit/per
 
 ---
 
-## 3. Creative Studio (`/creative`)
+## 3. Creative Production (`/projects/:id` Creative Tab & `/creative` Alias)
 
 - **11-Stage Lifecycle (`project.json` schema v2):** `brief -> research -> brand -> script -> capture -> edit -> revision -> render -> qa -> delivery -> archive`.
 - **Native Formats & Immutability:** Prioritize editable `.kdenlive`, `.blend`, `.svg`, `.xcf`, `.kra`, `.rpp`, and `.aup3` files in `edit/`. Source media in `sources/` is SHA-256 verified and never modified in place.
-- **In-App Preview & Native Launch:** Stream video, audio, images, and `.srt`/`.ass` subtitles through loopback-contained `GET /v1/creative/projects/:id/media`. Click **Open in Native App** to open allowlisted project files via hardened `desktop.open_path` (`SEC-01`). Edit `.px.js` pixel-art files in `/code` and inspect rendered PNG/sprite sheets in `/creative`.
+- **In-App Preview & Native Launch:** Stream video, audio, images, and `.srt`/`.ass` subtitles through loopback-contained `GET /v1/creative/projects/:id/media`. Click **Open in Native App** to open allowlisted project files via hardened `desktop.open_path` (`SEC-01`). Edit `.px.js` pixel-art files in `/code` and inspect rendered PNG/sprite sheets inside the `/projects/:id` Creative Production tab (or `/creative` alias).
 - **Asset Discovery:** `/creative` indexes explicitly enabled `discovery_roots` into `store.v` SQLite FTS5 (`creative_assets`) with SHA-256 deduplication and explicit rights classifications (`first-party-oss`, `authorized-capture`, `cc-licensed`, `unverified-hold`).
 
 ---
 
-## 4. Social Studio (`/social`), Intent Stack & Bounded Loops
+## 4. Social Distribution (`/projects/:id` Social Tab & `/social` Alias), Intent Stack & Bounded Loops
 
 - **Draft-Only vs X (`xurl`):** X Developer API v2 uses prepaid Pay-Per-Use credits (consumer X Premium does not include Developer API access). Drafts, brand linting, allowlist filtering, Review Inbox, and export work offline at `$0`. When connecting X via `xurl` OAuth 2.0 PKCE, tokens remain in `~/.xurl/auth.yml` or OS keychain (`secret_store.v`), pre-flight credit estimates run before dispatch, account identity comes strictly from `/2/users/me`, and `auto_reply_enabled` stays `false` by default.
 - **Brand Linter & Public Allowlist:** `social_brand.v` enforces zero em dashes (`—` / `--`), zero generic AI hype, artifact-grounded claims, and fail-closed `public_source_allowlist` filtering so private/client repositories never reach Social Studio.

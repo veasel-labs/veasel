@@ -91,18 +91,28 @@ function ContinuousLoopsSync({ onSync }: { onSync: (loops: readonly ContinuousLo
   return null;
 }
 
+export function attentionSyncFingerprint(
+  items: ReadonlyArray<{ id: string; status: string; revision_hash?: string; invalidated_reason?: string }>,
+  updatedAt = 0,
+): string {
+  const rows = items
+    .map((item) => `${item.id}:${item.status}:${item.revision_hash ?? ''}:${item.invalidated_reason ?? ''}`)
+    .join('|');
+  return `${updatedAt}#${rows}`;
+}
+
 function AttentionAndMobileSync({
-  onAttentionCount,
+  onAttentionSignal,
   onDevices,
 }: {
-  onAttentionCount: (count: number) => void;
+  onAttentionSignal: (signal: string) => void;
   onDevices: (devices: readonly PairedDevice[]) => void;
 }) {
   const attention = useAttentionFeed({ status: 'pending' });
   const devices = useMobileDevices();
   useEffect(() => {
-    onAttentionCount(attention.data?.items?.length ?? 0);
-  }, [attention.data?.items, onAttentionCount]);
+    onAttentionSignal(attentionSyncFingerprint(attention.data?.items ?? [], attention.dataUpdatedAt));
+  }, [attention.data?.items, attention.dataUpdatedAt, onAttentionSignal]);
   useEffect(() => {
     onDevices(devices.data ?? []);
   }, [devices.data, onDevices]);
@@ -121,7 +131,7 @@ export default function MissionControlView() {
 
   const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
   const [continuousLoops, setContinuousLoops] = useState<readonly ContinuousLoopRecord[]>([]);
-  const [sseAttentionCount, setSseAttentionCount] = useState<number>(0);
+  const [sseAttentionSignal, setSseAttentionSignal] = useState<string>('');
   const [pairedDevices, setPairedDevices] = useState<readonly PairedDevice[]>([]);
   const [pairCode, setPairCode] = useState<MobilePairCreateResponse | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
@@ -173,7 +183,7 @@ export default function MissionControlView() {
   useEffect(() => {
     if (!threadsLoaded) return;
     void refresh();
-  }, [refresh, threadsLoaded, sseAttentionCount]);
+  }, [refresh, threadsLoaded, sseAttentionSignal]);
 
   const handleApproval = async (approval: PendingApprovalItem, decision: 'approve' | 'reject') => {
     const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
@@ -271,7 +281,7 @@ export default function MissionControlView() {
     <div className={styles.mission}>
       {queryClient ? <ContinuousLoopsSync onSync={setContinuousLoops} /> : null}
       {queryClient ? (
-        <AttentionAndMobileSync onAttentionCount={setSseAttentionCount} onDevices={setPairedDevices} />
+        <AttentionAndMobileSync onAttentionSignal={setSseAttentionSignal} onDevices={setPairedDevices} />
       ) : null}
       <header className={styles.headerRow}>
         <div className={styles.headerMeta}>

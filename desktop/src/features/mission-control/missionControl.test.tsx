@@ -1,10 +1,65 @@
-import { describe, expect, it, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FocusThread } from '../../types/focus';
+import { ReceiptsProvider } from '../../ui';
+import MissionControlView, { attentionSyncFingerprint } from './MissionControlView';
 import { decideMissionApproval, fetchMissionControlSnapshot } from './missionControlApi';
+
+const viewMocks = vi.hoisted(() => ({
+  threads: [] as FocusThread[],
+  loopsRes: { data: { ok: true, loops: [] } },
+  mobileDevicesRes: { data: [] },
+  attentionFeed: {
+    data: {
+      ok: true,
+      items: [
+        {
+          id: 'social_publish:ulises:camp-1',
+          kind: 'social_publish',
+          scope_id: 'ulises',
+          item_id: 'camp-1',
+          title: 'Launch post',
+          summary: 'Ready',
+          status: 'pending',
+          priority: 1,
+          revision_hash: 'hash_v1',
+          source_route: '/v1/social/campaigns/camp-1',
+          created_at: '2026-12-16T00:00:00Z',
+        },
+      ],
+    },
+    dataUpdatedAt: 100,
+  },
+}));
 
 vi.mock('../../data/veasel-focus', () => ({
   resolveVeaselBackendUrl: async () => 'http://127.0.0.1:4097',
 }));
+
+vi.mock('../../data/focus', () => ({
+  useFocusThreads: () => ({ threads: viewMocks.threads, loaded: true }),
+  useOptionalFocusStore: () => null,
+}));
+
+vi.mock('../../data/studios', () => ({
+  useContinuousLoops: () => viewMocks.loopsRes,
+}));
+
+vi.mock('../../data/unified', () => ({
+  useAttentionFeed: () => viewMocks.attentionFeed,
+  useMobileDevices: () => viewMocks.mobileDevicesRes,
+}));
+
+vi.mock('../../data/backend', () => {
+  const client = {};
+  const backend = { harness: { path: '/ws', source: 'env' } };
+  return {
+    requireClient: (c: unknown) => c,
+    useBackend: () => ({ client, backend }),
+  };
+});
 
 function makeThread(id: string, cwd: string): FocusThread {
   return {
@@ -207,5 +262,88 @@ describe('Mission Control live API aggregation', () => {
       'GET http://127.0.0.1:4097/v1/sessions/s1/workspace/edits/ed-1',
       'POST http://127.0.0.1:4097/v1/sessions/s1/workspace/edits/ed-1/approve',
     ]);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('refreshes MissionControlView on same-count SSE updates (TOCTOU invalidation / 1-for-1 swap)', async () => {
+    let attentionFetchCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/v1/attention')) {
+        attentionFetchCount += 1;
+        return new Response(JSON.stringify({ ok: true, items: viewMocks.attentionFeed.data.items }), { status: 200 });
+      }
+      if (url.endsWith('/v1/health')) {
+        return new Response(JSON.stringify({ status: 'ok', version: '0.141.0' }), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(attentionSyncFingerprint([{ id: 'a1', status: 'pending', revision_hash: 'h1' }], 100)).not.toBe(
+      attentionSyncFingerprint(
+        [{ id: 'a1', status: 'pending', revision_hash: 'h2', invalidated_reason: 'body_changed' }],
+        100,
+      ),
+    );
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(attentionFetchCount).toBeGreaterThanOrEqual(1);
+    });
+    const beforeCount = attentionFetchCount;
+
+    // Simulate SSE attention.updated with the SAME item count (length = 1) but new revision_hash & invalidated_reason
+    const nextItems = [
+      {
+        id: 'social_publish:ulises:camp-1',
+        kind: 'social_publish',
+        scope_id: 'ulises',
+        item_id: 'camp-1',
+        title: 'Launch post',
+        summary: 'Updated copy',
+        status: 'pending',
+        priority: 1,
+        revision_hash: 'hash_v2',
+        invalidated_reason: 'body_changed',
+        source_route: '/v1/social/campaigns/camp-1',
+        created_at: '2026-12-16T00:00:01Z',
+      } as (typeof viewMocks.attentionFeed.data.items)[number],
+    ];
+    viewMocks.attentionFeed = {
+      data: {
+        ok: true,
+        items: nextItems,
+      },
+      dataUpdatedAt: 200,
+    };
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(attentionFetchCount).toBeGreaterThan(beforeCount);
+    });
+    expect(await screen.findByText(/Approval invalidated \(body_changed\)/i)).toBeInTheDocument();
   });
 });

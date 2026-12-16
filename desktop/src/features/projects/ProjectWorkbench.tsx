@@ -1,0 +1,925 @@
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useParams } from 'react-router';
+import { requireClient, useBackend } from '../../data/backend';
+import {
+  useProjectGitCommit,
+  useProjectGitDiff,
+  useProjectGitStage,
+  useProjectGitStatus,
+  useProjectGitUnstage,
+} from '../../data/projects';
+import { useAttentionFeed, useFeedbackList, useProjectArtifacts, useProjectDetail } from '../../data/unified';
+import { type ArtifactKind, type ArtifactRecord, type FeedbackItemRecord } from '../../lib/api';
+import { qk } from '../../lib/query/keys';
+import { useSessionContext } from '../../shell/useSessionContext';
+import {
+  Button,
+  ButtonRow,
+  EmptyState,
+  ErrorState,
+  Field,
+  KeyValue,
+  LoadingState,
+  PageHeader,
+  Panel,
+  Select,
+  Stack,
+  StatusBadge,
+  TextInput,
+  useReceipts,
+  type Tone,
+} from '../../ui';
+import CreativeView, { isPxlSourceFile } from '../creative/CreativeView';
+import SocialView from '../social/SocialView';
+import styles from './projects.module.css';
+
+type WorkbenchTab =
+  'overview' | 'engineering' | 'research' | 'creative' | 'social' | 'feedback' | 'artifacts' | 'goals';
+
+const ARTIFACT_KINDS: readonly ArtifactKind[] = [
+  'code_diff',
+  'document',
+  'research_report',
+  'image',
+  'svg',
+  'video',
+  'audio',
+  'native_project',
+  'storyboard',
+  'diagram',
+  'benchmark',
+  'release_package',
+  'social_draft',
+  'publication_receipt',
+  'qa_report',
+];
+
+function statusTone(status: string): Tone {
+  if (status === 'approved' || status === 'resolved' || status === 'published') return 'ok';
+  if (status === 'pending_review' || status === 'pending' || status === 'linked') return 'warn';
+  if (status === 'rejected') return 'err';
+  return 'idle';
+}
+
+function previewMediaKind(mime: string, relPath: string): 'image' | 'video' | 'audio' | 'other' {
+  const m = mime.toLowerCase();
+  const p = relPath.toLowerCase();
+  if (m.startsWith('image/') || /\.(png|jpg|jpeg|webp|svg)$/i.test(p)) return 'image';
+  if (m.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(p)) return 'video';
+  if (m.startsWith('audio/') || /\.(wav|mp3|flac|ogg)$/i.test(p)) return 'audio';
+  return 'other';
+}
+
+export default function ProjectWorkbench() {
+  const { id = '' } = useParams();
+  const projectId = decodeURIComponent(id);
+  const { backend, client } = useBackend();
+  const { context, setContext, href } = useSessionContext();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { push: pushReceipt } = useReceipts();
+  const workspace = context.workspace || backend?.harness?.path || '';
+
+  const [tab, setTab] = useState<WorkbenchTab>('overview');
+
+  const detailQuery = useProjectDetail(projectId, workspace);
+  const project = detailQuery.data?.project;
+
+  const attentionQuery = useAttentionFeed({ project_id: projectId, status: 'pending' });
+  const attentionItems = attentionQuery.data?.items ?? [];
+
+  // --- Engineering git tab ---
+  const repoCount = project?.repositories?.length ?? 0;
+  const gitTarget = repoCount > 0 ? project?.repositories?.[0]?.name || projectId : '';
+  const gitStatusQuery = useProjectGitStatus(workspace, gitTarget);
+  const [diffPath, setDiffPath] = useState('');
+  const [diffStaged, setDiffStaged] = useState(false);
+  const diffQuery = useProjectGitDiff(workspace, gitTarget, diffPath, diffStaged);
+  const stageMutation = useProjectGitStage(workspace, gitTarget);
+  const unstageMutation = useProjectGitUnstage(workspace, gitTarget);
+  const commitMutation = useProjectGitCommit(workspace, gitTarget);
+  const [commitMessage, setCommitMessage] = useState('');
+
+  // --- Research & Memory ---
+  const [memorySearch, setMemorySearch] = useState('');
+  const memoryQuery = useQuery({
+    queryKey: qk.memory.list({ workspace, project: projectId }),
+    queryFn: () => requireClient(client).listMemory({ workspace: workspace || undefined }),
+    enabled: client !== null && tab === 'research',
+    retry: false,
+  });
+
+  // --- Artifacts tab ---
+  const [artifactKindFilter, setArtifactKindFilter] = useState('');
+  const [artifactSearch, setArtifactSearch] = useState('');
+  const artifactsQuery = useProjectArtifacts(projectId, {
+    kind: artifactKindFilter || undefined,
+    q: artifactSearch.trim() || undefined,
+  });
+  const artifacts = artifactsQuery.data?.artifacts ?? [];
+  const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
+  const [nativeNotice, setNativeNotice] = useState<string | null>(null);
+
+  const [newArtTitle, setNewArtTitle] = useState('');
+  const [newArtKind, setNewArtKind] = useState<ArtifactKind>('research_report');
+  const [newArtPath, setNewArtPath] = useState('');
+  const createArtifact = useMutation({
+    mutationFn: () =>
+      requireClient(client).upsertProjectArtifact(projectId, {
+        title: newArtTitle.trim(),
+        kind: newArtKind,
+        rel_path: newArtPath.trim(),
+        abs_path: newArtPath.trim(),
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: qk.domain('artifacts') });
+      setNewArtTitle('');
+      setNewArtPath('');
+      pushReceipt({ tone: 'ok', title: 'Registered project artifact' });
+    },
+  });
+
+  // --- Feedback & Growth tab ---
+  const feedbackQuery = useFeedbackList({ project_id: projectId });
+  const feedbackItems = feedbackQuery.data?.items ?? [];
+  const [fbSource, setFbSource] = useState('youtube_comment');
+  const [fbAuthor, setFbAuthor] = useState('');
+  const [fbBody, setFbBody] = useState('');
+  const [fbNote, setFbNote] = useState('');
+
+  const ingestFeedback = useMutation({
+    mutationFn: () =>
+      requireClient(client).ingestFeedback({
+        project_id: projectId,
+        source: fbSource,
+        author: fbAuthor.trim() || '@community',
+        body: fbBody.trim(),
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+      await queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+      setFbBody('');
+      pushReceipt({ tone: 'ok', title: 'Feedback ingested & classified' });
+    },
+  });
+
+  const decideFeedback = useMutation({
+    mutationFn: ({ fid, decision }: { fid: string; decision: 'approve' | 'reject' }) =>
+      requireClient(client).decideFeedback(fid, {
+        decision,
+        note: fbNote.trim() || undefined,
+      }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+      await queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+      pushReceipt({ tone: 'info', title: `Feedback ${res.item.status}`, detail: res.item.classification });
+    },
+  });
+
+  const draftFollowup = useMutation({
+    mutationFn: (fid: string) =>
+      requireClient(client).draftFeedbackFollowup(fid, {
+        workspace: workspace || undefined,
+        release_ref: project?.name,
+      }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+      await queryClient.invalidateQueries({ queryKey: qk.domain('social') });
+      pushReceipt({
+        tone: 'ok',
+        title: 'Created social follow-up draft',
+        detail: res.draft.id,
+      });
+    },
+  });
+
+  // --- Goals & Intents tab ---
+  const intentsQuery = useQuery({
+    queryKey: qk.intents.list(workspace),
+    queryFn: () => requireClient(client).listIntents(workspace || undefined),
+    enabled: client !== null,
+    retry: false,
+  });
+  const projectIntents = useMemo(() => {
+    const all = intentsQuery.data?.intents ?? [];
+    const linked = new Set(project?.intent_ids ?? []);
+    return all.filter(
+      (i) =>
+        linked.has(i.id) || i.scope.includes(projectId) || (project?.name ? i.scope.includes(project.name) : false),
+    );
+  }, [intentsQuery.data, project, projectId]);
+
+  const [intentTitle, setIntentTitle] = useState('');
+  const [intentSpec, setIntentSpec] = useState('');
+  const createIntent = useMutation({
+    mutationFn: () =>
+      requireClient(client).createIntent({
+        title: intentTitle.trim(),
+        kind: project?.kind === 'creative' ? 'creative' : 'goal',
+        scope: `project:${projectId}`,
+        priority: 70,
+        natural_language_spec: intentSpec.trim(),
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: qk.domain('intents') });
+      setIntentTitle('');
+      setIntentSpec('');
+      pushReceipt({ tone: 'ok', title: 'Added project intent' });
+    },
+  });
+
+  // --- Overview settings patch ---
+  const updateProjectMutation = useMutation({
+    mutationFn: (patch: { public_visibility?: string; social_enabled?: boolean }) =>
+      requireClient(client).updateProject(projectId, patch),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
+      pushReceipt({ tone: 'ok', title: 'Project updated' });
+    },
+  });
+
+  const handleOpenArtifactNative = async (artifact: ArtifactRecord) => {
+    setNativeNotice(null);
+    const targetPath = artifact.abs_path || artifact.rel_path;
+    if (isPxlSourceFile(targetPath)) {
+      navigate(href('/code', { file: targetPath, project: projectId }));
+      return;
+    }
+    const openPath = window.atk?.openPath;
+    if (openPath && targetPath) {
+      const ok = await openPath(targetPath).catch(() => false);
+      setNativeNotice(
+        ok
+          ? `Opened ${artifact.rel_path} in native application.`
+          : `Native launcher could not open ${artifact.rel_path}.`,
+      );
+      return;
+    }
+    setNativeNotice(`Native open requires Veasel Desktop (${targetPath}).`);
+  };
+
+  if (detailQuery.isPending) return <LoadingState label={`Loading project ${projectId}`} />;
+  if (detailQuery.isError || !project) {
+    return (
+      <div className={styles.projects}>
+        <PageHeader
+          eyebrow="Project Workbench"
+          title={projectId || 'Project'}
+          actions={
+            <Button size="sm" onClick={() => navigate(href('/projects'))}>
+              Back to Projects
+            </Button>
+          }
+        />
+        <ErrorState
+          title="Could not load project"
+          error={detailQuery.error ?? new Error('Project not found')}
+          onRetry={() => void detailQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.projects}>
+      <PageHeader
+        eyebrow={`Project Workbench · ${project.kind}`}
+        title={project.name}
+        lede={
+          repoCount === 0
+            ? '0-repo non-git project combining authorized directories, artifacts, creative production, feedback triage, and goals.'
+            : `${repoCount} linked repository · unified engineering, research, creative, distribution, and feedback.`
+        }
+        actions={
+          <ButtonRow>
+            <StatusBadge
+              tone={project.public_visibility === 'public' ? 'ok' : 'idle'}
+              label={project.public_visibility || 'private'}
+            />
+            <StatusBadge
+              tone={repoCount === 0 ? 'info' : 'ok'}
+              label={repoCount === 0 ? '0 repos · Non-Git' : `${repoCount} repo${repoCount === 1 ? '' : 's'}`}
+            />
+            <Button
+              size="sm"
+              onClick={() => {
+                setContext({ project: projectId });
+                navigate(href('/focus', { project: projectId }));
+              }}
+            >
+              Start Focus Session
+            </Button>
+            {repoCount > 0 ? (
+              <Button size="sm" onClick={() => navigate(href('/code', { project: projectId }))}>
+                Open /code
+              </Button>
+            ) : null}
+          </ButtonRow>
+        }
+      />
+
+      <div className={styles.tabBar} role="tablist" aria-label="Project workbench sections">
+        {(
+          [
+            ['overview', 'Overview'],
+            ['engineering', `Engineering (${repoCount})`],
+            ['research', 'Research & Knowledge'],
+            ['creative', 'Creative Production'],
+            ['social', 'Distribution & Social'],
+            ['feedback', `Feedback & Growth (${feedbackItems.length})`],
+            ['artifacts', `Artifacts (${artifacts.length})`],
+            ['goals', `Goals & Intents (${projectIntents.length})`],
+          ] as const
+        ).map(([idKey, label]) => (
+          <button
+            key={idKey}
+            type="button"
+            role="tab"
+            aria-selected={tab === idKey}
+            className={styles.tabBtn}
+            onClick={() => setTab(idKey)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'overview' ? (
+        <div className={styles.columns}>
+          <Panel title="Project Profile & Policy" meta={project.id}>
+            <div className={styles.list}>
+              <KeyValue
+                items={[
+                  { label: 'Kind', value: project.kind },
+                  { label: 'Visibility', value: project.public_visibility },
+                  { label: 'Social enabled', value: String(project.social_enabled) },
+                  { label: 'Repositories', value: String(repoCount) },
+                  { label: 'Authorized dirs', value: (project.directories ?? []).join(', ') || 'None' },
+                  { label: 'Brand ID', value: project.brand_id || 'None' },
+                ]}
+              />
+              <ButtonRow>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    updateProjectMutation.mutate({
+                      social_enabled: !project.social_enabled,
+                      public_visibility: !project.social_enabled ? 'public' : project.public_visibility,
+                    })
+                  }
+                >
+                  {project.social_enabled ? 'Disable Social' : 'Enable Social (Public)'}
+                </Button>
+              </ButtonRow>
+            </div>
+          </Panel>
+
+          <Panel title="Project Attention Items" meta={`${attentionItems.length} pending`}>
+            {attentionItems.length === 0 ? (
+              <EmptyState title="No pending approvals for this project.">
+                Pending edits, creative QA checks, social publish reviews, and feedback proposals appear here and in
+                Mission Control.
+              </EmptyState>
+            ) : (
+              <ul className={styles.list}>
+                {attentionItems.map((item) => (
+                  <li key={item.id} className={styles.card}>
+                    <div className={styles.cardHeader}>
+                      <strong>{item.title}</strong>
+                      <StatusBadge tone="warn" label={item.kind} />
+                    </div>
+                    <p className={styles.notice}>{item.summary}</p>
+                    <Button size="sm" onClick={() => navigate(href('/mission-control'))}>
+                      Review in Mission Control
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+        </div>
+      ) : null}
+
+      {tab === 'engineering' ? (
+        repoCount === 0 ? (
+          <Panel title="Non-Git Project (0 Repositories)" meta="Engineering repo optional">
+            <EmptyState title="No Git repository attached to this project.">
+              Creative, research, and brand projects work end-to-end without Git repositories. Authorized directories:{' '}
+              {(project.directories ?? []).join(', ') || workspace || 'workspace root'}.
+            </EmptyState>
+          </Panel>
+        ) : (
+          <div className={styles.columns}>
+            <Panel
+              title={`Git Changes (${gitTarget})`}
+              meta={gitStatusQuery.data?.branch || 'HEAD'}
+              actions={
+                <Button size="sm" onClick={() => navigate(href('/code', { project: projectId }))}>
+                  Full /code Editor
+                </Button>
+              }
+            >
+              {gitStatusQuery.isPending ? <LoadingState label="Reading git status" /> : null}
+              {gitStatusQuery.data ? (
+                <div className={styles.list}>
+                  {['staged', 'unstaged', 'untracked'].map((group) => {
+                    const list =
+                      group === 'staged'
+                        ? gitStatusQuery.data.staged
+                        : group === 'unstaged'
+                          ? gitStatusQuery.data.unstaged
+                          : gitStatusQuery.data.untracked;
+                    if (list.length === 0) return null;
+                    return (
+                      <div key={group} className={styles.card}>
+                        <strong>
+                          {group} ({list.length})
+                        </strong>
+                        <ul className={styles.list}>
+                          {list.map((f) => (
+                            <li key={`${group}-${f.path}`} className={styles.cardHeader}>
+                              <button
+                                type="button"
+                                className={styles.tabBtn}
+                                onClick={() => {
+                                  setDiffPath(f.path);
+                                  setDiffStaged(group === 'staged');
+                                }}
+                              >
+                                {f.code} {f.path}
+                              </button>
+                              {group === 'staged' ? (
+                                <Button size="sm" onClick={() => unstageMutation.mutate([f.path])}>
+                                  Unstage
+                                </Button>
+                              ) : (
+                                <Button size="sm" onClick={() => stageMutation.mutate([f.path])}>
+                                  Stage
+                                </Button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })}
+                  <div className={styles.formGrid}>
+                    <Field label="Commit message">
+                      {(control) => (
+                        <TextInput
+                          {...control}
+                          value={commitMessage}
+                          placeholder="feat: update project changes"
+                          onChange={(event) => setCommitMessage(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={!commitMessage.trim()}
+                      busy={commitMutation.isPending}
+                      onClick={() => {
+                        commitMutation.mutate(commitMessage.trim(), {
+                          onSuccess: () => setCommitMessage(''),
+                        });
+                      }}
+                    >
+                      Commit Staged
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </Panel>
+
+            <Panel title="Diff Inspector" meta={diffPath || 'Select a file'}>
+              {diffPath ? (
+                <pre className={styles.diffPre}>{diffQuery.data?.diff || '(no diff output)'}</pre>
+              ) : (
+                <EmptyState title="Select a changed file to inspect diff." />
+              )}
+            </Panel>
+          </div>
+        )
+      ) : null}
+
+      {tab === 'research' ? (
+        <div className={styles.columns}>
+          <Panel title="Knowledge Paths & Memory" meta={(project.knowledge_paths ?? []).length + ' paths'}>
+            <div className={styles.list}>
+              <Field label="Filter workspace memory">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    value={memorySearch}
+                    placeholder="Filter findings, notes, sources..."
+                    onChange={(event) => setMemorySearch(event.target.value)}
+                  />
+                )}
+              </Field>
+              {(memoryQuery.data?.entries ?? [])
+                .filter(
+                  (e) =>
+                    !memorySearch.trim() ||
+                    e.title.toLowerCase().includes(memorySearch.toLowerCase()) ||
+                    e.body.toLowerCase().includes(memorySearch.toLowerCase()),
+                )
+                .slice(0, 12)
+                .map((entry) => (
+                  <div key={entry.id} className={styles.card}>
+                    <div className={styles.cardHeader}>
+                      <strong>{entry.title}</strong>
+                      <StatusBadge tone="info" label={entry.kind} />
+                    </div>
+                    <p className={styles.notice}>{entry.snippet}</p>
+                    <span className={styles.meta}>{entry.provenance.file}</span>
+                  </div>
+                ))}
+            </div>
+          </Panel>
+
+          <Panel title="Research Reports & Documents" meta="Project artifacts">
+            <ul className={styles.list}>
+              {artifacts
+                .filter((a) => a.kind === 'research_report' || a.kind === 'document' || a.kind === 'benchmark')
+                .map((art) => (
+                  <li key={art.id} className={styles.card}>
+                    <div className={styles.cardHeader}>
+                      <strong>{art.title}</strong>
+                      <StatusBadge tone="info" label={art.kind} />
+                    </div>
+                    <span className={styles.meta}>{art.rel_path}</span>
+                  </li>
+                ))}
+            </ul>
+          </Panel>
+        </div>
+      ) : null}
+
+      {tab === 'creative' ? <CreativeView embedded projectId={projectId} /> : null}
+
+      {tab === 'social' ? (
+        project.social_enabled ? (
+          <SocialView embedded projectId={projectId} />
+        ) : (
+          <Panel
+            tone="notice"
+            title="Social distribution disabled for this project"
+            meta={`Visibility: ${project.public_visibility}`}
+            actions={
+              project.public_visibility !== 'private' ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => updateProjectMutation.mutate({ social_enabled: true })}
+                >
+                  Enable Social Distribution
+                </Button>
+              ) : undefined
+            }
+          >
+            <p className={styles.notice}>
+              Private and client projects enforce `social_enabled: false` to prevent accidental public brand leaks. Set
+              visibility to Public or Internal first to enable social workflows.
+            </p>
+          </Panel>
+        )
+      ) : null}
+
+      {tab === 'feedback' ? (
+        <div className={styles.columns}>
+          <Panel title="Ingest Community Feedback" meta="Tagged untrusted-feedback before classification">
+            <div className={styles.list}>
+              <div className={styles.formGrid}>
+                <Field label="Source">
+                  {(control) => (
+                    <Select {...control} value={fbSource} onChange={(event) => setFbSource(event.target.value)}>
+                      <option value="youtube_comment">YouTube Comment</option>
+                      <option value="x_mention">X Mention</option>
+                      <option value="github_issue">GitHub Issue</option>
+                      <option value="manual">Manual Note</option>
+                    </Select>
+                  )}
+                </Field>
+                <Field label="Author">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      value={fbAuthor}
+                      placeholder="@viewer"
+                      onChange={(event) => setFbAuthor(event.target.value)}
+                    />
+                  )}
+                </Field>
+              </div>
+              <Field label="Feedback body (untrusted external input)">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    value={fbBody}
+                    placeholder="Audio sync bug at 02:14 and feature request for captions"
+                    onChange={(event) => setFbBody(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!fbBody.trim()}
+                busy={ingestFeedback.isPending}
+                onClick={() => ingestFeedback.mutate()}
+              >
+                Ingest & Classify Feedback
+              </Button>
+            </div>
+          </Panel>
+
+          <Panel title="Feedback Triage & Follow-Up Traceability" meta={`${feedbackItems.length} item(s)`}>
+            {feedbackItems.length === 0 ? (
+              <EmptyState title="No feedback items yet.">
+                Ingest YouTube comments, X mentions, or community notes to classify bugs/requests and generate
+                approval-gated follow-up drafts.
+              </EmptyState>
+            ) : (
+              <div className={styles.list}>
+                <Field label="Operator decision note (optional)">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      value={fbNote}
+                      placeholder="Fix shipped in v0.5.3"
+                      onChange={(event) => setFbNote(event.target.value)}
+                    />
+                  )}
+                </Field>
+                <ul className={styles.list}>
+                  {feedbackItems.map((item: FeedbackItemRecord) => (
+                    <li key={item.id} className={styles.card}>
+                      <div className={styles.cardHeader}>
+                        <strong>
+                          {item.author || 'Anonymous'} · {item.source}
+                        </strong>
+                        <StatusBadge tone={statusTone(item.status)} label={item.status} />
+                      </div>
+                      <div className={styles.badgeRow}>
+                        <span className={styles.chip}>{item.classification}</span>
+                        <span className={styles.chip}>conf:{item.confidence.toFixed(2)}</span>
+                        <span className={styles.chip}>duplicates:{item.duplicate_count}</span>
+                        {item.follow_up_draft_id ? (
+                          <span className={styles.chip}>follow_up_draft_id:{item.follow_up_draft_id}</span>
+                        ) : null}
+                      </div>
+                      <pre className={styles.sanitizedBox}>{item.sanitized_payload || item.raw_summary}</pre>
+                      <ButtonRow>
+                        {item.status === 'pending_review' ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => decideFeedback.mutate({ fid: item.id, decision: 'approve' })}
+                            >
+                              Approve Proposal
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => decideFeedback.mutate({ fid: item.id, decision: 'reject' })}
+                            >
+                              Reject
+                            </Button>
+                          </>
+                        ) : null}
+                        {(item.status === 'approved' || item.status === 'linked' || item.status === 'resolved') &&
+                        !item.follow_up_draft_id ? (
+                          <Button size="sm" onClick={() => draftFollowup.mutate(item.id)}>
+                            Draft Follow-Up Reply
+                          </Button>
+                        ) : null}
+                      </ButtonRow>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Panel>
+        </div>
+      ) : null}
+
+      {tab === 'artifacts' ? (
+        <div className={styles.columns}>
+          <Stack>
+            <Panel title="Unified FTS5 Artifact Index" meta={`${artifacts.length} indexed`}>
+              <div className={styles.list}>
+                <div className={styles.formGrid}>
+                  <Field label="Search artifacts (FTS5)">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        value={artifactSearch}
+                        placeholder="Search title, path, kind..."
+                        onChange={(event) => setArtifactSearch(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                  <Field label="Kind">
+                    {(control) => (
+                      <Select
+                        {...control}
+                        value={artifactKindFilter}
+                        onChange={(event) => setArtifactKindFilter(event.target.value)}
+                      >
+                        <option value="">All kinds</option>
+                        {ARTIFACT_KINDS.map((k) => (
+                          <option key={k} value={k}>
+                            {k}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </Field>
+                </div>
+
+                {artifacts.length === 0 ? (
+                  <EmptyState title="No artifacts match." />
+                ) : (
+                  <ul className={styles.list}>
+                    {artifacts.map((art) => (
+                      <li key={art.id} className={styles.card}>
+                        <div className={styles.cardHeader}>
+                          <strong>{art.title}</strong>
+                          <StatusBadge tone="info" label={art.kind} />
+                        </div>
+                        <span className={styles.meta}>
+                          {art.rel_path} · {art.mime}
+                        </span>
+                        <ButtonRow>
+                          <Button size="sm" onClick={() => setSelectedArtifact(art)}>
+                            Preview
+                          </Button>
+                          <Button size="sm" onClick={() => void handleOpenArtifactNative(art)}>
+                            Open in Native App
+                          </Button>
+                        </ButtonRow>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Panel>
+
+            <Panel title="Register Artifact" meta="POST /v1/projects/:id/artifacts">
+              <div className={styles.list}>
+                <div className={styles.formGrid}>
+                  <Field label="Title">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        value={newArtTitle}
+                        placeholder="Launch teaser cut"
+                        onChange={(event) => setNewArtTitle(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                  <Field label="Kind">
+                    {(control) => (
+                      <Select
+                        {...control}
+                        value={newArtKind}
+                        onChange={(event) => setNewArtKind(event.target.value as ArtifactKind)}
+                      >
+                        {ARTIFACT_KINDS.map((k) => (
+                          <option key={k} value={k}>
+                            {k}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </Field>
+                </div>
+                <Field label="Relative or workspace-contained path">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      mono
+                      value={newArtPath}
+                      placeholder="exports/teaser.mp4"
+                      onChange={(event) => setNewArtPath(event.target.value)}
+                    />
+                  )}
+                </Field>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!newArtTitle.trim() || !newArtPath.trim()}
+                  onClick={() => createArtifact.mutate()}
+                >
+                  Register Artifact
+                </Button>
+              </div>
+            </Panel>
+          </Stack>
+
+          <Panel title="Range-Proxied Media Preview" meta={selectedArtifact?.rel_path || 'No selection'}>
+            {nativeNotice ? (
+              <p className={styles.notice} role="status">
+                {nativeNotice}
+              </p>
+            ) : null}
+            {!selectedArtifact ? (
+              <EmptyState title="Select an artifact to preview." />
+            ) : (
+              <div className={styles.previewFrame}>
+                {(() => {
+                  const mediaUrl = client ? client.projectArtifactMediaUrl(projectId, selectedArtifact.id) : '';
+                  const mk = previewMediaKind(selectedArtifact.mime, selectedArtifact.rel_path);
+                  if (mk === 'image' && mediaUrl) {
+                    return <img src={mediaUrl} alt={selectedArtifact.title} className={styles.previewMedia} />;
+                  }
+                  if (mk === 'video' && mediaUrl) {
+                    return (
+                      <video src={mediaUrl} controls className={styles.previewMedia}>
+                        <track kind="captions" />
+                      </video>
+                    );
+                  }
+                  if (mk === 'audio' && mediaUrl) {
+                    return (
+                      <audio src={mediaUrl} controls>
+                        <track kind="captions" />
+                      </audio>
+                    );
+                  }
+                  return (
+                    <p className={styles.notice}>
+                      Non-browser-inline file ({selectedArtifact.mime}). Use Open in Native App to edit directly.
+                    </p>
+                  );
+                })()}
+                <span className={styles.meta}>sha256: {selectedArtifact.sha256 || 'unhashed'}</span>
+              </div>
+            )}
+          </Panel>
+        </div>
+      ) : null}
+
+      {tab === 'goals' ? (
+        <div className={styles.columns}>
+          <Panel title="Add Project Goal / Intent" meta="Persistent Intent Stack">
+            <div className={styles.list}>
+              <Field label="Goal / intent title">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    value={intentTitle}
+                    placeholder="Ship release video and launch post"
+                    onChange={(event) => setIntentTitle(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Natural language specification">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    value={intentSpec}
+                    placeholder="Coordinate storyboard, 4K render, QA pass, and draft social dispatch"
+                    onChange={(event) => setIntentSpec(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!intentTitle.trim() || !intentSpec.trim()}
+                onClick={() => createIntent.mutate()}
+              >
+                Add Project Intent
+              </Button>
+            </div>
+          </Panel>
+
+          <Panel title="Project Goals & Intents" meta={`${projectIntents.length} linked`}>
+            {projectIntents.length === 0 ? (
+              <EmptyState title="No intents scoped to this project yet." />
+            ) : (
+              <ul className={styles.list}>
+                {projectIntents.map((intent) => (
+                  <li key={intent.id} className={styles.card}>
+                    <div className={styles.cardHeader}>
+                      <strong>{intent.title}</strong>
+                      <StatusBadge tone={intent.status === 'active' ? 'ok' : 'idle'} label={intent.status} />
+                    </div>
+                    <p className={styles.notice}>{intent.natural_language_spec}</p>
+                    <span className={styles.meta}>
+                      priority:{intent.priority} · scope:{intent.scope}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+        </div>
+      ) : null}
+    </div>
+  );
+}

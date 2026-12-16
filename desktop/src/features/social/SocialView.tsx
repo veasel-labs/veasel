@@ -5,8 +5,12 @@ import { useContinuousLoops, useEnabledStudioSurfaces } from '../../data/studios
 import {
   type IntentDiffPreview,
   type PersistentIntent,
+  type SocialCampaignItem,
   type SocialCostEstimateResult,
   type SocialLintResult,
+  type YouTubeDiagnostics,
+  type YouTubeQuotaEstimateResult,
+  type YouTubeUploadCheckpoints,
 } from '../../lib/api';
 import { qk } from '../../lib/query/keys';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -29,7 +33,12 @@ import {
 import { lintCopyLive } from './socialLint';
 import styles from './social.module.css';
 
-type SocialTab = 'inbox' | 'intents' | 'brand' | 'x-wizard' | 'metrics';
+type SocialTab = 'inbox' | 'intents' | 'brand' | 'x-wizard' | 'youtube' | 'metrics';
+
+export interface SocialViewProps {
+  embedded?: boolean;
+  projectId?: string;
+}
 
 function campaignTone(status: string): Tone {
   if (status === 'published' || status === 'approved') return 'ok';
@@ -38,7 +47,8 @@ function campaignTone(status: string): Tone {
   return 'idle';
 }
 
-export default function SocialView() {
+export default function SocialView(props: SocialViewProps = {}) {
+  const { embedded = false, projectId } = props;
   const { backend, client } = useBackend();
   const { context } = useSessionContext();
   const queryClient = useQueryClient();
@@ -146,6 +156,19 @@ export default function SocialView() {
   const [costDraftOnly, setCostDraftOnly] = useState(false);
   const [costResult, setCostResult] = useState<SocialCostEstimateResult | null>(null);
 
+  // --- YouTube Tier-1 Adapter state ---
+  const [ytAccountId, setYtAccountId] = useState('yt-ulises');
+  const [ytDiagnostics, setYtDiagnostics] = useState<YouTubeDiagnostics | null>(null);
+  const [ytIncludeThumb, setYtIncludeThumb] = useState(true);
+  const [ytCaptionsCount, setYtCaptionsCount] = useState('1');
+  const [ytAddPlaylist, setYtAddPlaylist] = useState(false);
+  const [ytVerifyReads, setYtVerifyReads] = useState('2');
+  const [ytQuota, setYtQuota] = useState<YouTubeQuotaEstimateResult | null>(null);
+  const [ytCommentAuthor, setYtCommentAuthor] = useState('@community-user');
+  const [ytCommentText, setYtCommentText] = useState('');
+  const [ytIngestResult, setYtIngestResult] = useState<string | null>(null);
+  const [approvalConflictError, setApprovalConflictError] = useState<string | null>(null);
+
   // --- Metrics & Experiments state ---
   const [metricPlatform, setMetricPlatform] = useState('x');
   const [metricName, setMetricName] = useState('impressions');
@@ -214,13 +237,26 @@ export default function SocialView() {
     mutationFn: async ({
       id,
       action,
+      expectedRevisionHash,
     }: {
       id: string;
       action: 'submit-review' | 'approve' | 'schedule' | 'publish-dry' | 'cancel' | 'reconcile';
+      expectedRevisionHash?: string;
     }) => {
+      setApprovalConflictError(null);
       const api = requireClient(client);
       if (action === 'submit-review') return api.submitSocialCampaignReview(id);
-      if (action === 'approve') return api.approveSocialCampaign(id);
+      if (action === 'approve') {
+        return api.approveSocialCampaign(
+          id,
+          expectedRevisionHash || workspace
+            ? {
+                ...(expectedRevisionHash ? { expected_revision_hash: expectedRevisionHash } : {}),
+                ...(workspace ? { workspace } : {}),
+              }
+            : {},
+        );
+      }
       if (action === 'schedule') return api.scheduleSocialCampaign(id, scheduleAt);
       if (action === 'publish-dry')
         return api.publishSocialCampaign(id, { workspace: workspace || undefined, dry_run: true });
@@ -229,8 +265,63 @@ export default function SocialView() {
     },
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: qk.social.campaigns() });
+      await queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
       setScheduleTargetId('');
       pushReceipt({ tone: 'info', title: `Campaign ${res.campaign.status}`, detail: res.campaign.title });
+    },
+    onError: (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('revision conflict')) {
+        setApprovalConflictError(msg);
+      }
+    },
+  });
+
+  const estimateYtQuota = useMutation({
+    mutationFn: () =>
+      requireClient(client).estimateYouTubeQuota({
+        include_thumbnail: ytIncludeThumb,
+        captions_count: Number(ytCaptionsCount) || 0,
+        add_to_playlist: ytAddPlaylist,
+        verification_reads: Number(ytVerifyReads) || 0,
+      }),
+    onSuccess: (res) => setYtQuota(res),
+  });
+
+  const inspectYtDiagnostics = useMutation({
+    mutationFn: () => requireClient(client).getYouTubeAccountDiagnostics(ytAccountId.trim() || 'yt-ulises'),
+    onSuccess: (res) => setYtDiagnostics(res),
+  });
+
+  const uploadYtCampaign = useMutation({
+    mutationFn: (id: string) =>
+      requireClient(client).uploadYouTubeCampaign(id, {
+        workspace: workspace || undefined,
+        dry_run: true,
+      }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: qk.social.campaigns() });
+      pushReceipt({ tone: 'ok', title: 'YouTube resumable upload checkpoint updated', detail: res.campaign.id });
+    },
+  });
+
+  const ingestYtComments = useMutation({
+    mutationFn: (campaignId: string) =>
+      requireClient(client).ingestYouTubeComments(campaignId, {
+        project_id: projectId,
+        comments: [
+          {
+            id: `ytc_${Date.now()}`,
+            author: ytCommentAuthor.trim() || '@viewer',
+            text: ytCommentText.trim(),
+          },
+        ],
+      }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+      await queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+      setYtCommentText('');
+      setYtIngestResult(`Ingested ${res.ingested.length} comment(s) into Feedback Triage.`);
     },
   });
 
@@ -426,27 +517,44 @@ export default function SocialView() {
 
   return (
     <div className={styles.social}>
-      <PageHeader
-        eyebrow="Social Studio"
-        title="Social & Community Operations"
-        lede="Project-aware AI Community Manager with Draft-Only safety, Persistent Intent Stack, deterministic brand linting (zero em dashes, zero AI hype), and bounded continuous loops."
-        actions={
-          <ButtonRow>
-            <StatusBadge
-              tone={globalPaused ? 'warn' : 'ok'}
-              label={globalPaused ? 'Global Pause Active' : 'Pipeline Active'}
-            />
-            <Button
-              size="sm"
-              variant={globalPaused ? 'primary' : 'danger'}
-              busy={toggleGlobalPause.isPending}
-              onClick={() => toggleGlobalPause.mutate(!globalPaused)}
-            >
-              {globalPaused ? 'Resume Social' : 'Pause All Social'}
-            </Button>
-          </ButtonRow>
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          eyebrow="Social Studio"
+          title="Social & Community Operations"
+          lede="Project-aware AI Community Manager with Draft-Only safety, Persistent Intent Stack, deterministic brand linting (zero em dashes, zero AI hype), and bounded continuous loops."
+          actions={
+            <ButtonRow>
+              <StatusBadge
+                tone={globalPaused ? 'warn' : 'ok'}
+                label={globalPaused ? 'Global Pause Active' : 'Pipeline Active'}
+              />
+              <Button
+                size="sm"
+                variant={globalPaused ? 'primary' : 'danger'}
+                busy={toggleGlobalPause.isPending}
+                onClick={() => toggleGlobalPause.mutate(!globalPaused)}
+              >
+                {globalPaused ? 'Resume Social' : 'Pause All Social'}
+              </Button>
+            </ButtonRow>
+          }
+        />
+      ) : (
+        <ButtonRow>
+          <StatusBadge
+            tone={globalPaused ? 'warn' : 'ok'}
+            label={globalPaused ? 'Global Pause Active' : 'Pipeline Active'}
+          />
+          <Button
+            size="sm"
+            variant={globalPaused ? 'primary' : 'danger'}
+            busy={toggleGlobalPause.isPending}
+            onClick={() => toggleGlobalPause.mutate(!globalPaused)}
+          >
+            {globalPaused ? 'Resume Social' : 'Pause All Social'}
+          </Button>
+        </ButtonRow>
+      )}
 
       {studiosLoaded && !socialEnabled ? (
         <Panel
@@ -478,6 +586,7 @@ export default function SocialView() {
             ['intents', 'Persistent Intent Stack'],
             ['brand', 'Brand & Editorial Profile'],
             ['x-wizard', 'X Wizard, Cost & Adapters'],
+            ['youtube', 'YouTube Tier-1 & Quota'],
             ['metrics', 'Metrics, A/B & Loops'],
           ] as const
         ).map(([id, label]) => (
@@ -509,6 +618,7 @@ export default function SocialView() {
                   {(control) => (
                     <Select {...control} value={campPlatform} onChange={(event) => setCampPlatform(event.target.value)}>
                       <option value="x">X (Twitter)</option>
+                      <option value="youtube">YouTube (Data API v3)</option>
                       <option value="github-discussions">GitHub Discussions</option>
                       <option value="bluesky">Bluesky</option>
                       <option value="mastodon">Mastodon</option>
@@ -602,6 +712,11 @@ export default function SocialView() {
           </Panel>
 
           <Panel title="Review Inbox & Content Calendar" meta={`${campaigns.length} campaigns`}>
+            {approvalConflictError ? (
+              <p className={styles.warnList} role="alert">
+                Stale revision conflict ({approvalConflictError}). Reload and re-approve the updated copy/media hash.
+              </p>
+            ) : null}
             {campaigns.length === 0 ? (
               <EmptyState title="Review Inbox is empty.">
                 Create a draft or hand off an export from Creative Studio.
@@ -620,6 +735,12 @@ export default function SocialView() {
                       {camp.scheduled_at ? ` · scheduled ${camp.scheduled_at}` : ''}
                       {camp.external_post_id ? ` · post ${camp.external_post_id}` : ''}
                     </span>
+                    {camp.approval_invalidated_reason ? (
+                      <p className={styles.warnList} role="status">
+                        Approval invalidated ({camp.approval_invalidated_reason}) — re-approval required before
+                        publishing.
+                      </p>
+                    ) : null}
                     {camp.lint_warnings.length > 0 ? (
                       <p className={styles.warnList}>Warnings: {camp.lint_warnings.join('; ')}</p>
                     ) : null}
@@ -636,7 +757,13 @@ export default function SocialView() {
                         <Button
                           size="sm"
                           variant="primary"
-                          onClick={() => campaignAction.mutate({ id: camp.id, action: 'approve' })}
+                          onClick={() =>
+                            campaignAction.mutate({
+                              id: camp.id,
+                              action: 'approve',
+                              expectedRevisionHash: camp.approval_revision_hash || camp.content_hash,
+                            })
+                          }
                         >
                           Approve
                         </Button>
@@ -1196,6 +1323,195 @@ export default function SocialView() {
                 </li>
               ))}
             </ul>
+          </Panel>
+        </div>
+      ) : null}
+
+      {tab === 'youtube' ? (
+        <div className={styles.columns}>
+          <Stack>
+            <Panel title="YouTube OAuth & Unverified-App Diagnostics" meta="Tier-1 Data API v3 · Draft-Only Fallback">
+              <div className={styles.list}>
+                <Field label="YouTube account ID">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      mono
+                      value={ytAccountId}
+                      onChange={(event) => setYtAccountId(event.target.value)}
+                    />
+                  )}
+                </Field>
+                <Button size="sm" variant="primary" onClick={() => inspectYtDiagnostics.mutate()}>
+                  Check YouTube Diagnostics
+                </Button>
+                {ytDiagnostics ? (
+                  <div className={styles.card} role="status">
+                    <KeyValue
+                      items={[
+                        { label: 'OAuth configured', value: String(ytDiagnostics.oauth_configured) },
+                        { label: 'Auth mode', value: ytDiagnostics.auth_mode },
+                        { label: 'Effective visibility', value: ytDiagnostics.effective_visibility },
+                        { label: 'Daily quota limit', value: `${ytDiagnostics.daily_quota_limit} units` },
+                      ]}
+                    />
+                    <p className={styles.notice}>{ytDiagnostics.unverified_app_notice}</p>
+                  </div>
+                ) : null}
+              </div>
+            </Panel>
+
+            <Panel title="YouTube Data API v3 Quota Estimator" meta="10,000 daily default · 1,600 upload units">
+              <div className={styles.list}>
+                <div className={styles.formGrid}>
+                  <Field label="Captions tracks">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        type="number"
+                        value={ytCaptionsCount}
+                        onChange={(event) => setYtCaptionsCount(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                  <Field label="Verification reads">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        type="number"
+                        value={ytVerifyReads}
+                        onChange={(event) => setYtVerifyReads(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                </div>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={ytIncludeThumb}
+                    onChange={(event) => setYtIncludeThumb(event.target.checked)}
+                  />{' '}
+                  Include custom thumbnail (`thumbnails.set` = 50 units)
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={ytAddPlaylist}
+                    onChange={(event) => setYtAddPlaylist(event.target.checked)}
+                  />{' '}
+                  Insert into playlist (`playlistItems.insert` = 50 units)
+                </label>
+                <Button size="sm" variant="primary" onClick={() => estimateYtQuota.mutate()}>
+                  Estimate YouTube Quota
+                </Button>
+                {ytQuota ? (
+                  <div className={styles.card} role="status">
+                    <KeyValue
+                      items={[
+                        {
+                          label: 'Total estimated units',
+                          value: `${ytQuota.total_units} / ${ytQuota.daily_limit_units}`,
+                        },
+                        { label: 'Daily budget %', value: `${ytQuota.pct_of_daily_limit.toFixed(1)}%` },
+                        { label: 'Upload units', value: String(ytQuota.upload_units) },
+                        {
+                          label: 'Thumb + Captions + Playlist',
+                          value: `${ytQuota.thumbnail_units + ytQuota.captions_units + ytQuota.playlist_units}`,
+                        },
+                      ]}
+                    />
+                    {ytQuota.warning ? <p className={styles.warnList}>{ytQuota.warning}</p> : null}
+                  </div>
+                ) : null}
+              </div>
+            </Panel>
+          </Stack>
+
+          <Panel title="Resumable Upload Checkpoints & Comment Triage" meta="YouTube campaigns">
+            {campaigns.filter((c) => c.platform === 'youtube').length === 0 ? (
+              <EmptyState title="No YouTube campaigns yet.">
+                Create a campaign with Platform = YouTube in Review Inbox to track resumable checkpoints and ingest
+                comments into Feedback Triage.
+              </EmptyState>
+            ) : (
+              <ul className={styles.list}>
+                {campaigns
+                  .filter((c) => c.platform === 'youtube')
+                  .map((camp: SocialCampaignItem) => {
+                    let cp: Partial<YouTubeUploadCheckpoints> = {};
+                    if (camp.checkpoints_json) {
+                      try {
+                        cp = JSON.parse(camp.checkpoints_json) as Partial<YouTubeUploadCheckpoints>;
+                      } catch {
+                        cp = {};
+                      }
+                    }
+                    return (
+                      <li key={camp.id} className={styles.card}>
+                        <div className={styles.cardHeader}>
+                          <strong>{camp.title}</strong>
+                          <StatusBadge tone={campaignTone(camp.status)} label={camp.status} />
+                        </div>
+                        <KeyValue
+                          items={[
+                            { label: 'Visibility', value: camp.visibility || 'private' },
+                            { label: 'Resumable session', value: cp.resumable_session_created ? 'created' : 'pending' },
+                            { label: 'Video uploaded', value: cp.video_uploaded ? 'yes' : 'no' },
+                            {
+                              label: 'Thumbnail / Captions',
+                              value: `${cp.thumbnail_set ? 'yes' : 'no'} / ${cp.captions_attached ? 'yes' : 'no'}`,
+                            },
+                            { label: 'Bytes uploaded', value: String(camp.bytes_uploaded ?? cp.bytes_uploaded ?? 0) },
+                          ]}
+                        />
+                        <ButtonRow>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            busy={uploadYtCampaign.isPending}
+                            onClick={() => uploadYtCampaign.mutate(camp.id)}
+                          >
+                            Run Resumable Upload (Dry-Run)
+                          </Button>
+                        </ButtonRow>
+                        <div className={styles.formGrid}>
+                          <Field label="Comment author">
+                            {(control) => (
+                              <TextInput
+                                {...control}
+                                value={ytCommentAuthor}
+                                onChange={(event) => setYtCommentAuthor(event.target.value)}
+                              />
+                            )}
+                          </Field>
+                          <Field label="Comment text">
+                            {(control) => (
+                              <TextInput
+                                {...control}
+                                value={ytCommentText}
+                                placeholder="Found an audio sync bug at 02:14"
+                                onChange={(event) => setYtCommentText(event.target.value)}
+                              />
+                            )}
+                          </Field>
+                        </div>
+                        <Button
+                          size="sm"
+                          disabled={!ytCommentText.trim()}
+                          onClick={() => ingestYtComments.mutate(camp.id)}
+                        >
+                          Ingest Comment to Feedback Triage
+                        </Button>
+                      </li>
+                    );
+                  })}
+              </ul>
+            )}
+            {ytIngestResult ? (
+              <p className={styles.notice} role="status">
+                {ytIngestResult}
+              </p>
+            ) : null}
           </Panel>
         </div>
       ) : null}

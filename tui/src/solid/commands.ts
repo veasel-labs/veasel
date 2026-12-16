@@ -461,6 +461,8 @@ export type LivePaletteHandlers = {
   showStudios?: () => void
   showDoctor?: () => void
   showIntents?: () => void
+  showProjects?: () => void
+  showAttention?: () => void
   previousUserMessage: () => void
   nextUserMessage: () => void
   lastUserMessage: () => void
@@ -846,6 +848,26 @@ export function buildLivePaletteCommands(handlers: LivePaletteHandlers): Palette
           group: "session",
           keywords: ["intents", "social", "creative", "goals", "/intents"],
           run: () => handlers.showIntents?.(),
+        }]
+      : []),
+    ...(handlers.showProjects
+      ? [{
+          id: "veasel.projects",
+          title: "Unified Projects",
+          description: "Browse engineering, creative, and research projects (/projects)",
+          group: "session",
+          keywords: ["projects", "creative", "research", "engineering", "/projects"],
+          run: () => handlers.showProjects?.(),
+        }]
+      : []),
+    ...(handlers.showAttention
+      ? [{
+          id: "veasel.attention",
+          title: "Attention & Approvals Inbox",
+          description: "Review pending edits, CLI, MCP, QA, and social approvals (/attention)",
+          group: "session",
+          keywords: ["attention", "approvals", "qa", "social", "feedback", "/attention"],
+          run: () => handlers.showAttention?.(),
         }]
       : []),
     {

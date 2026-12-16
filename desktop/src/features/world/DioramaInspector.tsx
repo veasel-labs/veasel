@@ -109,6 +109,10 @@ export function DioramaInspector({
 
         <dl className={styles.inspectorStats}>
           <div>
+            <dt>Identity</dt>
+            <dd>{agent.persistent ? 'Persistent Person' : 'Ephemeral Agent'}</dd>
+          </div>
+          <div>
             <dt>Workspace</dt>
             <dd title={agent.thread.cwd}>{agent.thread.cwd || agent.projectName}</dd>
           </div>
@@ -221,6 +225,19 @@ export function DioramaInspector({
           <Link className={styles.primaryActionBtn} to={href('/focus', { thread: agent.id })}>
             Open in Focus
           </Link>
+          {agent.projectName ? (
+            <Link
+              className={styles.secondaryActionBtn}
+              to={href(`/projects/${encodeURIComponent(agent.projectName)}`, { project: agent.projectName })}
+            >
+              Project Workbench
+            </Link>
+          ) : null}
+          {agent.approvals.length > 0 ? (
+            <Link className={styles.secondaryActionBtn} to={href('/mission-control')}>
+              Attention ({agent.approvals.length})
+            </Link>
+          ) : null}
           <Link className={styles.secondaryActionBtn} to={href('/code')}>
             Inspect in Code
           </Link>
@@ -447,6 +464,10 @@ export function DioramaInspector({
 
         <dl className={styles.inspectorStats}>
           <div>
+            <dt>Identity</dt>
+            <dd>{seat.persistent ? 'Persistent Person' : 'Ephemeral Specialist'}</dd>
+          </div>
+          <div>
             <dt>Workstation</dt>
             <dd>{desk?.label ?? seat.workstationId}</dd>
           </div>
@@ -467,7 +488,20 @@ export function DioramaInspector({
         </dl>
 
         <div className={styles.inspectorActions}>
-          <Link className={styles.primaryActionBtn} to={href('/people')}>
+          {seat.threadId ? (
+            <Link className={styles.primaryActionBtn} to={href('/focus', { thread: seat.threadId })}>
+              Open Thread
+            </Link>
+          ) : null}
+          {seat.projectId ? (
+            <Link
+              className={styles.secondaryActionBtn}
+              to={href(`/projects/${encodeURIComponent(seat.projectId)}`, { project: seat.projectId })}
+            >
+              Project Artifacts
+            </Link>
+          ) : null}
+          <Link className={styles.secondaryActionBtn} to={href('/people')}>
             Open People
           </Link>
           {seat.workstationId === 'social-dispatch-desk' ? (

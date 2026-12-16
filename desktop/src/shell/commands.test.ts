@@ -8,6 +8,7 @@ describe('command palette routes', () => {
     expect(paths).toEqual(
       new Set([
         '/focus',
+        '/projects',
         '/code',
         '/mission-control',
         '/world',
@@ -46,6 +47,7 @@ describe('command palette routes', () => {
   it('keeps all mounted primary and contextual routes searchable in the palette', () => {
     for (const path of [
       '/focus',
+      '/projects',
       '/code',
       '/mission-control',
       '/world',

@@ -24,6 +24,7 @@ export interface LiveAgentSeat {
   readonly approvals: readonly PendingApprovalItem[];
   readonly teamwork?: TeamworkEntry;
   readonly worktree?: WorktreeEntry;
+  readonly persistent?: boolean;
 }
 
 export interface WorldDioramaSnapshot {
@@ -47,7 +48,9 @@ export interface CreativePresenceSeat {
   readonly portrait: string;
   readonly accent: string;
   readonly projectRef?: string;
+  readonly projectId?: string;
   readonly threadId?: string;
+  readonly persistent?: boolean;
 }
 
 export type DioramaSelection =

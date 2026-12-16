@@ -86,7 +86,13 @@ function joinProjectPath(root: string, rel: string): string {
   return `${cleanRoot}/${cleanRel}`;
 }
 
-export default function CreativeView() {
+export interface CreativeViewProps {
+  embedded?: boolean;
+  projectId?: string;
+}
+
+export default function CreativeView(props: CreativeViewProps = {}) {
+  const { embedded = false, projectId } = props;
   const { client } = useBackend();
   const { context, href } = useSessionContext();
   const navigate = useNavigate();
@@ -102,7 +108,14 @@ export default function CreativeView() {
     enabled: client !== null,
   });
 
-  const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
+  const allProjects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
+  const projects = useMemo(() => {
+    if (!projectId) return allProjects;
+    const matched = allProjects.filter(
+      (p) => p.id === projectId || p.title.toLowerCase().includes(projectId.toLowerCase()),
+    );
+    return matched.length > 0 ? matched : allProjects;
+  }, [allProjects, projectId]);
   const [selectedId, setSelectedId] = useState<string>('');
   const selectedSummary = projects.find((p) => p.id === selectedId) ?? projects[0];
   const activeProjectId = selectedSummary?.id ?? '';
@@ -328,21 +341,32 @@ export default function CreativeView() {
 
   return (
     <div className={styles.creative}>
-      <PageHeader
-        eyebrow="Creative Studio"
-        title="Creative Production"
-        lede="11-stage creative lifecycle prioritizing native editable projects (.kdenlive, .blend, .svg, .kra, .xcf, .rpp), immutable SHA-256 sources, range-proxied previews, and FTS5 asset intelligence."
-        actions={
-          <ButtonRow>
-            <Button size="sm" onClick={() => navigate(href('/studios', { studio: 'creative-studio' }))}>
-              Studio Doctor
-            </Button>
-            <Button size="sm" variant="primary" disabled={!client} onClick={() => setCreateOpen(true)}>
-              New Creative Project
-            </Button>
-          </ButtonRow>
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          eyebrow="Creative Studio"
+          title="Creative Production"
+          lede="11-stage creative lifecycle prioritizing native editable projects (.kdenlive, .blend, .svg, .kra, .xcf, .rpp), immutable SHA-256 sources, range-proxied previews, and FTS5 asset intelligence."
+          actions={
+            <ButtonRow>
+              <Button size="sm" onClick={() => navigate(href('/studios', { studio: 'creative-studio' }))}>
+                Studio Doctor
+              </Button>
+              <Button size="sm" variant="primary" disabled={!client} onClick={() => setCreateOpen(true)}>
+                New Creative Project
+              </Button>
+            </ButtonRow>
+          }
+        />
+      ) : (
+        <ButtonRow>
+          <Button size="sm" onClick={() => navigate(href('/studios', { studio: 'creative-studio' }))}>
+            Studio Doctor
+          </Button>
+          <Button size="sm" variant="primary" disabled={!client} onClick={() => setCreateOpen(true)}>
+            New Creative Project
+          </Button>
+        </ButtonRow>
+      )}
 
       {studiosLoaded && !creativeEnabled ? (
         <Panel

@@ -169,12 +169,7 @@ describe('Shell routing for #/library', () => {
     expect(document.documentElement.dataset.theme).toBe(secondExpected);
   });
 
-  it('mounts /studios and /people while hiding contextual /creative and /social until their studios are enabled', async () => {
-    mockStudios.list = [
-      { id: 'engineering', name: 'Engineering', enabled: true, surfaces: ['/focus', '/code'] },
-      { id: 'creative-studio', name: 'Creative Studio', enabled: false, surfaces: ['/creative'] },
-      { id: 'social-studio', name: 'Social Studio', enabled: false, surfaces: ['/social'] },
-    ];
+  it('mounts /projects, /code, /studios, and /people while keeping /creative and /social consolidated into Project Workbench', async () => {
     window.location.hash = '#/focus';
     const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { unmount } = render(
@@ -185,29 +180,13 @@ describe('Shell routing for #/library', () => {
 
     const nav = screen.getByRole('navigation', { name: 'Destinations' });
     await waitFor(() => {
+      expect(nav.querySelector('a[href="#/projects"]')).not.toBeNull();
+      expect(nav.querySelector('a[href="#/code"]')).not.toBeNull();
       expect(nav.querySelector('a[href="#/studios"]')).not.toBeNull();
       expect(nav.querySelector('a[href="#/people"]')).not.toBeNull();
     });
     expect(nav.querySelector('a[href="#/creative"]')).toBeNull();
     expect(nav.querySelector('a[href="#/social"]')).toBeNull();
     unmount();
-
-    // Enable Creative & Social studios -> contextual links appear immediately
-    mockStudios.list = [
-      { id: 'engineering', name: 'Engineering', enabled: true, surfaces: ['/focus', '/code'] },
-      { id: 'creative-studio', name: 'Creative Studio', enabled: true, surfaces: ['/creative'] },
-      { id: 'social-studio', name: 'Social Studio', enabled: true, surfaces: ['/social'] },
-    ];
-    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={qc2}>
-        <Shell />
-      </QueryClientProvider>,
-    );
-    const nav2 = screen.getByRole('navigation', { name: 'Destinations' });
-    await waitFor(() => {
-      expect(nav2.querySelector('a[href="#/creative"]')).not.toBeNull();
-      expect(nav2.querySelector('a[href="#/social"]')).not.toBeNull();
-    });
   });
 });

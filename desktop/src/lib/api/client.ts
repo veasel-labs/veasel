@@ -1,11 +1,21 @@
 import type {
   AgentsResponse,
+  ArtifactListResponse,
+  ArtifactRecord,
+  ArtifactResponse,
+  AttentionDecideInput,
+  AttentionDecideResponse,
+  AttentionListResponse,
   ContinuousLoopRecord,
   CopilotProjectInstallResponse,
   CreativeAssetRecord,
   CreativeProjectManifest,
   CreativeQAReport,
   CreativeRenderJob,
+  FeedbackDecideResponse,
+  FeedbackDetailResponse,
+  FeedbackFollowupResponse,
+  FeedbackListResponse,
   InstallPreviewResponse,
   InstallReceiptsResponse,
   IntentCreateInput,
@@ -28,8 +38,11 @@ import type {
   MemorySearchResponse,
   MemoryWriteResponse,
   MessageResponse,
+  MobileDeviceRevokeResponse,
+  MobilePairCreateResponse,
   ModelsResponse,
   MunderImportPreviewResponse,
+  PairedDevice,
   PeopleResponse,
   Person,
   PersonBindingsResponse,
@@ -43,6 +56,8 @@ import type {
   ProjectGitShowResponse,
   ProjectGitStatusResponse,
   ProjectListResponse,
+  ProjectResponse,
+  PromoteEphemeralInput,
   ProvidersResponse,
   SelfcheckResponse,
   SocialAccount,
@@ -68,6 +83,7 @@ import type {
   SwarmRecipesResponse,
   SwarmRunResponse,
   ToolsResponse,
+  UniversalProject,
   VersionResponse,
   WorkspaceFileListResponse,
   WorkspaceFileReadResponse,
@@ -75,6 +91,11 @@ import type {
   WorkspacePackActivateResponse,
   WorkspacePackSaveResponse,
   WorkspacePacksResponse,
+  YouTubeDiagnostics,
+  YouTubeIngestCommentsResponse,
+  YouTubeQuotaEstimateInput,
+  YouTubeQuotaEstimateResult,
+  YouTubeUploadResponse,
 } from './contracts';
 import { toEnvelope, type CommandEnvelope } from './envelope';
 import { ApiError, kindForStatus } from './errors';
@@ -90,7 +111,6 @@ export const REPORT_PATHS = {
   doctor: '/api/v1/doctor',
   matrix: '/api/v1/matrix',
   diff: '/api/v1/diff',
-  insights: '/api/v1/insights',
   loops: '/api/v1/loops',
   swarms: '/api/v1/swarms',
 } as const;
@@ -429,8 +449,59 @@ export class ApiClient {
     return this.json('GET', '/api/v1/skills/catalog');
   }
 
-  projects(workspace: string): Promise<ProjectListResponse> {
-    return this.json('GET', '/api/v1/projects', { query: { workspace } });
+  projects(workspace?: string): Promise<ProjectListResponse> {
+    return this.json('GET', '/api/v1/projects' satisfies PathWith<'get'>, {
+      query: workspace ? { workspace } : undefined,
+    });
+  }
+
+  getProject(id: string, workspace?: string): Promise<ProjectResponse> {
+    return this.json('GET', fillPath('/api/v1/projects/{id}' satisfies PathWith<'get'>, { id }), {
+      query: workspace ? { workspace } : undefined,
+    });
+  }
+
+  createProject(input: Partial<UniversalProject> & { name: string }): Promise<ProjectResponse> {
+    return this.json('POST', '/api/v1/projects' satisfies PathWith<'post'>, { body: input });
+  }
+
+  updateProject(id: string, patch: Partial<UniversalProject>): Promise<ProjectResponse> {
+    return this.json('PATCH', fillPath('/api/v1/projects/{id}' satisfies PathWith<'patch'>, { id }), {
+      body: patch,
+    });
+  }
+
+  deleteProject(id: string): Promise<{ ok: boolean; deleted: string }> {
+    return this.json('DELETE', fillPath('/api/v1/projects/{id}' satisfies PathWith<'delete'>, { id }));
+  }
+
+  syncProjects(workspace: string): Promise<ProjectListResponse> {
+    return this.json('POST', '/api/v1/projects/sync' satisfies PathWith<'post'>, { body: { workspace } });
+  }
+
+  listProjectArtifacts(projectId: string, options: { kind?: string; q?: string } = {}): Promise<ArtifactListResponse> {
+    const query: Record<string, string> = {};
+    if (options.kind) query.kind = options.kind;
+    if (options.q) query.q = options.q;
+    return this.json('GET', fillPath('/api/v1/projects/{id}/artifacts' satisfies PathWith<'get'>, { id: projectId }), {
+      query: Object.keys(query).length ? query : undefined,
+    });
+  }
+
+  upsertProjectArtifact(projectId: string, artifact: Partial<ArtifactRecord>): Promise<ArtifactResponse> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/projects/{id}/artifacts' satisfies PathWith<'post'>, { id: projectId }),
+      { body: artifact },
+    );
+  }
+
+  projectArtifactMediaUrl(projectId: string, artifactId: string): string {
+    const path = fillPath('/api/v1/projects/{id}/artifacts/{aid}/media' satisfies PathWith<'get'>, {
+      id: projectId,
+      aid: artifactId,
+    });
+    return `${this.baseUrl}${path}`;
   }
 
   projectGitStatus(workspace: string, projectId: string): Promise<ProjectGitStatusResponse> {
@@ -570,6 +641,10 @@ export class ApiClient {
     return this.json('POST', '/api/v1/people/import/munder' satisfies PathWith<'post'>, {
       body: { workspace, ...payload },
     });
+  }
+
+  promoteEphemeralPerson(input: PromoteEphemeralInput): Promise<PersonResponse> {
+    return this.json('POST', '/api/v1/people/promote-ephemeral' satisfies PathWith<'post'>, { body: input });
   }
 
   startPersonSession(
@@ -948,9 +1023,12 @@ export class ApiClient {
     );
   }
 
-  approveSocialCampaign(id: string): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+  approveSocialCampaign(
+    id: string,
+    options: { expected_revision_hash?: string; workspace?: string } = {},
+  ): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
     return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/approve' satisfies PathWith<'post'>, { id }), {
-      body: {},
+      body: options,
     });
   }
 
@@ -1043,6 +1121,120 @@ export class ApiClient {
 
   getContinuousLoopLease(id: string): Promise<{ ok: boolean; lease: LoopWorkspaceLease | null }> {
     return this.json('GET', fillPath('/api/v1/loops/{id}/lease' satisfies PathWith<'get'>, { id }));
+  }
+
+  // --- Unified Attention Inbox (/api/v1/attention*) ---
+
+  listAttention(options: { project_id?: string; kind?: string; status?: string } = {}): Promise<AttentionListResponse> {
+    const query: Record<string, string> = {};
+    if (options.project_id) query.project_id = options.project_id;
+    if (options.kind) query.kind = options.kind;
+    if (options.status) query.status = options.status;
+    return this.json('GET', '/api/v1/attention' satisfies PathWith<'get'>, {
+      query: Object.keys(query).length ? query : undefined,
+    });
+  }
+
+  decideAttention(id: string, input: AttentionDecideInput): Promise<AttentionDecideResponse> {
+    return this.json('POST', fillPath('/api/v1/attention/{id}/decide' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  // --- Community Feedback Triage (/api/v1/feedback*) ---
+
+  listFeedback(options: { project_id?: string; status?: string } = {}): Promise<FeedbackListResponse> {
+    const query: Record<string, string> = {};
+    if (options.project_id) query.project_id = options.project_id;
+    if (options.status) query.status = options.status;
+    return this.json('GET', '/api/v1/feedback' satisfies PathWith<'get'>, {
+      query: Object.keys(query).length ? query : undefined,
+    });
+  }
+
+  ingestFeedback(input: {
+    project_id?: string;
+    source: string;
+    external_id?: string;
+    author: string;
+    body: string;
+  }): Promise<FeedbackDecideResponse> {
+    return this.json('POST', '/api/v1/feedback/ingest' satisfies PathWith<'post'>, { body: input });
+  }
+
+  getFeedback(id: string): Promise<FeedbackDetailResponse> {
+    return this.json('GET', fillPath('/api/v1/feedback/{id}' satisfies PathWith<'get'>, { id }));
+  }
+
+  decideFeedback(
+    id: string,
+    input: { decision: 'approve' | 'reject'; note?: string; linked_goal_id?: string },
+  ): Promise<FeedbackDecideResponse> {
+    return this.json('POST', fillPath('/api/v1/feedback/{id}/propose' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  draftFeedbackFollowup(
+    id: string,
+    input: { workspace?: string; release_ref?: string; release_url?: string } = {},
+  ): Promise<FeedbackFollowupResponse> {
+    return this.json('POST', fillPath('/api/v1/feedback/{id}/draft-followup' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  // --- YouTube Tier-1 Adapter (/api/v1/social/youtube/*) ---
+
+  estimateYouTubeQuota(input: YouTubeQuotaEstimateInput = {}): Promise<YouTubeQuotaEstimateResult> {
+    return this.json('POST', '/api/v1/social/youtube/quota-estimate' satisfies PathWith<'post'>, { body: input });
+  }
+
+  getYouTubeAccountDiagnostics(accountId: string): Promise<YouTubeDiagnostics> {
+    return this.json(
+      'GET',
+      fillPath('/api/v1/social/youtube/accounts/{id}/diagnostics' satisfies PathWith<'get'>, { id: accountId }),
+    );
+  }
+
+  uploadYouTubeCampaign(
+    campaignId: string,
+    options: { workspace?: string; dry_run?: boolean } = {},
+  ): Promise<YouTubeUploadResponse> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/social/youtube/campaigns/{id}/upload' satisfies PathWith<'post'>, { id: campaignId }),
+      { body: { dry_run: options.dry_run ?? true, ...(options.workspace ? { workspace: options.workspace } : {}) } },
+    );
+  }
+
+  ingestYouTubeComments(
+    campaignId: string,
+    input: { project_id?: string; comments: Array<{ id?: string; author: string; text: string }> },
+  ): Promise<YouTubeIngestCommentsResponse> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/social/youtube/campaigns/{id}/ingest-comments' satisfies PathWith<'post'>, { id: campaignId }),
+      { body: input },
+    );
+  }
+
+  // --- Mobile Companion Pairing (/api/v1/mobile/*) ---
+
+  createMobilePairing(ttlSeconds?: number): Promise<MobilePairCreateResponse> {
+    return this.json('POST', '/api/v1/mobile/pair/create', {
+      body: ttlSeconds ? { ttl_seconds: ttlSeconds } : {},
+    });
+  }
+
+  listMobileDevices(): Promise<PairedDevice[]> {
+    return this.json('GET', '/api/v1/mobile/devices');
+  }
+
+  revokeMobileDevice(deviceId: string): Promise<MobileDeviceRevokeResponse> {
+    return this.json('POST', fillPath('/api/v1/mobile/devices/{device_id}/revoke', { device_id: deviceId }), {
+      body: {},
+    });
   }
 
   // --- Legacy catalog/swarm methods kept for existing data hooks ---

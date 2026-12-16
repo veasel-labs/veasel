@@ -93,6 +93,8 @@ import { openUsageDashboardDialog } from "./component/usage-dashboard-dialog"
 import { openStudiosDialog } from "./component/studios-dialog"
 import { openDoctorDialog } from "./component/doctor-dialog"
 import { openIntentsDialog } from "./component/intents-dialog"
+import { openProjectsDialog } from "./component/projects-dialog"
+import { openAttentionDialog } from "./component/attention-dialog"
 import type { ApiGlobalSessionOperation } from "../api-client"
 import { openErrorDetailsDialog } from "./component/error-details-dialog"
 import {
@@ -996,6 +998,60 @@ function LiveAppShell(props: LiveAppProps) {
       })
     } catch (error) {
       toast.info(error instanceof Error ? error.message : "Could not load Persistent Intent Stack", "Intents")
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveProjects = async (filter = "") => {
+    setComposerFocused(false)
+    const dir = directory()
+    try {
+      const res = await props.api.listProjects(dir)
+      openProjectsDialog(dialog, {
+        projects: res.projects,
+        filter,
+        onSelectProject: (project) => {
+          toast.success(`Project: ${project.name} (${project.kind ?? "engineering"})`, "Projects")
+          setComposerFocused(true)
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not load Projects", "Projects")
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveAttention = async (kindFilter = "") => {
+    setComposerFocused(false)
+    const dir = directory()
+    try {
+      const res = await props.api.listAttention({
+        kind: kindFilter.trim() || undefined,
+        status: "pending",
+      })
+      openAttentionDialog(dialog, {
+        items: res.items,
+        onDecide: (item, decision) => {
+          void (async () => {
+            try {
+              await props.api.decideAttention(item.id, {
+                decision,
+                expected_revision_hash: item.revision_hash,
+                workspace: dir,
+              })
+              toast.success(`${decision === "approve" ? "Approved" : "Rejected"}: ${item.title}`, "Attention")
+              void openLiveAttention(kindFilter)
+            } catch (error) {
+              toast.info(error instanceof Error ? error.message : "Failed to submit attention decision", "Attention")
+              setComposerFocused(true)
+            }
+          })()
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not load Attention inbox", "Attention")
       setComposerFocused(true)
     }
   }
@@ -2612,6 +2668,14 @@ function LiveAppShell(props: LiveAppProps) {
         dismissHomeComposer()
         void openLiveIntents(action.filter)
         return
+      case "projects":
+        dismissHomeComposer()
+        void openLiveProjects(action.filter)
+        return
+      case "attention":
+        dismissHomeComposer()
+        void openLiveAttention(action.filter)
+        return
       case "usage":
         dismissHomeComposer()
         openUsageDashboardDialog(dialog, props.api)
@@ -3578,6 +3642,12 @@ function LiveAppShell(props: LiveAppProps) {
         },
         showIntents: () => {
           void openLiveIntents()
+        },
+        showProjects: () => {
+          void openLiveProjects()
+        },
+        showAttention: () => {
+          void openLiveAttention()
         },
         previousUserMessage: () => requestMessageNav({ direction: "prev", userOnly: true }),
         nextUserMessage: () => requestMessageNav({ direction: "next", userOnly: true }),

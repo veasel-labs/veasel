@@ -33,7 +33,7 @@ export function slashCategoryForName(name: string): SlashCategory {
   }
   if (name.startsWith("/skill")) return "skills"
   if (name.startsWith("/plugin") || name.startsWith("/library")) return "plugins"
-  if (name === "/mcp calls" || name.startsWith("/mcp call")) return "approvals"
+  if (name === "/mcp calls" || name.startsWith("/mcp call") || name.startsWith("/attention")) return "approvals"
   if (name.startsWith("/mcp")) return "mcp"
   if (name.startsWith("/patch") || name.startsWith("/command")) return "approvals"
   if (name.startsWith("/agent") || name.startsWith("/delegate") || name.startsWith("/teamwork") || name.startsWith("/people")) return "agents"
@@ -113,6 +113,8 @@ export const slashCommands: SlashCommand[] = [
   { name: "/studios", category: "setup", description: "Toggle Studio profiles (Creative, Social, Research) and start People sessions" },
   { name: "/doctor", category: "setup", description: "Inspect Studio Doctor checks (horneroctl, Kdenlive, Blender, FFmpeg, PXL)", usage: "/doctor [studio-id]", run: true },
   { name: "/intents", category: "session", description: "Inspect Persistent Intent Stack, pause/resume, or apply NL intent diffs", usage: "/intents [instruction]", run: true },
+  { name: "/projects", category: "session", description: "Browse unified engineering, creative, and research projects (0-repo supported)", usage: "/projects [filter]" },
+  { name: "/attention", category: "approvals", description: "Review unified Attention inbox: edits, CLI, MCP, QA, and social (/v1/attention)", usage: "/attention [kind]" },
   { name: "/people", category: "agents", description: "Inspect durable People collaborators and start active sessions" },
 ]
 

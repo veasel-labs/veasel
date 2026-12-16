@@ -9,12 +9,16 @@ export type Domain =
   | 'doctor'
   | 'matrix'
   | 'diff'
-  | 'insights'
   | 'agents'
   | 'tools'
   | 'providers'
   | 'models'
   | 'projects'
+  | 'artifacts'
+  | 'attention'
+  | 'feedback'
+  | 'youtube'
+  | 'mobile'
   | 'workspace-packs'
   | 'studios'
   | 'people'
@@ -54,9 +58,27 @@ export const qk = {
 
   projects: {
     list: (workspace = '') => ['projects', 'list', workspace] as const,
+    detail: (id: string, workspace = '') => ['projects', 'detail', id, workspace] as const,
     gitStatus: (workspace = '', project = '') => ['projects', 'git-status', workspace, project] as const,
     gitDiff: (workspace = '', project = '', path = '', staged = false) =>
       ['projects', 'git-diff', workspace, project, path, staged] as const,
+  },
+
+  artifacts: {
+    list: (projectId: string, kind = '', q = '') => ['artifacts', 'list', projectId, kind, q] as const,
+  },
+
+  attention: {
+    list: (projectId = '', kind = '', status = 'pending') => ['attention', 'list', projectId, kind, status] as const,
+  },
+
+  feedback: {
+    list: (projectId = '', status = '') => ['feedback', 'list', projectId, status] as const,
+    detail: (id: string) => ['feedback', 'detail', id] as const,
+  },
+
+  mobile: {
+    devices: () => ['mobile', 'devices'] as const,
   },
 
   workspacePacks: {
@@ -91,6 +113,7 @@ export const qk = {
     brands: (workspace = '') => ['social', 'brands', workspace] as const,
     status: () => ['social', 'status'] as const,
     campaigns: () => ['social', 'campaigns'] as const,
+    youtubeDiagnostics: (accountId: string) => ['youtube', 'diagnostics', accountId] as const,
     metrics: () => ['social', 'metrics'] as const,
     experiments: () => ['social', 'experiments'] as const,
   },

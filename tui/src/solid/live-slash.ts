@@ -52,6 +52,8 @@ export type LiveSlashAction =
   | { kind: "people" }
   | { kind: "doctor"; studioId?: string }
   | { kind: "intents"; filter: string }
+  | { kind: "projects"; filter: string }
+  | { kind: "attention"; filter: string }
   | { kind: "unsupported"; command: string }
   | { kind: "unknown"; command: string }
 
@@ -282,6 +284,14 @@ export function resolveLiveSlash(input: string): LiveSlashAction {
   if (content === "/intents" || content.startsWith("/intents ")) {
     const filter = content === "/intents" ? "" : content.slice("/intents ".length).trim()
     return { kind: "intents", filter }
+  }
+  if (content === "/projects" || content.startsWith("/projects ")) {
+    const filter = content === "/projects" ? "" : content.slice("/projects ".length).trim()
+    return { kind: "projects", filter }
+  }
+  if (content === "/attention" || content.startsWith("/attention ")) {
+    const filter = content === "/attention" ? "" : content.slice("/attention ".length).trim()
+    return { kind: "attention", filter }
   }
   if (content === "/export" || content.startsWith("/export ")) return { kind: "export" }
   if (content === "/sessions" || content === "/session") return { kind: "session-list" }

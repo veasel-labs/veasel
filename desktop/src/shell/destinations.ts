@@ -12,6 +12,7 @@ export interface Destination {
 
 export type DestinationPath =
   | '/focus'
+  | '/projects'
   | '/code'
   | '/mission-control'
   | '/world'
@@ -29,6 +30,12 @@ export const DESTINATIONS: readonly Destination[] = [
     label: 'Focus',
     question: 'What should we build together in this session?',
     component: lazy(() => import('../features/focus/FocusView')),
+  },
+  {
+    path: '/projects',
+    label: 'Projects',
+    question: 'Manage unified engineering, research, creative, and social projects.',
+    component: lazy(() => import('../features/projects/ProjectsView')),
   },
   {
     path: '/code',
@@ -96,9 +103,10 @@ export const DESTINATIONS: readonly Destination[] = [
 
 export function isDestinationVisibleInNav(
   destination: Destination,
-  surfaces: { creativeEnabled: boolean; socialEnabled: boolean },
+  _surfaces: { creativeEnabled: boolean; socialEnabled: boolean },
 ): boolean {
-  if (destination.contextualStudioId === 'creative-studio') return surfaces.creativeEnabled;
-  if (destination.contextualStudioId === 'social-studio') return surfaces.socialEnabled;
+  // M8 Unified IA: Creative & Social are embedded inside /projects/:id Project Workbench
+  // while keeping /creative and /social routes mounted for backwards-compatible deep links.
+  if (destination.path === '/creative' || destination.path === '/social') return false;
   return true;
 }

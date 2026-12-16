@@ -51,6 +51,7 @@ export function DioramaTableView({
             <thead>
               <tr>
                 <th scope="col">Session</th>
+                <th scope="col">Identity</th>
                 <th scope="col">Role</th>
                 <th scope="col">Harness</th>
                 <th scope="col">Status</th>
@@ -66,6 +67,7 @@ export function DioramaTableView({
                       {agent.title}
                     </button>
                   </td>
+                  <td>{agent.persistent ? 'Persistent' : 'Ephemeral'}</td>
                   <td>{agent.archetype.name}</td>
                   <td>{agent.thread.provider}</td>
                   <td>{statusLabelForAgent(agent.status, agent.attention.state)}</td>

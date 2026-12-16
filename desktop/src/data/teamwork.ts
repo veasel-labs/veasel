@@ -83,6 +83,8 @@ export interface TeamworkMember {
   owned_paths: string[];
   provider?: string;
   model?: string;
+  person_id?: string;
+  ephemeral?: boolean;
   result_summary?: string;
   error?: string;
   created_at: string;
@@ -128,6 +130,7 @@ export interface TeamworkRun {
   session_id: string;
   goal: string;
   refined_brief: string;
+  topology?: string;
   status: TeamworkStatus | string;
   phase_label: string;
   phase_index: number;

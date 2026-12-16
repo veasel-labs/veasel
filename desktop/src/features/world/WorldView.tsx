@@ -275,6 +275,12 @@ export default function WorldView() {
     const teamworkBySession = new Map(snapshot.teamwork.map((entry) => [entry.sessionId, entry]));
     const worktreeBySession = new Map(snapshot.worktrees.map((wt) => [wt.sessionId, wt]));
 
+    const activePersonThreadIds = new Set(
+      studioPresence.personSessions
+        .filter((ps) => (ps.status === 'running' || ps.status === 'launching') && ps.session_id)
+        .map((ps) => ps.session_id!),
+    );
+
     return threadAttention.map(({ thread, opStatus, summary }, index) => {
       const baseStatus = activityStatusFromOperation(thread.status, opStatus);
       const proj = projectNameOf(thread.cwd, thread.projectName);
@@ -305,9 +311,17 @@ export default function WorldView() {
         approvals: approvalsBySession.get(thread.id) ?? [],
         teamwork: teamworkBySession.get(thread.id),
         worktree: worktreeBySession.get(thread.id),
+        persistent: activePersonThreadIds.has(thread.id),
       };
     });
-  }, [threadAttention, operationsBySession.counts, snapshot.approvals, snapshot.teamwork, snapshot.worktrees]);
+  }, [
+    threadAttention,
+    operationsBySession.counts,
+    snapshot.approvals,
+    snapshot.teamwork,
+    snapshot.worktrees,
+    studioPresence.personSessions,
+  ]);
 
   const visibleAgents = useMemo(() => {
     if (!focusProject) return agents;
@@ -340,6 +354,9 @@ export default function WorldView() {
         portrait: archetype.portrait,
         accent: archetype.accent,
         projectRef: ps.project_id || undefined,
+        projectId: ps.project_id || undefined,
+        threadId: ps.session_id || undefined,
+        persistent: true,
       });
       seen.add(ps.person_id);
     }
@@ -361,7 +378,9 @@ export default function WorldView() {
           workstationId: resolveCreativeWorkstationId(member.role || member.name || member.id),
           portrait: hero.portrait,
           accent: hero.accent,
+          projectRef: entry.snapshot.run.goal || undefined,
           threadId: entry.sessionId,
+          persistent: Boolean(member.person_id && member.ephemeral === false),
         });
       }
     }

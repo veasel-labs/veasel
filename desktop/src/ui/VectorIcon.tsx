@@ -21,6 +21,7 @@ export type VectorIconName =
   | 'sun'
   | 'moon'
   | 'studios'
+  | 'projects'
   | 'people'
   | 'creative'
   | 'social';
@@ -136,6 +137,12 @@ const ICONS: Record<VectorIconName, ReactNode> = {
       <rect x="9" y="2.25" width="4.75" height="4.75" rx="1" />
       <rect x="2.25" y="9" width="4.75" height="4.75" rx="1" />
       <rect x="9" y="9" width="4.75" height="4.75" rx="1" />
+    </>
+  ),
+  projects: (
+    <>
+      <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5h4.65A1.25 1.25 0 0 1 13.75 5.75v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" />
+      <path d="M5.25 8.5h5.5" />
     </>
   ),
   people: (

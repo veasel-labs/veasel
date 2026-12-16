@@ -226,7 +226,10 @@ describe('SocialView', () => {
     // Review Inbox Approve & Global Pause
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await waitFor(() => {
-      expect(socialState.approveSocialCampaign).toHaveBeenCalledWith('camp_1');
+      expect(socialState.approveSocialCampaign).toHaveBeenCalledWith(
+        'camp_1',
+        expect.objectContaining({ expected_revision_hash: 'hash1' }),
+      );
     });
     await user.click(screen.getByRole('button', { name: 'Pause All Social' }));
     await waitFor(() => {

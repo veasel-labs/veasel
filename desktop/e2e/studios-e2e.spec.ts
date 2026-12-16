@@ -60,6 +60,8 @@ interface MockBackendState {
     body: string;
     media_paths: string[];
     content_hash: string;
+    approval_revision_hash?: string;
+    approval_invalidated_reason?: string;
     idempotency_key: string;
     status: string;
     lint_warnings: string[];
@@ -67,6 +69,71 @@ interface MockBackendState {
     created_at: string;
     updated_at: string;
   }>;
+  projects: Array<{
+    id: string;
+    name: string;
+    target: string;
+    status: string;
+    kind: string;
+    repositories: Array<{ id: string; name: string; path: string }>;
+    directories: string[];
+    websites: string[];
+    social_accounts: string[];
+    knowledge_paths: string[];
+    goal_ids: string[];
+    intent_ids: string[];
+    person_ids: string[];
+    public_visibility: string;
+    social_enabled: boolean;
+    permission_scope: string[];
+    updated_at: string;
+  }>;
+  attention: Array<{
+    id: string;
+    kind: string;
+    scope_id: string;
+    item_id: string;
+    project_id?: string;
+    title: string;
+    summary: string;
+    status: string;
+    priority: number;
+    revision_hash?: string;
+    invalidated_reason?: string;
+    source_route: string;
+    created_at: string;
+  }>;
+  feedback: Array<{
+    id: string;
+    project_id: string;
+    source: string;
+    author: string;
+    raw_summary: string;
+    sanitized_payload: string;
+    classification: string;
+    confidence: number;
+    cluster_key: string;
+    duplicate_count: number;
+    status: string;
+    follow_up_draft_id?: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+  artifacts: Array<{
+    id: string;
+    project_id: string;
+    kind: string;
+    title: string;
+    rel_path: string;
+    abs_path: string;
+    mime: string;
+    sha256: string;
+    size_bytes: number;
+    metadata: Record<string, string>;
+    created_at: string;
+    updated_at: string;
+  }>;
+  lastAttentionDecideBody?: Record<string, unknown>;
 }
 
 function createDefaultState(overrides: Partial<MockBackendState> = {}): MockBackendState {
@@ -121,6 +188,61 @@ function createDefaultState(overrides: Partial<MockBackendState> = {}): MockBack
         status: 'review_pending',
         lint_warnings: [],
         cost_estimate_usd: 0,
+        created_at: '2026-12-16T00:00:00Z',
+        updated_at: '2026-12-16T00:00:00Z',
+      },
+    ],
+    projects: [
+      {
+        id: 'demo-film',
+        name: 'Demo Launch Film',
+        target: '/ws/creative/demo-film',
+        status: 'ok',
+        kind: 'creative',
+        repositories: [],
+        directories: ['/ws/creative/demo-film'],
+        websites: [],
+        social_accounts: [],
+        knowledge_paths: [],
+        goal_ids: [],
+        intent_ids: [],
+        person_ids: ['director'],
+        public_visibility: 'public',
+        social_enabled: true,
+        permission_scope: [],
+        updated_at: '2026-12-16T00:00:00Z',
+      },
+    ],
+    attention: [
+      {
+        id: 'social_publish:ulises:camp_1',
+        kind: 'social_publish',
+        scope_id: 'ulises',
+        item_id: 'camp_1',
+        project_id: 'demo-film',
+        title: 'Approve HorneroOS launch post',
+        summary: 'Draft verified against brands/ulises.yaml',
+        status: 'pending',
+        priority: 1,
+        revision_hash: 'rev_camp_1',
+        invalidated_reason: 'media_changed_after_review',
+        source_route: '/v1/social/campaigns/camp_1',
+        created_at: '2026-12-16T00:00:00Z',
+      },
+    ],
+    feedback: [],
+    artifacts: [
+      {
+        id: 'art_demo_1',
+        project_id: 'demo-film',
+        kind: 'video',
+        title: 'Demo Cut',
+        rel_path: 'exports/demo.mp4',
+        abs_path: '/ws/creative/demo-film/exports/demo.mp4',
+        mime: 'video/mp4',
+        sha256: 'deadbeef',
+        size_bytes: 4096,
+        metadata: {},
         created_at: '2026-12-16T00:00:00Z',
         updated_at: '2026-12-16T00:00:00Z',
       },
@@ -259,7 +381,114 @@ async function installBackendMocks(page: Page, state: MockBackendState) {
     if (pathname === '/v1/agents') return json({ ok: true, agents: [] });
     if (pathname === '/v1/skills/catalog') return json({ ok: true, count: 0, message: '', skills: [] });
     if (pathname === '/v1/mcp/providers') return json({ ok: true, message: '', config_path: '', providers: [] });
-    if (pathname === '/v1/projects') return json({ ok: true, projects: [] });
+    if (pathname === '/v1/projects' && method === 'GET') return json({ ok: true, projects: state.projects });
+    if (pathname === '/v1/projects' && method === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      const created = {
+        id: String(body.name ?? 'new-proj')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-'),
+        name: String(body.name ?? 'New Project'),
+        target: String(body.target ?? ''),
+        status: 'ok',
+        kind: String(body.kind ?? 'creative'),
+        repositories: Array.isArray(body.repositories) ? body.repositories : [],
+        directories: Array.isArray(body.directories) ? body.directories : [],
+        websites: [],
+        social_accounts: [],
+        knowledge_paths: [],
+        goal_ids: [],
+        intent_ids: [],
+        person_ids: [],
+        public_visibility: String(body.public_visibility ?? 'private'),
+        social_enabled: Boolean(body.social_enabled),
+        permission_scope: [],
+        updated_at: '2026-12-16T00:00:00Z',
+      };
+      state.projects = [...state.projects, created];
+      return json({ ok: true, project: created }, 201);
+    }
+    if (/^\/v1\/projects\/[^/]+$/.test(pathname) && method === 'GET') {
+      const pid = decodeURIComponent(pathname.split('/')[3] ?? '');
+      const found = state.projects.find((p) => p.id === pid) ?? state.projects[0];
+      return found ? json({ ok: true, project: found }) : json({ error: 'project not found' }, 404);
+    }
+    if (/^\/v1\/projects\/[^/]+\/artifacts$/.test(pathname) && method === 'GET') {
+      return json({ ok: true, project_id: 'demo-film', artifacts: state.artifacts });
+    }
+    if (pathname === '/v1/attention' && method === 'GET') {
+      return json({ ok: true, items: state.attention });
+    }
+    if (/^\/v1\/attention\/[^/]+\/decide$/.test(pathname) && method === 'POST') {
+      state.lastAttentionDecideBody = request.postDataJSON() as Record<string, unknown>;
+      const attId = decodeURIComponent(pathname.split('/')[3] ?? '');
+      state.attention = state.attention.filter((a) => a.id !== attId);
+      return json({ ok: true, id: attId, decision: 'approve' });
+    }
+    if (pathname === '/v1/feedback' && method === 'GET') {
+      return json({ ok: true, items: state.feedback });
+    }
+    if (pathname === '/v1/feedback/ingest' && method === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      const rec = {
+        id: `fb_${state.feedback.length + 1}`,
+        project_id: String(body.project_id ?? 'demo-film'),
+        source: String(body.source ?? 'youtube_comment'),
+        author: String(body.author ?? '@viewer'),
+        raw_summary: String(body.body ?? ''),
+        sanitized_payload: `<untrusted-feedback>${String(body.body ?? '')}</untrusted-feedback>`,
+        classification: 'bug',
+        confidence: 0.9,
+        cluster_key: 'sync-bug',
+        duplicate_count: 1,
+        status: 'pending_review',
+        created_at: '2026-12-16T00:00:00Z',
+        updated_at: '2026-12-16T00:00:00Z',
+      };
+      state.feedback = [...state.feedback, rec];
+      return json({ ok: true, item: rec }, 201);
+    }
+    if (/^\/v1\/feedback\/[^/]+\/propose$/.test(pathname) && method === 'POST') {
+      const fid = pathname.split('/')[3] ?? '';
+      state.feedback = state.feedback.map((f) => (f.id === fid ? { ...f, status: 'approved' } : f));
+      return json({ ok: true, item: state.feedback.find((f) => f.id === fid) });
+    }
+    if (/^\/v1\/feedback\/[^/]+\/draft-followup$/.test(pathname) && method === 'POST') {
+      const fid = pathname.split('/')[3] ?? '';
+      const draftId = `camp_followup_${fid}`;
+      state.feedback = state.feedback.map((f) =>
+        f.id === fid ? { ...f, status: 'resolved', follow_up_draft_id: draftId } : f,
+      );
+      return json({
+        ok: true,
+        item: state.feedback.find((f) => f.id === fid),
+        draft: { id: draftId, title: 'Follow-up shipped', status: 'review_pending' },
+      });
+    }
+    if (pathname === '/v1/people/promote-ephemeral' && method === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      const person = {
+        spec: 'agent-toolkit/person@1' as const,
+        id: String(body.id ?? 'promoted-specialist'),
+        name: String(body.name ?? 'Promoted Specialist'),
+        role: String(body.role ?? 'implementer'),
+        goal: String(body.goal ?? ''),
+        archived: false,
+        preferred_provider: String(body.preferred_provider ?? 'claude'),
+      };
+      state.people = [...state.people, person];
+      return json({ ok: true, person }, 201);
+    }
+    if (pathname === '/v1/mobile/devices' && method === 'GET') return json([]);
+    if (pathname === '/v1/mobile/pair/create' && method === 'POST') {
+      return json({
+        nonce: 'n_1',
+        code: 'PAIR-8842',
+        expires_at: '2026-12-16T03:00:00Z',
+        server_pubkey: 'pk_1',
+        pair_url: 'http://127.0.0.1:4097/mobile#pair=PAIR-8842',
+      });
+    }
     if (pathname === '/v1/workspace/packs/list') {
       return json({ ok: true, workspace: '/ws', active_pack: '', packs: [] });
     }
@@ -612,6 +841,8 @@ test.describe('Studios, People, Creative, Social & WCAG 2.2 AA E2E', () => {
 
     const routes = [
       '/focus',
+      '/projects',
+      '/projects/demo-film',
       '/code',
       '/mission-control',
       '/world',
@@ -660,11 +891,12 @@ test.describe('Studios, People, Creative, Social & WCAG 2.2 AA E2E', () => {
 
     await page.goto('/#/studios', { waitUntil: 'domcontentloaded' });
     const nav = page.getByRole('navigation', { name: 'Destinations' });
+    await expect(nav.locator('a[href^="#/projects"]')).toHaveCount(1);
     await expect(nav.locator('a[href^="#/creative"]')).toHaveCount(0);
 
-    // Enable Creative Studio -> /creative appears live in LeftRail
+    // Enable Creative Studio -> stays consolidated inside /projects/:id rather than duplicating top-level nav silos
     await page.getByRole('switch', { name: 'Toggle Creative Studio' }).click();
-    await expect(nav.locator('a[href^="#/creative"]')).toHaveCount(1);
+    await expect(nav.locator('a[href^="#/creative"]')).toHaveCount(0);
 
     // Inspect Doctor + run trust-gated Setup Wizard
     await page.getByTestId('studio-card-creative-studio').locator('button').first().click();
@@ -678,8 +910,8 @@ test.describe('Studios, People, Creative, Social & WCAG 2.2 AA E2E', () => {
     await expect(page.getByText('community-approved')).toBeVisible();
     await page.getByRole('button', { name: 'Close' }).click();
 
-    // Enter Creative Studio, transition stage to qa, preview .mp4, route .px.js to /code, open .kdenlive natively
-    await nav.locator('a[href^="#/creative"]').click();
+    // Backwards-compatible /creative route still works directly -> transition stage, preview .mp4, open .kdenlive
+    await page.goto('/#/creative', { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('heading', { name: 'HorneroOS Release Trailer' })).toBeVisible();
     await page.getByRole('button', { name: '9. qa' }).click();
 
@@ -762,5 +994,44 @@ test.describe('Studios, People, Creative, Social & WCAG 2.2 AA E2E', () => {
     await page.getByRole('button', { name: 'Preview NL Diff' }).click();
     await page.getByRole('button', { name: 'Apply Verified Diff' }).click();
     await expect(page.getByText(/paused · p1/i)).toBeVisible();
+  });
+
+  test('M8: 0-repo Project Workbench, Feedback Follow-Up, Mission Control /v1/attention TOCTOU, & People Promote Ephemeral', async ({
+    page,
+  }) => {
+    const state = createDefaultState({ creativeEnabled: true, socialEnabled: true });
+    await installBackendMocks(page, state);
+
+    // 1. Unified Projects Hub & 0-repo Project Workbench
+    await page.goto('/#/projects?workspace=%2Fws', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('main strong', { hasText: 'Demo Launch Film' })).toBeVisible();
+    await expect(page.getByText('0 repos · Non-Git').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Open Workbench' }).first().click();
+    await expect(page).toHaveURL(/#\/projects\/demo-film/);
+
+    // Feedback & Growth -> ingest, approve, draft follow-up -> follow_up_draft_id
+    await page.getByRole('tab', { name: /Feedback & Growth/i }).click();
+    await page.getByLabel(/Feedback body/i).fill('Audio sync drift at 02:14');
+    await page.getByRole('button', { name: 'Ingest & Classify Feedback' }).click();
+    await expect(page.getByText(/<untrusted-feedback>Audio sync drift/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Approve Proposal' }).click();
+    await page.getByRole('button', { name: 'Draft Follow-Up Reply' }).click();
+    await expect(page.getByText(/follow_up_draft_id:camp_followup_fb_1/i)).toBeVisible();
+
+    // 2. Mission Control /v1/attention TOCTOU + Mobile Pairing
+    await page.goto('/#/mission-control?workspace=%2Fws', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByText('Approve HorneroOS launch post')).toBeVisible();
+    await expect(page.getByText(/Approval invalidated \(media_changed_after_review\)/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await expect.poll(() => state.lastAttentionDecideBody?.expected_revision_hash).toBe('rev_camp_1');
+    await page.getByRole('button', { name: 'Generate Pair Code' }).click();
+    await expect(page.getByText(/Pairing Code: PAIR-8842/i)).toBeVisible();
+
+    // 3. People Promote Ephemeral Specialist
+    await page.goto('/#/people?workspace=%2Fws', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Promote Ephemeral Specialist' }).click();
+    await page.getByLabel('Specialist name').fill('Audio Mastering Specialist');
+    await page.getByRole('button', { name: 'Promote to Person' }).click();
+    await expect(page.getByRole('heading', { name: 'Audio Mastering Specialist' })).toBeVisible();
   });
 });

@@ -1611,6 +1611,53 @@ export class VeaselApiClient {
     if (!response.ok) throw await httpError(response)
     return await response.json() as { ok: boolean; intent: ApiIntent }
   }
+
+  async listProjects(workspace?: string): Promise<{ ok: boolean; projects: ApiUniversalProject[] }> {
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+    const response = await fetch(`${this.base}/v1/projects${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; projects: ApiUniversalProject[] }
+  }
+
+  async createProject(
+    input: Partial<ApiUniversalProject> & { name: string },
+  ): Promise<{ ok: boolean; project: ApiUniversalProject }> {
+    const response = await fetch(`${this.base}/v1/projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; project: ApiUniversalProject }
+  }
+
+  async listAttention(
+    options: { project_id?: string; kind?: string; status?: string } = {},
+  ): Promise<{ ok: boolean; items: ApiAttentionItem[] }> {
+    const params = new URLSearchParams()
+    if (options.project_id) params.set("project_id", options.project_id)
+    if (options.kind) params.set("kind", options.kind)
+    if (options.status) params.set("status", options.status)
+    const query = params.toString() ? `?${params.toString()}` : ""
+    const response = await fetch(`${this.base}/v1/attention${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; items: ApiAttentionItem[] }
+  }
+
+  async decideAttention(
+    id: string,
+    input: ApiAttentionDecideInput,
+  ): Promise<{ ok: boolean; id: string; decision: "approve" | "reject" }> {
+    const response = await fetch(`${this.base}/v1/attention/${encodeURIComponent(id)}/decide`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; id: string; decision: "approve" | "reject" }
+  }
 }
 
 export type ApiStudioProfile = {
@@ -1688,6 +1735,43 @@ export type ApiIntentDiffPreview = {
   diff: string[]
   warnings: string[]
   requires_confirmation: boolean
+}
+
+export type ApiUniversalProject = {
+  id: string
+  name: string
+  target: string
+  status: string
+  kind?: string
+  workspace?: string
+  repositories?: Array<{ id: string; name: string; path: string }>
+  directories?: string[]
+  public_visibility?: string
+  social_enabled?: boolean
+}
+
+export type ApiAttentionItem = {
+  id: string
+  kind: string
+  scope_id: string
+  item_id: string
+  project_id?: string
+  title: string
+  summary: string
+  status: string
+  priority: number
+  revision_hash?: string
+  invalidated_reason?: string
+  source_route: string
+  created_at: string
+}
+
+export type ApiAttentionDecideInput = {
+  decision: "approve" | "reject"
+  expected_revision_hash?: string
+  workspace?: string
+  note?: string
+  linked_goal_id?: string
 }
 
 export function mergeIncomingMessages(existing: ChatTurn[], incoming: ChatTurn[]): ChatTurn[] {

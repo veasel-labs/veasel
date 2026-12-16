@@ -84,18 +84,39 @@ describe('Mission Control live API aggregation', () => {
       if (url.endsWith('/v1/usage')) {
         return new Response(JSON.stringify({ reported: false, input_tokens: 0, output_tokens: 0 }), { status: 200 });
       }
-      if (url.endsWith('/cli-approvals')) {
+      if (url.includes('/v1/attention')) {
         return new Response(
-          JSON.stringify([{ id: 'req-1', tool_name: 'bash', command: 'v test .', status: 'pending' }]),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/workspace/edits')) {
-        return new Response(
-          JSON.stringify([
-            { id: 'ed-1', path: 'api.v', status: 'pending' },
-            { id: 'ed-done', path: 'old.v', status: 'applied' },
-          ]),
+          JSON.stringify({
+            ok: true,
+            items: [
+              {
+                id: 'cli:s1:req-1',
+                kind: 'cli',
+                scope_id: 's1',
+                item_id: 'req-1',
+                title: 'bash',
+                summary: 'v test .',
+                status: 'pending',
+                priority: 1,
+                revision_hash: 'rev123',
+                source_route: '/v1/sessions/s1/cli-approvals/req-1',
+                created_at: '2026-12-15T00:00:00Z',
+              },
+              {
+                id: 'edit:s1:ed-1',
+                kind: 'edit',
+                scope_id: 's1',
+                item_id: 'ed-1',
+                title: 'Edit api.v',
+                summary: 'Pending workspace edit',
+                status: 'pending',
+                priority: 2,
+                revision_hash: 'reved1',
+                source_route: '/v1/sessions/s1/workspace/edits/ed-1',
+                created_at: '2026-12-15T00:00:01Z',
+              },
+            ],
+          }),
           { status: 200 },
         );
       }
@@ -123,6 +144,7 @@ describe('Mission Control live API aggregation', () => {
     ]);
     expect(snapshot.approvals).toHaveLength(2);
     expect(snapshot.approvals.map((a) => `${a.kind}:${a.id}`)).toEqual(['cli:req-1', 'edit:ed-1']);
+    expect(snapshot.approvals[0]?.revisionHash).toBe('rev123');
     expect(snapshot.worktrees).toHaveLength(1);
     expect(snapshot.cliProviders).toHaveLength(1);
     expect(snapshot.directProviders).toEqual([
@@ -131,7 +153,37 @@ describe('Mission Control live API aggregation', () => {
     expect(snapshot.usage.reported).toBe(false);
   });
 
-  it('routes workspace edit approval through review then approve endpoints', async () => {
+  it('submits expected_revision_hash to /v1/attention/:id/decide when attentionId is present', async () => {
+    const calls: Array<{ url: string; body?: string }> = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: `${init?.method ?? 'GET'} ${String(input)}`,
+        body: init?.body ? String(init.body) : undefined,
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    await decideMissionApproval(
+      {
+        id: 'camp-1',
+        attentionId: 'social_publish:ulises:camp-1',
+        sessionId: 'ulises',
+        sessionTitle: 'Launch',
+        kind: 'social_publish',
+        title: 'Publish thread',
+        detail: 'Ready',
+        revisionHash: 'hash_abc',
+      },
+      'approve',
+      fetcher as unknown as typeof fetch,
+      '/ws',
+    );
+
+    expect(calls[0]?.url).toBe('POST http://127.0.0.1:4097/v1/attention/social_publish%3Aulises%3Acamp-1/decide');
+    expect(calls[0]?.body).toBe('{"decision":"approve","expected_revision_hash":"hash_abc","workspace":"/ws"}');
+  });
+
+  it('routes legacy workspace edit approval through review then approve endpoints', async () => {
     const calls: string[] = [];
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push(`${init?.method ?? 'GET'} ${String(input)}`);

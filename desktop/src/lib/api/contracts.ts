@@ -376,15 +376,66 @@ export interface WorkspaceFileSearchResponse {
   hits: WorkspaceFileHit[];
 }
 
+export type ProjectKind = 'engineering' | 'creative' | 'research' | 'product' | 'multidisciplinary';
+
+export interface ProjectRepositorySpec {
+  id: string;
+  name: string;
+  path: string;
+  remote?: string;
+  default_branch?: string;
+  vcs?: string;
+}
+
 export interface ProjectListEntry {
+  id?: string;
   name: string;
   target: string;
   status: string;
+  kind?: ProjectKind | string;
+  parent_project_id?: string;
+  workspace?: string;
+  repositories?: ProjectRepositorySpec[];
+  directories?: string[];
+  websites?: string[];
+  brand_id?: string;
+  social_accounts?: string[];
+  knowledge_paths?: string[];
+  goal_ids?: string[];
+  intent_ids?: string[];
+  person_ids?: string[];
+  public_visibility?: 'private' | 'public' | 'internal' | string;
+  social_enabled?: boolean;
+  permission_scope?: string[];
+  updated_at?: string;
+}
+
+export interface UniversalProject extends ProjectListEntry {
+  id: string;
+  kind: ProjectKind | string;
+  repositories: ProjectRepositorySpec[];
+  directories: string[];
+  websites: string[];
+  social_accounts: string[];
+  knowledge_paths: string[];
+  goal_ids: string[];
+  intent_ids: string[];
+  person_ids: string[];
+  public_visibility: 'private' | 'public' | 'internal' | string;
+  social_enabled: boolean;
+  permission_scope: string[];
+  updated_at: string;
 }
 
 export interface ProjectListResponse {
   ok: boolean;
+  workspace?: string;
   projects: ProjectListEntry[];
+}
+
+export interface ProjectResponse {
+  ok: boolean;
+  project: UniversalProject;
 }
 
 export interface WorkspacePackSummary {
@@ -433,7 +484,11 @@ export type ApiEventType =
   | 'creative.updated'
   | 'social.updated'
   | 'social.account_paused'
-  | 'social.paused';
+  | 'social.paused'
+  | 'attention.updated'
+  | 'artifact.updated'
+  | 'feedback.updated'
+  | 'project.updated';
 
 export interface ApiEvent {
   seq: number;
@@ -553,6 +608,10 @@ export const API_EVENT_TYPES: readonly ApiEventType[] = [
   'social.updated',
   'social.account_paused',
   'social.paused',
+  'attention.updated',
+  'artifact.updated',
+  'feedback.updated',
+  'project.updated',
 ] as const;
 
 // --- M1 Studios, Intents, Creative, Social & Continuous Loops Contracts ---
@@ -994,6 +1053,16 @@ export interface SocialCampaignItem {
   external_url?: string;
   lint_warnings: string[];
   cost_estimate_usd: number;
+  approval_revision_hash?: string;
+  approval_invalidated_reason?: string;
+  youtube_video_id?: string;
+  upload_session_uri?: string;
+  bytes_uploaded?: number;
+  checkpoints_json?: string;
+  thumbnail_path?: string;
+  captions_paths?: string[];
+  tags?: string[];
+  visibility?: string;
   error?: string;
   created_at: string;
   updated_at: string;
@@ -1066,4 +1135,227 @@ export interface LoopTickOutcome {
   lease?: LoopWorkspaceLease;
   action: string;
   missed_detected: boolean;
+}
+
+// --- M7/M8 Unified Project Artifacts, Attention, Feedback, YouTube & Mobile Pairing ---
+
+export type ArtifactKind =
+  | 'code_diff'
+  | 'document'
+  | 'research_report'
+  | 'image'
+  | 'svg'
+  | 'video'
+  | 'audio'
+  | 'native_project'
+  | 'storyboard'
+  | 'diagram'
+  | 'benchmark'
+  | 'release_package'
+  | 'social_draft'
+  | 'publication_receipt'
+  | 'qa_report';
+
+export interface ArtifactRecord {
+  id: string;
+  project_id: string;
+  kind: ArtifactKind | string;
+  title: string;
+  rel_path: string;
+  abs_path: string;
+  mime: string;
+  sha256: string;
+  size_bytes: number;
+  source_ref?: string;
+  parent_artifact_id?: string;
+  metadata: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ArtifactListResponse {
+  ok: boolean;
+  project_id: string;
+  artifacts: ArtifactRecord[];
+}
+
+export interface ArtifactResponse {
+  ok: boolean;
+  artifact: ArtifactRecord;
+}
+
+export type AttentionKind = 'edit' | 'cli' | 'mcp' | 'creative_qa' | 'social_publish' | 'feedback' | 'task_blocked';
+
+export interface AttentionItem {
+  id: string;
+  kind: AttentionKind | string;
+  scope_id: string;
+  item_id: string;
+  project_id?: string;
+  title: string;
+  summary: string;
+  status: string;
+  priority: number;
+  revision_hash?: string;
+  invalidated_reason?: string;
+  source_route: string;
+  created_at: string;
+}
+
+export interface AttentionListResponse {
+  ok: boolean;
+  items: AttentionItem[];
+}
+
+export interface AttentionDecideInput {
+  decision: 'approve' | 'reject';
+  expected_revision_hash?: string;
+  workspace?: string;
+  note?: string;
+  linked_goal_id?: string;
+}
+
+export interface AttentionDecideResponse {
+  ok: boolean;
+  id: string;
+  decision: 'approve' | 'reject';
+}
+
+export type FeedbackSource = 'youtube_comment' | 'x_mention' | 'github_issue' | 'manual';
+export type FeedbackClassification = 'bug' | 'feature_request' | 'ux_friction' | 'question' | 'praise';
+export type FeedbackStatus = 'pending_review' | 'approved' | 'rejected' | 'linked' | 'resolved';
+
+export interface FeedbackItemRecord {
+  id: string;
+  project_id: string;
+  source: FeedbackSource | string;
+  external_id?: string;
+  author: string;
+  raw_summary: string;
+  sanitized_payload: string;
+  classification: FeedbackClassification | string;
+  confidence: number;
+  cluster_key: string;
+  duplicate_count: number;
+  status: FeedbackStatus | string;
+  proposed_goal_id?: string;
+  linked_goal_id?: string;
+  follow_up_draft_id?: string;
+  decision_note?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FeedbackTraceLink {
+  id: string;
+  feedback_id: string;
+  target_kind: 'goal' | 'intent' | 'task' | 'social_campaign' | 'creative_project' | string;
+  target_id: string;
+  created_at: string;
+}
+
+export interface FeedbackListResponse {
+  ok: boolean;
+  items: FeedbackItemRecord[];
+}
+
+export interface FeedbackDetailResponse {
+  ok: boolean;
+  item: FeedbackItemRecord;
+  links: FeedbackTraceLink[];
+}
+
+export interface FeedbackDecideResponse {
+  ok: boolean;
+  item: FeedbackItemRecord;
+}
+
+export interface FeedbackFollowupResponse {
+  ok: boolean;
+  item: FeedbackItemRecord;
+  draft: SocialCampaignItem;
+}
+
+export interface PromoteEphemeralInput {
+  workspace: string;
+  id?: string;
+  name: string;
+  role: string;
+  goal?: string;
+  preferred_provider?: string;
+  preferred_model?: string;
+  skills?: string[];
+  mcp_servers?: string[];
+}
+
+export interface YouTubeQuotaEstimateInput {
+  include_thumbnail?: boolean;
+  captions_count?: number;
+  add_to_playlist?: boolean;
+  verification_reads?: number;
+}
+
+export interface YouTubeQuotaEstimateResult {
+  ok: boolean;
+  daily_limit_units: number;
+  upload_units: number;
+  thumbnail_units: number;
+  captions_units: number;
+  playlist_units: number;
+  verify_units: number;
+  total_units: number;
+  pct_of_daily_limit: number;
+  warning?: string;
+}
+
+export interface YouTubeDiagnostics {
+  ok: boolean;
+  oauth_configured: boolean;
+  auth_mode: string;
+  unverified_app_notice: string;
+  effective_visibility: string;
+  daily_quota_limit: number;
+}
+
+export interface YouTubeUploadCheckpoints {
+  resumable_session_created: boolean;
+  video_uploaded: boolean;
+  thumbnail_set: boolean;
+  captions_attached: boolean;
+  processing_status: string;
+  youtube_video_id?: string;
+  upload_session_uri?: string;
+  bytes_uploaded?: number;
+}
+
+export interface YouTubeUploadResponse {
+  ok: boolean;
+  campaign: SocialCampaignItem;
+}
+
+export interface YouTubeIngestCommentsResponse {
+  ok: boolean;
+  ingested: FeedbackItemRecord[];
+}
+
+export interface PairedDevice {
+  id: string;
+  device_name: string;
+  platform: string;
+  created_at: string;
+  last_seen: string;
+  revoked: number;
+}
+
+export interface MobilePairCreateResponse {
+  nonce: string;
+  code: string;
+  expires_at: string;
+  server_pubkey: string;
+  pair_url: string;
+}
+
+export interface MobileDeviceRevokeResponse {
+  id: string;
+  revoked: boolean;
 }

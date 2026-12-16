@@ -53,6 +53,7 @@ test.describe('desktop smoke', () => {
 
     for (const destination of [
       { label: 'Focus', path: 'focus' },
+      { label: 'Projects', path: 'projects' },
       { label: 'Code', path: 'code' },
       { label: 'Mission', path: 'mission-control' },
       { label: 'World', path: 'world' },

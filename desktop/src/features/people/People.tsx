@@ -375,6 +375,13 @@ export default function People() {
   const [editing, setEditing] = useState<Person | null>(null);
   const [importDraft, setImportDraft] = useState<Person | null>(null);
   const [creating, setCreating] = useState(false);
+  const [promoteOpen, setPromoteOpen] = useState(false);
+  const [promoteName, setPromoteName] = useState('');
+  const [promoteId, setPromoteId] = useState('');
+  const [promoteRole, setPromoteRole] = useState('implementer');
+  const [promoteGoal, setPromoteGoal] = useState('');
+  const [promoteProvider, setPromoteProvider] = useState('');
+  const [promoteModel, setPromoteModel] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importReview, setImportReview] = useState<MunderReview | null>(null);
   const [importPromptOpen, setImportPromptOpen] = useState(false);
@@ -464,6 +471,32 @@ export default function People() {
             ? `Added ${added.length} Creative & Social team roles`
             : 'Creative & Social team already present',
         detail: added.join(', ') || 'All template members already exist in this workspace.',
+      });
+    },
+  });
+
+  const promoteMutation = useMutation({
+    mutationFn: () =>
+      requireClient(client).promoteEphemeralPerson({
+        workspace,
+        ...(promoteId.trim() ? { id: promoteId.trim() } : {}),
+        name: promoteName.trim(),
+        role: promoteRole.trim() || 'implementer',
+        ...(promoteGoal.trim() ? { goal: promoteGoal.trim() } : {}),
+        ...(promoteProvider.trim() ? { preferred_provider: promoteProvider.trim() } : {}),
+        ...(promoteModel.trim() ? { preferred_model: promoteModel.trim() } : {}),
+      }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: qk.people.list(workspace) });
+      setPromoteOpen(false);
+      setPromoteName('');
+      setPromoteId('');
+      setPromoteGoal('');
+      setSelectedId(res.person.id);
+      pushReceipt({
+        tone: 'ok',
+        title: `Promoted ${res.person.name} to Persistent Person`,
+        detail: res.person.id,
       });
     },
   });
@@ -596,6 +629,15 @@ export default function People() {
             </Button>
             <Button disabled={!workspace} onClick={() => importInput.current?.click()}>
               Import from Munder
+            </Button>
+            <Button
+              disabled={!workspace}
+              onClick={() => {
+                promoteMutation.reset();
+                setPromoteOpen(true);
+              }}
+            >
+              Promote Ephemeral Specialist
             </Button>
             <Button
               variant="primary"
@@ -1035,6 +1077,96 @@ export default function People() {
             </ButtonRow>
           </div>
         ) : null}
+      </Dialog>
+      <Dialog
+        open={promoteOpen}
+        onClose={() => setPromoteOpen(false)}
+        title="Promote Ephemeral Specialist to Persistent Person"
+        description="Promotes an ad-hoc /teamwork specialist into a durable agent-toolkit/person@1 definition while stripping transient runtime/secret fields."
+        footer={
+          <ButtonRow>
+            <Button onClick={() => setPromoteOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              disabled={!promoteName.trim() || !promoteRole.trim()}
+              busy={promoteMutation.isPending}
+              busyLabel="Promoting…"
+              onClick={() => promoteMutation.mutate()}
+            >
+              Promote to Person
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <div className={styles.form}>
+          <div className={styles.formGrid}>
+            <Field label="Specialist name">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  required
+                  value={promoteName}
+                  placeholder="Audio Mastering Specialist"
+                  onChange={(event) => setPromoteName(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Person ID (optional slug)">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  value={promoteId}
+                  placeholder="audio-mastering-specialist"
+                  onChange={(event) => setPromoteId(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Role">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  required
+                  value={promoteRole}
+                  placeholder="implementer"
+                  onChange={(event) => setPromoteRole(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Preferred provider (optional)">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  value={promoteProvider}
+                  placeholder="claude"
+                  onChange={(event) => setPromoteProvider(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Preferred model (optional)">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  value={promoteModel}
+                  placeholder="claude-sonnet"
+                  onChange={(event) => setPromoteModel(event.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+          <Field label="Goal (optional)">
+            {(control) => (
+              <TextInput
+                {...control}
+                value={promoteGoal}
+                placeholder="Produce calibrated -14 LUFS video exports and QA artifacts"
+                onChange={(event) => setPromoteGoal(event.target.value)}
+              />
+            )}
+          </Field>
+          {promoteMutation.error ? (
+            <ErrorState title="Could not promote specialist" error={promoteMutation.error} />
+          ) : null}
+        </div>
       </Dialog>
     </>
   );

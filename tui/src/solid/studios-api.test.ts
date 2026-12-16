@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { VeaselApiClient } from "../api-client"
 import { buildLivePaletteCommands } from "./commands"
+import { resolveLiveSlash } from "./live-slash"
 import { slashCommands } from "../slash-commands"
 
 const originalFetch = globalThis.fetch
@@ -16,6 +17,10 @@ describe("TUI Studios, Doctor, People & Intents integration", () => {
     expect(names).toContain("/doctor")
     expect(names).toContain("/intents")
     expect(names).toContain("/people")
+    expect(names).toContain("/projects")
+    expect(names).toContain("/attention")
+    expect(resolveLiveSlash("/projects creative")).toEqual({ kind: "projects", filter: "creative" })
+    expect(resolveLiveSlash("/attention social_publish")).toEqual({ kind: "attention", filter: "social_publish" })
 
     let called = ""
     const noop = () => {}
@@ -61,6 +66,12 @@ describe("TUI Studios, Doctor, People & Intents integration", () => {
       showIntents: () => {
         called = "intents"
       },
+      showProjects: () => {
+        called = "projects"
+      },
+      showAttention: () => {
+        called = "attention"
+      },
       previousUserMessage: noop,
       nextUserMessage: noop,
       lastUserMessage: noop,
@@ -77,15 +88,23 @@ describe("TUI Studios, Doctor, People & Intents integration", () => {
     const studiosCmd = palette.find((c) => c.id === "veasel.studios")
     const doctorCmd = palette.find((c) => c.id === "veasel.doctor")
     const intentsCmd = palette.find((c) => c.id === "veasel.intents")
+    const projectsCmd = palette.find((c) => c.id === "veasel.projects")
+    const attentionCmd = palette.find((c) => c.id === "veasel.attention")
     expect(studiosCmd).toBeDefined()
     expect(doctorCmd).toBeDefined()
     expect(intentsCmd).toBeDefined()
+    expect(projectsCmd).toBeDefined()
+    expect(attentionCmd).toBeDefined()
     studiosCmd?.run()
     expect(called).toBe("studios")
     doctorCmd?.run()
     expect(called).toBe("doctor")
     intentsCmd?.run()
     expect(called).toBe("intents")
+    projectsCmd?.run()
+    expect(called).toBe("projects")
+    attentionCmd?.run()
+    expect(called).toBe("attention")
   })
 
   test("VeaselApiClient calls canonical /v1/studios, /v1/people, and /v1/intents endpoints", async () => {
@@ -115,6 +134,11 @@ describe("TUI Studios, Doctor, People & Intents integration", () => {
           diff: ["- status: active", "+ status: paused"],
           warnings: [],
           requires_confirmation: true,
+          projects: [],
+          project: { id: "film-0", name: "Film 0", target: "/creative/film-0", status: "ok", kind: "creative", repositories: [] },
+          items: [],
+          id: "edit:s1:e1",
+          decision: "approve",
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       )
@@ -132,6 +156,10 @@ describe("TUI Studios, Doctor, People & Intents integration", () => {
     await client.applyIntentDiff("int_1", "pause intent")
     await client.pauseIntent("int_1")
     await client.resumeIntent("int_1")
+    await client.listProjects("/ws")
+    await client.createProject({ name: "Film 0", kind: "creative", repositories: [] })
+    await client.listAttention({ status: "pending" })
+    await client.decideAttention("edit:s1:e1", { decision: "approve", expected_revision_hash: "h1", workspace: "/ws" })
 
     expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
       "GET /v1/studios",
@@ -145,6 +173,11 @@ describe("TUI Studios, Doctor, People & Intents integration", () => {
       "POST /v1/intents/int_1/apply-diff",
       "POST /v1/intents/int_1/pause",
       "POST /v1/intents/int_1/resume",
+      "GET /v1/projects",
+      "POST /v1/projects",
+      "GET /v1/attention",
+      "POST /v1/attention/edit%3As1%3Ae1/decide",
     ])
+    expect(requests.at(-1)?.body).toBe('{"decision":"approve","expected_revision_hash":"h1","workspace":"/ws"}')
   })
 })

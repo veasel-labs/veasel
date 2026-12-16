@@ -24,7 +24,8 @@ function dropJob(queryClient: QueryClient, jobId: string): void {
   queryClient.removeQueries({ queryKey: qk.jobs.live(jobId) });
 }
 
-export const BUS_TYPE_FILTER = 'backend.,job.,loop.,swarm.,memory.,install.,studio.,people.,intent.,creative.,social.';
+export const BUS_TYPE_FILTER =
+  'backend.,job.,loop.,swarm.,memory.,install.,studio.,people.,intent.,creative.,social.,attention.,artifact.,feedback.,project.';
 
 function refetchWorldDomains(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: qk.domain('jobs') });
@@ -38,6 +39,10 @@ function refetchWorldDomains(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: qk.domain('intents') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('creative') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('social') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('artifacts') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
 }
 
 export function applyLiveEvent(queryClient: QueryClient, { jobId, event }: LiveEvent): void {
@@ -85,6 +90,24 @@ export function applyBusEvent(queryClient: QueryClient, event: ApiEvent): void {
   }
   if (event.type.startsWith('social.')) {
     void queryClient.invalidateQueries({ queryKey: qk.domain('social') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('attention.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('artifact.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('artifacts') });
+    return;
+  }
+  if (event.type.startsWith('feedback.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('project.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
     return;
   }
 

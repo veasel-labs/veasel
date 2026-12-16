@@ -14,6 +14,7 @@ describe('readContext', () => {
     const params = new URLSearchParams('workspace=/home/u/.ai-workspace&agent=architect&run=run-1&job=job_1');
     expect(readContext(params)).toEqual({
       workspace: '/home/u/.ai-workspace',
+      project: '',
       agent: 'architect',
       run: 'run-1',
     });

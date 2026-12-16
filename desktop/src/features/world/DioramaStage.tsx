@@ -229,7 +229,9 @@ export function DioramaStage({
                     <span className={styles.speechBubble} data-tone={tone}>
                       <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
                       <span className={styles.speechText}>{statusText}</span>
-                      <span className={styles.speechHarness}>{agent.thread.provider}</span>
+                      <span className={styles.speechHarness}>
+                        {agent.persistent ? 'Persistent' : 'Ephemeral'} · {agent.thread.provider}
+                      </span>
                     </span>
                     <span className={styles.agentTokenFrame}>
                       <img
@@ -362,7 +364,9 @@ export function DioramaStage({
                     <span className={styles.speechBubble} data-tone="working">
                       <span className={styles.speechDot} data-tone="working" aria-hidden="true" />
                       <span className={styles.speechText}>{seat.status}</span>
-                      <span className={styles.speechHarness}>{seat.runner}</span>
+                      <span className={styles.speechHarness}>
+                        {seat.persistent ? 'Persistent' : 'Ephemeral'} · {seat.runner}
+                      </span>
                     </span>
                     <span className={styles.agentTokenFrame}>
                       <img src={seat.portrait} alt="" width={46} height={46} className={styles.agentTokenImg} />

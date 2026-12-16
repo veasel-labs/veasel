@@ -1,10 +1,12 @@
-import { QueryClientContext } from '@tanstack/react-query';
+import { QueryClientContext, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useBackend } from '../../data/backend';
 import { useFocusThreads } from '../../data/focus';
 import { useContinuousLoops } from '../../data/studios';
-import type { ContinuousLoopRecord } from '../../lib/api/contracts';
+import { useAttentionFeed, useMobileDevices } from '../../data/unified';
+import type { ContinuousLoopRecord, MobilePairCreateResponse, PairedDevice } from '../../lib/api/contracts';
+import { qk } from '../../lib/query/keys';
 import { authStatusLabel, providerAuthTone } from '../../data/workspace-capabilities';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { AgentPortrait, Button, Panel, StatusBadge, useReceipts, type AgentPortraitStatus, type Tone } from '../../ui';
@@ -18,8 +20,6 @@ import {
   type PendingApprovalItem,
 } from './missionControlApi';
 import styles from './missionControl.module.css';
-
-const AUTO_REFRESH_MS = 10_000;
 
 function goalTone(status: string): Tone {
   const s = status.toLowerCase();
@@ -69,6 +69,16 @@ function approvalKindLabel(kind: PendingApprovalItem['kind']): string {
       return 'Shell';
     case 'mcp':
       return 'MCP';
+    case 'creative_qa':
+      return 'Creative QA';
+    case 'social_publish':
+      return 'Social Publish';
+    case 'feedback':
+      return 'Feedback';
+    case 'task_blocked':
+      return 'Blocked';
+    default:
+      return String(kind || 'Attention');
   }
 }
 
@@ -81,21 +91,43 @@ function ContinuousLoopsSync({ onSync }: { onSync: (loops: readonly ContinuousLo
   return null;
 }
 
+function AttentionAndMobileSync({
+  onAttentionCount,
+  onDevices,
+}: {
+  onAttentionCount: (count: number) => void;
+  onDevices: (devices: readonly PairedDevice[]) => void;
+}) {
+  const attention = useAttentionFeed({ status: 'pending' });
+  const devices = useMobileDevices();
+  useEffect(() => {
+    onAttentionCount(attention.data?.items?.length ?? 0);
+  }, [attention.data?.items, onAttentionCount]);
+  useEffect(() => {
+    onDevices(devices.data ?? []);
+  }, [devices.data, onDevices]);
+  return null;
+}
+
 export default function MissionControlView() {
   const { threads, loaded: threadsLoaded } = useFocusThreads();
   const { client } = useBackend();
   const queryClient = useContext(QueryClientContext);
+  const queryClientWrite = useQueryClient();
   const fleet = useOptionalFleetAttention();
   const navigate = useNavigate();
-  const { href } = useSessionContext();
+  const { context, href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
   const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
   const [continuousLoops, setContinuousLoops] = useState<readonly ContinuousLoopRecord[]>([]);
+  const [sseAttentionCount, setSseAttentionCount] = useState<number>(0);
+  const [pairedDevices, setPairedDevices] = useState<readonly PairedDevice[]>([]);
+  const [pairCode, setPairCode] = useState<MobilePairCreateResponse | null>(null);
+  const [pairError, setPairError] = useState<string | null>(null);
   const [busyLoopId, setBusyLoopId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
   const [sessionFilter, setSessionFilter] = useState<FleetAttentionFilter>('all');
   const [busyApprovalKey, setBusyApprovalKey] = useState<string | null>(null);
   const [busyRefineryTeamId, setBusyRefineryTeamId] = useState<string | null>(null);
@@ -141,21 +173,14 @@ export default function MissionControlView() {
   useEffect(() => {
     if (!threadsLoaded) return;
     void refresh();
-  }, [refresh, threadsLoaded]);
-
-  useEffect(() => {
-    if (!autoRefresh || !threadsLoaded) return;
-    const handle = window.setInterval(() => {
-      void refresh();
-    }, AUTO_REFRESH_MS);
-    return () => window.clearInterval(handle);
-  }, [autoRefresh, refresh, threadsLoaded]);
+  }, [refresh, threadsLoaded, sseAttentionCount]);
 
   const handleApproval = async (approval: PendingApprovalItem, decision: 'approve' | 'reject') => {
     const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
     setBusyApprovalKey(key);
     try {
-      await decideMissionApproval(approval, decision);
+      await decideMissionApproval(approval, decision, fetch, context.workspace);
+      await queryClientWrite.invalidateQueries({ queryKey: qk.domain('attention') });
       pushReceipt({
         tone: decision === 'approve' ? 'ok' : 'warn',
         title: decision === 'approve' ? `Approved ${approval.title}` : `Denied ${approval.title}`,
@@ -171,6 +196,25 @@ export default function MissionControlView() {
     } finally {
       setBusyApprovalKey(null);
     }
+  };
+
+  const handleCreateMobilePair = async () => {
+    if (!client) return;
+    setPairError(null);
+    try {
+      const res = await client.createMobilePairing(300);
+      setPairCode(res);
+      pushReceipt({ tone: 'info', title: 'Mobile pairing code generated', detail: res.code });
+    } catch (err) {
+      setPairError(err instanceof Error ? err.message : 'Mobile pairing unavailable.');
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    if (!client) return;
+    await client.revokeMobileDevice(deviceId);
+    await queryClientWrite.invalidateQueries({ queryKey: qk.domain('mobile') });
+    pushReceipt({ tone: 'warn', title: 'Revoked mobile companion device', detail: deviceId });
   };
 
   const filteredSessions = useMemo(() => {
@@ -226,13 +270,16 @@ export default function MissionControlView() {
   return (
     <div className={styles.mission}>
       {queryClient ? <ContinuousLoopsSync onSync={setContinuousLoops} /> : null}
+      {queryClient ? (
+        <AttentionAndMobileSync onAttentionCount={setSseAttentionCount} onDevices={setPairedDevices} />
+      ) : null}
       <header className={styles.headerRow}>
         <div className={styles.headerMeta}>
-          <span className={styles.eyebrow}>Live runtime telemetry</span>
+          <span className={styles.eyebrow}>Live SSE runtime telemetry</span>
           <h1 className={styles.title}>Mission Control</h1>
           <p className={styles.subtitle}>
-            Sessions, pending tool approvals, teamwork runs, goals, worktrees, and provider health directly from the
-            Veasel V backend.
+            Unified Attention &amp; Approvals inbox (`/v1/attention`), adaptive teamwork topology, continuous loops,
+            goals, worktrees, mobile companion pairing, and consolidated fleet usage.
           </p>
         </div>
         <div className={styles.headerActions}>
@@ -246,14 +293,15 @@ export default function MissionControlView() {
                   : 'Connecting…'
             }
           />
+          <StatusBadge tone="info" label="SSE Live" />
+          <Button size="sm" variant="ghost" onClick={() => navigate(href('/projects'))}>
+            Projects
+          </Button>
           <Button size="sm" variant="ghost" onClick={() => navigate(href('/studios'))}>
             Studios
           </Button>
           <Button size="sm" variant="ghost" onClick={() => navigate(href('/people'))}>
             People
-          </Button>
-          <Button size="sm" variant={autoRefresh ? 'secondary' : 'ghost'} onClick={() => setAutoRefresh((v) => !v)}>
-            {autoRefresh ? 'Live 10s' : 'Paused'}
           </Button>
           <Button size="sm" variant="primary" busy={loading} busyLabel="Syncing…" onClick={() => void refresh()}>
             Refresh
@@ -354,7 +402,16 @@ export default function MissionControlView() {
                           <StatusBadge tone="warn" label={approvalKindLabel(approval.kind)} />
                           <span className={styles.rowTitle}>{approval.title}</span>
                           <span className={styles.mono}>{approval.sessionTitle}</span>
+                          {approval.revisionHash ? (
+                            <span className={styles.mono}>rev:{approval.revisionHash.slice(0, 8)}</span>
+                          ) : null}
                         </div>
+                        {approval.invalidatedReason ? (
+                          <span className={styles.rowDetail} role="alert">
+                            Approval invalidated ({approval.invalidatedReason}) — review updated payload before
+                            approving.
+                          </span>
+                        ) : null}
                         {approval.detail ? (
                           <span className={styles.rowDetail} title={approval.detail}>
                             {approval.detail}
@@ -486,6 +543,7 @@ export default function MissionControlView() {
                         <div className={styles.rowTitleLine}>
                           <StatusBadge tone={teamworkTone(snap.run.status)} label={snap.run.status} />
                           <span className={styles.rowTitle}>{snap.run.goal || snap.run.id}</span>
+                          {snap.run.topology ? <StatusBadge tone="info" label={snap.run.topology} /> : null}
                           <StatusBadge
                             tone={specStatus === 'passed' ? 'ok' : specStatus === 'failed' ? 'err' : 'idle'}
                             label={`spec:${specStatus}`}
@@ -496,7 +554,13 @@ export default function MissionControlView() {
                           />
                         </div>
                         <span className={styles.rowDetail}>
-                          {sessionTitle} · {snap.members.length} members · {doneTasks}/{totalTasks} tasks complete
+                          {sessionTitle} · {snap.members.length} members (
+                          {snap.members
+                            .map(
+                              (m) => `${m.name}:${m.ephemeral !== false && !m.person_id ? 'Ephemeral' : 'Persistent'}`,
+                            )
+                            .join(', ') || 'none'}
+                          ) · {doneTasks}/{totalTasks} tasks complete
                           {mergeQueue.length > 0
                             ? ` · Refinery: ${mergeQueue.length} (${queuedCount} queued${conflictCount > 0 ? `, ${conflictCount} conflict` : ''})`
                             : ''}
@@ -652,6 +716,56 @@ export default function MissionControlView() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Mobile Companion Pairing"
+            meta={`${pairedDevices.filter((d) => !d.revoked).length} active device(s)`}
+            actions={
+              <Button size="sm" variant="primary" disabled={!client} onClick={() => void handleCreateMobilePair()}>
+                Generate Pair Code
+              </Button>
+            }
+          >
+            {pairError ? <p className={styles.emptyNote}>{pairError}</p> : null}
+            {pairCode ? (
+              <div className={styles.rowCard} role="status">
+                <div className={styles.rowMain}>
+                  <span className={styles.rowTitle}>Pairing Code: {pairCode.code}</span>
+                  <span className={styles.rowDetail}>
+                    Expires {formatShortTime(pairCode.expires_at)} · {pairCode.pair_url}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+            {pairedDevices.length === 0 ? (
+              <p className={styles.emptyNote}>
+                No mobile companions paired yet. Start serve with --pair-qr and generate a pairing code to triage on
+                LAN.
+              </p>
+            ) : (
+              <div className={styles.list}>
+                {pairedDevices.map((dev) => (
+                  <div key={dev.id} className={styles.rowCard}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitleLine}>
+                        <StatusBadge tone={dev.revoked ? 'idle' : 'ok'} label={dev.revoked ? 'Revoked' : 'Paired'} />
+                        <span className={styles.rowTitle}>{dev.device_name || dev.id}</span>
+                        <span className={styles.mono}>{dev.platform}</span>
+                      </div>
+                      <span className={styles.rowDetail}>Last seen {formatShortTime(dev.last_seen)}</span>
+                    </div>
+                    {!dev.revoked ? (
+                      <div className={styles.rowActions}>
+                        <Button size="sm" variant="danger" onClick={() => void handleRevokeDevice(dev.id)}>
+                          Revoke
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
               </div>
             )}
           </Panel>

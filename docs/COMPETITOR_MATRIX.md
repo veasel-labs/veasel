@@ -1,75 +1,91 @@
-# Veasel Labs — 2026 Competitive Capability Matrix & Top 10 Gaps
+# Veasel Labs — 2026 Competitive Capability Matrix (4 Market Categories)
 
-**Audit Date:** 2026-12-14  
-**Baseline Audited:** `veasel-labs/veasel` `main` at `a9047eab` (`v0.129.2-next.0`, MIT, 7★)  
-**Companion Docs:** [COMPETITIVE_CAPABILITIES.md](COMPETITIVE_CAPABILITIES.md) · [COMPETITIVE_SOURCE_AUDIT_2026-10-25.md](COMPETITIVE_SOURCE_AUDIT_2026-10-25.md)  
-**Status Legend:** `Verified/Working` · `Implemented-Unverified` · `Partial` · `Experimental` · `Deprecated` · `Missing`
-
----
-
-## 1. Cross-Category Capability Matrix (December 2026)
-
-All competitor metadata and capability statuses below were source-verified on **2026-12-14** via live GitHub API metadata, official repositories, and direct inspection of `veasel-labs/veasel` (`a9047eab`).
-
-| Capability | **Veasel** (Dec 2026) | **OpenCode** (`233k★`) | **Claude Code** (`159k★`) | **OpenAI Codex** (`138k★`) | **Pi** (`127k★`) | **T3 Code** (`100k★`) | **Cursor / Grok Build** | **Google Antigravity** | **Factory Droid** |
-|---|---|---|---|---|---|---|---|---|---|
-| **License / OSS** | `MIT` (100% OSS) | `MIT` (100% OSS) | Proprietary | `Apache-2.0` (CLI) | `MIT` (100% OSS) | `MIT` (100% OSS) | Proprietary | Proprietary | Proprietary |
-| **Runtime / Footprint** | Native V + Vulpi (4.4 MB binary) | Rust (`ai-rs`/`cli-rs`) + TS + Desktop | Node/TS (medium) | Native Rust (low) | Node/TS (low-med) | TS/Web/Electron | Electron (heavy) | Proprietary (heavy) | Native/TS |
-| **Multi-Provider / BYOK** | `Verified/Working` (4 APIs + 4 CLIs) | `Verified/Working` (200+ providers) | `Missing` (Anthropic) | `Partial` (OpenAI-first) | `Verified/Working` (multi-provider) | `Verified/Working` (wraps CLIs) | `Verified/Working` (multi-model) | `Partial` (Gemini-first) | `Verified/Working` (model-agnostic) |
-| **Fail-Closed OS Sandbox** | `Verified/Working` (Bwrap / Seatbelt / AppContainer) | `Partial` (opt-in/weak) | `Verified/Working` (Seatbelt/Bwrap + Auto classifier) | `Verified/Working` (incl. Win WFP/LPAC) | `Missing` (via ext) | `Missing` (delegates) | `Partial` | `Verified/Working` (cloud/local) | `Verified/Working` (script sandbox) |
-| **Programmatic Script Tool Batching** | `Missing` | `Verified/Working` (`codemode`) | `Missing` | `Missing` | `Partial` (via ext) | `Missing` | `Missing` | `Missing` | `Verified/Working` (Droid 1.0 JS mode) |
-| **Semantic Code Graph / LSP** | `Partial` (Repo-map + hashline; no LSP) | `Verified/Working` (built-in LSP) | `Partial` (LSP plugin) | `Partial` | `Partial` (via ext) | `Missing` | `Verified/Working` (deep index + LSP) | `Verified/Working` (IDE LSP) | `Verified/Working` |
-| **Parallel Worktrees & Checkpoints** | `Implemented-Unverified` (CoW pool + shadow git) | `Partial` | `Verified/Working` (worktrees) | `Verified/Working` (cloud + local) | `Partial` (via ext) | `Verified/Working` | `Verified/Working` | `Verified/Working` (Manager) | `Verified/Working` |
-| **ACP (Editor Interop)** | `Verified/Working` (client + server) | `Verified/Working` | `Partial` (adapters) | `Partial` (adapters) | `Partial` (RPC/ext) | `Partial` | `Missing` | `Partial` (extensions) | `Partial` |
-| **MCP + OAuth + Sandbox** | `Verified/Working` (fail-closed stdio + OAuth) | `Verified/Working` (no fail-closed stdio) | `Verified/Working` | `Verified/Working` | `Missing` (by design) | `Missing` (delegates) | `Verified/Working` | `Verified/Working` | `Verified/Working` |
-| **Remote / Mobile Control** | `Missing` (loopback only) | `Partial` (server mode) | `Partial` (remote control) | `Verified/Working` (cloud web/app) | `Missing` | `Verified/Working` (best-in-class) | `Verified/Working` (cloud/web) | `Verified/Working` | `Verified/Working` |
-| **Plugin Marketplace & Ext API** | `Partial` (local plugins only) | `Verified/Working` (`plugin-browser`) | `Verified/Working` (hooks + plugins) | `Partial` | `Verified/Working` (`ExtensionAPI`) | `Partial` | `Verified/Working` (`cursor/plugins`) | `Verified/Working` | `Partial` |
-| **Runtime-Enforced Verification Receipts** | `Implemented-Unverified` (`goals.v` leases/receipts) | `Missing` | `Partial` (hooks) | `Partial` | `Missing` | `Missing` | `Partial` (`pstack` advisory) | `Verified/Working` (browser verify) | `Partial` |
-| **Community Traction** | **7★** (`Critical Gap`) | **233,018★** | **159,261★** | **138,454★** | **127,115★** | **100,253★** | Multi-million users | Enterprise/Google | Fast-growing |
+**Audit Date:** 2026-12-16  
+**Baseline Audited:** `veasel-labs/veasel` (`feat/studios-core`, `0.140.0-studios`, V `0.5.3` pin `60dc7622e6bc`, MIT)  
+**Companion Docs:** [COMPETITIVE_CAPABILITIES.md](COMPETITIVE_CAPABILITIES.md) · [ECOSYSTEM_BOUNDARIES.md](ECOSYSTEM_BOUNDARIES.md) · [COMPETITIVE_SOURCE_AUDIT_2026-10-25.md](COMPETITIVE_SOURCE_AUDIT_2026-10-25.md)  
+**Evidence Policy:** Capabilities marked `Verified in Veasel` have named tests/code in this repository. External product rows reflect `Documented upstream` capabilities from official repositories and documentation; comparative task success, token efficiency, or quality is `Not measured` unless controlled benchmarks exist.
 
 ---
 
-## 2. Six Competitive Categories — Landscape & Legal Reuse Boundaries
+## 1. Category 1 — Agentic Development & Orchestration
 
-### 2.1 Native Editors & IDEs
-- **Leaders:** VS Code (`195.6k★`, MIT core), Neovim (`104.4k★`, Apache-2.0), Zed (`96.8k★`, GPL-3.0 editor / AGPL-3.0 server / Apache-2.0 GPUI), Helix (`47.3k★`, MPL-2.0), Lapce (`39.2k★`, Apache-2.0), CodeEdit (`23.1k★`, MIT, macOS-only), Eclipse Theia (`21.8k★`, EPL-2.0), **RSCode** (`rokartur/rscode`, `7.4k★`, Apache-2.0 — native Rust GPUI rebuild of VS Code 1.150.0 running unmodified VS Code extensions on a Bun sidecar).
-- **Legal Reuse:** Study/adopt patterns from Apache-2.0/MIT projects (`rscode`, `gpui` crate, `lapce`, `CodeEdit`, `neovim`). **Do not** copy GPL-3.0 (Zed editor) or EPL-2.0 code into MIT Veasel.
-- **Veasel Advantage:** Universal ACP-connected agent runtime + Vulpi/TUI review cockpit (`≤ 150 MiB` target idle RSS vs `600 MiB–2 GiB` Electron IDEs) + V-native Editor Engine (see [ADR-0002](adr/ADR-0002-vulpi-native-hybrid-architecture.md)).
+Inspected directly against local checkouts (`anomalyco/opencode`, `openai/codex`, `badlogic/pi-mono`) and current upstream repositories/documentation.
 
-### 2.2 AI-Native IDEs
-- **Leaders:** Cursor → Grok Build (SpaceX/Anysphere, proprietary), Windsurf → Devin Desktop (Cognition, proprietary), Google Antigravity (Editor View + Manager Surface), AWS Kiro (spec-driven), ByteDance Trae, Devin, Replit.
-- **Market Pain Points:** Corporate churn and vendor lock-in, opaque credit burn, forced cloud indexing/proxies, and Electron RAM bloat.
-- **Legal Reuse:** Zero code reuse (all proprietary). Note: `cursor/plugins` (`pstack`) had `license: null` on 2026-12-14 — do **not** copy verbatim; build clean-room MIT runtime-enforced verification playbooks.
-
-### 2.3 Coding Harnesses & Agents
-- **Leaders:** OpenCode (`233k★`, MIT, `codemode`, `plugin-browser`), Claude Code (`159k★`, proprietary, hooks + Auto Mode), OpenAI Codex (`138k★`, Apache-2.0, Rust CLI + Win WFP/LPAC), Pi (`127k★`, MIT, 4-tool core + hot-reloadable `ExtensionAPI`), Gemini CLI (`110k★`, Apache-2.0), OpenHands (`95.5k★`, MIT), Cline (`72.2k★`, Apache-2.0), Goose (`57.7k★`, Apache-2.0), Aider (`50.5k★`, stalled May 2026), Roo Code (archived May 2026), Muse Code (Meta), Amp, Factory Droid (JS script-mode tool batching).
-- **Veasel Advantage:** Fail-closed OS sandboxing by default (unlike OpenCode/Pi/Cline) + unified meta-harness wrapping direct APIs and external CLIs under one policy, budget cap, and audit trail.
-
-### 2.4 Agent Orchestration & Unified Clients
-- **Leaders:** T3 Code (`100.3k★`, MIT, breakout remote/mobile control plane), Vibe Kanban (`29k★`, Apache-2.0, parent shut down Apr 2026), Paradev / ex-Superset (`17.4k★`, MIT), Aperant / ex-Auto-Claude (`14.6k★`, AGPL-3.0 — **avoid**), Emdash (`6.4k★`, Apache-2.0, 25+ CLIs), ACP (`4.9k★`, Apache-2.0), Conductor (Meta, macOS), Codex Desktop.
-- **Veasel Advantage:** Owns the hard backend primitives thin UI wrappers lack (V runtime, Vulpi non-Electron shell, CoW worktree pooling + shadow git checkpoints, verification leases/receipts).
-
-### 2.5 Terminals & TUIs
-- **Leaders:** LazyGit (`84.5k★`, MIT), Alacritty (`66.5k★`, Apache-2.0), Warp (`66.3k★`, AGPL-3.0 client / MIT `warpui`), Ghostty (`65.2k★`, MIT, `libghostty-vt` 1.0 C ABI), tmux (`51k★`, ISC), Bubble Tea (`46.2k★`, MIT), Ink (`40.4k★`, MIT), Zellij (`36.7k★`, MIT), Kitty (`36.2k★`, GPL-3.0), WezTerm (`29.9k★`, MIT), Ratatui (`23.6k★`, MIT), OpenTUI (`14.1k★`, MIT, powers OpenCode & Veasel TUI).
-- **Strategic Risk:** Veasel's TUI currently depends on Bun + OpenTUI (`anomalyco/opentui`, maintained by OpenCode). Pin/mirror OpenTUI short-term and evaluate `libghostty-vt` + pure-V TUI medium-term.
-
-### 2.6 Standards & Ecosystems
-- **Converged 2026 Stack:** `AGENTS.md` (`26k★`, MIT) + `SKILL.md` (`28.1k★`, Apache-2.0) + MCP (`9.9k★`, MIT) + ACP (`4.9k★`, Apache-2.0) + Agent Plugins + `ulises-jeremias/agent-toolkit` (MIT).
-- **Veasel Advantage:** Runtime-enforced verification gates (`goals.v`), fail-closed stdio MCP sandboxing, and signed plugin provenance via `veasel-labs/agent-toolkit`.
+| Product | Canonical URL / Repo | License | Surfaces & Runtime | Multi-Provider / Orchestration | OS Containment & Approvals | Key Differentiator / Reuse Boundary |
+|---|---|---|---|---|---|---|
+| **Veasel** | `https://github.com/veasel-labs/veasel` | `MIT` | V daemon + Vulpi native desktop + SolidJS/OpenTUI + CLI + ACP | Direct APIs (OpenAI, Anthropic, Gemini, Meta) + CLI harnesses (`claude`, `codex`, `opencode`, `muse`, `cursor`) + `goals.v` / `/teamwork` / `PersonSession` | Fail-closed Bubblewrap / Seatbelt / AppContainer+Job for shell & MCP stdio; explicit `ask` / `auto-edit` / `sandbox-auto` | Single V-native runtime unifying engineering, creative, and social workflows without Electron. |
+| **OpenCode** | `https://github.com/anomalyco/opencode` | `MIT` | Bun/TS + Rust + Desktop + OpenTUI | 75–200+ providers via AI SDK & Models.dev; shared server + `codemode` + `plugin-browser` | Per-tool permissions; no default fail-closed OS sandbox on stdio MCP | Mature LSP + `codemode` batching + OpenTUI (`@opentui/solid` MIT). |
+| **OpenAI Codex** | `https://github.com/openai/codex` | `Apache-2.0` (CLI) | Rust CLI + App-Server + Desktop/Cloud | OpenAI-first + app-server protocol + cloud & local worktrees | Seatbelt / Landlock / Win WFP+LPAC; explicit approvals | Reference-grade Rust sandboxing (including Windows WFP/LPAC) & typed app-server boundary. |
+| **Claude Code** | `https://github.com/anthropics/claude-code` | Proprietary | CLI + Desktop + IDE extensions + Remote Control | Anthropic models + subagents + hooks + Agent Plugins | Seatbelt / Bubblewrap + Auto Mode classifier + hooks | Leading plugin/hook conventions (`SKILL.md` / `.claude-plugin`); zero source reuse (proprietary). |
+| **T3 Code** | `https://github.com/pingdotgg/t3code` | `MIT` (code; trademarks reserved) | Desktop + Web + iOS/Android mobile | BYOS control plane wrapping Claude Code, Codex, etc.; model switching + worktrees | Delegates execution to wrapped CLI harnesses | Best-in-class mobile/remote thread control plane & multi-client UX. |
+| **Cursor** | `https://cursor.com/` | Proprietary | Electron IDE + Cloud Agents + CLI | Multi-model routing + deep codebase index + LSP + background agents | Cloud isolation / local IDE permissions | Deep semantic indexing & inline composer UX; zero source reuse (proprietary). |
+| **Zed** | `https://zed.dev/` | `GPL-3.0` (editor) / `AGPL-3.0` (collab) / `Apache-2.0` (GPUI) | Native Rust GPUI editor | Multi-provider + ACP client + inline assistant | Workspace trust & tool permissions | High-FPS native GPU UI; do **not** copy GPL/AGPL editor code into MIT Veasel. |
+| **Google Antigravity** | `https://antigravity.google/` | Proprietary | Editor View + Manager Surface + Browser verify | Multi-agent Manager + Gemini-first routing + subagent artifacts | Sandboxed terminal & browser verification | Strong Manager vs Editor split & browser-grounded verification; proprietary. |
+| **Hermes Agent** | `https://github.com/NousResearch/hermes-agent` | `MIT` | CLI/TUI + Desktop + Daemon + 15+ messaging gateways | Multi-provider (OpenAI-compat, Anthropic, Google, OpenRouter, local) + `MEMORY.md`/`USER.md` self-improving skill loop | Tool/gateway policies | Persistent cross-session memory + multi-channel gateway pattern; forks must supply own OAuth client. |
+| **OpenClaw** | `https://github.com/openclaw/openclaw` | `MIT` | TypeScript gateway + OS automation + Web UI | Unified TypeScript gateway, terminal/file/browser computer use, modular plugins | Gateway & container templates | Autonomous OS-use gateway patterns; requires careful sandboxing for untrusted content. |
+| **Pi (`pi-mono`)** | `https://github.com/badlogic/pi-mono` | `MIT` | Node/TS TUI + RPC + `codemode` + `mcp` packages | Multi-provider (`packages/ai`) + minimal 4-tool core + hot-reloadable `ExtensionAPI` | Minimal core; extensions own sandboxing (e.g. Gondolin example) | Clean modular monorepo (`packages/ai`, `codemode`, `tui`, `agent`) and hot-reloadable extensions. |
+| **LangGraph** | `https://github.com/langchain-ai/langgraph` | `MIT` | Python/TS library + LangGraph Server/LangSmith | Explicit cyclic state-graph orchestration, pluggable checkpointers, HITL interrupts | Application-owned | Gold-standard durable state-graph checkpointing & HITL interrupt semantics. |
+| **Microsoft Agent Framework** | `https://github.com/microsoft/agent-framework` | `MIT` | Python / .NET / Go SDK + Azure AI Foundry | Unifies AutoGen multi-agent conversations with Semantic Kernel typed workflows & telemetry | Enterprise middleware (Purview/Defender) | Unified conversation + deterministic workflow graph abstraction. |
+| **OpenAI Agents SDK** | `https://github.com/openai/openai-agents-python` | `MIT` | Python SDK | Minimalist Agents, Handoffs ("agents as tools"), Guardrails, Sessions, Realtime voice | Guardrails + sandbox extensions | Lightweight handoff primitives and built-in trace exports. |
+| **Google ADK** | `https://github.com/google/adk-python` | `Apache-2.0` | Python / TS / Go / Java / Kotlin SDK + `adk web` | Modular workflow runtime (sequential, parallel fan-out/fan-in, loops) + HITL tool confirmation + evals | HITL tool confirmation | Cross-language workflow primitives + `adk web` visual event/state debugger. |
 
 ---
 
-## 3. Top 10 Concrete Competitive Gaps & Measurable Superiority Criteria
+## 2. Category 2 — Unified AI Work Environments
 
-| Rank | Gap | Concrete Action | Measurable Superiority Criterion |
-|---:|---|---|---|
-| **1** | **Programmatic Script-Mode Tool Batching** (`codemode` / Droid 1.0 parity) | Add a sandboxed batch-execution tool inside Veasel's OS sandbox so models batch reads, ripgrep searches, and AST/hashline queries in a single turn. | `≥ 50%` fewer LLM turns and `≥ 35%` token reduction on multi-file exploration benchmarks with zero sandbox escapes. |
-| **2** | **Built-In LSP & Tree-Sitter Semantic Code Intelligence** | Integrate a lightweight V-native LSP client daemon (`vls`, `rust-analyzer`, `tsserver`, `pyright`, `gopls`) + `libtree-sitter` feeding live compiler diagnostics into tool outputs and goal receipts. | Automatic post-edit diagnostic feedback in **`< 250 ms`**, lifting first-pass compile rate by `≥ 25%`. |
-| **3** | **Secure Remote & Mobile Control Plane** (T3 Code `100k★` moat) | Ship a responsive PWA behind opt-in Tailscale/WireGuard/E2EE relay with QR/WebAuthn pairing to Veasel's bearer-token API + SSE stream for mobile approvals. | QR pairing in **`< 15 s`**; mobile approval round-trip **`< 300 ms`**; zero plaintext exposure on public internet. |
-| **4** | **Safe, Hot-Reloadable Extension & Lifecycle Hook API** (Pi / Claude Code moat) | Expose declarative + sandboxed WASM/stdio hooks (`on_turn_start`, `before_tool`, `after_edit`, `on_goal_verify`) and custom slash commands with `/reload`. | Author a custom verification hook or tool wrapper in **`< 30 lines`** without recompiling Veasel. |
-| **5** | **Lazy MCP Tool Discovery & Signed Remote Plugin Registry** | Index MCP tool summaries at ~40 tokens each and hydrate full JSON schemas on demand; add `veasel plugin search/install` backed by `veasel-labs/agent-toolkit`. | **`≥ 80%`** prompt-token reduction with 10+ MCP servers; `100%` SHA-256 + signature verification on remote installs. |
-| **6** | **Expanded CLI Harness Matrix & Auto-Routing Across Subscriptions** | Add declarative YAML/JSON CLI adapter manifests (Gemini CLI, Copilot CLI, Goose, Pi, Qwen Code, Aider, Amp, Droid) + quota-aware tier routing with automatic 429 failover. | Onboard any ACP/JSONL CLI via a 20-line manifest; automatic 429 failover with **0 lost turn state**. |
-| **7** | **Windows Sandbox Parity (WFP/LPAC) & Vulpi Desktop Stability** | Harden Windows sandbox with LPAC + WFP egress rules (referencing Apache-2.0 `openai/codex`); run 24h Vulpi E2E soak tests across Linux/macOS/Windows. | Windows sandbox blocks unauthorized egress & sibling reads in CI; 24h Vulpi soak **`≤ 200 MiB RSS`**, 0 crashes. |
-| **8** | **Runtime-Enforced Verification Playbooks** (`pstack` + Kiro + Antigravity) | Ship clean-room MIT playbooks (`/bugfix`, `/feature`, `/refactor`, `/audit`) backed by `goals.v` hard gates + optional Playwright browser verification receipts. | `≥ 90%` of playbook-generated PRs pass CI on first push in dogfooding benchmarks. |
-| **9** | **Reduce Competitor-Owned OpenTUI Dependency** | Short-term: pin/mirror `@opentui/*` (MIT) with `pyte` latency gates (`p99 ≤ 16 ms`). Medium-term: evaluate pure-V TUI / `libghostty-vt` single-binary distribution. | Release archive **`< 25 MiB`** with zero Bun/Node runtime dependency for end users. |
-| **10** | **Distribution, Public Benchmarks & Adoption Engine** (`7★` → contender) | Publish CI-regenerated head-to-head benchmarks on `veasel.dev` (cold start, RAM under 5 parallel agents, sandbox escape resistance, token efficiency) + frictionless 1-line installs (`brew`, `yay`, `winget`, `curl`). | Live benchmark scoreboard updated every release winning on `≥ 4 / 5` axes. |
+| Product | Canonical URL | Model / Access | Core Workspace Abstraction | Local-First vs Cloud | MCP / Tool Extensibility | Contrast with Veasel's Unified Direction |
+|---|---|---|---|---|---|---|
+| **ChatGPT** | `https://chatgpt.com/` | Proprietary SaaS / Desktop | Conversations, Projects, Canvas, Deep Research, Codex cloud | Cloud-first | Custom GPTs + Connectors / MCP | Strong consumer/pro research UX; lacks local filesystem/native app control plane and OS sandboxed execution. |
+| **Claude** | `https://claude.ai/` | Proprietary SaaS / Desktop | Conversations, Projects, Artifacts, Cowork / Code | Cloud + Desktop MCP host | Native MCP (stdio + remote) | Originated MCP; strong artifact preview & desktop MCP bridge, but lacks native git worktree/creative NLE/social loop runtime. |
+| **Notion** | `https://www.notion.so/` | Proprietary SaaS / Desktop | Block documents, relational databases, Notion AI | Cloud-first (cached offline) | Official hosted MCP (`mcp.notion.com`) + REST API | Best-in-class knowledge & database workspace; not an agent execution, sandboxed dev, or media render runtime. |
+| **Linear** | `https://linear.app/` | Proprietary SaaS / Desktop | Issues, Cycles, Projects, Roadmaps, Triage | Sync-engine local cache + Cloud | Official MCP + GraphQL API + Agent integrations | Benchmark for low-latency keyboard-first engineering triage & attention UX; single-domain (issue tracking). |
+| **Microsoft (M365 Copilot / Loop)** | `https://www.microsoft.com/` | Proprietary Enterprise SaaS | Documents, Teams, Outlook, Loop workspaces, Copilot Studio | Cloud enterprise | Connectors + Graph API + Copilot Studio | Deep enterprise suite integration; closed ecosystem, heavy licensing, non-local-first. |
+| **Raycast** | `https://www.raycast.com/` | Proprietary (macOS / Windows beta) | Command-palette launcher, quicklinks, scripts, Raycast AI | Local launcher + BYOK/Cloud AI | Native MCP Server Extension + community extensions | Benchmark for sub-second `Cmd+Space` command-palette ergonomics and BYOK model switching; not Linux-first or multi-agent runtime. |
+| **Obsidian** | `https://obsidian.md/` | Proprietary (free personal; Sync paid) | Local-first Markdown vault + graph + community plugins | **Local-first** plain Markdown files | Community Local REST API / Filesystem MCP | Exemplary local-first file ownership & zero lock-in; knowledge vault only (no execution/orchestration). |
+| **Pieces (`pieces.app`)** | `https://www.pieces.app/` | Proprietary (on-device ML + cloud optional) | Long-Term Memory (LTM) capture, code snippets, workflow context | Local-first on-device context | MCP server + IDE/browser plugins | Proves value of ambient local cross-app memory; single-focus context store rather than project execution environment. |
+
+---
+
+## 3. Category 3 — Creative Production & Collaboration
+
+| Product | Canonical URL | License | Primary Domain | Automation / API / CLI / MCP | Veasel Integration Strategy |
+|---|---|---|---|---|---|---|
+| **Adobe Creative Cloud** | `https://www.adobe.com/products/creativecloud.html` | Proprietary (SaaS) | Premiere, After Effects, Photoshop, Illustrator | Firefly Services / Photoshop & Premiere REST APIs + connector layers | Cloud/proprietary reference only; Veasel targets open editable formats first. |
+| **DaVinci Resolve** | `https://www.blackmagicdesign.com/products/davinciresolve` | Proprietary (Freemium / Studio) | NLE, color grading (Fusion, Fairlight) | Python/Lua Scripting API + headless render automation | Pro-grade scripting benchmark; `.drp` is proprietary (Kdenlive `.kdenlive` XML stays primary). |
+| **CapCut** | `https://www.capcut.com/` | Proprietary (SaaS / Desktop) | Fast vertical/social video & auto-captions | Template/cloud rendering APIs | Benchmark for rapid vertical cut & caption velocity; cloud lock-in avoided. |
+| **Canva** | `https://www.canva.com/` | Proprietary (SaaS) | Brand kits, social graphics, decks, video | Official Canva MCP server + REST API / autofill | Benchmark for brand-kit-driven asset templates; Veasel pairs `brands/*.yaml` with local SVG/GIMP/Krita/PXL. |
+| **Figma** | `https://www.figma.com/` | Proprietary (SaaS) | Collaborative UI/UX design & tokens | Official remote MCP (`mcp.figma.com/mcp`) + REST/Plugin APIs | Benchmark for design-to-code context sharing; potential future read-only MCP source. |
+| **Frame.io** | `https://frame.io/` | Proprietary (Adobe SaaS) | Timestamped video review, dailies, versioning | REST & GraphQL APIs + webhooks | **UX reference** for Veasel's timestamp-specific video review & revision loops. |
+| **Runway** | `https://runwayml.com/` | Proprietary (SaaS) | Generative video & image synthesis | Commercial REST APIs + SDKs | Optional external API model category; never replaces editable native timelines. |
+| **Descript** | `https://www.descript.com/` | Proprietary (SaaS) | Transcript-driven video/podcast editing | Cloud REST APIs | **UX reference** for transcript-aligned editing (`faster-whisper` word timestamps -> Kdenlive cuts). |
+| **Kive** | `https://www.kive.ai/` | Proprietary (SaaS) | AI moodboards, brand asset library & generation | Official remote OAuth MCP (`mcp.kive.ai/mcp`) | **UX reference** for searchable visual moodboards & brand-consistent asset discovery. |
+| **Kdenlive** | `https://kdenlive.org/` | `GPL-3.0` | Non-linear video editing (MLT + FFmpeg) | `melt` CLI + `mhbxyz/kdenlive-mcp` (`MIT`, 37 tools, `KDENLIVE_MCP_ALLOWED_ROOTS`) | **Core Tier-1 verified** in Veasel Creative Studio (`kdenlive-mcp`, `.kdenlive` preserved). |
+| **Blender** | `https://www.blender.org/` | `GPL-3.0` | 3D, motion graphics, title sequences, compositing | `bpy` Python API + `blender -b --python` CLI + Blender Lab MCP (`experimental`) | **Core Tier-1 verified** (headless `blender -b --python`); Lab MCP explicit-approval gated. |
+| **OBS Studio** | `https://obsproject.com/` | `GPL-2.0+` | Screen/window capture, streaming, virtual audio | `obs-websocket` v5 + CLI + `obs-studio-mcp` (`dry_run=true`) | **Opt-in capture** (paired with HorneroOS `gpu-screen-recorder` / `horneroctl capture`). |
+| **REAPER** | `https://www.reaper.fm/` | Proprietary (Commercial/Eval) | Multi-track DAW, audio restoration, mastering | ReaScript (Python/Lua/EEL) + OSC/MIDI + `danishaft-reaper-mcp` | **Opt-in DAW** (`.rpp` editable projects; `ffmpeg` loudnorm handles baseline `-14 LUFS`). |
+| **ComfyUI** | `https://github.com/Comfy-Org/ComfyUI` | `GPL-3.0` | Local node-graph image/video diffusion pipelines | Structured JSON API + `comfy-cli` + `Comfy-Org/comfy-mcp` | **Deferred/Optional** (`mcp/registry/comfyui.yaml`); zero automatic model downloads. |
+
+---
+
+## 4. Category 4 — Social Media & Content Operations
+
+| Product | Canonical URL / Repo | License | Platforms & Model | API / CLI / MCP | Veasel Integration Strategy |
+|---|---|---|---|---|---|
+| **Postiz** | `https://github.com/gitroomhq/postiz-app` | `AGPL-3.0` | Self-hosted/cloud scheduler across 28+ social networks | Public REST API + official MCP server | Strong optional external multi-channel adapter for teams running Docker self-hosting; AGPL-3.0 not embedded into MIT Veasel core. |
+| **Typefully** | `https://typefully.com/` | Proprietary (SaaS) | X, LinkedIn, Threads, Bluesky, Mastodon drafting & scheduling | Public API + MCP server | **UX reference** for calm thread composition & draft queues; optional external adapter. |
+| **Buffer** | `https://buffer.com/` | Proprietary (SaaS) | Multi-network publishing queue & basic analytics | Public API + AI assistant | Classic lightweight queue model; SaaS-locked. |
+| **Hypefury** | `https://hypefury.com/` | Proprietary (SaaS) | X/LinkedIn growth automation, auto-plugs, evergreen queues | SaaS automation | Illustrates growth loops; Veasel rejects manipulative engagement automation and enforces X authenticity rules (`auto_reply_enabled: false`). |
+| **Sprout Social** | `https://sproutsocial.com/` | Proprietary (Enterprise SaaS) | Enterprise social inbox, approvals, listening, analytics | Enterprise APIs | Reference for multi-stage approval workflows & listening triage, without enterprise pricing. |
+| **YouTube Studio** | `https://studio.youtube.com/` | Proprietary (Google) | Video uploads, thumbnails, captions, chapters, playlists, analytics | **YouTube Data API v3** + YouTube Analytics API | Target Tier-1 publishing integration: resumable uploads, metadata/thumbnail/caption attach, visibility & schedule gates, `uncertain` reconciliation. |
+| **`xurl`** | `https://github.com/xdevplatform/xurl` | `Apache-2.0` / Official X | Official X API v2 CLI & OAuth 2.0 PKCE / 1.0a bridge | CLI + **`xurl mcp`** stdio JSON-RPC proxy | **Primary X connector** (`mcp/registry/x.yaml`, pinned SHA `fd307f8e...`), paired with Pay-Per-Use cost estimator & `$0` Draft-Only fallback. |
+| **`xmcp`** | `https://github.com/xdevplatform/xmcp` | Official X | Official hosted Streamable HTTP MCP (`https://api.x.com/mcp`) | Hosted MCP server | Evaluated: lacks standalone dynamic OAuth registration for raw MCP clients, so Veasel pairs `api.x.com/mcp` with `xurl` OAuth PKCE. |
+
+---
+
+## 5. Summary: Where Veasel Differs & Where Gaps Remain
+
+1. **Structural Difference (No Separate Silos):** Most competitors excel inside one category (IDE/CLI coding, cloud knowledge, video editing, or SaaS social scheduling). Veasel's thesis is **one local-first V runtime + native Vulpi desktop** coordinating repositories, non-code creative projects, native toolchains (`kdenlive`, `blender`, `ffmpeg`), People, Intent Stacks, and authorized publishing without forcing users to stitch 5 separate SaaS tools.
+2. **Honest Remaining Gaps (Do Not Overclaim):**
+   - **LSP & Script-Mode Tool Batching:** OpenCode (`codemode` + built-in LSP) and Cursor/Zed lead in deep multi-language LSP diagnostics and single-turn script batching; Veasel currently uses `vls` / repo-map + ordered parallel read waves.
+   - **Mobile & Cloud Control Plane:** T3 Code (`MIT`) and Codex Cloud lead in remote/mobile approval clients; Veasel remains loopback-first (`veasel serve --pair-qr` exists for local LAN pairing, not a public cloud relay).
+   - **Community Traction & Empirical Benchmarks:** Controlled cross-harness empirical evaluations (Scenarios A–J, token/cost/latency/task-success across identical tasks) remain required before making comparative performance claims.

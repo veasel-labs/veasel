@@ -9,6 +9,9 @@ use this index when you need a specific contract or ledger.
 | Need | Document |
 |------|----------|
 | Product vision (7 surfaces) | [PRODUCT_VISION.md](PRODUCT_VISION.md) |
+| Outcome-oriented user guides (20 journeys) | [guides/README.md](guides/README.md) |
+| Studios, People, Creative & Social guide | [STUDIOS.md](STUDIOS.md) |
+| Ecosystem boundaries (`Veasel`, `Vulpi`, `HorneroOS`) | [ECOSYSTEM_BOUNDARIES.md](ECOSYSTEM_BOUNDARIES.md) |
 | Design system (Obsidian / Precision Instrument) | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) |
 | Live engineering status | [STATUS.md](STATUS.md) |
 | Session continuity handoff | [RESUME.md](RESUME.md) |

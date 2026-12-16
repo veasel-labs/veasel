@@ -1,4 +1,111 @@
-import type { ApiCliProvider } from "./api-client"
+import type { ApiCliProvider, PersonHarnessId } from "./api-client"
+
+export type PersonHarnessMeta = {
+  id: PersonHarnessId
+  name: string
+  binary: string
+  protocol: string
+  description: string
+  experimental?: boolean
+}
+
+export const PERSON_HARNESS_CATALOG: PersonHarnessMeta[] = [
+  {
+    id: "veasel",
+    name: "Veasel Built-in Runtime",
+    binary: "veasel",
+    protocol: "http",
+    description: "Built-in V agent loop with 200+ HTTP AI providers",
+  },
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    binary: "claude",
+    protocol: "stream-json",
+    description: "Claude Code CLI (`claude` · `stream-json`)",
+  },
+  {
+    id: "codex",
+    name: "OpenAI Codex",
+    binary: "codex",
+    protocol: "app-server",
+    description: "OpenAI Codex CLI (`codex` · `app-server`)",
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    binary: "opencode",
+    protocol: "acp",
+    description: "OpenCode CLI (`opencode acp`)",
+  },
+  {
+    id: "agy",
+    name: "Antigravity CLI (agy)",
+    binary: "agy",
+    protocol: "acp",
+    description: "Antigravity CLI (`agy acp` · `agy login`)",
+  },
+  {
+    id: "copilot-cli",
+    name: "GitHub Copilot CLI",
+    binary: "copilot",
+    protocol: "acp",
+    description: "GitHub Copilot CLI (`copilot --acp`)",
+  },
+  {
+    id: "cursor-agent",
+    name: "Cursor Agent",
+    binary: "cursor-agent",
+    protocol: "cursor-stream-json",
+    description: "Cursor Agent CLI (`cursor-agent` · `cursor-stream-json`)",
+  },
+  {
+    id: "muse",
+    name: "Muse Code",
+    binary: "muse",
+    protocol: "acp",
+    description: "Muse Code CLI (`muse acp`)",
+  },
+  {
+    id: "pi",
+    name: "Pi",
+    binary: "pi",
+    protocol: "pi-json",
+    description: "Pi CLI (`pi --mode json`)",
+    experimental: true,
+  },
+  {
+    id: "goose",
+    name: "Goose",
+    binary: "goose",
+    protocol: "goose-headless",
+    description: "Goose CLI (`goose run`)",
+    experimental: true,
+  },
+  {
+    id: "aider",
+    name: "Aider",
+    binary: "aider",
+    protocol: "aider-headless",
+    description: "Aider CLI (`aider --message`)",
+    experimental: true,
+  },
+  {
+    id: "qwen-code",
+    name: "Qwen Code",
+    binary: "qwen",
+    protocol: "qwen-stream-json",
+    description: "Qwen Code CLI (`qwen` · `qwen-stream-json`)",
+    experimental: true,
+  },
+  {
+    id: "custom",
+    name: "Custom Harness Command",
+    binary: "custom",
+    protocol: "custom-argv",
+    description: "User-specified `custom_command` and argv-safe `cli_flags`",
+  },
+]
 
 export type ModelProvider = {
   id: string
@@ -117,9 +224,11 @@ export function providerConnectionGuidance(provider: ModelProvider): string | un
       return `Local ${cli.name} subscription verified${via}${plan}. Press Enter to use it directly — no API key needed.`
     }
     if (cli.auth_state === "probe-present") {
-      return `Local ${cli.name} credentials detected. Press Enter to connect directly via ${cli.exec} — no API key needed.`
+      const viaProto = cli.id === "agy" ? "agy acp" : cli.id === "copilot-cli" ? "copilot --acp" : cli.exec
+      return `Local ${cli.name} credentials detected. Press Enter to connect directly via ${viaProto} — no API key needed.`
     }
-    return `Local ${cli.name} CLI detected (${cli.auth_state}). Sign in with \`${cli.exec}\` if turns fail, or press Enter to select it.`
+    const authHint = cli.id === "agy" ? "agy login" : cli.exec
+    return `Local ${cli.name} CLI detected (${cli.auth_state}). Sign in with \`${authHint}\` if turns fail, or press Enter to select it.`
   }
   if (provider.id !== "opencode-go") return undefined
   return "Use a fresh OpenCode Console API key (OPENCODE_API_KEY). Veasel cannot reuse the OpenCode CLI login; replace expired keys in Console."

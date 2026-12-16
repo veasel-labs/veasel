@@ -1609,6 +1609,123 @@ export class VeaselApiClient {
     return await response.json() as { ok: boolean; people: ApiPerson[] }
   }
 
+  async createPerson(
+    person: ApiPersonCreateInput,
+    options?: ApiPersonWriteOptions,
+  ): Promise<{ ok: boolean; person: ApiPerson }> {
+    const workspace = typeof options === "string" ? options : options?.workspace
+    const confirmBypass = Boolean(
+      (typeof options === "object" ? options?.confirm_bypass : undefined) ?? person.confirm_bypass,
+    )
+    const { confirm_bypass: _omit, ...personBody } = person
+    const payload = {
+      ...(workspace ? { workspace } : {}),
+      ...(confirmBypass ? { confirm_bypass: true } : {}),
+      person: {
+        spec: "agent-toolkit/person@1" as const,
+        archived: false,
+        ...personBody,
+      },
+    }
+    const response = await fetch(`${this.base}/v1/people`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; person: ApiPerson }
+  }
+
+  async updatePerson(
+    personId: string,
+    person: ApiPersonUpdateInput,
+    options?: ApiPersonWriteOptions,
+  ): Promise<{ ok: boolean; person: ApiPerson }> {
+    const workspace = typeof options === "string" ? options : options?.workspace
+    const confirmBypass = Boolean(
+      (typeof options === "object" ? options?.confirm_bypass : undefined) ?? person.confirm_bypass,
+    )
+    const { confirm_bypass: _omit, ...personBody } = person
+    const payload = {
+      ...(workspace ? { workspace } : {}),
+      ...(confirmBypass ? { confirm_bypass: true } : {}),
+      person: {
+        ...personBody,
+        spec: "agent-toolkit/person@1" as const,
+        id: personId,
+      },
+    }
+    const response = await fetch(`${this.base}/v1/people/${encodeURIComponent(personId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; person: ApiPerson }
+  }
+
+  async archivePerson(
+    personId: string,
+    workspace?: string,
+  ): Promise<{ ok: boolean; person: ApiPerson }> {
+    const response = await fetch(`${this.base}/v1/people/${encodeURIComponent(personId)}/archive`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(workspace ? { workspace } : {}),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; person: ApiPerson }
+  }
+
+  async restorePerson(
+    personId: string,
+    workspace?: string,
+  ): Promise<{ ok: boolean; person: ApiPerson }> {
+    const response = await fetch(`${this.base}/v1/people/${encodeURIComponent(personId)}/restore`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(workspace ? { workspace } : {}),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; person: ApiPerson }
+  }
+
+  async listModels(provider?: string): Promise<{
+    provider: string
+    models: import("./model-providers").ModelCatalogEntry[]
+  }> {
+    const trimmed = provider?.trim()
+    const query = trimmed ? `?${new URLSearchParams({ provider: trimmed })}` : ""
+    const response = await fetch(`${this.base}/v1/config/models${query}`, {
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as {
+      provider: string
+      models: import("./model-providers").ModelCatalogEntry[]
+    }
+  }
+
+  async listSkills(directory?: string): Promise<ApiSkillsCatalog> {
+    const query = directory?.trim() ? `?${new URLSearchParams({ directory: directory.trim() })}` : ""
+    const response = await fetch(`${this.base}/v1/skills${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiSkillsCatalog
+  }
+
+  async listMcpServers(directory = ""): Promise<{
+    servers: ApiConfiguredMcpServer[]
+  }> {
+    const query = directory.trim() ? `?${new URLSearchParams({ directory: directory.trim() })}` : ""
+    const response = await fetch(`${this.base}/v1/mcp-servers${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { servers: ApiConfiguredMcpServer[] }
+  }
+
   async listPersonSessions(workspace?: string): Promise<{ ok: boolean; sessions: ApiPersonSession[] }> {
     const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
     const response = await fetch(`${this.base}/v1/people/sessions${query}`, { signal: this.signal })
@@ -1618,8 +1735,8 @@ export class VeaselApiClient {
 
   async startPersonSession(
     personId: string,
-    input: { workspace?: string; provider?: string; model?: string; project_id?: string } = {},
-  ): Promise<{ ok: boolean; session: ApiPersonSession }> {
+    input: ApiStartPersonInput = {},
+  ): Promise<{ ok: boolean; session: ApiPersonSession; veasel_session?: ApiSession }> {
     const response = await fetch(`${this.base}/v1/people/${encodeURIComponent(personId)}/start`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1627,7 +1744,7 @@ export class VeaselApiClient {
       signal: this.signal,
     })
     if (!response.ok) throw await httpError(response)
-    return await response.json() as { ok: boolean; session: ApiPersonSession }
+    return await response.json() as { ok: boolean; session: ApiPersonSession; veasel_session?: ApiSession }
   }
 
   async listIntents(workspace?: string): Promise<{ ok: boolean; intents: ApiIntent[] }> {
@@ -1765,14 +1882,138 @@ export type ApiStudioDoctorReport = {
   checked_at: string
 }
 
+export type PersonHarnessId =
+  | "veasel"
+  | "claude-code"
+  | "codex"
+  | "opencode"
+  | "agy"
+  | "copilot-cli"
+  | "cursor-agent"
+  | "muse"
+  | "pi"
+  | "goose"
+  | "aider"
+  | "qwen-code"
+  | "custom"
+
+export type PersonPermissionMode = "ask" | "accept-edits" | "plan" | "bypass"
+
+export type PersonPermissions = {
+  allow_tools?: string[]
+  deny_tools?: string[]
+  allow_auto_edit?: boolean
+  allow_autonomous?: boolean
+}
+
+export type PersonAvatar = {
+  character?: string
+  accent?: string
+  sprite?: string
+  outfit?: string
+  hat?: string
+  accessory?: string
+}
+
+export type PersonBudget = {
+  max_tokens?: number
+  max_cost_usd?: number
+  max_seconds?: number
+}
+
+export type PersonImportSource = {
+  spec: "munder-difflin/hire@1"
+  id?: string
+  review_required: true
+  auto_spawn: false
+  auto_install: false
+  live_sync: false
+  original_character?: string
+  original_accent?: string
+}
+
 export type ApiPerson = {
+  spec?: "agent-toolkit/person@1"
   id: string
   name: string
   role: string
   goal: string
+  notes?: string
   archived: boolean
+  definition_id?: string
+  avatar?: PersonAvatar
+  harness?: PersonHarnessId
+  custom_command?: string
+  cli_flags?: string[]
+  system_prompt?: string
   preferred_provider?: string
   preferred_model?: string
+  permission_mode?: PersonPermissionMode
+  permissions?: PersonPermissions
+  capabilities?: string[]
+  skills?: string[]
+  mcp_servers?: string[]
+  isolation?: "inherited" | "worktree" | "session"
+  budget?: PersonBudget
+  studio_bindings?: string[]
+  project_bindings?: string[]
+  import_source?: PersonImportSource
+}
+
+export type ApiPersonCreateInput = Omit<ApiPerson, "archived"> & {
+  archived?: boolean
+  confirm_bypass?: boolean
+}
+
+export type ApiPersonUpdateInput = ApiPerson & {
+  confirm_bypass?: boolean
+}
+
+export type ApiPersonWriteOptions =
+  | string
+  | {
+      workspace?: string
+      confirm_bypass?: boolean
+    }
+
+export type ApiStartPersonInput = {
+  workspace?: string
+  project_id?: string
+  provider?: string
+  model?: string
+  harness?: PersonHarnessId | string
+  custom_command?: string
+  cli_flags?: string[]
+  system_prompt?: string
+  permission_mode?: PersonPermissionMode
+  confirm_bypass?: boolean
+  pty_id?: string
+}
+
+export type ApiConfiguredMcpServer = {
+  name: string
+  scope?: string
+  enabled: boolean
+  transport: string
+  command?: string
+  url_origin?: string
+}
+
+export type ApiDiscoveredSkill = {
+  key: string
+  name: string
+  description: string
+  source: string
+  scope: string
+  root: string
+  allowed_tools_declared?: boolean
+  allowed_tools?: string[]
+}
+
+export type ApiSkillsCatalog = {
+  skills: ApiDiscoveredSkill[]
+  diagnostics?: Array<{ component: string; message: string }>
+  roots?: Array<{ path: string; source: string; scope: string; label: string }>
 }
 
 export type ApiPersonSession = {
@@ -1782,8 +2023,14 @@ export type ApiPersonSession = {
   role: string
   project_id: string
   provider: string
+  model?: string
+  harness?: string
+  session_id?: string
+  pty_id?: string
+  cwd?: string
   status: string
   started_at: string
+  ended_at?: string
 }
 
 export type ApiIntent = {

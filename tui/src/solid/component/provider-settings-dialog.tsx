@@ -76,6 +76,8 @@ export type ProviderSettingsDialogProps = {
   activeProvider?: string
   /** Quick connect vs full provider cockpit — title and intro copy. */
   mode?: SettingsWizardMode
+  /** When true, Esc pops only this dialog instead of clearing the dialog stack. */
+  stacked?: boolean
   onSelect?: (provider: ModelProvider) => void
   onStatus?: (status: string) => void
   onCancel?: () => void
@@ -182,7 +184,8 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
       props.onSelect(provider)
       return
     }
-    dialog.clear()
+    if (props.stacked) dialog.pop()
+    else dialog.clear()
   }
 
   const selectAt = (absoluteIndex: number) => {
@@ -234,7 +237,7 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
     if (key.name === "escape") {
       key.preventDefault()
       props.onCancel?.()
-      dialog.clear()
+      if (!props.stacked) dialog.clear()
     }
   })
 

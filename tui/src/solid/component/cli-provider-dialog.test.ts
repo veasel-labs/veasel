@@ -92,6 +92,78 @@ test("Cursor remains disabled when an older backend omits launch readiness", () 
   })
 })
 
+test("CLI runner picker enables launchable Cursor Agent, Antigravity CLI (agy), Copilot CLI, and custom harnesses", () => {
+  const options = cliProviderOptions(
+    [
+      provider({
+        id: "agy",
+        name: "Antigravity CLI",
+        exec: "agy",
+        protocol: "acp",
+        version: "1.5.30",
+        auth_state: "probe-present",
+        permission_modes: ["ask", "accept-edits", "plan", "bypass"],
+        launchable: true,
+      }),
+      provider({
+        id: "copilot-cli",
+        name: "GitHub Copilot CLI",
+        exec: "copilot",
+        protocol: "acp",
+        version: "1.0.0",
+        auth_state: "probe-present",
+        permission_modes: ["ask", "bypass"],
+        launchable: true,
+      }),
+      provider({
+        id: "cursor-agent",
+        name: "Cursor Agent",
+        exec: "cursor-agent",
+        protocol: "cursor-stream-json",
+        version: "2026.09.15-d2fe57e",
+        auth_state: "verified",
+        permission_modes: ["ask", "plan", "bypass"],
+        launchable: true,
+      }),
+    ],
+    "ask",
+    { includeCustom: true, customCommand: "/usr/local/bin/my-agent", cliFlags: ["--fast"] },
+  )
+  expect(options.map((option) => option.value)).toEqual([
+    "",
+    "agy",
+    "copilot-cli",
+    "cursor-agent",
+    "custom",
+  ])
+  expect(options[1]).toMatchObject({
+    value: "agy",
+    disabled: false,
+    description: expect.stringContaining("agy acp"),
+    searchText: expect.stringContaining("agy login"),
+  })
+  expect(options[2]).toMatchObject({
+    value: "copilot-cli",
+    disabled: false,
+    searchText: expect.stringContaining("copilot --acp"),
+  })
+  expect(options[3]).toMatchObject({
+    value: "cursor-agent",
+    disabled: false,
+  })
+  expect(options[4]).toMatchObject({
+    value: "custom",
+    disabled: false,
+    description: expect.stringContaining("/usr/local/bin/my-agent"),
+  })
+})
+
+test("Empty CLI state mentions Antigravity CLI (agy) rather than Gemini CLI", () => {
+  const options = cliProviderOptions([])
+  expect(options[1]?.description).toContain("Antigravity CLI (agy)")
+  expect(options[1]?.description).not.toContain("Gemini CLI")
+})
+
 test("CLI version output cannot inject terminal controls into the picker", () => {
   const options = cliProviderOptions([provider({ version: "2.3.2\u001b[31m" })])
   expect(options[1]?.description).not.toContain("\u001b")

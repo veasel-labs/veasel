@@ -84,9 +84,9 @@ describe('world inspector targets', () => {
     expect(byId['place:project:beta']).toMatchObject({ hrefPath: '/world', hrefExtra: { project: 'beta' } });
     expect(byId['object:terminal']).toMatchObject({ hrefPath: '/terminal' });
     expect(byId['object:library']).toMatchObject({ hrefPath: '/library' });
-    expect(byId['object:attention']).toMatchObject({ hrefPath: '/office' });
+    expect(byId['object:attention']).toMatchObject({ hrefPath: '/mission-control' });
     expect(byId['character:job:j-fail']).toBeUndefined();
-    expect(byId['character:job:j-run']).toMatchObject({ hrefPath: '/operations' });
+    expect(byId['character:job:j-run']).toMatchObject({ hrefPath: '/mission-control' });
   });
 
   it('keeps project memory inside the house and exposes shared tools in the workshop', () => {

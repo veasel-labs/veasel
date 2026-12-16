@@ -1,10 +1,12 @@
 import type { CSSProperties } from 'react';
 import { Link } from 'react-router';
 import {
+  CREATIVE_STUDIO_WORKSTATIONS,
   FORGE_STATIONS,
   getDioramaScene,
   STUDIO_WORKSTATIONS,
   VILLAGE_HOTSPOTS,
+  type CreativeWorkstation,
   type DioramaSceneId,
   type ForgeStation,
   type HeroArchetypeId,
@@ -14,6 +16,7 @@ import { DioramaParticles } from './DioramaParticles';
 import {
   statusLabelForAgent,
   toneForAgentStatus,
+  type CreativePresenceSeat,
   type DioramaSelection,
   type LiveAgentSeat,
   type WorldDioramaSnapshot,
@@ -23,29 +26,39 @@ import styles from './worldDiorama.module.css';
 export interface DioramaStageProps {
   scene: DioramaSceneId;
   agents: readonly LiveAgentSeat[];
+  creativeSeats: readonly CreativePresenceSeat[];
+  studioSurfaces: { creativeEnabled: boolean; socialEnabled: boolean };
   snapshot: WorldDioramaSnapshot;
   detectedToolCount: number;
   selection: DioramaSelection | null;
   focusHref: string;
+  peopleHref: string;
   onEnterScene: (scene: DioramaSceneId) => void;
   onSelectBuilding: (buildingId: VillageHotspot['id']) => void;
   onSelectAgent: (sessionId: string) => void;
   onSelectArchetype: (archetypeId: HeroArchetypeId) => void;
   onSelectForgeStation: (stationId: ForgeStation['id']) => void;
+  onSelectCreativeSeat: (seatId: string) => void;
+  onSelectCreativeWorkstation: (workstationId: CreativeWorkstation['id']) => void;
 }
 
 export function DioramaStage({
   scene,
   agents,
+  creativeSeats,
+  studioSurfaces,
   snapshot,
   detectedToolCount,
   selection,
   focusHref,
+  peopleHref,
   onEnterScene,
   onSelectBuilding,
   onSelectAgent,
   onSelectArchetype,
   onSelectForgeStation,
+  onSelectCreativeSeat,
+  onSelectCreativeWorkstation,
 }: DioramaStageProps) {
   const sceneMeta = getDioramaScene(scene);
 
@@ -71,6 +84,18 @@ export function DioramaStage({
       if (snapshot.goals.length > 0) return { text: `${snapshot.goals.length} goals`, tone: 'working' };
       return { text: snapshot.health?.online ? 'Online' : 'Telemetry', tone: 'idle' };
     }
+    if (id === 'creative-studio') {
+      if (creativeSeats.length > 0) {
+        return {
+          text: `${creativeSeats.length} ${creativeSeats.length === 1 ? 'active' : 'active'}`,
+          tone: 'working',
+        };
+      }
+      if (studioSurfaces.creativeEnabled || studioSurfaces.socialEnabled) {
+        return { text: 'Standby', tone: 'idle' };
+      }
+      return { text: 'Studio Off', tone: 'idle' };
+    }
     return {
       text: `${detectedToolCount} ${detectedToolCount === 1 ? 'tool' : 'tools'}`,
       tone: detectedToolCount > 0 ? 'working' : 'idle',
@@ -91,6 +116,21 @@ export function DioramaStage({
   for (const agent of overflowQueue) {
     const openSlot = STUDIO_WORKSTATIONS.find((ws) => !seatedBySlot.has(ws.id));
     if (openSlot) seatedBySlot.set(openSlot.id, agent);
+  }
+
+  // Seat real active PersonSessions / TeamworkMembers strictly onto Creative & Social Studio desks (zero fake presence)
+  const creativeSeatedByDesk = new Map<CreativeWorkstation['id'], CreativePresenceSeat>();
+  const creativeOverflow: CreativePresenceSeat[] = [];
+  for (const seat of creativeSeats) {
+    if (!creativeSeatedByDesk.has(seat.workstationId)) {
+      creativeSeatedByDesk.set(seat.workstationId, seat);
+    } else {
+      creativeOverflow.push(seat);
+    }
+  }
+  for (const seat of creativeOverflow) {
+    const openDesk = CREATIVE_STUDIO_WORKSTATIONS.find((ws) => !creativeSeatedByDesk.has(ws.id));
+    if (openDesk) creativeSeatedByDesk.set(openDesk.id, seat);
   }
 
   return (
@@ -290,6 +330,79 @@ export function DioramaStage({
                 </button>
               );
             })}
+          </div>
+        ) : null}
+
+        {scene === 'creative-studio' ? (
+          <div className={styles.hotspotLayer} role="group" aria-label="Creative and Social Studio workstations">
+            {CREATIVE_STUDIO_WORKSTATIONS.map((ws) => {
+              const seat = creativeSeatedByDesk.get(ws.id);
+              if (seat) {
+                const selected = selection?.kind === 'creative-seat' && selection.seatId === seat.id;
+                return (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    className={styles.agentToken}
+                    data-tone="working"
+                    data-selected={selected || undefined}
+                    data-testid={`creative-seat-${seat.id}`}
+                    data-workstation={ws.id}
+                    style={
+                      {
+                        left: `${ws.x}%`,
+                        top: `${ws.y}%`,
+                        '--hero-accent': seat.accent,
+                      } as CSSProperties
+                    }
+                    onClick={() => onSelectCreativeSeat(seat.id)}
+                    aria-pressed={selected}
+                    aria-label={`${seat.name} (${seat.role}) at ${ws.label} (${seat.status})`}
+                  >
+                    <span className={styles.speechBubble} data-tone="working">
+                      <span className={styles.speechDot} data-tone="working" aria-hidden="true" />
+                      <span className={styles.speechText}>{seat.status}</span>
+                      <span className={styles.speechHarness}>{seat.runner}</span>
+                    </span>
+                    <span className={styles.agentTokenFrame}>
+                      <img src={seat.portrait} alt="" width={46} height={46} className={styles.agentTokenImg} />
+                    </span>
+                    <span className={styles.agentTokenName}>
+                      {seat.name} · {ws.label}
+                    </span>
+                  </button>
+                );
+              }
+
+              const selected = selection?.kind === 'creative-workstation' && selection.workstationId === ws.id;
+              return (
+                <button
+                  key={ws.id}
+                  type="button"
+                  className={styles.workstationMarker}
+                  data-selected={selected || undefined}
+                  data-testid={`creative-workstation-${ws.id}`}
+                  style={{ left: `${ws.x}%`, top: `${ws.y}%` }}
+                  onClick={() => onSelectCreativeWorkstation(ws.id)}
+                  aria-pressed={selected}
+                  aria-label={`${ws.label} (${ws.subtitle}, open seat)`}
+                >
+                  <span className={styles.workstationBeacon} aria-hidden="true" />
+                  <span className={styles.workstationLabel}>{ws.label}</span>
+                </button>
+              );
+            })}
+
+            {creativeSeats.length === 0 ? (
+              <div className={styles.sceneEmptyBanner} role="status">
+                <span>
+                  Creative &amp; Social Studio is on standby — no active PersonSessions or TeamworkMembers seated.
+                </span>
+                <Link className={styles.sceneEmptyAction} to={peopleHref}>
+                  Manage People Sessions →
+                </Link>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

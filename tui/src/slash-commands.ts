@@ -28,13 +28,15 @@ export function slashCategoryLabel(command: { category?: SlashCategory; name: st
 
 export function slashCategoryForName(name: string): SlashCategory {
   if (name.startsWith("/help")) return "guide"
-  if (name === "/connect" || name === "/models" || name === "/theme") return "setup"
+  if (name === "/connect" || name === "/models" || name === "/theme" || name === "/studios" || name === "/doctor") {
+    return "setup"
+  }
   if (name.startsWith("/skill")) return "skills"
   if (name.startsWith("/plugin") || name.startsWith("/library")) return "plugins"
   if (name === "/mcp calls" || name.startsWith("/mcp call")) return "approvals"
   if (name.startsWith("/mcp")) return "mcp"
   if (name.startsWith("/patch") || name.startsWith("/command")) return "approvals"
-  if (name.startsWith("/agent") || name.startsWith("/delegate") || name.startsWith("/teamwork")) return "agents"
+  if (name.startsWith("/agent") || name.startsWith("/delegate") || name.startsWith("/teamwork") || name.startsWith("/people")) return "agents"
   return "session"
 }
 
@@ -108,6 +110,10 @@ export const slashCommands: SlashCommand[] = [
   { name: "/status", category: "session", description: "Show session, model, and connection status" },
   { name: "/map", category: "session", description: "Show the extractive workspace repository map; add text to hint ranking" },
   { name: "/fork", category: "session", description: "Fork this session: copy its history into a new session and switch to it" },
+  { name: "/studios", category: "setup", description: "Toggle Studio profiles (Creative, Social, Research) and start People sessions" },
+  { name: "/doctor", category: "setup", description: "Inspect Studio Doctor checks (horneroctl, Kdenlive, Blender, FFmpeg, PXL)", usage: "/doctor [studio-id]", run: true },
+  { name: "/intents", category: "session", description: "Inspect Persistent Intent Stack, pause/resume, or apply NL intent diffs", usage: "/intents [instruction]", run: true },
+  { name: "/people", category: "agents", description: "Inspect durable People collaborators and start active sessions" },
 ]
 
 export const maxSlashSuggestions = 6

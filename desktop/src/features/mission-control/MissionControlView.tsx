@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { useBackend } from '../../data/backend';
 import { useFocusThreads } from '../../data/focus';
+import { useContinuousLoops } from '../../data/studios';
+import type { ContinuousLoopRecord } from '../../lib/api/contracts';
 import { authStatusLabel, providerAuthTone } from '../../data/workspace-capabilities';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { AgentPortrait, Button, Panel, StatusBadge, useReceipts, type AgentPortraitStatus, type Tone } from '../../ui';
@@ -68,14 +72,27 @@ function approvalKindLabel(kind: PendingApprovalItem['kind']): string {
   }
 }
 
+function ContinuousLoopsSync({ onSync }: { onSync: (loops: readonly ContinuousLoopRecord[]) => void }) {
+  const loopsQuery = useContinuousLoops();
+  const loops = useMemo(() => loopsQuery.data?.loops ?? [], [loopsQuery.data?.loops]);
+  useEffect(() => {
+    onSync(loops);
+  }, [loops, onSync]);
+  return null;
+}
+
 export default function MissionControlView() {
   const { threads, loaded: threadsLoaded } = useFocusThreads();
+  const { client } = useBackend();
+  const queryClient = useContext(QueryClientContext);
   const fleet = useOptionalFleetAttention();
   const navigate = useNavigate();
   const { href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
   const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
+  const [continuousLoops, setContinuousLoops] = useState<readonly ContinuousLoopRecord[]>([]);
+  const [busyLoopId, setBusyLoopId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -177,8 +194,38 @@ export default function MissionControlView() {
   const cliProviders = snapshot?.cliProviders ?? [];
   const directProviders = snapshot?.directProviders ?? [];
 
+  const handleLoopAction = async (loop: ContinuousLoopRecord, action: 'tick' | 'pause' | 'resume') => {
+    if (!client) return;
+    setBusyLoopId(loop.id);
+    try {
+      if (action === 'tick') {
+        const res = await client.tickContinuousLoop(loop.id);
+        pushReceipt({
+          tone: res.loop.status === 'paused' || res.missed_detected ? 'warn' : 'ok',
+          title: `Loop ${loop.name}: ${res.action || res.loop.status}`,
+          detail: `Fencing token #${res.loop.fencing_token}${res.missed_detected ? ' · missed window detected' : ''}`,
+        });
+      } else if (action === 'pause') {
+        await client.pauseContinuousLoop(loop.id);
+        pushReceipt({ tone: 'warn', title: `Paused loop ${loop.name}` });
+      } else {
+        await client.resumeContinuousLoop(loop.id);
+        pushReceipt({ tone: 'ok', title: `Resumed loop ${loop.name}` });
+      }
+    } catch (err) {
+      pushReceipt({
+        tone: 'err',
+        title: `Loop ${action} failed`,
+        detail: err instanceof Error ? err.message : 'Unable to update continuous loop.',
+      });
+    } finally {
+      setBusyLoopId(null);
+    }
+  };
+
   return (
     <div className={styles.mission}>
+      {queryClient ? <ContinuousLoopsSync onSync={setContinuousLoops} /> : null}
       <header className={styles.headerRow}>
         <div className={styles.headerMeta}>
           <span className={styles.eyebrow}>Live runtime telemetry</span>
@@ -199,6 +246,12 @@ export default function MissionControlView() {
                   : 'Connecting…'
             }
           />
+          <Button size="sm" variant="ghost" onClick={() => navigate(href('/studios'))}>
+            Studios
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => navigate(href('/people'))}>
+            People
+          </Button>
           <Button size="sm" variant={autoRefresh ? 'secondary' : 'ghost'} onClick={() => setAutoRefresh((v) => !v)}>
             {autoRefresh ? 'Live 10s' : 'Paused'}
           </Button>
@@ -542,6 +595,63 @@ export default function MissionControlView() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Bounded Continuous Loops"
+            meta="SQLite-leased scheduled monitors with single-writer fencing and missed-window budgets"
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => navigate(href('/studios'))}>
+                Studios &amp; Doctor
+              </Button>
+            }
+          >
+            {continuousLoops.length === 0 ? (
+              <p className={styles.emptyNote}>No continuous studio loops registered for this workspace yet.</p>
+            ) : (
+              <div className={styles.list}>
+                {continuousLoops.map((loop) => {
+                  const busy = busyLoopId === loop.id;
+                  const paused = loop.status === 'paused';
+                  return (
+                    <div key={loop.id} className={styles.rowCard}>
+                      <div className={styles.rowMain}>
+                        <div className={styles.rowTitleLine}>
+                          <StatusBadge
+                            tone={paused ? 'warn' : loop.status === 'failed' || loop.status === 'fenced' ? 'err' : 'ok'}
+                            label={paused ? 'Paused' : loop.status || 'Active'}
+                          />
+                          <span className={styles.rowTitle}>{loop.name}</span>
+                          <span className={styles.rowMeta}>{loop.cadence}</span>
+                        </div>
+                        <span className={styles.rowDetail}>
+                          Token #{loop.fencing_token} · missed {loop.missed_windows}
+                          {loop.last_error ? ` · ${loop.last_error}` : ''}
+                        </span>
+                      </div>
+                      <div className={styles.rowActions}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || !client}
+                          onClick={() => void handleLoopAction(loop, 'tick')}
+                        >
+                          Tick
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy || !client}
+                          onClick={() => void handleLoopAction(loop, paused ? 'resume' : 'pause')}
+                        >
+                          {paused ? 'Resume' : 'Pause'}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </Panel>

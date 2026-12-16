@@ -1,11 +1,5 @@
 import type { ReportKind, SubBody, SubCommand, SubFamily } from '../api';
 
-/**
- * Query-key factory. Every key starts with its domain so a mutation can
- * invalidate a whole domain (`qk.domain('skills')`) without touching others.
- * Keys that depend on request scope (workspace, filters) carry the body, so
- * switching workspace never serves another workspace's cached answer.
- */
 export type Domain =
   | 'backend'
   | 'jobs'
@@ -22,6 +16,12 @@ export type Domain =
   | 'models'
   | 'projects'
   | 'workspace-packs'
+  | 'studios'
+  | 'people'
+  | 'person-sessions'
+  | 'intents'
+  | 'creative'
+  | 'social'
   | SubFamily;
 
 export const qk = {
@@ -37,7 +37,6 @@ export const qk = {
   jobs: {
     list: () => ['jobs', 'list'] as const,
     log: (id: string) => ['jobs', 'log', id] as const,
-    /** Lines received over SSE for one job; written only by the live bridge. */
     live: (id: string) => ['jobs', 'live', id] as const,
   },
 
@@ -64,6 +63,38 @@ export const qk = {
     list: (workspace = '') => ['workspace-packs', 'list', workspace] as const,
   },
 
+  studios: {
+    list: (workspace = '') => ['studios', 'list', workspace] as const,
+    detail: (id: string, workspace = '') => ['studios', 'detail', id, workspace] as const,
+    doctor: (id: string, workspace = '') => ['studios', 'doctor', id, workspace] as const,
+  },
+
+  people: {
+    list: (workspace = '') => ['people', workspace] as const,
+    bindings: (workspace = '') => ['people-bindings', workspace] as const,
+    sessions: (workspace = '') => ['person-sessions', workspace] as const,
+  },
+
+  intents: {
+    list: (workspace = '') => ['intents', 'list', workspace] as const,
+  },
+
+  creative: {
+    projects: (root = '') => ['creative', 'projects', root] as const,
+    project: (id: string) => ['creative', 'project', id] as const,
+    assets: (q = '', rights = '') => ['creative', 'assets', q, rights] as const,
+  },
+
+  social: {
+    adapters: () => ['social', 'adapters'] as const,
+    accounts: () => ['social', 'accounts'] as const,
+    brands: (workspace = '') => ['social', 'brands', workspace] as const,
+    status: () => ['social', 'status'] as const,
+    campaigns: () => ['social', 'campaigns'] as const,
+    metrics: () => ['social', 'metrics'] as const,
+    experiments: () => ['social', 'experiments'] as const,
+  },
+
   report: (kind: ReportKind) => [kind, 'report'] as const,
 
   catalog: {
@@ -78,6 +109,8 @@ export const qk = {
 
   loops: {
     list: () => ['loops', 'list'] as const,
+    continuous: () => ['loops', 'continuous'] as const,
+    lease: (id: string) => ['loops', 'lease', id] as const,
     status: (name: string) => ['loops', 'status', name] as const,
     history: (name: string) => ['loops', 'history', name] as const,
     audit: (name: string) => ['loops', 'audit', name] as const,

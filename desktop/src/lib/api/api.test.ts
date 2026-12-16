@@ -214,9 +214,9 @@ describe('ApiClient', () => {
     });
     await api.updatePersonSession('/workspace', 'session_1', 'running');
     expect(calls.map((call) => [call.init?.method, call.url])).toEqual([
-      ['GET', 'http://127.0.0.1:9/api/v1/sessions?workspace=%2Fworkspace+with+space'],
-      ['POST', 'http://127.0.0.1:9/api/v1/sessions'],
-      ['POST', 'http://127.0.0.1:9/api/v1/sessions/session_1/status'],
+      ['GET', 'http://127.0.0.1:9/api/v1/people/sessions?workspace=%2Fworkspace+with+space'],
+      ['POST', 'http://127.0.0.1:9/api/v1/people/sessions'],
+      ['POST', 'http://127.0.0.1:9/api/v1/people/sessions/session_1/status'],
     ]);
     expect(calls[1]?.init?.body).toBe(
       '{"workspace":"/workspace","person_id":"lina","project_id":"agent-toolkit","provider":"opencode","model":""}',
@@ -388,6 +388,41 @@ describe('ApiClient', () => {
     await api.swarmRecipes();
     expect(calls.map((call) => `${call.init?.method} ${new URL(call.url).pathname}`)).toEqual([
       'GET /api/v1/swarms/recipes',
+    ]);
+  });
+
+  it('calls canonical People session lifecycle routes without colliding with /api/v1/sessions', async () => {
+    const api = client({ ok: true, session: { id: 'ps_1' }, sessions: [], status: 'stopped' });
+    await api.startPersonSession('director', { workspace: '/workspace', provider: 'claude', project_id: 'reel-1' });
+    await api.stopPersonSession('ps_1');
+    expect(calls.map((call) => `${call.init?.method} ${call.url}`)).toEqual([
+      'POST http://127.0.0.1:9/api/v1/people/director/start',
+      'POST http://127.0.0.1:9/api/v1/people/sessions/ps_1/stop',
+    ]);
+  });
+
+  it('calls typed Studio, Intent, Creative, Social, and Continuous Loop routes', async () => {
+    const api = client({ ok: true, studios: [], intents: [], projects: [], loops: [] });
+    await api.listStudios('/workspace');
+    await api.patchStudio('creative-studio', { enabled: true, workspace: '/workspace' });
+    await api.studioDoctor('creative-studio', '/workspace');
+    await api.parseIntentDiff('pause social');
+    await api.listCreativeProjects('/workspace');
+    expect(api.creativeMediaUrl('proj_1', 'renders/out.mp4')).toBe(
+      'http://127.0.0.1:9/api/v1/creative/projects/proj_1/media?path=renders%2Fout.mp4',
+    );
+    await api.estimateSocialCost({ platform: 'x', has_external_url: true });
+    await api.pauseSocialGlobal('manual freeze');
+    await api.listContinuousLoops();
+    expect(calls.map((call) => `${call.init?.method} ${new URL(call.url).pathname}`)).toEqual([
+      'GET /api/v1/studios',
+      'PATCH /api/v1/studios/creative-studio',
+      'GET /api/v1/studios/creative-studio/doctor',
+      'POST /api/v1/intents/parse-diff',
+      'GET /api/v1/creative/projects',
+      'POST /api/v1/social/cost-estimate',
+      'POST /api/v1/social/pause',
+      'GET /api/v1/loops',
     ]);
   });
 });

@@ -1,9 +1,16 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { FORGE_STATIONS, getHeroArchetype, VILLAGE_HOTSPOTS, type DioramaSceneId } from './dioramaConfig';
+import {
+  CREATIVE_STUDIO_WORKSTATIONS,
+  FORGE_STATIONS,
+  getHeroArchetype,
+  VILLAGE_HOTSPOTS,
+  type DioramaSceneId,
+} from './dioramaConfig';
 import {
   statusLabelForAgent,
   toneForAgentStatus,
+  type CreativePresenceSeat,
   type DioramaSelection,
   type LiveAgentSeat,
   type WorldDioramaSnapshot,
@@ -15,6 +22,7 @@ export interface DioramaInspectorProps {
   selection: DioramaSelection;
   scene: DioramaSceneId;
   agents: readonly LiveAgentSeat[];
+  creativeSeats: readonly CreativePresenceSeat[];
   snapshot: WorldDioramaSnapshot;
   detectedToolLabels: readonly string[];
   href: (path: string, extra?: Record<string, string>) => string;
@@ -27,6 +35,7 @@ export function DioramaInspector({
   selection,
   scene,
   agents,
+  creativeSeats,
   snapshot,
   detectedToolLabels,
   href,
@@ -363,6 +372,18 @@ export function DioramaInspector({
               </div>
             </>
           ) : null}
+          {building.id === 'creative-studio' ? (
+            <>
+              <div>
+                <dt>Seated Collaborators</dt>
+                <dd className={styles.tabular}>{creativeSeats.length}</dd>
+              </div>
+              <div>
+                <dt>Workstations</dt>
+                <dd className={styles.tabular}>{CREATIVE_STUDIO_WORKSTATIONS.length} benches</dd>
+              </div>
+            </>
+          ) : null}
         </dl>
 
         <div className={styles.inspectorActions}>
@@ -388,7 +409,138 @@ export function DioramaInspector({
     );
   }
 
+  if (selection.kind === 'creative-seat') {
+    const seat = creativeSeats.find((item) => item.id === selection.seatId);
+    if (!seat) return null;
+    const desk = CREATIVE_STUDIO_WORKSTATIONS.find((ws) => ws.id === seat.workstationId);
+    return (
+      <aside
+        className={styles.inspectorPanel}
+        aria-label={`Creative workstation occupant: ${seat.name}`}
+        data-testid="diorama-inspector"
+      >
+        <div className={styles.inspectorHeader}>
+          <div className={styles.inspectorIdentity}>
+            <span className={styles.inspectorPortraitFrame}>
+              <img src={seat.portrait} alt={seat.name} width={52} height={52} className={styles.inspectorPortraitImg} />
+            </span>
+            <div className={styles.inspectorTitleBlock}>
+              <span className={styles.inspectorEyebrow}>
+                {seat.kind === 'person-session' ? 'Real PersonSession' : 'Active TeamworkMember'}
+              </span>
+              <h2 className={styles.inspectorTitle}>{seat.name}</h2>
+              <span className={styles.statusChip} data-tone="working">
+                {seat.status}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={styles.inspectorClose}
+            onClick={onClose}
+            aria-label="Close inspector"
+            title="Close inspector (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+
+        <dl className={styles.inspectorStats}>
+          <div>
+            <dt>Workstation</dt>
+            <dd>{desk?.label ?? seat.workstationId}</dd>
+          </div>
+          <div>
+            <dt>Role</dt>
+            <dd>{seat.role}</dd>
+          </div>
+          <div>
+            <dt>Runner</dt>
+            <dd>{seat.runner}</dd>
+          </div>
+          {seat.projectRef ? (
+            <div>
+              <dt>Target</dt>
+              <dd>{seat.projectRef}</dd>
+            </div>
+          ) : null}
+        </dl>
+
+        <div className={styles.inspectorActions}>
+          <Link className={styles.primaryActionBtn} to={href('/people')}>
+            Open People
+          </Link>
+          {seat.workstationId === 'social-dispatch-desk' ? (
+            <Link className={styles.secondaryActionBtn} to={href('/social')}>
+              Open Social
+            </Link>
+          ) : (
+            <Link className={styles.secondaryActionBtn} to={href('/creative')}>
+              Open Creative
+            </Link>
+          )}
+        </div>
+      </aside>
+    );
+  }
+
+  if (selection.kind === 'creative-workstation') {
+    const desk = CREATIVE_STUDIO_WORKSTATIONS.find((ws) => ws.id === selection.workstationId);
+    if (!desk) return null;
+    const hero = getHeroArchetype(desk.archetype);
+    return (
+      <aside
+        className={styles.inspectorPanel}
+        aria-label={`Creative workstation inspector: ${desk.label}`}
+        data-testid="diorama-inspector"
+      >
+        <div className={styles.inspectorHeader}>
+          <div className={styles.inspectorIdentity}>
+            <span className={styles.inspectorPortraitFrame}>
+              <img
+                src={hero.portrait}
+                alt={desk.label}
+                width={52}
+                height={52}
+                className={styles.inspectorPortraitImg}
+              />
+            </span>
+            <div className={styles.inspectorTitleBlock}>
+              <span className={styles.inspectorEyebrow}>Creative &amp; Social Studio · Open Seat</span>
+              <h2 className={styles.inspectorTitle}>{desk.label}</h2>
+              <span className={styles.statusChip} data-tone="idle">
+                Standby
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={styles.inspectorClose}
+            onClick={onClose}
+            aria-label="Close inspector"
+            title="Close inspector (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+        <p className={styles.inspectorDescription}>{desk.subtitle}</p>
+        <div className={styles.inspectorActions}>
+          <Link className={styles.primaryActionBtn} to={href('/people')}>
+            Assign via People
+          </Link>
+          <Link
+            className={styles.secondaryActionBtn}
+            to={href(desk.id === 'social-dispatch-desk' ? '/social' : '/creative')}
+          >
+            {desk.id === 'social-dispatch-desk' ? 'Open Social' : 'Open Creative'}
+          </Link>
+        </div>
+      </aside>
+    );
+  }
+
   // Forge station inspector
+  if (selection.kind !== 'forge-station') return null;
   const station = FORGE_STATIONS.find((item) => item.id === selection.stationId);
   if (!station) return null;
 

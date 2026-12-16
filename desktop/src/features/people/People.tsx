@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAgents, useLibrarySkills, useMcpProviders, useProviders } from '../../data/catalog';
 import { requireClient, useBackend } from '../../data/backend';
 import { errorMessage, type Person, type PersonSession } from '../../lib/api';
+import { qk } from '../../lib/query/keys';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
@@ -21,6 +22,7 @@ import {
   Stack,
   StatusBadge,
   TextInput,
+  useReceipts,
 } from '../../ui';
 import styles from './people.module.css';
 import { reviewMunderHire, type MunderReview } from './importMunder';
@@ -29,6 +31,7 @@ import { personCharacter } from './avatar';
 import { personSessionStatusLabel } from '../../data/personSessionStatus';
 import { activePersonSessionsForWorkspace, selectActivePersonSession } from '../../data/personSessionScope';
 import { ReferenceMultiSelect, type ReferenceOption } from './ReferenceMultiSelect';
+import { CREATIVE_SOCIAL_TEAM_TEMPLATE } from './creativeTeamTemplates';
 
 const blank: Person = {
   spec: 'agent-toolkit/person@1',
@@ -41,6 +44,10 @@ const blank: Person = {
 
 function optionalText(value: string): string | undefined {
   return value.trim() || undefined;
+}
+
+function isLivePersonSessionStatus(status: string): boolean {
+  return status === 'running' || status === 'launching';
 }
 
 function PersonForm({
@@ -111,7 +118,7 @@ function PersonForm({
             />
           )}
         </Field>
-        <Field label="Role" hint="A durable description such as reviewer or architect.">
+        <Field label="Role" hint="A durable description such as creative-director, community-manager, or reviewer.">
           {(control) => (
             <TextInput
               {...control}
@@ -217,7 +224,7 @@ function PersonForm({
         <div className={styles.formGrid}>
           <Field
             label="Capability references"
-            hint="This reference field has no canonical catalog yet. Adding a reference does not grant permissions or install anything."
+            hint="Adding a reference does not grant permissions or install anything."
           >
             {(control) => (
               <ReferenceMultiSelect
@@ -225,7 +232,7 @@ function PersonForm({
                 values={draft.capabilities ?? []}
                 options={[]}
                 allowCustom
-                emptyLabel="No capability catalog is published by the backend yet."
+                emptyLabel="Add capability tags if needed."
                 onChange={(capabilities) => update({ capabilities })}
               />
             )}
@@ -239,6 +246,7 @@ function PersonForm({
                 control={control}
                 values={draft.skills ?? []}
                 options={skillOptions}
+                allowCustom
                 groupLabel="Available Skills"
                 loading={skills.isLoading}
                 error={skills.isError ? errorMessage(skills.error) : undefined}
@@ -256,6 +264,7 @@ function PersonForm({
                 control={control}
                 values={draft.mcp_servers ?? []}
                 options={mcpOptions}
+                allowCustom
                 groupLabel="Available MCP servers"
                 loading={mcpProviders.isLoading}
                 error={mcpProviders.isError ? errorMessage(mcpProviders.error) : undefined}
@@ -360,7 +369,8 @@ export default function People() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const terminals = useTerminalSessions();
-  const workspace = context.workspace;
+  const { push: pushReceipt } = useReceipts();
+  const workspace = context.workspace || backend?.harness?.path || '';
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<Person | null>(null);
   const [importDraft, setImportDraft] = useState<Person | null>(null);
@@ -374,13 +384,24 @@ export default function People() {
   const [stoppingSessionId, setStoppingSessionId] = useState<string | null>(null);
   const [sessionActionError, setSessionActionError] = useState<string | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+
   const chooseImport = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
     try {
       if (file.size > 65536) throw new Error('Import file is too large');
-      setImportReview(reviewMunderHire(await file.text()));
+      const raw = await file.text();
+      if (client) {
+        try {
+          const preview = await client.previewMunderImport({ raw });
+          setImportReview({ person: preview.person, ignored: preview.ignored });
+        } catch {
+          setImportReview(reviewMunderHire(raw));
+        }
+      } else {
+        setImportReview(reviewMunderHire(raw));
+      }
       setImportError(null);
       save.reset();
     } catch (error) {
@@ -388,23 +409,32 @@ export default function People() {
       setImportError(errorMessage(error));
     }
   };
+
   const list = useQuery({
-    queryKey: ['people', workspace],
+    queryKey: qk.people.list(workspace),
     queryFn: () => requireClient(client).people(workspace),
     enabled: client !== null && Boolean(workspace),
   });
   const sessionHistory = useQuery({
-    queryKey: ['person-sessions', workspace],
+    queryKey: qk.people.sessions(workspace),
     queryFn: () => requireClient(client).personSessions(workspace),
     enabled: client !== null && Boolean(workspace),
+    refetchInterval: 10_000,
   });
+  const bindingsQuery = useQuery({
+    queryKey: qk.people.bindings(workspace),
+    queryFn: () => requireClient(client).personBindings(workspace),
+    enabled: client !== null && Boolean(workspace),
+    retry: false,
+  });
+
   const save = useMutation({
     mutationFn: (person: Person) =>
       editing
         ? requireClient(client).updatePerson(workspace, person)
         : requireClient(client).createPerson(workspace, person),
     onSuccess: (response) => {
-      void queryClient.invalidateQueries({ queryKey: ['people', workspace] });
+      void queryClient.invalidateQueries({ queryKey: qk.people.list(workspace) });
       setSelectedId(response.person.id);
       setCreating(false);
       setEditing(null);
@@ -412,23 +442,75 @@ export default function People() {
       setImportReview(null);
     },
   });
+
+  const addCreativeTeam = useMutation({
+    mutationFn: async () => {
+      const api = requireClient(client);
+      const existingIds = new Set((list.data?.people ?? []).map((p) => p.id));
+      const added: string[] = [];
+      for (const member of CREATIVE_SOCIAL_TEAM_TEMPLATE) {
+        if (existingIds.has(member.id)) continue;
+        await api.createPerson(workspace, member);
+        added.push(member.name);
+      }
+      return added;
+    },
+    onSuccess: async (added) => {
+      await queryClient.invalidateQueries({ queryKey: qk.people.list(workspace) });
+      pushReceipt({
+        tone: 'ok',
+        title:
+          added.length > 0
+            ? `Added ${added.length} Creative & Social team roles`
+            : 'Creative & Social team already present',
+        detail: added.join(', ') || 'All template members already exist in this workspace.',
+      });
+    },
+  });
+
+  const stopBackendSession = useMutation({
+    mutationFn: async (session: PersonSession) => {
+      const api = requireClient(client);
+      if (session.pty_id && terminals.available) {
+        await terminals.stop(session.pty_id).catch(() => false);
+      }
+      return api.stopPersonSession(session.id);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: qk.people.sessions(workspace) });
+      setStoppingSessionId(null);
+    },
+    onError: (err) => {
+      setSessionActionError(errorMessage(err));
+      setStoppingSessionId(null);
+    },
+  });
+
   const resetSave = save.reset;
   const archive = useMutation({
     mutationFn: (person: Person) =>
       person.archived
-        ? requireClient(client).updatePerson(workspace, { ...person, archived: false })
+        ? requireClient(client).restorePerson(workspace, person.id)
         : requireClient(client).archivePerson(workspace, person.id),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['people', workspace] }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.people.list(workspace) }),
   });
-  const people = list.data?.people ?? [];
+
+  const people = useMemo(() => list.data?.people ?? [], [list.data]);
   const selected = people.find((person) => person.id === selectedId) ?? people[0];
   const requestedSessionId = params.get('session');
   const workspacePersonSessions = useMemo(
     () => activePersonSessionsForWorkspace(terminals.sessions, workspace),
     [terminals.sessions, workspace],
   );
-  const selectedSession = selected
+  const backendActiveSessions = useMemo(
+    () => (sessionHistory.data?.sessions ?? []).filter((s) => isLivePersonSessionStatus(s.status)),
+    [sessionHistory.data],
+  );
+  const selectedPtySession = selected
     ? selectActivePersonSession(workspacePersonSessions, selected.id, requestedSessionId)
+    : undefined;
+  const selectedBackendActiveSession = selected
+    ? backendActiveSessions.find((s) => s.person_id === selected.id)
     : undefined;
   const selectedRecentSession = selected
     ? terminals.sessions
@@ -438,11 +520,16 @@ export default function People() {
   const selectedSessionHistory = selected
     ? (sessionHistory.data?.sessions.filter((session) => session.person_id === selected.id).slice(0, 5) ?? [])
     : [];
-  const displaySession = selectedSession ?? selectedRecentSession;
-  const activePersonIds = useMemo(
-    () => new Set(workspacePersonSessions.flatMap((session) => (session.personId ? [session.personId] : []))),
-    [workspacePersonSessions],
-  );
+  const activePersonIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of workspacePersonSessions) {
+      if (s.personId) ids.add(s.personId);
+    }
+    for (const s of backendActiveSessions) {
+      if (s.person_id) ids.add(s.person_id);
+    }
+    return ids;
+  }, [backendActiveSessions, workspacePersonSessions]);
   const formOpen = creating || editing !== null || importDraft !== null;
 
   useEffect(() => {
@@ -453,8 +540,6 @@ export default function People() {
   useEffect(() => {
     const action = params.get('action');
     if (action !== 'create' && action !== 'import') return;
-    // The shell seeds workspace from the Electron harness after backend
-    // discovery. Keep deep-linked actions intact until that default is known.
     if (!workspace && (backend?.harness?.path || (window.atk && !backend))) return;
     if (!workspace) {
       setCreating(false);
@@ -483,12 +568,14 @@ export default function People() {
     setParams(next, { replace: true });
   }, [list.data, list.isSuccess, params, setParams]);
 
+  const isSelectedActive = Boolean(selectedPtySession || selectedBackendActiveSession);
+
   return (
     <>
       <PageHeader
         eyebrow="Roster"
         title="People"
-        lede="Durable collaborators in this workspace. Configuration alone never starts a process or places a character in the world."
+        lede="Durable collaborators in this workspace. Configuration alone stays idle and never fabricates runtime presence or world characters."
         actions={
           <ButtonRow>
             <input
@@ -499,6 +586,14 @@ export default function People() {
               aria-label="Choose Munder hire JSON"
               onChange={(event) => void chooseImport(event)}
             />
+            <Button
+              disabled={!workspace || addCreativeTeam.isPending}
+              busy={addCreativeTeam.isPending}
+              busyLabel="Adding team…"
+              onClick={() => addCreativeTeam.mutate()}
+            >
+              Add Creative & Social Team
+            </Button>
             <Button disabled={!workspace} onClick={() => importInput.current?.click()}>
               Import from Munder
             </Button>
@@ -543,56 +638,67 @@ export default function People() {
       </Dialog>
       {!workspace ? (
         <EmptyState title="Choose a workspace first.">
-          People belong to a workspace. Select one in Workspace, then return here.
+          People belong to a workspace. Select or configure a workspace, then return here.
         </EmptyState>
       ) : (
         <Stack>
           {importError ? <ErrorState title="Could not review import" error={new Error(importError)} /> : null}
+          {addCreativeTeam.error ? (
+            <ErrorState title="Could not add team template" error={addCreativeTeam.error} />
+          ) : null}
           <div className={styles.layout}>
-            <Panel title="Roster" meta={list.isSuccess ? `${people.length} configured` : undefined}>
+            <Panel
+              title="Roster"
+              meta={list.isSuccess ? `${people.length} configured · ${activePersonIds.size} active` : undefined}
+            >
               <QueryView query={list} loading="Loading People" errorTitle="Could not load People">
                 {() =>
                   people.length === 0 ? (
                     <EmptyState title="No People yet.">
-                      Create a reusable collaborator. Offline People do not appear as workers in the world.
+                      Create a reusable collaborator or add the Creative & Social Team template. Idle People do not
+                      appear as active workers in the World.
                     </EmptyState>
                   ) : (
                     <div className={styles.roster}>
-                      {people.map((person) => (
-                        <button
-                          key={person.id}
-                          className={styles.personCard}
-                          data-selected={person.id === selected?.id}
-                          onClick={() => setSelectedId(person.id)}
-                        >
-                          <span
-                            className={styles.avatar}
-                            style={
-                              {
-                                '--person-accent': person.avatar?.accent ?? '#56a6a0',
-                                '--person-sprite': `url(/world/char-${personCharacter(person)}.png)`,
-                              } as React.CSSProperties
-                            }
-                            aria-hidden="true"
-                          />
-                          <span className={styles.cardText}>
-                            <strong>{person.name}</strong>
-                            <small>{person.role}</small>
-                          </span>
-                          <StatusBadge
-                            tone={activePersonIds.has(person.id) ? 'ok' : person.archived ? 'idle' : 'info'}
-                            label={
-                              activePersonIds.has(person.id)
-                                ? person.archived
-                                  ? 'Archived · session open'
-                                  : 'Session open'
-                                : person.archived
-                                  ? 'Archived'
-                                  : 'Offline'
-                            }
-                          />
-                        </button>
-                      ))}
+                      {people.map((person) => {
+                        const isActive = activePersonIds.has(person.id);
+                        return (
+                          <button
+                            key={person.id}
+                            type="button"
+                            className={styles.personCard}
+                            data-selected={person.id === selected?.id}
+                            onClick={() => setSelectedId(person.id)}
+                          >
+                            <span
+                              className={styles.avatar}
+                              style={
+                                {
+                                  '--person-accent': person.avatar?.accent ?? '#56a6a0',
+                                  '--person-sprite': `url(/world/char-${personCharacter(person)}.png)`,
+                                } as React.CSSProperties
+                              }
+                              aria-hidden="true"
+                            />
+                            <span className={styles.cardText}>
+                              <strong>{person.name}</strong>
+                              <small>{person.role}</small>
+                            </span>
+                            <StatusBadge
+                              tone={isActive ? 'ok' : person.archived ? 'idle' : 'idle'}
+                              label={
+                                isActive
+                                  ? person.archived
+                                    ? 'Archived · active'
+                                    : 'Active session'
+                                  : person.archived
+                                    ? 'Archived'
+                                    : 'Idle'
+                              }
+                            />
+                          </button>
+                        );
+                      })}
                     </div>
                   )
                 }
@@ -604,27 +710,33 @@ export default function People() {
                 meta={selected.role}
                 actions={
                   <StatusBadge
-                    tone={selectedSession ? 'ok' : selected.archived ? 'idle' : 'info'}
+                    tone={isSelectedActive ? 'ok' : selected.archived ? 'idle' : 'idle'}
                     label={
-                      selectedSession
+                      isSelectedActive
                         ? selected.archived
-                          ? 'Archived · session open'
-                          : 'Session open'
+                          ? 'Archived · active'
+                          : 'Running'
                         : selected.archived
                           ? 'Archived'
-                          : 'Configured · offline'
+                          : 'Idle'
                     }
                   />
                 }
               >
                 <div className={styles.profile}>
                   <p>{selected.goal}</p>
-                  {selectedSession ? (
+                  {selectedBackendActiveSession ? (
                     <p role="status">
-                      {stoppingSessionId === selectedSession.id ? 'Stop requested. ' : ''}A real PTY session is
-                      {stoppingSessionId === selectedSession.id ? ' still running' : ' open'} in project{' '}
-                      {selectedSession.projectId || 'unassigned'} at {selectedSession.cwd}. It will leave the world
-                      after its process exits.
+                      Active runtime session{' '}
+                      <code data-testid="active-person-session-id">{selectedBackendActiveSession.id}</code> (
+                      {personSessionStatusLabel(selectedBackendActiveSession.status)})
+                      {selectedBackendActiveSession.project_id ? ` in ${selectedBackendActiveSession.project_id}` : ''}.
+                      Presence disappears immediately when stopped.
+                    </p>
+                  ) : selectedPtySession ? (
+                    <p role="status">
+                      A local PTY session is open in project {selectedPtySession.projectId || 'unassigned'} at{' '}
+                      {selectedPtySession.cwd}. It leaves the World after its process exits.
                     </p>
                   ) : selectedRecentSession ? (
                     <p role="status">
@@ -633,13 +745,14 @@ export default function People() {
                         : `Last local PTY exited with code ${selectedRecentSession.exitCode ?? 'unknown'}.`}
                     </p>
                   ) : null}
+
                   {selectedSessionHistory.length > 0 ? (
                     <section aria-label={`${selected.name} session history`}>
-                      <h3>Recent sessions</h3>
+                      <h3>Sessions</h3>
                       <ul className={styles.sessionHistory}>
                         {selectedSessionHistory.map((session) => (
                           <li key={session.id}>
-                            <span>{session.project_id}</span>
+                            <span>{session.project_id || 'workspace'}</span>
                             <StatusBadge
                               tone={
                                 session.status === 'running'
@@ -653,13 +766,38 @@ export default function People() {
                               label={personSessionStatusLabel(session.status)}
                             />
                             <small>
-                              {session.provider}
+                              {session.provider || 'default'}
                               {session.model ? ` · ${session.model}` : ''}
+                              {session.session_id ? ` · Focus ${session.session_id}` : ''}
                             </small>
-                            {session.status !== 'running' ? (
+                            {isLivePersonSessionStatus(session.status) ? (
+                              <ButtonRow>
+                                {session.session_id ? (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => navigate(href('/focus', { thread: session.session_id! }))}
+                                  >
+                                    Open Focus
+                                  </Button>
+                                ) : null}
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  busy={stoppingSessionId === session.id}
+                                  onClick={() => {
+                                    setSessionActionError(null);
+                                    setStoppingSessionId(session.id);
+                                    stopBackendSession.mutate(session);
+                                  }}
+                                >
+                                  Stop Session
+                                </Button>
+                              </ButtonRow>
+                            ) : (
                               <Button
                                 variant="secondary"
-                                disabled={!terminals.available || Boolean(selectedSession) || selected.archived}
+                                disabled={isSelectedActive || selected.archived}
                                 onClick={() => {
                                   setStartingFrom(session);
                                   setStarting(selected);
@@ -667,7 +805,7 @@ export default function People() {
                               >
                                 Start again
                               </Button>
-                            ) : null}
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -675,15 +813,14 @@ export default function People() {
                   ) : sessionHistory.isError ? (
                     <ErrorState title="Session history is unavailable" error={sessionHistory.error} />
                   ) : null}
+
                   <dl>
                     <dt>Definition</dt>
                     <dd>{selected.definition_id || 'Choose when starting'}</dd>
-                    <dt>Project</dt>
-                    <dd>{displaySession?.projectId || 'Choose when starting'}</dd>
                     <dt>Runner</dt>
-                    <dd>{displaySession?.provider || selected.preferred_provider || 'Choose when starting'}</dd>
+                    <dd>{selectedBackendActiveSession?.provider || selected.preferred_provider || 'Default runner'}</dd>
                     <dt>Model</dt>
-                    <dd>{displaySession?.model || selected.preferred_model || 'Runner default'}</dd>
+                    <dd>{selectedBackendActiveSession?.model || selected.preferred_model || 'Runner default'}</dd>
                     <dt>Isolation</dt>
                     <dd>{selected.isolation || 'Inherited'}</dd>
                     <dt>Capabilities</dt>
@@ -708,24 +845,49 @@ export default function People() {
                     </dd>
                   </dl>
                   <ButtonRow>
-                    {selectedSession ? (
+                    {selectedBackendActiveSession ? (
+                      <>
+                        {selectedBackendActiveSession.session_id ? (
+                          <Button
+                            variant="primary"
+                            onClick={() =>
+                              navigate(href('/focus', { thread: selectedBackendActiveSession.session_id! }))
+                            }
+                          >
+                            Open Focus Session
+                          </Button>
+                        ) : null}
+                        <ConfirmAction
+                          label="Stop session"
+                          title={`Stop ${selected.name}'s session?`}
+                          description="Marks the PersonSession stopped and signals any attached PTY so World presence clears immediately."
+                          confirmLabel="Stop session"
+                          busy={stoppingSessionId === selectedBackendActiveSession.id}
+                          onConfirm={() => {
+                            setSessionActionError(null);
+                            setStoppingSessionId(selectedBackendActiveSession.id);
+                            stopBackendSession.mutate(selectedBackendActiveSession);
+                          }}
+                        />
+                      </>
+                    ) : selectedPtySession ? (
                       <>
                         <Button
                           variant="primary"
-                          onClick={() => navigate(href('/terminal', { pty: selectedSession.id }))}
+                          onClick={() => navigate(href('/terminal', { pty: selectedPtySession.id }))}
                         >
                           Open session
                         </Button>
                         <ConfirmAction
                           label="Stop session"
                           title={`Stop ${selected.name}'s session?`}
-                          description="Desktop sends a termination signal and keeps the real session visible until the process exits. The saved Person stays in the roster."
+                          description="Desktop sends a termination signal and keeps the real session visible until the process exits."
                           confirmLabel="Stop session"
-                          disabled={stoppingSessionId === selectedSession.id}
+                          disabled={stoppingSessionId === selectedPtySession.id}
                           onConfirm={() => {
                             setSessionActionError(null);
-                            void terminals.stop(selectedSession.id).then((stopped) => {
-                              if (stopped) setStoppingSessionId(selectedSession.id);
+                            void terminals.stop(selectedPtySession.id).then((stopped) => {
+                              if (stopped) setStoppingSessionId(selectedPtySession.id);
                               else
                                 setSessionActionError(
                                   'Desktop could not signal this session. It may have already exited.',
@@ -737,7 +899,6 @@ export default function People() {
                     ) : !selected.archived ? (
                       <Button
                         variant="primary"
-                        disabled={!terminals.available}
                         onClick={() => {
                           setStartingFrom(null);
                           setStarting(selected);
@@ -759,10 +920,8 @@ export default function People() {
                       title={selected.archived ? `Restore ${selected.name}?` : `Archive ${selected.name}?`}
                       description={
                         selected.archived
-                          ? 'This returns the Person to the active roster. It does not start a session.'
-                          : selectedSession
-                            ? 'The Person is archived but remains stored. This does not stop the active PTY; that real session remains visible until you stop it.'
-                            : 'The Person remains stored and can be restored later. No session is started or stopped by archiving.'
+                          ? 'Returns the Person to the active roster without starting a session.'
+                          : 'Archives this Person while preserving configuration on disk.'
                       }
                       confirmLabel={selected.archived ? 'Restore' : 'Archive'}
                       onConfirm={() => archive.mutate(selected)}
@@ -775,6 +934,20 @@ export default function People() {
               </Panel>
             ) : null}
           </div>
+
+          {bindingsQuery.data && bindingsQuery.data.roles.length > 0 ? (
+            <Panel title="Role Bindings (`people/bindings.yaml`)" meta={`${bindingsQuery.data.roles.length} roles`}>
+              <ul className={styles.sessionHistory}>
+                {bindingsQuery.data.roles.map((b) => (
+                  <li key={b.role}>
+                    <span>{b.role}</span>
+                    <StatusBadge tone="info" label={b.person_id || 'Unassigned'} />
+                    {b.preferred_people.length > 0 ? <small>Priority: {b.preferred_people.join(' → ')}</small> : null}
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          ) : null}
         </Stack>
       )}
       <Dialog
@@ -832,18 +1005,10 @@ export default function People() {
               <dd>{importReview.person.preferred_provider || 'Choose later'}</dd>
               <dt>Model</dt>
               <dd>{importReview.person.preferred_model || 'Choose later'}</dd>
-              <dt>Capabilities</dt>
-              <dd>{importReview.person.capabilities?.join(', ') || 'None'}</dd>
               <dt>Skills</dt>
               <dd>{importReview.person.skills?.join(', ') || 'None'}</dd>
               <dt>MCP references</dt>
               <dd>{importReview.person.mcp_servers?.join(', ') || 'None; never auto-enabled'}</dd>
-              <dt>Budget</dt>
-              <dd>{importReview.person.budget ? JSON.stringify(importReview.person.budget) : 'Inherited'}</dd>
-              <dt>Isolation</dt>
-              <dd>{importReview.person.isolation || 'Inherited'}</dd>
-              <dt>Appearance</dt>
-              <dd>Original Toolkit appearance; source character is attribution only</dd>
               <dt>Ignored fields</dt>
               <dd>{importReview.ignored.join(', ') || 'None'}</dd>
             </dl>

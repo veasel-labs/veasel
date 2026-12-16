@@ -1,9 +1,10 @@
 import { QueryClientContext } from '@tanstack/react-query';
-import { Suspense, useContext, useEffect } from 'react';
+import { Suspense, useContext, useEffect, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { useBackend, useHealth } from '../data/backend';
 import { FocusProvider, useFocusOperations } from '../data/focus';
 import { LiveProvider } from '../data/live';
+import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
 import { setThemePreference, useAppearance } from '../design/theme';
@@ -18,7 +19,7 @@ import {
   type VectorIconName,
 } from '../ui';
 import { CommandPalette, openCommandPalette } from './CommandPalette';
-import { DESTINATIONS } from './destinations';
+import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
 import { HOME_PATH } from './home';
 import styles from './shell.module.css';
 import { useSessionContext } from './useSessionContext';
@@ -29,6 +30,10 @@ function destinationVectorIcon(path: string): VectorIconName {
   if (path === '/code') return 'code';
   if (path === '/mission-control') return 'mission';
   if (path === '/world') return 'world';
+  if (path === '/studios') return 'studios';
+  if (path === '/people') return 'people';
+  if (path === '/creative') return 'creative';
+  if (path === '/social') return 'social';
   if (path === '/providers') return 'providers';
   if (path === '/library') return 'library';
   if (path === '/terminal') return 'terminal';
@@ -190,17 +195,35 @@ function TopBar() {
   );
 }
 
+function StudioSurfacesRailSync({
+  workspace,
+  onChange,
+}: {
+  workspace: string;
+  onChange: (surfaces: { creativeEnabled: boolean; socialEnabled: boolean }) => void;
+}) {
+  const { creativeEnabled, socialEnabled } = useEnabledStudioSurfaces(workspace);
+  useEffect(() => {
+    onChange({ creativeEnabled, socialEnabled });
+  }, [creativeEnabled, onChange, socialEnabled]);
+  return null;
+}
+
 function LeftRail() {
   const location = useLocation();
-  const { href } = useSessionContext();
+  const queryClient = useContext(QueryClientContext);
+  const { context, href } = useSessionContext();
+  const [surfaces, setSurfaces] = useState({ creativeEnabled: false, socialEnabled: false });
+  const visibleDestinations = DESTINATIONS.filter((destination) => isDestinationVisibleInNav(destination, surfaces));
 
   return (
     <nav className={styles.rail} aria-label="Destinations">
+      {queryClient ? <StudioSurfacesRailSync workspace={context.workspace} onChange={setSurfaces} /> : null}
       <div className={styles.railBrand} title="Veasel">
         <VeaselMark size={20} />
       </div>
       <ul className={styles.railList}>
-        {DESTINATIONS.map((destination) => {
+        {visibleDestinations.map((destination) => {
           const isActive = location.pathname === destination.path;
           return (
             <li key={destination.path} className={styles.railItem}>

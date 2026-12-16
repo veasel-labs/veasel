@@ -6,10 +6,22 @@ export interface Destination {
   /** The question the destination answers (docs/desktop/UX_ARCHITECTURE.md). */
   question: string;
   component: LazyExoticComponent<ComponentType>;
+  /** Contextual studio routes hidden from primary navigation when their studio profile is disabled. */
+  contextualStudioId?: 'creative-studio' | 'social-studio';
 }
 
 export type DestinationPath =
-  '/focus' | '/code' | '/mission-control' | '/world' | '/providers' | '/library' | '/terminal';
+  | '/focus'
+  | '/code'
+  | '/mission-control'
+  | '/world'
+  | '/studios'
+  | '/people'
+  | '/creative'
+  | '/social'
+  | '/providers'
+  | '/library'
+  | '/terminal';
 
 export const DESTINATIONS: readonly Destination[] = [
   {
@@ -27,7 +39,7 @@ export const DESTINATIONS: readonly Destination[] = [
   {
     path: '/mission-control',
     label: 'Mission',
-    question: 'Monitor live sessions, approvals, teamwork, goals, worktrees, and providers.',
+    question: 'Monitor live sessions, approvals, teamwork, goals, continuous loops, worktrees, and providers.',
     component: lazy(() => import('../features/mission-control/MissionControlView')),
   },
   {
@@ -35,6 +47,32 @@ export const DESTINATIONS: readonly Destination[] = [
     label: 'World',
     question: 'Where is everything, and what is actually happening?',
     component: lazy(() => import('../features/world/WorldView')),
+  },
+  {
+    path: '/studios',
+    label: 'Studios',
+    question: 'Which studio capabilities, workspace packs, and native toolchains are active?',
+    component: lazy(() => import('../features/studios/StudiosView')),
+  },
+  {
+    path: '/people',
+    label: 'People',
+    question: 'Which durable collaborators are defined and actively running in sessions?',
+    component: lazy(() => import('../features/people/People')),
+  },
+  {
+    path: '/creative',
+    label: 'Creative',
+    question: 'Plan, ingest, edit, preview, and ship 11-stage creative productions.',
+    component: lazy(() => import('../features/creative/CreativeView')),
+    contextualStudioId: 'creative-studio',
+  },
+  {
+    path: '/social',
+    label: 'Social',
+    question: 'Compose, lint, review, schedule, and monitor brand-safe social dispatches.',
+    component: lazy(() => import('../features/social/SocialView')),
+    contextualStudioId: 'social-studio',
   },
   {
     path: '/providers',
@@ -55,3 +93,12 @@ export const DESTINATIONS: readonly Destination[] = [
     component: lazy(() => import('../features/terminal/TerminalView')),
   },
 ];
+
+export function isDestinationVisibleInNav(
+  destination: Destination,
+  surfaces: { creativeEnabled: boolean; socialEnabled: boolean },
+): boolean {
+  if (destination.contextualStudioId === 'creative-studio') return surfaces.creativeEnabled;
+  if (destination.contextualStudioId === 'social-studio') return surfaces.socialEnabled;
+  return true;
+}

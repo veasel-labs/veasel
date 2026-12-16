@@ -19,7 +19,11 @@ export type VectorIconName =
   | 'stop'
   | 'theme'
   | 'sun'
-  | 'moon';
+  | 'moon'
+  | 'studios'
+  | 'people'
+  | 'creative'
+  | 'social';
 
 const ICONS: Record<VectorIconName, ReactNode> = {
   focus: (
@@ -126,6 +130,36 @@ const ICONS: Record<VectorIconName, ReactNode> = {
     </>
   ),
   moon: <path d="M12.75 9.85A5.25 5.25 0 0 1 6.15 3.25a5.5 5.5 0 1 0 6.6 6.6Z" />,
+  studios: (
+    <>
+      <rect x="2.25" y="2.25" width="4.75" height="4.75" rx="1" />
+      <rect x="9" y="2.25" width="4.75" height="4.75" rx="1" />
+      <rect x="2.25" y="9" width="4.75" height="4.75" rx="1" />
+      <rect x="9" y="9" width="4.75" height="4.75" rx="1" />
+    </>
+  ),
+  people: (
+    <>
+      <circle cx="6" cy="5.5" r="2.25" />
+      <path d="M2.25 13.5a3.75 3.75 0 0 1 7.5 0" />
+      <circle cx="11.5" cy="6.25" r="1.75" />
+      <path d="M10.75 13.5a3 3 0 0 1 3-3" />
+    </>
+  ),
+  creative: (
+    <>
+      <rect x="2" y="3.25" width="12" height="9.5" rx="1.5" />
+      <polygon points="6.5,5.75 10.75,8 6.5,10.25" />
+    </>
+  ),
+  social: (
+    <>
+      <circle cx="4" cy="8" r="1.75" />
+      <circle cx="12" cy="4" r="1.75" />
+      <circle cx="12" cy="12" r="1.75" />
+      <path d="M5.6 7.2 10.4 4.8M5.6 8.8l4.8 2.4" />
+    </>
+  ),
 };
 
 export function VectorIcon({

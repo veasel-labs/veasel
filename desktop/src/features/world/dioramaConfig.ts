@@ -1,4 +1,4 @@
-export type DioramaSceneId = 'village' | 'studio' | 'forge';
+export type DioramaSceneId = 'village' | 'studio' | 'forge' | 'creative-studio';
 
 export type HeroArchetypeId = 'architect' | 'implementer' | 'reviewer' | 'security';
 
@@ -13,7 +13,7 @@ export interface HeroArchetype {
 }
 
 export interface VillageHotspot {
-  readonly id: 'observatory' | 'forge' | 'guild-hall' | 'library';
+  readonly id: 'observatory' | 'forge' | 'guild-hall' | 'creative-studio' | 'library';
   readonly label: string;
   readonly subtitle: string;
   readonly x: number;
@@ -21,7 +21,17 @@ export interface VillageHotspot {
   readonly width: number;
   readonly height: number;
   readonly targetScene?: DioramaSceneId;
-  readonly routePath?: '/mission-control' | '/library' | '/providers' | '/focus';
+  readonly routePath?: '/mission-control' | '/library' | '/providers' | '/focus' | '/creative' | '/social';
+  readonly accent: string;
+}
+
+export interface CreativeWorkstation {
+  readonly id: 'director-desk' | 'edit-suite' | 'motion-sound-booth' | 'social-dispatch-desk';
+  readonly label: string;
+  readonly subtitle: string;
+  readonly archetype: HeroArchetypeId;
+  readonly x: number;
+  readonly y: number;
   readonly accent: string;
 }
 
@@ -87,6 +97,15 @@ export const DIORAMA_SCENES: readonly DioramaSceneMeta[] = [
     shortcut: '3',
     artUrl: worldArtUrl('forge.webp'),
     alt: 'Isometric cutaway stone forge with CI Furnace, Merge Anvil, Patch Bench, and Release Quench Trough',
+  },
+  {
+    id: 'creative-studio',
+    label: 'Creative & Social Studio',
+    shortLabel: 'Creative',
+    subtitle: 'Media Suite, Social Dispatch & active People workstations',
+    shortcut: '4',
+    artUrl: worldArtUrl('studio.webp'),
+    alt: "Isometric Creative & Social Studio with Director's Desk, Edit Suite, Motion & Sound Booth, and Social Dispatch Desk",
   },
 ] as const;
 
@@ -191,6 +210,17 @@ export const VILLAGE_HOTSPOTS: readonly VillageHotspot[] = [
     accent: '#F0C060',
   },
   {
+    id: 'creative-studio',
+    label: 'Creative & Social Studio',
+    subtitle: 'Media Suite, Social Dispatch & People',
+    x: 17,
+    y: 34,
+    width: 19,
+    height: 28,
+    targetScene: 'creative-studio',
+    accent: '#F472B6',
+  },
+  {
     id: 'library',
     label: 'Arcane Library',
     subtitle: 'Skills, MCP & Extensions',
@@ -202,6 +232,59 @@ export const VILLAGE_HOTSPOTS: readonly VillageHotspot[] = [
     accent: '#6BD4A2',
   },
 ] as const;
+
+export const CREATIVE_STUDIO_WORKSTATIONS: readonly CreativeWorkstation[] = [
+  {
+    id: 'director-desk',
+    label: "Director's Desk",
+    subtitle: 'Creative Direction, Briefs & Storyboards',
+    archetype: 'architect',
+    x: 34,
+    y: 42,
+    accent: '#6CC4F0',
+  },
+  {
+    id: 'edit-suite',
+    label: 'Edit Suite',
+    subtitle: 'Kdenlive, FFmpeg, GIMP & Asset Assembly',
+    archetype: 'implementer',
+    x: 56,
+    y: 44,
+    accent: '#F2A949',
+  },
+  {
+    id: 'motion-sound-booth',
+    label: 'Motion & Sound Booth',
+    subtitle: 'Glaxnimate, Audacity & PXL Sprite Craft',
+    archetype: 'reviewer',
+    x: 36,
+    y: 69,
+    accent: '#57D19A',
+  },
+  {
+    id: 'social-dispatch-desk',
+    label: 'Social Dispatch Desk',
+    subtitle: 'Brand Voice, Intents & Review Inbox',
+    archetype: 'security',
+    x: 61,
+    y: 71,
+    accent: '#F472B6',
+  },
+] as const;
+
+export function resolveCreativeWorkstationId(roleOrName: string): CreativeWorkstation['id'] {
+  const hay = roleOrName.toLowerCase();
+  if (/social|brand|campaign|intent|dispatch|x\.com|twitter|thread|publish/.test(hay)) {
+    return 'social-dispatch-desk';
+  }
+  if (/motion|sound|audio|music|voice|glax|audacity|pxl|pixel|sprite|sfx/.test(hay)) {
+    return 'motion-sound-booth';
+  }
+  if (/edit|video|kdenlive|ffmpeg|render|gimp|inkscape|cut|montage|clip/.test(hay)) {
+    return 'edit-suite';
+  }
+  return 'director-desk';
+}
 
 export const STUDIO_WORKSTATIONS: readonly StudioWorkstation[] = [
   {

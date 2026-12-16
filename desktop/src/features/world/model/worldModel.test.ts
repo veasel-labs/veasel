@@ -542,7 +542,7 @@ describe('buildWorldModel', () => {
       concept: 'Project files',
       themeKey: 'files.project',
       facade: 'desk-files',
-      hrefPath: '/workspace',
+      hrefPath: '/code',
       hrefExtra: { panel: 'files', project: 'alpha' },
     });
     expect(ids).not.toContain('object:workshop');
@@ -853,7 +853,7 @@ describe('buildWorldModel', () => {
     // queued / running → character + working lamp at that house
     expect(byId['character:job:q1']?.themeKey).toBe('agent.working');
     expect(byId['character:job:q1']?.projectId).toBe('alpha');
-    expect(byId['character:job:q1']?.hrefPath).toBe('/operations');
+    expect(byId['character:job:q1']?.hrefPath).toBe('/mission-control');
     expect(byId['place:project:alpha']?.activity).toBe('working');
     expect(byId['place:project:alpha']?.hrefPath).toBe('/world');
 
@@ -1047,7 +1047,7 @@ describe('layoutWorld', () => {
       concept: 'Project directory',
       name: 'Add project',
       facade: 'project-board',
-      hrefPath: '/workspace',
+      hrefPath: '/studios',
       hrefExtra: { panel: 'projects' },
     });
     const layout = layoutWorld(model);

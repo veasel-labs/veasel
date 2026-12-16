@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusStore } from '../data/focus';
@@ -7,6 +8,13 @@ import type { FocusBridge } from '../types/focus';
 import Shell from './Shell';
 
 const mockFocusStore = vi.hoisted(() => ({ current: null as FocusStore | null }));
+const mockStudios = vi.hoisted(() => ({
+  list: [
+    { id: 'engineering', name: 'Engineering', enabled: true, surfaces: ['/focus', '/code'] },
+    { id: 'creative-studio', name: 'Creative Studio', enabled: false, surfaces: ['/creative'] },
+    { id: 'social-studio', name: 'Social Studio', enabled: false, surfaces: ['/social'] },
+  ],
+}));
 
 vi.mock('../data/veasel-focus', () => ({
   useVeaselFocusStore: () => mockFocusStore.current,
@@ -14,8 +22,11 @@ vi.mock('../data/veasel-focus', () => ({
 }));
 
 vi.mock('../data/backend', () => ({
+  requireClient: (c: unknown) => c,
   useBackend: () => ({
-    client: null,
+    client: {
+      listStudios: async () => ({ ok: true, studios: mockStudios.list }),
+    },
     backend: null,
     backendUrl: 'http://127.0.0.1:4097',
     restartBackend: async () => {},
@@ -156,5 +167,47 @@ describe('Shell routing for #/library', () => {
     expect(document.documentElement.dataset.theme).toBe(firstExpected);
     await user.click(themeToggle);
     expect(document.documentElement.dataset.theme).toBe(secondExpected);
+  });
+
+  it('mounts /studios and /people while hiding contextual /creative and /social until their studios are enabled', async () => {
+    mockStudios.list = [
+      { id: 'engineering', name: 'Engineering', enabled: true, surfaces: ['/focus', '/code'] },
+      { id: 'creative-studio', name: 'Creative Studio', enabled: false, surfaces: ['/creative'] },
+      { id: 'social-studio', name: 'Social Studio', enabled: false, surfaces: ['/social'] },
+    ];
+    window.location.hash = '#/focus';
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc1}>
+        <Shell />
+      </QueryClientProvider>,
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Destinations' });
+    await waitFor(() => {
+      expect(nav.querySelector('a[href="#/studios"]')).not.toBeNull();
+      expect(nav.querySelector('a[href="#/people"]')).not.toBeNull();
+    });
+    expect(nav.querySelector('a[href="#/creative"]')).toBeNull();
+    expect(nav.querySelector('a[href="#/social"]')).toBeNull();
+    unmount();
+
+    // Enable Creative & Social studios -> contextual links appear immediately
+    mockStudios.list = [
+      { id: 'engineering', name: 'Engineering', enabled: true, surfaces: ['/focus', '/code'] },
+      { id: 'creative-studio', name: 'Creative Studio', enabled: true, surfaces: ['/creative'] },
+      { id: 'social-studio', name: 'Social Studio', enabled: true, surfaces: ['/social'] },
+    ];
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc2}>
+        <Shell />
+      </QueryClientProvider>,
+    );
+    const nav2 = screen.getByRole('navigation', { name: 'Destinations' });
+    await waitFor(() => {
+      expect(nav2.querySelector('a[href="#/creative"]')).not.toBeNull();
+      expect(nav2.querySelector('a[href="#/social"]')).not.toBeNull();
+    });
   });
 });

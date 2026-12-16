@@ -190,7 +190,7 @@ export function DioramaRosterBar({
         })}
       </div>
 
-      <div className={styles.rosterStatusArea} aria-label="Fleet telemetry">
+      <div className={styles.rosterStatusArea} role="group" aria-label="Fleet telemetry">
         {urgentCount > 0 && urgentJumpHref ? (
           <Link className={styles.urgentJumpPill} to={urgentJumpHref} title="Jump to urgent session in Focus">
             <span className={styles.urgentPulseDot} aria-hidden="true" />

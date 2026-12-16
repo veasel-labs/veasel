@@ -1,30 +1,43 @@
 import type {
   AgentsResponse,
+  ContinuousLoopRecord,
+  CopilotProjectInstallResponse,
+  CreativeAssetRecord,
+  CreativeProjectManifest,
+  CreativeQAReport,
+  CreativeRenderJob,
+  InstallPreviewResponse,
+  InstallReceiptsResponse,
+  IntentCreateInput,
+  IntentDiffPreview,
+  IntentPatchInput,
   Job,
   JobCreateRequest,
   JobRegistry,
   LibrarySkillsResponse,
-  InstallPreviewResponse,
-  InstallReceiptsResponse,
-  CopilotProjectInstallResponse,
-  LoopListResponse,
-  LoopStatusResponse,
-  LoopHistoryResponse,
   LoopAuditResponse,
   LoopCostResponse,
+  LoopHistoryResponse,
+  LoopListResponse,
+  LoopStatusResponse,
+  LoopTickOutcome,
+  LoopWorkspaceLease,
+  McpProvidersResponse,
   MemoryListResponse,
   MemoryReadResponse,
   MemorySearchResponse,
   MemoryWriteResponse,
-  McpProvidersResponse,
   MessageResponse,
   ModelsResponse,
+  MunderImportPreviewResponse,
   PeopleResponse,
-  PersonResponse,
+  Person,
   PersonBindingsResponse,
+  PersonResponse,
   PersonSessionResponse,
   PersonSessionsResponse,
-  Person,
+  PersonStartResponse,
+  PersistentIntent,
   ProjectGitDiffResponse,
   ProjectGitLogResponse,
   ProjectGitShowResponse,
@@ -32,6 +45,24 @@ import type {
   ProjectListResponse,
   ProvidersResponse,
   SelfcheckResponse,
+  SocialAccount,
+  SocialBrandProfile,
+  SocialCampaignItem,
+  SocialCostEstimateInput,
+  SocialCostEstimateResult,
+  SocialExperimentRecord,
+  SocialLintResult,
+  SocialMetricRecord,
+  SocialPauseStatus,
+  SocialPlatformAdapter,
+  StudioCreateInput,
+  StudioDoctorReport,
+  StudioListResponse,
+  StudioPatchInput,
+  StudioResponse,
+  StudioSetupInput,
+  StudioSetupResult,
+  StudioUninstallResult,
   SwarmActionResponse,
   SwarmListResponse,
   SwarmRecipesResponse,
@@ -41,20 +72,19 @@ import type {
   WorkspaceFileListResponse,
   WorkspaceFileReadResponse,
   WorkspaceFileSearchResponse,
-  WorkspacePacksResponse,
   WorkspacePackActivateResponse,
   WorkspacePackSaveResponse,
+  WorkspacePacksResponse,
 } from './contracts';
 import { toEnvelope, type CommandEnvelope } from './envelope';
 import { ApiError, kindForStatus } from './errors';
 import type { OperationOf, PathWith, ResponseOf, SubBody, SubCommand, SubFamily } from './schema';
 
 /**
- * Typed client for `agent-toolkit serve`. V owns all domain state; this
- * module owns transport, envelope decoding and typed errors only.
+ * Typed client for the Veasel V backend (`docs/openapi.yaml` via `/api/v1/*` proxy).
+ * V owns all domain state; this module owns transport, envelope decoding and typed errors only.
  */
 
-/** GET report routes that answer with a command envelope. */
 export const REPORT_PATHS = {
   inventory: '/api/v1/inventory',
   doctor: '/api/v1/doctor',
@@ -63,18 +93,17 @@ export const REPORT_PATHS = {
   insights: '/api/v1/insights',
   loops: '/api/v1/loops',
   swarms: '/api/v1/swarms',
-} as const satisfies Record<string, PathWith<'get'>>;
+} as const;
 
 export type ReportKind = keyof typeof REPORT_PATHS;
 
-/** POST routes that run a whole-toolkit operation and answer with an envelope. */
 export const OPERATION_PATHS = {
   install: '/api/v1/install',
   update: '/api/v1/update',
   uninstall: '/api/v1/uninstall',
   build: '/api/v1/build',
   doctorFix: '/api/v1/doctor/fix',
-} as const satisfies Record<string, PathWith<'post'>>;
+} as const;
 
 export type OperationKind = keyof typeof OPERATION_PATHS;
 
@@ -103,7 +132,7 @@ export class ApiClient {
   }
 
   private async send(
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     options: { body?: unknown; query?: Record<string, string> } = {},
   ): Promise<Response> {
@@ -113,9 +142,6 @@ export class ApiClient {
       response = await this.fetchImpl(`${this.baseUrl}${path}${query}`, {
         method,
         headers: {
-          // First-party non-browser client mark (V is_first_party_mutation):
-          // browsers cannot send it cross-origin without a preflight the
-          // server never answers, so loopback mutations stay first-party.
           'x-atk-desktop': '1',
           'content-type': 'application/json',
         },
@@ -135,7 +161,7 @@ export class ApiClient {
   }
 
   private async json<T>(
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     options?: { body?: unknown; query?: Record<string, string> },
   ): Promise<T> {
@@ -160,16 +186,16 @@ export class ApiClient {
     return this.json('GET', '/api/v1/health' satisfies PathWith<'get'>);
   }
 
-  version(): Promise<ResponseOf<OperationOf<'/api/v1/version', 'get'>, VersionResponse>> {
-    return this.json('GET', '/api/v1/version' satisfies PathWith<'get'>);
+  version(): Promise<VersionResponse> {
+    return this.json('GET', '/api/v1/version');
   }
 
-  selfcheck(): Promise<ResponseOf<OperationOf<'/api/v1/selfcheck', 'get'>, SelfcheckResponse>> {
-    return this.json('GET', '/api/v1/selfcheck' satisfies PathWith<'get'>);
+  selfcheck(): Promise<SelfcheckResponse> {
+    return this.json('GET', '/api/v1/selfcheck');
   }
 
   async help(): Promise<string> {
-    const response = await this.send('GET', '/api/v1/help' satisfies PathWith<'get'>);
+    const response = await this.send('GET', '/api/v1/help');
     return response.text();
   }
 
@@ -182,13 +208,13 @@ export class ApiClient {
   }
 
   async installPreview(tools?: readonly string[]): Promise<InstallPreviewResponse> {
-    return this.json<InstallPreviewResponse>('GET', '/api/v1/install/preview' satisfies PathWith<'get'>, {
+    return this.json<InstallPreviewResponse>('GET', '/api/v1/install/preview', {
       query: tools?.length ? { tools: tools.join(',') } : undefined,
     });
   }
 
   async installReviewed(tools: readonly string[]): Promise<InstallPreviewResponse> {
-    return this.json<InstallPreviewResponse>('POST', '/api/v1/install/reviewed' satisfies PathWith<'post'>, {
+    return this.json<InstallPreviewResponse>('POST', '/api/v1/install/reviewed', {
       body: { tools },
     });
   }
@@ -198,13 +224,9 @@ export class ApiClient {
     project: string,
     action: 'install' | 'remove' = 'install',
   ): Promise<CopilotProjectInstallResponse> {
-    return this.json<CopilotProjectInstallResponse>(
-      'GET',
-      '/api/v1/install/copilot-project/preview' satisfies PathWith<'get'>,
-      {
-        query: { workspace, project, action },
-      },
-    );
+    return this.json<CopilotProjectInstallResponse>('GET', '/api/v1/install/copilot-project/preview', {
+      query: { workspace, project, action },
+    });
   }
 
   async copilotProjectInstallReviewed(
@@ -213,83 +235,73 @@ export class ApiClient {
     action: 'install' | 'remove',
     reviewToken: string,
   ): Promise<CopilotProjectInstallResponse> {
-    return this.json<CopilotProjectInstallResponse>(
-      'POST',
-      '/api/v1/install/copilot-project/reviewed' satisfies PathWith<'post'>,
-      {
-        body: { workspace, project, action, review_token: reviewToken },
-      },
-    );
+    return this.json<CopilotProjectInstallResponse>('POST', '/api/v1/install/copilot-project/reviewed', {
+      body: { workspace, project, action, review_token: reviewToken },
+    });
   }
 
   async installReceipts(): Promise<InstallReceiptsResponse> {
-    return this.json<InstallReceiptsResponse>('GET', '/api/v1/install/receipts' satisfies PathWith<'get'>);
+    return this.json<InstallReceiptsResponse>('GET', '/api/v1/install/receipts');
   }
 
   async uninstallPreview(): Promise<InstallPreviewResponse> {
-    return this.json<InstallPreviewResponse>('GET', '/api/v1/uninstall/preview' satisfies PathWith<'get'>);
+    return this.json<InstallPreviewResponse>('GET', '/api/v1/uninstall/preview');
   }
 
   async uninstallReviewed(reviewToken: string): Promise<InstallPreviewResponse> {
-    return this.json<InstallPreviewResponse>('POST', '/api/v1/uninstall/reviewed' satisfies PathWith<'post'>, {
+    return this.json<InstallPreviewResponse>('POST', '/api/v1/uninstall/reviewed', {
       query: { review_token: reviewToken },
     });
   }
 
-  mcpProviders(): Promise<ResponseOf<OperationOf<'/api/v1/mcp/providers', 'get'>, McpProvidersResponse>> {
-    return this.json('GET', '/api/v1/mcp/providers' satisfies PathWith<'get'>);
+  mcpProviders(): Promise<McpProvidersResponse> {
+    return this.json('GET', '/api/v1/mcp/providers');
   }
 
-  /**
-   * Run an allowlisted subcommand of a command family. `sub` and `body` are
-   * typed from the OpenAPI enum and request DTO for that family; the server
-   * rejects unknown subcommands (404) and invalid fields (400).
-   */
   async sub<F extends SubFamily>(family: F, sub: SubCommand<F>, body?: SubBody<F>): Promise<CommandEnvelope> {
     const path = fillPath('/api/v1/{family}/{sub}', { family, sub: String(sub) });
     return toEnvelope(await this.json<unknown>('POST', path, { body: body ?? {} }));
   }
 
-  jobs(): Promise<ResponseOf<OperationOf<'/api/v1/jobs', 'get'>, JobRegistry>> {
-    return this.json('GET', '/api/v1/jobs' satisfies PathWith<'get'>);
+  jobs(): Promise<JobRegistry> {
+    return this.json('GET', '/api/v1/jobs');
   }
 
-  job(id: string): Promise<ResponseOf<OperationOf<'/api/v1/jobs/{id}', 'get'>, Job>> {
-    return this.json('GET', fillPath('/api/v1/jobs/{id}' satisfies PathWith<'get'>, { id }));
+  job(id: string): Promise<Job> {
+    return this.json('GET', fillPath('/api/v1/jobs/{id}', { id }));
   }
 
   createJob(request: JobCreateRequest): Promise<Job> {
-    return this.json('POST', '/api/v1/jobs' satisfies PathWith<'post'>, { body: request });
+    return this.json('POST', '/api/v1/jobs', { body: request });
   }
 
   getJob(id: string): Promise<Job> {
-    return this.json('GET', fillPath('/api/v1/jobs/{id}' satisfies PathWith<'get'>, { id }));
+    return this.json('GET', fillPath('/api/v1/jobs/{id}', { id }));
   }
 
   cancelJob(id: string): Promise<Job> {
-    return this.json('POST', fillPath('/api/v1/jobs/{id}/cancel' satisfies PathWith<'post'>, { id }));
+    return this.json('POST', fillPath('/api/v1/jobs/{id}/cancel', { id }));
   }
 
-  retryJob(id: string): Promise<ResponseOf<OperationOf<'/api/v1/jobs/{id}/retry', 'post'>, Job>> {
-    return this.json('POST', fillPath('/api/v1/jobs/{id}/retry' satisfies PathWith<'post'>, { id }));
+  retryJob(id: string): Promise<Job> {
+    return this.json('POST', fillPath('/api/v1/jobs/{id}/retry', { id }));
   }
 
   deleteJob(id: string, force = false): Promise<MessageResponse> {
-    return this.json('DELETE', fillPath('/api/v1/jobs/{id}' satisfies PathWith<'delete'>, { id }), {
+    return this.json('DELETE', fillPath('/api/v1/jobs/{id}', { id }), {
       query: force ? { force: 'true' } : undefined,
     });
   }
 
   async jobLog(id: string): Promise<string> {
-    const response = await this.send('GET', fillPath('/api/v1/jobs/{id}/log' satisfies PathWith<'get'>, { id }));
+    const response = await this.send('GET', fillPath('/api/v1/jobs/{id}/log', { id }));
     return response.text();
   }
 
   jobEventsUrl(id: string): string {
-    return `${this.baseUrl}${fillPath('/api/v1/jobs/{id}/events' satisfies PathWith<'get'>, { id })}`;
+    return `${this.baseUrl}${fillPath('/api/v1/jobs/{id}/events', { id })}`;
   }
 
-  /** Global bus (`GET /api/v1/events`). EventSource sends Last-Event-ID; `since`/`after` for our reopen. */
   eventsUrl(options: { types?: string; since?: number; after?: string } = {}): string {
     const path = '/api/v1/events' satisfies PathWith<'get'>;
     const query = new URLSearchParams();
@@ -301,13 +313,13 @@ export class ApiClient {
   }
 
   listMemory(query?: { workspace?: string }): Promise<MemoryListResponse> {
-    return this.json('GET', '/api/v1/memory' satisfies PathWith<'get'>, {
+    return this.json('GET', '/api/v1/memory', {
       query: query?.workspace ? { workspace: query.workspace } : undefined,
     });
   }
 
   searchMemory(q: string, query?: { workspace?: string }): Promise<MemorySearchResponse> {
-    return this.json('GET', '/api/v1/memory/hits' satisfies PathWith<'get'>, {
+    return this.json('GET', '/api/v1/memory/hits', {
       query: {
         q,
         ...(query?.workspace ? { workspace: query.workspace } : {}),
@@ -316,7 +328,7 @@ export class ApiClient {
   }
 
   readMemoryFile(path: string, query?: { workspace?: string }): Promise<MemoryReadResponse> {
-    return this.json('GET', '/api/v1/memory/file' satisfies PathWith<'get'>, {
+    return this.json('GET', '/api/v1/memory/file', {
       query: {
         path,
         ...(query?.workspace ? { workspace: query.workspace } : {}),
@@ -330,16 +342,15 @@ export class ApiClient {
     content: string;
     workspace?: string;
   }): Promise<MemoryWriteResponse> {
-    return this.json('POST', '/api/v1/memory/file' satisfies PathWith<'post'>, { body });
+    return this.json('POST', '/api/v1/memory/file', { body });
   }
 
   editMemoryFile(body: { path: string; content: string; workspace?: string }): Promise<MemoryWriteResponse> {
-    // OpenAPI documents PUT; PathWith<'get'> anchors the template until put is in PathWith.
     return this.json('PUT', '/api/v1/memory/file', { body });
   }
 
   archiveMemoryFile(body: { path: string; workspace?: string }): Promise<MemoryWriteResponse> {
-    return this.json('POST', '/api/v1/memory/file/archive' satisfies PathWith<'post'>, { body });
+    return this.json('POST', '/api/v1/memory/file/archive', { body });
   }
 
   listFiles(query?: {
@@ -353,13 +364,13 @@ export class ApiClient {
     if (query?.depth) params.depth = query.depth;
     if (query?.workspace) params.workspace = query.workspace;
     if (query?.project) params.project = query.project;
-    return this.json('GET', '/api/v1/files' satisfies PathWith<'get'>, {
+    return this.json('GET', '/api/v1/files', {
       query: Object.keys(params).length ? params : undefined,
     });
   }
 
   searchFiles(q: string, query?: { workspace?: string; project?: string }): Promise<WorkspaceFileSearchResponse> {
-    return this.json('GET', '/api/v1/files/hits' satisfies PathWith<'get'>, {
+    return this.json('GET', '/api/v1/files/hits', {
       query: {
         q,
         ...(query?.workspace ? { workspace: query.workspace } : {}),
@@ -369,7 +380,7 @@ export class ApiClient {
   }
 
   readFile(path: string, query?: { workspace?: string; project?: string }): Promise<WorkspaceFileReadResponse> {
-    return this.json('GET', '/api/v1/files/content' satisfies PathWith<'get'>, {
+    return this.json('GET', '/api/v1/files/content', {
       query: {
         path,
         ...(query?.workspace ? { workspace: query.workspace } : {}),
@@ -379,59 +390,47 @@ export class ApiClient {
   }
 
   async loopStatus(name: string): Promise<CommandEnvelope> {
-    return toEnvelope(
-      await this.json<unknown>('GET', fillPath('/api/v1/loops/{name}/status' satisfies PathWith<'get'>, { name })),
-    );
+    return toEnvelope(await this.json<unknown>('GET', fillPath('/api/v1/loops/{name}/status', { name })));
   }
 
-  loops(): Promise<ResponseOf<OperationOf<'/api/v1/loops', 'get'>, LoopListResponse>> {
+  loops(): Promise<LoopListResponse> {
     return this.json('GET', '/api/v1/loops' satisfies PathWith<'get'>);
   }
 
-  loopStatusTyped(
-    name: string,
-  ): Promise<ResponseOf<OperationOf<'/api/v1/loops/{name}/status', 'get'>, LoopStatusResponse>> {
-    return this.json('GET', fillPath('/api/v1/loops/{name}/status' satisfies PathWith<'get'>, { name }));
+  loopStatusTyped(name: string): Promise<LoopStatusResponse> {
+    return this.json('GET', fillPath('/api/v1/loops/{name}/status', { name }));
   }
 
-  loopHistory(
-    name: string,
-  ): Promise<ResponseOf<OperationOf<'/api/v1/loops/{name}/history', 'get'>, LoopHistoryResponse>> {
-    return this.json('GET', fillPath('/api/v1/loops/{name}/history' satisfies PathWith<'get'>, { name }));
+  loopHistory(name: string): Promise<LoopHistoryResponse> {
+    return this.json('GET', fillPath('/api/v1/loops/{name}/history', { name }));
   }
 
-  loopAudit(name: string): Promise<ResponseOf<OperationOf<'/api/v1/loops/{name}/audit', 'get'>, LoopAuditResponse>> {
-    return this.json('GET', fillPath('/api/v1/loops/{name}/audit' satisfies PathWith<'get'>, { name }));
+  loopAudit(name: string): Promise<LoopAuditResponse> {
+    return this.json('GET', fillPath('/api/v1/loops/{name}/audit', { name }));
   }
 
-  loopCost(name: string): Promise<ResponseOf<OperationOf<'/api/v1/loops/{name}/cost', 'get'>, LoopCostResponse>> {
-    return this.json('GET', fillPath('/api/v1/loops/{name}/cost' satisfies PathWith<'get'>, { name }));
+  loopCost(name: string): Promise<LoopCostResponse> {
+    return this.json('GET', fillPath('/api/v1/loops/{name}/cost', { name }));
   }
 
   runLoop(name: string): Promise<Job> {
-    return this.json('POST', fillPath('/api/v1/loops/{name}/run' satisfies PathWith<'post'>, { name }));
+    return this.json('POST', fillPath('/api/v1/loops/{name}/run', { name }));
   }
 
   async scheduleLoop(name: string): Promise<CommandEnvelope> {
-    return toEnvelope(
-      await this.json<unknown>('POST', fillPath('/api/v1/loops/{name}/schedule' satisfies PathWith<'post'>, { name })),
-    );
+    return toEnvelope(await this.json<unknown>('POST', fillPath('/api/v1/loops/{name}/schedule', { name })));
   }
 
-  agents(): Promise<ResponseOf<OperationOf<'/api/v1/agents', 'get'>, AgentsResponse>> {
-    return this.json('GET', '/api/v1/agents' satisfies PathWith<'get'>);
+  agents(): Promise<AgentsResponse> {
+    return this.json('GET', '/api/v1/agents');
   }
 
-  librarySkills(): Promise<ResponseOf<OperationOf<'/api/v1/skills/catalog', 'get'>, LibrarySkillsResponse>> {
-    return this.json('GET', '/api/v1/skills/catalog' satisfies PathWith<'get'>);
-  }
-
-  people(workspace: string): Promise<PeopleResponse> {
-    return this.json('GET', '/api/v1/people' satisfies PathWith<'get'>, { query: { workspace } });
+  librarySkills(): Promise<LibrarySkillsResponse> {
+    return this.json('GET', '/api/v1/skills/catalog');
   }
 
   projects(workspace: string): Promise<ProjectListResponse> {
-    return this.json('GET', '/api/v1/projects' satisfies PathWith<'get'>, { query: { workspace } });
+    return this.json('GET', '/api/v1/projects', { query: { workspace } });
   }
 
   projectGitStatus(workspace: string, projectId: string): Promise<ProjectGitStatusResponse> {
@@ -489,11 +488,11 @@ export class ApiClient {
   }
 
   workspacePacks(workspace: string): Promise<WorkspacePacksResponse> {
-    return this.json('GET', '/api/v1/workspace/packs/list' satisfies PathWith<'get'>, { query: { workspace } });
+    return this.json('GET', '/api/v1/workspace/packs/list', { query: { workspace } });
   }
 
   activateWorkspacePack(workspace: string, pack_path: string): Promise<WorkspacePackActivateResponse> {
-    return this.json('POST', '/api/v1/workspace/packs/activate' satisfies PathWith<'post'>, {
+    return this.json('POST', '/api/v1/workspace/packs/activate', {
       body: { workspace, pack_path },
     });
   }
@@ -507,7 +506,15 @@ export class ApiClient {
     projects: string[];
     notes: string;
   }): Promise<WorkspacePackSaveResponse> {
-    return this.json('POST', '/api/v1/workspace/packs/save' satisfies PathWith<'post'>, { body: input });
+    return this.json('POST', '/api/v1/workspace/packs/save', { body: input });
+  }
+
+  // --- Durable People & Non-Colliding PersonSession API (/api/v1/people*) ---
+
+  people(workspace: string, includeArchived = true): Promise<PeopleResponse> {
+    return this.json('GET', '/api/v1/people' satisfies PathWith<'get'>, {
+      query: { workspace, ...(includeArchived ? { include_archived: 'true' } : {}) },
+    });
   }
 
   personBindings(workspace: string): Promise<PersonBindingsResponse> {
@@ -546,8 +553,41 @@ export class ApiClient {
     });
   }
 
-  personSessions(workspace: string): Promise<PersonSessionsResponse> {
-    return this.json('GET', '/api/v1/sessions' satisfies PathWith<'get'>, { query: { workspace } });
+  restorePerson(workspace: string, id: string): Promise<PersonResponse> {
+    return this.json('POST', fillPath('/api/v1/people/{id}/restore' satisfies PathWith<'post'>, { id }), {
+      body: { workspace },
+    });
+  }
+
+  previewMunderImport(payload: { raw?: string; hire?: Record<string, unknown> }): Promise<MunderImportPreviewResponse> {
+    return this.json('POST', '/api/v1/people/import/munder-preview' satisfies PathWith<'post'>, { body: payload });
+  }
+
+  applyMunderImport(
+    workspace: string,
+    payload: { raw?: string; hire?: Record<string, unknown>; person?: Person },
+  ): Promise<PersonResponse> {
+    return this.json('POST', '/api/v1/people/import/munder' satisfies PathWith<'post'>, {
+      body: { workspace, ...payload },
+    });
+  }
+
+  startPersonSession(
+    id: string,
+    input: { workspace: string; project_id?: string; provider?: string; model?: string; pty_id?: string },
+  ): Promise<PersonStartResponse> {
+    return this.json('POST', fillPath('/api/v1/people/{id}/start' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  personSessions(workspace: string, personId?: string): Promise<PersonSessionsResponse> {
+    const query: Record<string, string> = {};
+    if (workspace) query.workspace = workspace;
+    if (personId) query.person_id = personId;
+    return this.json('GET', '/api/v1/people/sessions' satisfies PathWith<'get'>, {
+      query: Object.keys(query).length ? query : undefined,
+    });
   }
 
   createPersonSession(input: {
@@ -557,7 +597,7 @@ export class ApiClient {
     provider: string;
     model: string;
   }): Promise<PersonSessionResponse> {
-    return this.json('POST', '/api/v1/sessions' satisfies PathWith<'post'>, { body: input });
+    return this.json('POST', '/api/v1/people/sessions' satisfies PathWith<'post'>, { body: input });
   }
 
   updatePersonSession(
@@ -565,51 +605,481 @@ export class ApiClient {
     id: string,
     status: 'running' | 'completed' | 'failed' | 'stopped' | 'timed_out' | 'interrupted',
     exit_code = -1,
+    pty_id = '',
   ): Promise<PersonSessionResponse> {
-    return this.json('POST', fillPath('/api/v1/sessions/{id}/status' satisfies PathWith<'post'>, { id }), {
-      body: { workspace, status, exit_code },
+    return this.json('POST', fillPath('/api/v1/people/sessions/{id}/status' satisfies PathWith<'post'>, { id }), {
+      body: { workspace, status, exit_code, ...(pty_id ? { pty_id } : {}) },
     });
   }
 
-  tools(): Promise<ResponseOf<OperationOf<'/api/v1/tools', 'get'>, ToolsResponse>> {
-    return this.json('GET', '/api/v1/tools' satisfies PathWith<'get'>);
+  stopPersonSession(id: string): Promise<PersonSessionResponse> {
+    return this.json('POST', fillPath('/api/v1/people/sessions/{id}/stop' satisfies PathWith<'post'>, { id }), {
+      body: {},
+    });
   }
 
-  providers(): Promise<ResponseOf<OperationOf<'/api/v1/providers', 'get'>, ProvidersResponse>> {
-    return this.json('GET', '/api/v1/providers' satisfies PathWith<'get'>);
+  // --- Studio Profiles, Doctor, Setup & Non-Destructive Uninstall (/api/v1/studios*) ---
+
+  listStudios(workspace?: string): Promise<StudioListResponse> {
+    return this.json('GET', '/api/v1/studios' satisfies PathWith<'get'>, {
+      query: workspace ? { workspace } : undefined,
+    });
   }
 
-  models(): Promise<ResponseOf<OperationOf<'/api/v1/models', 'get'>, ModelsResponse>> {
-    return this.json('GET', '/api/v1/models' satisfies PathWith<'get'>);
+  createStudio(input: StudioCreateInput): Promise<StudioResponse> {
+    return this.json('POST', '/api/v1/studios' satisfies PathWith<'post'>, { body: input });
   }
 
-  swarms(): Promise<ResponseOf<OperationOf<'/api/v1/swarms', 'get'>, SwarmListResponse>> {
-    return this.json('GET', '/api/v1/swarms' satisfies PathWith<'get'>);
+  getStudio(id: string, workspace?: string): Promise<StudioResponse> {
+    return this.json('GET', fillPath('/api/v1/studios/{id}' satisfies PathWith<'get'>, { id }), {
+      query: workspace ? { workspace } : undefined,
+    });
   }
 
-  swarmRecipes(): Promise<ResponseOf<OperationOf<'/api/v1/swarms/recipes', 'get'>, SwarmRecipesResponse>> {
-    return this.json('GET', '/api/v1/swarms/recipes' satisfies PathWith<'get'>);
+  patchStudio(id: string, patch: StudioPatchInput): Promise<StudioResponse> {
+    return this.json('PATCH', fillPath('/api/v1/studios/{id}' satisfies PathWith<'patch'>, { id }), {
+      body: patch,
+    });
   }
 
-  swarmRun(id: string): Promise<ResponseOf<OperationOf<'/api/v1/swarms/runs/{id}', 'get'>, SwarmRunResponse>> {
-    return this.json('GET', fillPath('/api/v1/swarms/runs/{id}' satisfies PathWith<'get'>, { id }));
+  deleteStudio(id: string, workspace?: string): Promise<{ ok: boolean; deleted: string }> {
+    return this.json('DELETE', fillPath('/api/v1/studios/{id}' satisfies PathWith<'delete'>, { id }), {
+      query: workspace ? { workspace } : undefined,
+    });
   }
 
-  approveSwarm(
+  studioDoctor(id: string, workspace?: string): Promise<StudioDoctorReport> {
+    return this.json('GET', fillPath('/api/v1/studios/{id}/doctor' satisfies PathWith<'get'>, { id }), {
+      query: workspace ? { workspace } : undefined,
+    });
+  }
+
+  setupStudio(id: string, input: StudioSetupInput = {}): Promise<StudioSetupResult> {
+    return this.json('POST', fillPath('/api/v1/studios/{id}/setup' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  uninstallStudio(id: string, workspace?: string): Promise<StudioUninstallResult> {
+    return this.json('POST', fillPath('/api/v1/studios/{id}/uninstall' satisfies PathWith<'post'>, { id }), {
+      body: workspace ? { workspace } : {},
+    });
+  }
+
+  // --- Persistent Intent Stack (/api/v1/intents*) ---
+
+  listIntents(workspace?: string): Promise<{ ok: boolean; intents: PersistentIntent[] }> {
+    return this.json('GET', '/api/v1/intents' satisfies PathWith<'get'>, {
+      query: workspace ? { workspace } : undefined,
+    });
+  }
+
+  createIntent(input: IntentCreateInput): Promise<{ ok: boolean; intent: PersistentIntent }> {
+    return this.json('POST', '/api/v1/intents' satisfies PathWith<'post'>, { body: input });
+  }
+
+  getIntent(id: string): Promise<{ ok: boolean; intent: PersistentIntent }> {
+    return this.json('GET', fillPath('/api/v1/intents/{id}' satisfies PathWith<'get'>, { id }));
+  }
+
+  patchIntent(id: string, patch: IntentPatchInput): Promise<{ ok: boolean; intent: PersistentIntent }> {
+    return this.json('PATCH', fillPath('/api/v1/intents/{id}' satisfies PathWith<'patch'>, { id }), { body: patch });
+  }
+
+  deleteIntent(id: string): Promise<{ ok: boolean; deleted: string }> {
+    return this.json('DELETE', fillPath('/api/v1/intents/{id}' satisfies PathWith<'delete'>, { id }));
+  }
+
+  pauseIntent(id: string): Promise<{ ok: boolean; intent: PersistentIntent }> {
+    return this.json('POST', fillPath('/api/v1/intents/{id}/pause' satisfies PathWith<'post'>, { id }), { body: {} });
+  }
+
+  resumeIntent(id: string): Promise<{ ok: boolean; intent: PersistentIntent }> {
+    return this.json('POST', fillPath('/api/v1/intents/{id}/resume' satisfies PathWith<'post'>, { id }), { body: {} });
+  }
+
+  reprioritizeIntent(id: string, priority: number): Promise<{ ok: boolean; intent: PersistentIntent }> {
+    return this.json('POST', fillPath('/api/v1/intents/{id}/reprioritize' satisfies PathWith<'post'>, { id }), {
+      body: { priority },
+    });
+  }
+
+  parseIntentDiff(instruction: string, intentId?: string): Promise<IntentDiffPreview> {
+    return this.json('POST', '/api/v1/intents/parse-diff' satisfies PathWith<'post'>, {
+      body: { instruction, ...(intentId ? { intent_id: intentId } : {}) },
+    });
+  }
+
+  applyIntentDiff(id: string, instruction: string): Promise<{ ok: boolean; intent: PersistentIntent }> {
+    return this.json('POST', fillPath('/api/v1/intents/{id}/apply-diff' satisfies PathWith<'post'>, { id }), {
+      body: { instruction },
+    });
+  }
+
+  // --- Creative Studio (/api/v1/creative*) ---
+
+  listCreativeProjects(root?: string): Promise<{ ok: boolean; projects: CreativeProjectManifest[] }> {
+    return this.json('GET', '/api/v1/creative/projects' satisfies PathWith<'get'>, {
+      query: root ? { root } : undefined,
+    });
+  }
+
+  createCreativeProject(input: {
+    id?: string;
+    title: string;
+    root_path: string;
+    goal_id?: string;
+    intent_id?: string;
+    brand_id?: string;
+    aspect_ratio?: string;
+  }): Promise<{ ok: boolean; project: CreativeProjectManifest }> {
+    return this.json('POST', '/api/v1/creative/projects' satisfies PathWith<'post'>, { body: input });
+  }
+
+  getCreativeProject(id: string): Promise<{ ok: boolean; project: CreativeProjectManifest }> {
+    return this.json('GET', fillPath('/api/v1/creative/projects/{id}' satisfies PathWith<'get'>, { id }));
+  }
+
+  patchCreativeProject(
     id: string,
-  ): Promise<ResponseOf<OperationOf<'/api/v1/swarms/runs/{id}/approve', 'post'>, SwarmActionResponse>> {
-    return this.json('POST', fillPath('/api/v1/swarms/runs/{id}/approve' satisfies PathWith<'post'>, { id }));
+    patch: { title?: string; stage?: string; goal_id?: string; intent_id?: string; brand_id?: string },
+  ): Promise<{ ok: boolean; project: CreativeProjectManifest }> {
+    return this.json('PATCH', fillPath('/api/v1/creative/projects/{id}' satisfies PathWith<'patch'>, { id }), {
+      body: patch,
+    });
   }
 
-  rejectSwarm(
+  ingestCreativeSource(
     id: string,
-  ): Promise<ResponseOf<OperationOf<'/api/v1/swarms/runs/{id}/reject', 'post'>, SwarmActionResponse>> {
-    return this.json('POST', fillPath('/api/v1/swarms/runs/{id}/reject' satisfies PathWith<'post'>, { id }));
+    input: { rel_path: string; rights_status?: string; origin?: string },
+  ): Promise<{ ok: boolean; project: CreativeProjectManifest }> {
+    return this.json('POST', fillPath('/api/v1/creative/projects/{id}/ingest' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
   }
 
-  stopSwarm(
+  startCreativeRender(
     id: string,
-  ): Promise<ResponseOf<OperationOf<'/api/v1/swarms/runs/{id}/stop', 'post'>, SwarmActionResponse>> {
-    return this.json('POST', fillPath('/api/v1/swarms/runs/{id}/stop' satisfies PathWith<'post'>, { id }));
+    input: {
+      job_kind: string;
+      input_path: string;
+      output_path: string;
+      dry_run?: boolean;
+      min_free_bytes?: number;
+    },
+  ): Promise<{ ok: boolean; job: CreativeRenderJob }> {
+    return this.json('POST', fillPath('/api/v1/creative/projects/{id}/render' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  getCreativeRenderJob(id: string, jobId: string): Promise<{ ok: boolean; job: CreativeRenderJob }> {
+    return this.json(
+      'GET',
+      fillPath('/api/v1/creative/projects/{id}/render/{job_id}' satisfies PathWith<'get'>, { id, job_id: jobId }),
+    );
+  }
+
+  cancelCreativeRenderJob(id: string, jobId: string): Promise<{ ok: boolean; job: CreativeRenderJob }> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/creative/projects/{id}/render/{job_id}/cancel' satisfies PathWith<'post'>, {
+        id,
+        job_id: jobId,
+      }),
+      { body: {} },
+    );
+  }
+
+  runCreativeQa(id: string, artifactPath?: string): Promise<CreativeQAReport> {
+    return this.json('POST', fillPath('/api/v1/creative/projects/{id}/qa' satisfies PathWith<'post'>, { id }), {
+      body: artifactPath ? { artifact_path: artifactPath } : {},
+    });
+  }
+
+  creativeMediaUrl(id: string, relPath: string): string {
+    const path = fillPath('/api/v1/creative/projects/{id}/media' satisfies PathWith<'get'>, { id });
+    return `${this.baseUrl}${path}?${new URLSearchParams({ path: relPath }).toString()}`;
+  }
+
+  searchCreativeAssets(query?: {
+    q?: string;
+    rights?: string;
+    mime?: string;
+  }): Promise<{ ok: boolean; assets: CreativeAssetRecord[] }> {
+    const params: Record<string, string> = {};
+    if (query?.q) params.q = query.q;
+    if (query?.rights) params.rights = query.rights;
+    if (query?.mime) params.mime = query.mime;
+    return this.json('GET', '/api/v1/creative/assets' satisfies PathWith<'get'>, {
+      query: Object.keys(params).length ? params : undefined,
+    });
+  }
+
+  scanCreativeAssets(input: {
+    root_path: string;
+    project_id?: string;
+    origin_repo?: string;
+    license?: string;
+    rights_status?: string;
+  }): Promise<{ ok: boolean; indexed: number; assets: CreativeAssetRecord[] }> {
+    return this.json('POST', '/api/v1/creative/assets/scan' satisfies PathWith<'post'>, { body: input });
+  }
+
+  // --- Social Studio (/api/v1/social*) ---
+
+  listSocialAdapters(): Promise<{ ok: boolean; adapters: SocialPlatformAdapter[] }> {
+    return this.json('GET', '/api/v1/social/adapters' satisfies PathWith<'get'>);
+  }
+
+  listSocialAccounts(): Promise<{ ok: boolean; accounts: SocialAccount[] }> {
+    return this.json('GET', '/api/v1/social/accounts' satisfies PathWith<'get'>);
+  }
+
+  upsertSocialAccount(input: {
+    id: string;
+    platform: string;
+    handle: string;
+    auto_reply_enabled?: boolean;
+  }): Promise<{ ok: boolean; account: SocialAccount }> {
+    return this.json('POST', '/api/v1/social/accounts' satisfies PathWith<'post'>, { body: input });
+  }
+
+  verifySocialAccount(id: string): Promise<{ ok: boolean; account: SocialAccount }> {
+    return this.json('POST', fillPath('/api/v1/social/accounts/{id}/verify' satisfies PathWith<'post'>, { id }), {
+      body: {},
+    });
+  }
+
+  pauseSocialAccount(id: string, paused = true): Promise<{ ok: boolean; account: SocialAccount }> {
+    return this.json('POST', fillPath('/api/v1/social/accounts/{id}/pause' satisfies PathWith<'post'>, { id }), {
+      body: { paused },
+    });
+  }
+
+  estimateSocialCost(input: SocialCostEstimateInput): Promise<SocialCostEstimateResult> {
+    return this.json('POST', '/api/v1/social/cost-estimate' satisfies PathWith<'post'>, { body: input });
+  }
+
+  listSocialBrands(workspace?: string): Promise<{ ok: boolean; brands: SocialBrandProfile[] }> {
+    return this.json('GET', '/api/v1/social/brands' satisfies PathWith<'get'>, {
+      query: workspace ? { workspace } : undefined,
+    });
+  }
+
+  putSocialBrand(
+    id: string,
+    workspace: string,
+    brand: Partial<SocialBrandProfile>,
+  ): Promise<{ ok: boolean; brand: SocialBrandProfile }> {
+    return this.json('PUT', fillPath('/api/v1/social/brands/{id}' satisfies PathWith<'put'>, { id }), {
+      body: { workspace, ...brand },
+    });
+  }
+
+  lintSocialBrandCopy(
+    id: string,
+    input: { workspace?: string; text: string; source_ref?: string },
+  ): Promise<SocialLintResult> {
+    return this.json('POST', fillPath('/api/v1/social/brands/{id}/lint' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  recordSocialBrandFeedback(
+    id: string,
+    input: { workspace: string; original: string; edited: string; reason: string },
+  ): Promise<{ ok: boolean; count: number }> {
+    return this.json('POST', fillPath('/api/v1/social/brands/{id}/feedback' satisfies PathWith<'post'>, { id }), {
+      body: input,
+    });
+  }
+
+  getSocialStatus(): Promise<SocialPauseStatus> {
+    return this.json('GET', '/api/v1/social/status' satisfies PathWith<'get'>);
+  }
+
+  pauseSocialGlobal(reason?: string): Promise<SocialPauseStatus> {
+    return this.json('POST', '/api/v1/social/pause' satisfies PathWith<'post'>, {
+      body: reason ? { reason } : {},
+    });
+  }
+
+  resumeSocialGlobal(): Promise<SocialPauseStatus> {
+    return this.json('POST', '/api/v1/social/resume' satisfies PathWith<'post'>, { body: {} });
+  }
+
+  listSocialCampaigns(): Promise<{ ok: boolean; campaigns: SocialCampaignItem[] }> {
+    return this.json('GET', '/api/v1/social/campaigns' satisfies PathWith<'get'>);
+  }
+
+  createSocialCampaign(input: {
+    workspace?: string;
+    platform: string;
+    account_id?: string;
+    brand_id?: string;
+    intent_id?: string;
+    creative_project_id?: string;
+    title: string;
+    body: string;
+    media_paths?: string[];
+    source_ref?: string;
+    idempotency_key?: string;
+  }): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json('POST', '/api/v1/social/campaigns' satisfies PathWith<'post'>, { body: input });
+  }
+
+  createSocialCampaignFromCreative(input: {
+    workspace?: string;
+    creative_project_id: string;
+    platform?: string;
+    account_id?: string;
+    brand_id?: string;
+    body?: string;
+  }): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json('POST', '/api/v1/social/campaigns/from-creative' satisfies PathWith<'post'>, { body: input });
+  }
+
+  submitSocialCampaignReview(id: string): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/social/campaigns/{id}/submit-review' satisfies PathWith<'post'>, { id }),
+      { body: {} },
+    );
+  }
+
+  approveSocialCampaign(id: string): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/approve' satisfies PathWith<'post'>, { id }), {
+      body: {},
+    });
+  }
+
+  scheduleSocialCampaign(id: string, scheduledAt: string): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/schedule' satisfies PathWith<'post'>, { id }), {
+      body: { scheduled_at: scheduledAt },
+    });
+  }
+
+  publishSocialCampaign(
+    id: string,
+    options: { workspace?: string; dry_run?: boolean } = {},
+  ): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/publish' satisfies PathWith<'post'>, { id }), {
+      body: { dry_run: options.dry_run ?? true, ...(options.workspace ? { workspace: options.workspace } : {}) },
+    });
+  }
+
+  cancelSocialCampaign(id: string): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/cancel' satisfies PathWith<'post'>, { id }), {
+      body: {},
+    });
+  }
+
+  reconcileSocialCampaign(id: string, externalPostId?: string): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+    return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/reconcile' satisfies PathWith<'post'>, { id }), {
+      body: externalPostId ? { external_post_id: externalPostId } : {},
+    });
+  }
+
+  listSocialMetrics(campaignId?: string): Promise<{ ok: boolean; metrics: SocialMetricRecord[] }> {
+    return this.json('GET', '/api/v1/social/metrics' satisfies PathWith<'get'>, {
+      query: campaignId ? { campaign_id: campaignId } : undefined,
+    });
+  }
+
+  recordSocialMetric(input: {
+    campaign_id?: string;
+    platform: string;
+    metric_name: string;
+    metric_value: number;
+    source: 'direct_api' | 'estimate';
+    window_label?: string;
+  }): Promise<{ ok: boolean; metric: SocialMetricRecord }> {
+    return this.json('POST', '/api/v1/social/metrics' satisfies PathWith<'post'>, { body: input });
+  }
+
+  listSocialExperiments(): Promise<{ ok: boolean; experiments: SocialExperimentRecord[] }> {
+    return this.json('GET', '/api/v1/social/experiments' satisfies PathWith<'get'>);
+  }
+
+  createSocialExperiment(input: {
+    hypothesis: string;
+    variant_a: string;
+    variant_b: string;
+    metric_window?: string;
+    sample_size?: number;
+    outcome?: string;
+    reported?: boolean;
+  }): Promise<{ ok: boolean; experiment: SocialExperimentRecord }> {
+    return this.json('POST', '/api/v1/social/experiments' satisfies PathWith<'post'>, { body: input });
+  }
+
+  // --- Bounded Continuous Loops Runtime (/api/v1/loops*) ---
+
+  listContinuousLoops(): Promise<{ ok: boolean; loops: ContinuousLoopRecord[] }> {
+    return this.json('GET', '/api/v1/loops' satisfies PathWith<'get'>);
+  }
+
+  createContinuousLoop(input: {
+    id?: string;
+    workspace: string;
+    name: string;
+    cadence?: string;
+  }): Promise<{ ok: boolean; loop: ContinuousLoopRecord }> {
+    return this.json('POST', '/api/v1/loops' satisfies PathWith<'post'>, { body: input });
+  }
+
+  tickContinuousLoop(id: string, input: { account_id?: string; force?: boolean } = {}): Promise<LoopTickOutcome> {
+    return this.json('POST', fillPath('/api/v1/loops/{id}/tick' satisfies PathWith<'post'>, { id }), { body: input });
+  }
+
+  pauseContinuousLoop(id: string): Promise<{ ok: boolean; loop: ContinuousLoopRecord }> {
+    return this.json('POST', fillPath('/api/v1/loops/{id}/pause' satisfies PathWith<'post'>, { id }), { body: {} });
+  }
+
+  resumeContinuousLoop(id: string): Promise<{ ok: boolean; loop: ContinuousLoopRecord }> {
+    return this.json('POST', fillPath('/api/v1/loops/{id}/resume' satisfies PathWith<'post'>, { id }), { body: {} });
+  }
+
+  getContinuousLoopLease(id: string): Promise<{ ok: boolean; lease: LoopWorkspaceLease | null }> {
+    return this.json('GET', fillPath('/api/v1/loops/{id}/lease' satisfies PathWith<'get'>, { id }));
+  }
+
+  // --- Legacy catalog/swarm methods kept for existing data hooks ---
+
+  tools(): Promise<ToolsResponse> {
+    return this.json('GET', '/api/v1/tools');
+  }
+
+  providers(): Promise<ProvidersResponse> {
+    return this.json('GET', '/api/v1/providers');
+  }
+
+  models(): Promise<ModelsResponse> {
+    return this.json('GET', '/api/v1/models');
+  }
+
+  swarms(): Promise<SwarmListResponse> {
+    return this.json('GET', '/api/v1/swarms');
+  }
+
+  swarmRecipes(): Promise<SwarmRecipesResponse> {
+    return this.json('GET', '/api/v1/swarms/recipes');
+  }
+
+  swarmRun(id: string): Promise<SwarmRunResponse> {
+    return this.json('GET', fillPath('/api/v1/swarms/runs/{id}', { id }));
+  }
+
+  approveSwarm(id: string): Promise<SwarmActionResponse> {
+    return this.json('POST', fillPath('/api/v1/swarms/runs/{id}/approve', { id }));
+  }
+
+  rejectSwarm(id: string): Promise<SwarmActionResponse> {
+    return this.json('POST', fillPath('/api/v1/swarms/runs/{id}/reject', { id }));
+  }
+
+  stopSwarm(id: string): Promise<SwarmActionResponse> {
+    return this.json('POST', fillPath('/api/v1/swarms/runs/{id}/stop', { id }));
   }
 }

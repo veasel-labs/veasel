@@ -1,11 +1,8 @@
 /**
- * Response shapes the OpenAPI contract does not document yet, mirrored from
- * the V server. Each is used only as the `Fallback` of `ResponseOf`, so a
- * schema that starts documenting the route takes over automatically.
+ * Typed client response/request DTOs mirrored from the Veasel V backend
+ * (`docs/openapi.yaml` and V structs).
  */
-import type { components } from '../api-schema';
 
-/** modules/agent_toolkit_server/server.veb.v `health` / `version`. */
 export interface VersionResponse {
   ok: boolean;
   version: string;
@@ -15,21 +12,95 @@ export interface VersionResponse {
 
 export type SelfcheckStatus = 'ok' | 'warn' | 'err';
 
-/** Typed loop catalog and observability responses from agent-toolkit serve. */
-export type LoopInfo = components['schemas']['LoopInfo'];
-export type LoopListResponse = components['schemas']['LoopListResponse'];
-export type LoopStatusResponse = components['schemas']['LoopStatusResponse'];
-export type LoopHistoryResponse = components['schemas']['LoopHistoryResponse'];
-export type LoopAuditResponse = components['schemas']['LoopAuditResponse'];
-export type LoopCostResponse = components['schemas']['LoopCostResponse'];
-export type InstallPreviewResponse = components['schemas']['InstallPreviewResponse'];
-export type InstallReceiptsResponse = components['schemas']['InstallReceiptsResponse'];
-export type InstallReceiptSummary = components['schemas']['InstallReceiptSummary'];
-export type CopilotProjectInstallResponse = components['schemas']['CopilotProjectInstallResponse'];
-export type McpProvidersResponse = components['schemas']['McpProvidersResponse'];
-export type McpProviderInfo = components['schemas']['McpProviderInfo'];
-export type LibrarySkill = components['schemas']['LibrarySkill'];
-export type LibrarySkillsResponse = components['schemas']['LibrarySkillsResponse'];
+export interface LoopInfo {
+  name: string;
+  description?: string;
+  cadence?: string;
+  enabled?: boolean;
+}
+
+export interface LoopListResponse {
+  ok: boolean;
+  loops: LoopInfo[];
+}
+
+export interface LoopStatusResponse {
+  ok: boolean;
+  name: string;
+  status: string;
+  last_run?: string;
+}
+
+export interface LoopHistoryResponse {
+  ok: boolean;
+  runs: Array<{ id: string; status: string; started_at: string; ended_at?: string }>;
+}
+
+export interface LoopAuditResponse {
+  ok: boolean;
+  entries: Array<{ timestamp: string; message: string }>;
+}
+
+export interface LoopCostResponse {
+  ok: boolean;
+  cost_usd?: number;
+  tokens?: number;
+}
+
+export interface InstallPreviewResponse {
+  ok: boolean;
+  message: string;
+  data: Record<string, string>;
+}
+
+export interface InstallReceiptSummary {
+  tool: string;
+  target: string;
+  status: string;
+  timestamp: string;
+}
+
+export interface InstallReceiptsResponse {
+  ok: boolean;
+  receipts: InstallReceiptSummary[];
+}
+
+export interface CopilotProjectInstallResponse {
+  ok: boolean;
+  message: string;
+  project: string;
+  path: string;
+  status: string;
+  review_token: string;
+  files_written: number;
+}
+
+export interface McpProviderInfo {
+  id: string;
+  display_name?: string;
+  transport?: string;
+}
+
+export interface McpProvidersResponse {
+  ok: boolean;
+  message: string;
+  config_path: string;
+  providers: McpProviderInfo[];
+}
+
+export interface LibrarySkill {
+  id: string;
+  name: string;
+  domain: string;
+  description?: string;
+}
+
+export interface LibrarySkillsResponse {
+  ok: boolean;
+  count: number;
+  message: string;
+  skills: LibrarySkill[];
+}
 
 export interface SelfcheckCheck {
   name: string;
@@ -37,7 +108,6 @@ export interface SelfcheckCheck {
   detail: string;
 }
 
-/** server.veb.v `selfcheck`. */
 export interface SelfcheckResponse {
   ok: boolean;
   version: string;
@@ -45,7 +115,6 @@ export interface SelfcheckResponse {
   checks: SelfcheckCheck[];
 }
 
-/** modules/agent_toolkit_server/jobs.v: `is_terminal` covers completed/failed/canceled/rejected. */
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled' | 'rejected';
 
 const TERMINAL_JOB_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'rejected']);
@@ -55,12 +124,10 @@ export function isTerminalJobStatus(status: string): boolean {
   return TERMINAL_JOB_STATUSES.has(status);
 }
 
-/** POST /api/v1/jobs/{id}/retry accepts only failed or canceled jobs (409 otherwise). */
 export function isRetryableJobStatus(status: string): boolean {
   return RETRYABLE_JOB_STATUSES.has(status);
 }
 
-/** jobs.v `Job`. `status` stays open: an unknown word is shown verbatim, never coerced. */
 export interface Job {
   id: string;
   cmd: string;
@@ -70,21 +137,17 @@ export interface Job {
   ended_at: string;
   exit_code: number;
   workspace: string;
-  /** Empty unless this run was created by POST /api/v1/jobs/{id}/retry. */
   retry_of: string;
 }
 
-/** `GET /api/v1/jobs` returns the registry keyed by job id. */
 export type JobRegistry = Record<string, Job>;
 
-/** server.veb.v `JobCreateReq`. */
 export interface JobCreateRequest {
   cmd: string;
   args?: string[];
   workspace?: string;
 }
 
-/** server.veb.v `MsgResp`. */
 export interface MessageResponse {
   ok: boolean;
   message: string;
@@ -123,6 +186,7 @@ export interface PeopleResponse {
   ok: boolean;
   people: Person[];
 }
+
 export interface PersonResponse {
   ok: boolean;
   person: Person;
@@ -131,6 +195,53 @@ export interface PersonResponse {
 export interface PersonBindingsResponse {
   ok: boolean;
   roles: Array<{ role: string; person_id: string; preferred_people: string[] }>;
+}
+
+export interface PersonSession {
+  id: string;
+  workspace: string;
+  person_id: string;
+  person: string;
+  role: string;
+  project_id: string;
+  cwd: string;
+  provider: string;
+  model: string;
+  session_id?: string;
+  pty_id?: string;
+  status: string;
+  started_at: string;
+  ended_at: string;
+  exit_code: number;
+}
+
+export interface PersonSessionsResponse {
+  ok: boolean;
+  sessions: PersonSession[];
+}
+
+export interface PersonSessionResponse {
+  ok: boolean;
+  session: PersonSession;
+}
+
+export interface PersonStartResponse {
+  ok: boolean;
+  session: PersonSession;
+  veasel_session: {
+    id: string;
+    title: string;
+    directory: string;
+    created_at: string;
+    preferred_provider?: string;
+    preferred_model?: string;
+  };
+}
+
+export interface MunderImportPreviewResponse {
+  ok: boolean;
+  person: Person;
+  ignored: string[];
 }
 
 export interface GitFileChange {
@@ -182,11 +293,6 @@ export interface ProjectGitShowResponse {
   detail: string;
 }
 
-export type PersonSession = components['schemas']['PersonSession'];
-export type PersonSessionsResponse = components['schemas']['PersonSessionsResponse'];
-export type PersonSessionResponse = components['schemas']['PersonSessionResponse'];
-
-/** OpenAPI `MemoryEntry` (list omits body). */
 export interface MemoryEntry {
   id: string;
   kind: string;
@@ -208,7 +314,6 @@ export interface MemoryListResponse {
   entries: MemoryEntry[];
 }
 
-/** OpenAPI `MemoryHit` from GET /api/v1/memory/hits. */
 export interface MemoryHit {
   path: string;
   line: number;
@@ -233,7 +338,6 @@ export interface MemoryWriteResponse {
   path: string;
 }
 
-/** OpenAPI `WorkspaceFileNode` from GET /api/v1/files. */
 export interface WorkspaceFileNode {
   name: string;
   path: string;
@@ -272,15 +376,45 @@ export interface WorkspaceFileSearchResponse {
   hits: WorkspaceFileHit[];
 }
 
-/** OpenAPI project roster; target preserves the symlink target for session association. */
-export type ProjectListEntry = components['schemas']['ProjectListEntry'];
-export type ProjectListResponse = components['schemas']['ProjectListResponse'];
-export type WorkspacePackSummary = components['schemas']['WorkspacePackSummary'];
-export type WorkspacePacksResponse = components['schemas']['WorkspacePacksResponse'];
-export type WorkspacePackActivateResponse = components['schemas']['WorkspacePackActivateResponse'];
-export type WorkspacePackSaveResponse = components['schemas']['WorkspacePackSaveResponse'];
+export interface ProjectListEntry {
+  name: string;
+  target: string;
+  status: string;
+}
 
-/** OpenAPI `ApiEvent.type` on GET /api/v1/events. Unknown types stay verbatim. */
+export interface ProjectListResponse {
+  ok: boolean;
+  projects: ProjectListEntry[];
+}
+
+export interface WorkspacePackSummary {
+  path: string;
+  name: string;
+  description?: string;
+  revision?: string;
+  projects?: string[];
+  notes?: string;
+}
+
+export interface WorkspacePacksResponse {
+  ok: boolean;
+  workspace: string;
+  active_pack: string;
+  packs: WorkspacePackSummary[];
+}
+
+export interface WorkspacePackActivateResponse {
+  ok: boolean;
+  active_pack: string;
+  message?: string;
+}
+
+export interface WorkspacePackSaveResponse {
+  ok: boolean;
+  pack: WorkspacePackSummary;
+  message: string;
+}
+
 export type ApiEventType =
   | 'backend.ready'
   | 'backend.resync'
@@ -292,7 +426,14 @@ export type ApiEventType =
   | 'swarm.changed'
   | 'memory.changed'
   | 'install.started'
-  | 'install.finished';
+  | 'install.finished'
+  | 'studio.updated'
+  | 'people.updated'
+  | 'intent.updated'
+  | 'creative.updated'
+  | 'social.updated'
+  | 'social.account_paused'
+  | 'social.paused';
 
 export interface ApiEvent {
   seq: number;
@@ -306,22 +447,92 @@ export interface ApiEvent {
   message: string;
 }
 
-export type AgentsResponse = components['schemas']['AgentsResponse'];
-export type AgentInfo = components['schemas']['AgentInfo'];
-export type ToolsResponse = components['schemas']['ToolsResponse'];
-export type ToolInfo = components['schemas']['ToolInfo'];
-export type ToolEnabled = ToolInfo['enabled'];
-export type ProvidersResponse = components['schemas']['ProvidersResponse'];
-export type ProviderInfo = components['schemas']['ProviderInfo'];
-export type ModelsResponse = components['schemas']['ModelsResponse'];
-export type ModelInfo = components['schemas']['ModelInfo'];
-export type SwarmListResponse = components['schemas']['SwarmListResponse'];
-export type SwarmRecipesResponse = components['schemas']['SwarmRecipesResponse'];
-export type SwarmRecipeView = components['schemas']['SwarmRecipeView'];
-export type SwarmBackendView = components['schemas']['SwarmBackendView'];
-export type SwarmRunInfo = components['schemas']['SwarmRunInfo'];
-export type SwarmRunResponse = components['schemas']['SwarmRunResponse'];
-export type SwarmActionResponse = components['schemas']['SwarmActionResponse'];
+export interface AgentInfo {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface AgentsResponse {
+  ok: boolean;
+  agents: AgentInfo[];
+}
+
+export interface ToolInfo {
+  id: string;
+  enabled: string;
+  detected: boolean;
+}
+
+export interface ToolsResponse {
+  ok: boolean;
+  tools: ToolInfo[];
+}
+
+export interface ProviderInfo {
+  id: string;
+  available: boolean;
+  bin?: string;
+  display_name?: string;
+}
+
+export interface ProvidersResponse {
+  ok: boolean;
+  providers: ProviderInfo[];
+}
+
+export interface ModelInfo {
+  runner: string;
+  profile: string;
+  model: string;
+}
+
+export interface ModelsResponse {
+  ok: boolean;
+  models: ModelInfo[];
+}
+
+export interface SwarmRecipeView {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface SwarmBackendView {
+  id: string;
+  available: boolean;
+}
+
+export interface SwarmRunInfo {
+  id: string;
+  recipe?: string;
+  run_state: string;
+  project_id?: string;
+  created_at?: string;
+}
+
+export interface SwarmListResponse {
+  ok: boolean;
+  runs: SwarmRunInfo[];
+}
+
+export interface SwarmRecipesResponse {
+  ok: boolean;
+  recipes: SwarmRecipeView[];
+  backends: SwarmBackendView[];
+}
+
+export interface SwarmRunResponse {
+  ok: boolean;
+  run: SwarmRunInfo;
+}
+
+export interface SwarmActionResponse {
+  ok: boolean;
+  run_id: string;
+  status: string;
+  message: string;
+}
 
 export const API_EVENT_TYPES: readonly ApiEventType[] = [
   'backend.ready',
@@ -335,4 +546,524 @@ export const API_EVENT_TYPES: readonly ApiEventType[] = [
   'memory.changed',
   'install.started',
   'install.finished',
+  'studio.updated',
+  'people.updated',
+  'intent.updated',
+  'creative.updated',
+  'social.updated',
+  'social.account_paused',
+  'social.paused',
 ] as const;
+
+// --- M1 Studios, Intents, Creative, Social & Continuous Loops Contracts ---
+
+export type StudioReadiness = 'ready-verified' | 'installed-not-configured' | 'missing-deps' | 'disabled' | string;
+
+export interface StudioProfile {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  enabled: boolean;
+  readiness?: StudioReadiness;
+  plugin_refs: string[];
+  mcp_refs: string[];
+  team_template: string;
+  required_bins: string[];
+  optional_bins: string[];
+  surfaces: string[];
+  default_policy: 'ask' | 'auto-edit' | 'sandbox-auto' | string;
+  creative_root?: string;
+  updated_at?: string;
+}
+
+export interface StudioListResponse {
+  ok: boolean;
+  workspace?: string;
+  studios: StudioProfile[];
+}
+
+export interface StudioResponse {
+  ok: boolean;
+  studio: StudioProfile;
+}
+
+export interface StudioPatchInput {
+  enabled?: boolean;
+  name?: string;
+  description?: string;
+  default_policy?: string;
+  creative_root?: string;
+  surfaces?: string[];
+  plugin_refs?: string[];
+  mcp_refs?: string[];
+  team_template?: string;
+  workspace?: string;
+}
+
+export interface StudioCreateInput {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  plugin_refs?: string[];
+  mcp_refs?: string[];
+  team_template?: string;
+  required_bins?: string[];
+  optional_bins?: string[];
+  surfaces?: string[];
+  default_policy?: string;
+  creative_root?: string;
+  workspace?: string;
+}
+
+export interface StudioDoctorCheck {
+  id: string;
+  category: 'binary' | 'mcp' | 'runtime' | 'hardware' | 'hornero' | 'pxl' | string;
+  state:
+    | 'ready-verified'
+    | 'available'
+    | 'installed-not-configured'
+    | 'configured-unavailable'
+    | 'unsupported'
+    | 'experimental'
+    | string;
+  path?: string;
+  detail: string;
+  remediation?: string;
+  requires_sudo: boolean;
+}
+
+export interface StudioDoctorHorneroDelegation {
+  available: boolean;
+  ok: boolean;
+  checks?: Record<string, string>;
+  message?: string;
+}
+
+export interface StudioDoctorReport {
+  ok: boolean;
+  studio_id: string;
+  overall_state: string;
+  checks: StudioDoctorCheck[];
+  hornero: StudioDoctorHorneroDelegation;
+  checked_at: string;
+}
+
+export interface StudioSetupStep {
+  id: string;
+  kind: 'plugin' | 'mcp' | 'binary' | 'config' | string;
+  title: string;
+  status: 'ready' | 'pending' | 'blocked' | 'manual_required' | string;
+  detail: string;
+  command?: string;
+  requires_sudo: boolean;
+}
+
+export interface StudioSetupInput {
+  workspace?: string;
+  creative_root?: string;
+  apply?: boolean;
+  allow_community?: boolean;
+  accept_dangerous?: boolean;
+  enable_studio?: boolean;
+}
+
+export interface StudioSetupResult {
+  ok: boolean;
+  studio_id: string;
+  applied: boolean;
+  trust_gate: string;
+  configured_mcps: string[];
+  steps: StudioSetupStep[];
+  studio: StudioProfile;
+  warnings?: string[];
+}
+
+export interface StudioUninstallResult {
+  ok: boolean;
+  studio_id: string;
+  disabled: boolean;
+  removed_mcps: string[];
+  preserved_paths: string[];
+  studio: StudioProfile;
+}
+
+export interface IntentConstraints {
+  public_source_allowlist: string[];
+  auto_reply_enabled: boolean;
+  review_required: boolean;
+  max_budget_usd: number;
+  max_daily_posts: number;
+  channel_exclusions: string[];
+  cadence?: string;
+}
+
+export interface IntentRevision {
+  revision: number;
+  summary: string;
+  source: string;
+  timestamp: string;
+}
+
+export type IntentKind = 'strategic' | 'campaign' | 'maintenance' | 'listening' | 'creative';
+export type IntentStatus = 'active' | 'paused' | 'satisfied' | 'archived';
+
+export interface PersistentIntent {
+  id: string;
+  title: string;
+  kind: IntentKind | string;
+  scope: string;
+  priority: number;
+  status: IntentStatus | string;
+  natural_language_spec: string;
+  constraints: IntentConstraints;
+  linked_goal_ids: string[];
+  linked_loop_ids: string[];
+  revision_history: IntentRevision[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IntentCreateInput {
+  id?: string;
+  title: string;
+  kind?: string;
+  scope?: string;
+  priority?: number;
+  status?: string;
+  natural_language_spec?: string;
+  constraints?: Partial<IntentConstraints>;
+  linked_goal_ids?: string[];
+  linked_loop_ids?: string[];
+}
+
+export interface IntentPatchInput {
+  title?: string;
+  kind?: string;
+  scope?: string;
+  priority?: number;
+  status?: string;
+  natural_language_spec?: string;
+  constraints?: Partial<IntentConstraints>;
+  linked_goal_ids?: string[];
+  linked_loop_ids?: string[];
+  summary?: string;
+}
+
+export interface IntentDiffChange {
+  field: string;
+  from: string;
+  to: string;
+}
+
+export interface IntentDiffPreview {
+  ok: boolean;
+  intent_id: string;
+  safe_to_apply: boolean;
+  blocked_reasons: string[];
+  changes: IntentDiffChange[];
+  proposed: PersistentIntent;
+}
+
+export type CreativeStage =
+  | 'brief'
+  | 'research'
+  | 'brand'
+  | 'script'
+  | 'capture'
+  | 'edit'
+  | 'revision'
+  | 'render'
+  | 'qa'
+  | 'delivery'
+  | 'archive';
+
+export interface CreativeSourceEntry {
+  id: string;
+  rel_path: string;
+  sha256: string;
+  size: number;
+  mtime_ns: number;
+  mime: string;
+  rights_status: 'first-party-oss' | 'authorized-capture' | 'cc-licensed' | 'unverified-hold' | string;
+  origin?: string;
+  immutable: boolean;
+}
+
+export interface CreativeOperationLog {
+  id: string;
+  kind: string;
+  stage: string;
+  detail: string;
+  timestamp: string;
+}
+
+export interface CreativeArtifactEntry {
+  id: string;
+  rel_path: string;
+  kind: string;
+  sha256?: string;
+  size?: number;
+  mime?: string;
+  created_at: string;
+}
+
+export interface CreativeProjectManifest {
+  schema: number;
+  id: string;
+  title: string;
+  stage: CreativeStage | string;
+  root_path: string;
+  goal_id?: string;
+  intent_id?: string;
+  brand_id?: string;
+  aspect_ratio?: string;
+  target_lufs: number;
+  sources: CreativeSourceEntry[];
+  operations: CreativeOperationLog[];
+  artifacts: CreativeArtifactEntry[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreativeRenderJob {
+  id: string;
+  project_id: string;
+  job_kind: 'kdenlive' | 'melt' | 'ffmpeg' | 'blender' | string;
+  input_path: string;
+  output_path: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'uncertain' | string;
+  pid: number;
+  pgid: number;
+  error?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreativeQAReport {
+  ok: boolean;
+  project_id: string;
+  artifact: string;
+  checks: string[];
+  warnings: string[];
+  passed: boolean;
+}
+
+export interface CreativeAssetRecord {
+  id: string;
+  project_id?: string;
+  root_path: string;
+  rel_path: string;
+  abs_path: string;
+  mime: string;
+  width: number;
+  height: number;
+  duration_ms: number;
+  fps: number;
+  lufs: number;
+  sha256: string;
+  origin_repo?: string;
+  origin_commit_or_url?: string;
+  license?: string;
+  rights_status: string;
+  tags: string[];
+  thumbnail_path?: string;
+  size_bytes: number;
+  mtime_ns: number;
+  indexed_at: string;
+  duplicate_count?: number;
+}
+
+export interface SocialAdapterCapabilities {
+  read_mentions: boolean;
+  read_metrics: boolean;
+  publish_text: boolean;
+  publish_media: boolean;
+  publish_thread: boolean;
+  schedule_native: boolean;
+  delete_post: boolean;
+  auth_mode: string;
+  cost_model: string;
+  draft_only_fallback: boolean;
+}
+
+export interface SocialPlatformAdapter {
+  id: string;
+  name: string;
+  tier: number;
+  available: boolean;
+  capabilities: SocialAdapterCapabilities;
+  notes: string;
+}
+
+export interface SocialAccount {
+  id: string;
+  platform: string;
+  handle: string;
+  user_id?: string;
+  verified: boolean;
+  identity_label: string;
+  auth_mode: string;
+  status: string;
+  paused: boolean;
+  auto_reply_enabled: boolean;
+  updated_at: string;
+}
+
+export interface SocialCostEstimateInput {
+  platform?: string;
+  action?: 'publish_post' | 'publish_thread' | 'listening_sweep' | 'summoned_reply' | string;
+  text?: string;
+  post_count?: number;
+  post_reads?: number;
+  user_reads?: number;
+  has_external_url?: boolean;
+  draft_only?: boolean;
+}
+
+export interface SocialCostEstimateResult {
+  ok: boolean;
+  platform: string;
+  draft_only: boolean;
+  estimated_cost_usd: number;
+  has_url: boolean;
+  warnings: string[];
+  breakdown: string[];
+  subscription_truth: string;
+}
+
+export interface SocialBrandFeedback {
+  original: string;
+  edited: string;
+  reason: string;
+  timestamp: string;
+}
+
+export interface SocialBrandProfile {
+  id: string;
+  owner: string;
+  voice_traits: string[];
+  languages: string[];
+  banned_phrases: string[];
+  ban_em_dashes: boolean;
+  require_claim_links: boolean;
+  public_source_allowlist: string[];
+  feedback_log: SocialBrandFeedback[];
+}
+
+export interface SocialLintViolation {
+  rule: 'em_dash' | 'double_hyphen_dash' | 'ai_hype' | 'unlinked_claim' | 'private_source_leak' | string;
+  message: string;
+  match_text?: string;
+}
+
+export interface SocialLintResult {
+  ok: boolean;
+  passed: boolean;
+  violations: SocialLintViolation[];
+}
+
+export interface SocialCampaignItem {
+  id: string;
+  platform: string;
+  account_id: string;
+  brand_id: string;
+  intent_id?: string;
+  creative_project_id?: string;
+  title: string;
+  body: string;
+  media_paths: string[];
+  content_hash: string;
+  idempotency_key: string;
+  status:
+    | 'draft'
+    | 'review_pending'
+    | 'approved'
+    | 'scheduled'
+    | 'publishing'
+    | 'published'
+    | 'uncertain'
+    | 'cancelled'
+    | 'failed'
+    | 'missed_window'
+    | string;
+  scheduled_at?: string;
+  published_at?: string;
+  external_post_id?: string;
+  external_url?: string;
+  lint_warnings: string[];
+  cost_estimate_usd: number;
+  error?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SocialPauseStatus {
+  ok: boolean;
+  paused: boolean;
+  pause_reason?: string;
+  updated_at: string;
+}
+
+export interface SocialMetricRecord {
+  id: string;
+  campaign_id?: string;
+  platform: string;
+  metric_name: string;
+  metric_value: number;
+  source: 'direct_api' | 'estimate' | string;
+  reported: boolean;
+  window_label: string;
+  recorded_at: string;
+}
+
+export interface SocialExperimentRecord {
+  id: string;
+  hypothesis: string;
+  variant_a: string;
+  variant_b: string;
+  metric_window: string;
+  sample_size: number;
+  outcome: string;
+  reported: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LoopWorkspaceLease {
+  lease_id: string;
+  fencing_token: number;
+  host_id: string;
+  pid: number;
+  proc_start_ticks: string;
+  acquired_at_wall: number;
+  heartbeat_wall: number;
+  heartbeat_monotonic_ns: number;
+  expires_at_wall: number;
+}
+
+export interface ContinuousLoopRecord {
+  id: string;
+  workspace: string;
+  name: string;
+  cadence: string;
+  status: 'idle' | 'running' | 'paused' | 'fenced' | 'missed_window' | 'failed' | string;
+  fencing_token: number;
+  last_run_wall: number;
+  next_due_wall: number;
+  last_heartbeat_wall: number;
+  last_heartbeat_mono_ns: number;
+  missed_windows: number;
+  checkpoint_json: string;
+  last_error?: string;
+  updated_at: string;
+}
+
+export interface LoopTickOutcome {
+  ok: boolean;
+  loop: ContinuousLoopRecord;
+  lease?: LoopWorkspaceLease;
+  action: string;
+  missed_detected: boolean;
+}

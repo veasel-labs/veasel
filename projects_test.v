@@ -2,6 +2,7 @@ module main
 
 import os
 import uuid
+import time
 
 fn projects_test_temp_dir(prefix string) string {
 	dir := os.join_path(os.temp_dir(), '${prefix}-${uuid.new_v4().str()}')
@@ -188,4 +189,120 @@ fn test_universal_projects_privacy_confinement_and_git_workbench() {
 		panic(err)
 	}
 	assert st2.staged.any(it.path == 'README.md')
+}
+
+fn test_reconcile_canonical_schema_project_manifest() {
+	tmp := os.join_path(os.temp_dir(), 'veasel_project_schema_${os.getpid()}_${time.now().unix_micro()}')
+	ws := os.join_path(tmp, 'ws')
+	data_dir := os.join_path(tmp, 'data')
+	media_dir := os.join_path(tmp, 'media', 'hornero-flagship-trailer')
+	secret_dir := os.join_path(tmp, 'secret-client-assets')
+	projects_dir := os.join_path(ws, 'projects')
+	os.mkdir_all(media_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(secret_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(projects_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(data_dir, mode: 0o755) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+
+	os.write_file(os.join_path(media_dir, 'cut.kdenlive'), '<mlt/>') or { panic(err) }
+	manifest := '{
+  "spec": "agent-toolkit/project@1",
+  "id": "hornero-flagship-trailer",
+  "name": "Hornero Flagship Trailer",
+  "kind": "creative",
+  "status": "active",
+  "public_visibility": "public",
+  "public_brand": true,
+  "social_enabled": true,
+  "brand_id": "ulises",
+  "repositories": [
+    {
+      "slug": "HorneroOS/site",
+      "path": "${media_dir.replace('\\', '\\\\')}",
+      "default_branch": "main",
+      "role": "website"
+    }
+  ],
+  "directories": [
+    {
+      "path": "${media_dir.replace('\\', '\\\\')}",
+      "role": "creative_media",
+      "read_only": false
+    }
+  ],
+  "websites": ["https://horneroos.dev"],
+  "knowledge_paths": ["knowledge/projects/hornero-flagship-trailer.md"],
+  "social_accounts": [
+    {
+      "platform": "x",
+      "account_ref": "@ulisesjcf",
+      "mode": "draft-only"
+    }
+  ],
+  "permission_scope": {
+    "isolate_from_private_projects": true,
+    "inherit_credentials_to_subagents": false,
+    "allowed_effects": ["creative.edit", "creative.render", "social.draft"],
+    "denied_patterns": ["nanlabs", "skypiea", ".audit-private", "secret-client"]
+  }
+}'
+	os.write_file(os.join_path(projects_dir, 'hornero-flagship-trailer.json'), manifest) or {
+		panic(err)
+	}
+
+	unlisted_manifest := '{
+  "spec": "agent-toolkit/project@1",
+  "id": "hornero-unlisted",
+  "name": "Hornero Unlisted",
+  "kind": "research",
+  "public_visibility": "unlisted",
+  "social_enabled": true,
+  "directories": [{"path": "${media_dir.replace('\\', '\\\\')}", "role": "notes"}]
+}'
+	os.write_file(os.join_path(projects_dir, 'hornero-unlisted.json'), unlisted_manifest) or {
+		panic(err)
+	}
+
+	mut store := open_store(os.join_path(data_dir, 'veasel.db')) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	defer { store.close() or {} }
+
+	projects := store.reconcile_workspace_projects(ws) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	mut found := UniversalProject{}
+	mut found_unlisted := UniversalProject{}
+	for p in projects {
+		if p.id == 'hornero-flagship-trailer' {
+			found = p
+		} else if p.id == 'hornero-unlisted' {
+			found_unlisted = p
+		}
+	}
+	assert found.id == 'hornero-flagship-trailer'
+	assert found.kind == 'creative'
+	assert found.repositories.len == 1
+	assert found.repositories[0].owner == 'HorneroOS'
+	assert found.repositories[0].name == 'site'
+	assert found.directories.len == 1
+	assert found.directories[0] == os.real_path(media_dir)
+	assert found.social_accounts == ['x:@ulisesjcf']
+	assert 'creative.edit' in found.permission_scope
+	assert 'secret-client' in found.denied_patterns
+	assert found_unlisted.id == 'hornero-unlisted'
+	assert found_unlisted.public_visibility == 'unlisted'
+	assert found_unlisted.social_enabled == false
+
+	allowed_file := store.verify_project_path_access('hornero-flagship-trailer', os.join_path(media_dir,
+		'cut.kdenlive'), true) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert allowed_file == os.real_path(os.join_path(media_dir, 'cut.kdenlive'))
+	if _ := store.verify_project_path_access('hornero-flagship-trailer', secret_dir, true) {
+		assert false, 'project denied_patterns must reject secret-client path'
+	}
 }

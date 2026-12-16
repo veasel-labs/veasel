@@ -34,9 +34,10 @@ pub:
 	goal_ids          []string @[json: 'goal_ids']
 	intent_ids        []string @[json: 'intent_ids']
 	person_ids        []string @[json: 'person_ids']
-	public_visibility string   @[json: 'public_visibility'] // private | public | internal
+	public_visibility string   @[json: 'public_visibility'] // private | public | internal | unlisted
 	social_enabled    bool     @[json: 'social_enabled']
 	permission_scope  []string @[json: 'permission_scope']
+	denied_patterns   []string @[json: 'denied_patterns'; omitempty]
 	updated_at        string   @[json: 'updated_at']
 }
 
@@ -64,7 +65,7 @@ fn migrate_universal_projects(mut db sqlite.DB) ! {
 		parent_project_id TEXT NOT NULL DEFAULT '',
 		target TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'active',
-		public_visibility TEXT NOT NULL DEFAULT 'private' CHECK (public_visibility IN ('private', 'public', 'internal')),
+		public_visibility TEXT NOT NULL DEFAULT 'private' CHECK (public_visibility IN ('private', 'public', 'internal', 'unlisted')),
 		social_enabled INTEGER NOT NULL DEFAULT 0 CHECK (social_enabled IN (0, 1)),
 		config_json TEXT NOT NULL DEFAULT '{}',
 		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -90,7 +91,272 @@ fn is_valid_project_kind(kind string) bool {
 }
 
 fn is_valid_project_visibility(vis string) bool {
-	return vis in ['private', 'public', 'internal']
+	return vis in ['private', 'public', 'internal', 'unlisted']
+}
+
+fn expand_project_path(raw_path string, workspace string) string {
+	trimmed := raw_path.trim_space()
+	if trimmed.len == 0 {
+		return ''
+	}
+	expanded := if trimmed == '~' || trimmed.starts_with('~/') {
+		os.expand_tilde_to_home(trimmed)
+	} else {
+		trimmed
+	}
+	if !os.is_abs_path(expanded) && workspace.trim_space().len > 0 {
+		joined := os.join_path(workspace.trim_space(), expanded)
+		if os.exists(joined) {
+			return joined
+		}
+	}
+	return expanded
+}
+
+fn json_any_string(m map[string]json2.Any, key string) string {
+	if v := m[key] {
+		if v is string {
+			return (v as string).trim_space()
+		}
+	}
+	return ''
+}
+
+fn json_any_bool(m map[string]json2.Any, key string, fallback bool) bool {
+	if v := m[key] {
+		if v is bool {
+			return v as bool
+		}
+	}
+	return fallback
+}
+
+fn json_any_string_list(v json2.Any) []string {
+	mut out := []string{}
+	if v is []json2.Any {
+		for item in v as []json2.Any {
+			if item is string {
+				s := (item as string).trim_space()
+				if s.len > 0 && s !in out {
+					out << s
+				}
+			}
+		}
+	}
+	return out
+}
+
+fn parse_universal_project_json(raw string, workspace string) !UniversalProject {
+	m := json2.decode[map[string]json2.Any](raw)!
+	ws := if workspace.trim_space().len > 0 {
+		workspace.trim_space()
+	} else {
+		json_any_string(m, 'workspace')
+	}
+	mut repos := []ProjectRepositorySpec{}
+	if r_any := m['repositories'] {
+		if r_any is []json2.Any {
+			for item in r_any as []json2.Any {
+				if item is string {
+					rp := expand_project_path(item as string, ws)
+					if rp.len > 0 {
+						repos << ProjectRepositorySpec{
+							name: os.file_name(rp)
+							path: rp
+						}
+					}
+				} else if item is map[string]json2.Any {
+					rm := item as map[string]json2.Any
+					slug := json_any_string(rm, 'slug')
+					mut owner := json_any_string(rm, 'owner')
+					mut name := json_any_string(rm, 'name')
+					if slug.contains('/') {
+						parts := slug.split('/')
+						if owner.len == 0 && parts.len >= 1 {
+							owner = parts[0].trim_space()
+						}
+						if name.len == 0 && parts.len >= 2 {
+							name = parts[1..].join('/').trim_space()
+						}
+					}
+					rp := expand_project_path(json_any_string(rm, 'path'), ws)
+					if name.len == 0 {
+						name = if rp.len > 0 { os.file_name(rp) } else { slug }
+					}
+					remote_url := if json_any_string(rm, 'remote_url').len > 0 {
+						json_any_string(rm, 'remote_url')
+					} else {
+						json_any_string(rm, 'url')
+					}
+					repos << ProjectRepositorySpec{
+						name:           name
+						owner:          owner
+						path:           rp
+						default_branch: json_any_string(rm, 'default_branch')
+						remote_url:     remote_url
+					}
+				}
+			}
+		}
+	}
+	mut dirs := []string{}
+	if d_any := m['directories'] {
+		if d_any is []json2.Any {
+			for item in d_any as []json2.Any {
+				mut dp := ''
+				if item is string {
+					dp = expand_project_path(item as string, ws)
+				} else if item is map[string]json2.Any {
+					dp = expand_project_path(json_any_string(item as map[string]json2.Any,
+						'path'), ws)
+				}
+				if dp.len > 0 && dp !in dirs {
+					dirs << dp
+				}
+			}
+		}
+	}
+	mut social_accounts := []string{}
+	if s_any := m['social_accounts'] {
+		if s_any is []json2.Any {
+			for item in s_any as []json2.Any {
+				if item is string {
+					sa := (item as string).trim_space()
+					if sa.len > 0 && sa !in social_accounts {
+						social_accounts << sa
+					}
+				} else if item is map[string]json2.Any {
+					sm := item as map[string]json2.Any
+					plat := json_any_string(sm, 'platform').to_lower()
+					acc := if json_any_string(sm, 'account_ref').len > 0 {
+						json_any_string(sm, 'account_ref')
+					} else {
+						json_any_string(sm, 'handle')
+					}
+					formatted := if plat.len > 0 && acc.len > 0 {
+						'${plat}:${acc}'
+					} else if acc.len > 0 {
+						acc
+					} else {
+						plat
+					}
+					if formatted.len > 0 && formatted !in social_accounts {
+						social_accounts << formatted
+					}
+				}
+			}
+		}
+	}
+	mut websites := []string{}
+	if w_any := m['websites'] {
+		if w_any is []json2.Any {
+			for item in w_any as []json2.Any {
+				mut wu := ''
+				if item is string {
+					wu = (item as string).trim_space()
+				} else if item is map[string]json2.Any {
+					wu = json_any_string(item as map[string]json2.Any, 'url')
+				}
+				if wu.len > 0 && wu !in websites {
+					websites << wu
+				}
+			}
+		}
+	}
+	mut perm_scope := []string{}
+	mut denied_patterns := []string{}
+	if dp_any := m['denied_patterns'] {
+		for pat in json_any_string_list(dp_any) {
+			if pat !in denied_patterns {
+				denied_patterns << pat
+			}
+		}
+	}
+	if ps_any := m['permission_scope'] {
+		if ps_any is []json2.Any {
+			perm_scope = json_any_string_list(ps_any)
+		} else if ps_any is map[string]json2.Any {
+			pm := ps_any as map[string]json2.Any
+			if eff_any := pm['allowed_effects'] {
+				for eff in json_any_string_list(eff_any) {
+					if eff !in perm_scope {
+						perm_scope << eff
+					}
+				}
+			}
+			if eff2_any := pm['effects'] {
+				for eff in json_any_string_list(eff2_any) {
+					if eff !in perm_scope {
+						perm_scope << eff
+					}
+				}
+			}
+			if roots_any := pm['allowed_roots'] {
+				for root_raw in json_any_string_list(roots_any) {
+					rp := expand_project_path(root_raw, ws)
+					if rp.len > 0 && rp !in dirs {
+						dirs << rp
+					}
+				}
+			}
+			if dp2_any := pm['denied_patterns'] {
+				for pat in json_any_string_list(dp2_any) {
+					if pat !in denied_patterns {
+						denied_patterns << pat
+					}
+				}
+			}
+		}
+	}
+	mut knowledge_paths := []string{}
+	if kp_any := m['knowledge_paths'] {
+		for kp in json_any_string_list(kp_any) {
+			expanded_kp := if kp == '~' || kp.starts_with('~/') {
+				os.expand_tilde_to_home(kp)
+			} else {
+				kp
+			}
+			if expanded_kp.len > 0 && expanded_kp !in knowledge_paths {
+				knowledge_paths << expanded_kp
+			}
+		}
+	}
+	mut goal_ids := []string{}
+	if g_any := m['goal_ids'] {
+		goal_ids = json_any_string_list(g_any)
+	}
+	mut intent_ids := []string{}
+	if i_any := m['intent_ids'] {
+		intent_ids = json_any_string_list(i_any)
+	}
+	mut person_ids := []string{}
+	if p_any := m['person_ids'] {
+		person_ids = json_any_string_list(p_any)
+	}
+	target := expand_project_path(json_any_string(m, 'target'), ws)
+	return UniversalProject{
+		id:                json_any_string(m, 'id')
+		name:              json_any_string(m, 'name')
+		target:            target
+		status:            json_any_string(m, 'status')
+		kind:              json_any_string(m, 'kind')
+		parent_project_id: json_any_string(m, 'parent_project_id')
+		workspace:         ws
+		repositories:      repos
+		directories:       dirs
+		websites:          websites
+		brand_id:          json_any_string(m, 'brand_id')
+		social_accounts:   social_accounts
+		knowledge_paths:   knowledge_paths
+		goal_ids:          goal_ids
+		intent_ids:        intent_ids
+		person_ids:        person_ids
+		public_visibility: json_any_string(m, 'public_visibility')
+		social_enabled:    json_any_bool(m, 'social_enabled', false)
+		permission_scope:  perm_scope
+		denied_patterns:   denied_patterns
+		updated_at:        json_any_string(m, 'updated_at')
+	}
 }
 
 fn is_private_project_pattern(text string) bool {
@@ -128,7 +394,7 @@ fn sanitize_universal_project(p UniversalProject) !UniversalProject {
 		'private'
 	}
 	if !is_valid_project_visibility(vis) {
-		return error('public_visibility must be private, public, or internal')
+		return error('public_visibility must be private, public, internal, or unlisted')
 	}
 	mut social_ok := p.social_enabled && vis == 'public'
 	mut is_priv := is_private_project_pattern(id) || is_private_project_pattern(clean_name)
@@ -212,6 +478,13 @@ fn sanitize_universal_project(p UniversalProject) !UniversalProject {
 			['workspace.read', 'workspace.write']
 		}
 	}
+	mut clean_denied := []string{}
+	for pat in p.denied_patterns {
+		tp := pat.trim_space().to_lower()
+		if tp.len > 0 && !has_control_or_nul(tp) && tp !in clean_denied {
+			clean_denied << tp
+		}
+	}
 	return UniversalProject{
 		id:                id
 		name:              clean_name
@@ -232,6 +505,7 @@ fn sanitize_universal_project(p UniversalProject) !UniversalProject {
 		public_visibility: vis
 		social_enabled:    social_ok
 		permission_scope:  perm_scope
+		denied_patterns:   clean_denied
 		updated_at:        if p.updated_at.len > 0 {
 			p.updated_at
 		} else {
@@ -262,11 +536,12 @@ fn (mut store Store) upsert_universal_project(raw_p UniversalProject) !Universal
 	p := sanitize_universal_project(raw_p)!
 	cfg := json2.encode(p)
 	soc_int := if p.social_enabled { '1' } else { '0' }
+	db_vis := if p.public_visibility == 'unlisted' { 'internal' } else { p.public_visibility }
 	store.mu.lock()
 	_ = store.db.exec_param_many('INSERT INTO projects (id, workspace, name, kind, parent_project_id, target, status, public_visibility, social_enabled, config_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, name = excluded.name, kind = excluded.kind, parent_project_id = excluded.parent_project_id, target = excluded.target, status = excluded.status, public_visibility = excluded.public_visibility, social_enabled = excluded.social_enabled, config_json = excluded.config_json, updated_at = excluded.updated_at',
-		[p.id, p.workspace, p.name, p.kind, p.parent_project_id, p.target, p.status,
-			p.public_visibility, soc_int, cfg, p.updated_at])!
+		[p.id, p.workspace, p.name, p.kind, p.parent_project_id, p.target, p.status, db_vis, soc_int,
+			cfg, p.updated_at])!
 	_ = store.db.exec_param('DELETE FROM project_links WHERE project_id = ?', p.id)!
 	for gid in p.goal_ids {
 		_ = store.db.exec_param_many("INSERT OR IGNORE INTO project_links (project_id, link_kind, link_id) VALUES (?, 'goal', ?)",
@@ -445,7 +720,7 @@ fn (mut store Store) reconcile_workspace_projects(workspace string) ![]Universal
 				if raw.len > max_project_file_bytes || contains_secret_like_token(raw) {
 					continue
 				}
-				if dec := json2.decode[UniversalProject](raw) {
+				if dec := parse_universal_project_json(raw, ws) {
 					saved := store.upsert_universal_project(UniversalProject{
 						...dec
 						workspace: ws
@@ -549,6 +824,13 @@ fn (mut store Store) verify_project_path_access(project_id string, candidate_pat
 		return resolved
 	}
 	proj := store.get_universal_project(clean_pid)!
+	low_resolved := resolved.to_lower()
+	low_cand := candidate_path.to_lower()
+	for pat in proj.denied_patterns {
+		if pat.len > 0 && (low_resolved.contains(pat) || low_cand.contains(pat)) {
+			return error('access denied: path matches project denied pattern "${pat}"')
+		}
+	}
 	if (proj.public_visibility == 'public' || proj.social_enabled || social_context)
 		&& is_private_project_pattern(resolved) {
 		return error('access denied: private path blocked in public/social project scope')
@@ -560,13 +842,23 @@ fn (mut store Store) verify_project_path_access(project_id string, candidate_pat
 		}
 	}
 	for d in proj.directories {
-		if d.len > 0 && os.exists(d) {
-			allowed_roots << os.real_path(d)
+		cand_d := if !os.is_abs_path(d) && proj.workspace.len > 0 {
+			os.join_path(proj.workspace, d)
+		} else {
+			d
+		}
+		if cand_d.len > 0 && os.exists(cand_d) {
+			allowed_roots << os.real_path(cand_d)
 		}
 	}
 	for kp in proj.knowledge_paths {
-		if kp.len > 0 && os.exists(kp) {
-			allowed_roots << os.real_path(kp)
+		cand_kp := if !os.is_abs_path(kp) && proj.workspace.len > 0 {
+			os.join_path(proj.workspace, kp)
+		} else {
+			kp
+		}
+		if cand_kp.len > 0 && os.exists(cand_kp) {
+			allowed_roots << os.real_path(cand_kp)
 		}
 	}
 	if proj.target.len > 0 && os.exists(proj.target) {

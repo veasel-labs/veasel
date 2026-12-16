@@ -248,6 +248,27 @@ fn validate_studio_policy(policy string) !string {
 	return trimmed
 }
 
+struct WorkspaceStudioProfileDisk {
+	spec           string   @[json: 'spec']
+	id             string   @[json: 'id']
+	name           string   @[json: 'name']
+	description    string   @[json: 'description']
+	enabled        bool     @[json: 'enabled']
+	plugin_refs    []string @[json: 'plugin_refs']
+	mcp_refs       []string @[json: 'mcp_refs']
+	team_template  string   @[json: 'team_template'; omitempty]
+	required_bins  []string @[json: 'required_bins']
+	optional_bins  []string @[json: 'optional_bins']
+	surfaces       []string @[json: 'surfaces']
+	default_policy string   @[json: 'default_policy']
+	custom_roots   []string @[json: 'custom_roots'; omitempty]
+	updated_at     string   @[json: 'updated_at'; omitempty]
+}
+
+fn is_builtin_studio_id(id string) bool {
+	return id in ['engineering', 'creative-studio', 'social-studio', 'research', 'personal-ops']
+}
+
 fn read_workspace_studio_profiles(workspace string) map[string]StudioProfile {
 	mut out := map[string]StudioProfile{}
 	if workspace.trim_space().len == 0 {
@@ -277,9 +298,26 @@ fn read_workspace_studio_profiles(workspace string) map[string]StudioProfile {
 		if !is_valid_studio_id(norm_id) {
 			continue
 		}
+		mut creative_root := decoded.creative_root.trim_space()
+		if creative_root.len == 0 {
+			if raw_map := json2.decode[map[string]json2.Any](raw) {
+				if roots_any := raw_map['custom_roots'] {
+					if roots_any is []json2.Any {
+						for r_item in roots_any as []json2.Any {
+							if r_item is string && (r_item as string).trim_space().len > 0 {
+								creative_root = (r_item as string).trim_space()
+								break
+							}
+						}
+					}
+				}
+			}
+		}
 		out[norm_id] = StudioProfile{
 			...decoded
-			id: norm_id
+			id:            norm_id
+			builtin:       is_builtin_studio_id(norm_id)
+			creative_root: creative_root
 		}
 	}
 	return out
@@ -295,11 +333,44 @@ fn persist_workspace_studio_profile(workspace string, profile StudioProfile) ! {
 		return error('studios directory must not be a symlink')
 	}
 	ensure_directory(studios_dir)!
-	target := studio_workspace_file_path(resolved_ws, normalize_studio_id(profile.id))
+	norm_id := normalize_studio_id(profile.id)
+	target := studio_workspace_file_path(resolved_ws, norm_id)
 	if os.is_link(target) {
 		return error('studio profile file must not be a symlink')
 	}
-	write_private_file_atomic(target, json2.encode(profile))!
+	disk_id := if is_builtin_studio_id(norm_id) { norm_id } else { 'custom:${norm_id}' }
+	desc := if profile.description.trim_space().len > 0 {
+		profile.description.trim_space()
+	} else {
+		profile.name.trim_space()
+	}
+	policy := if profile.default_policy in ['ask', 'auto-edit', 'sandbox-auto'] {
+		profile.default_policy
+	} else {
+		'ask'
+	}
+	custom_roots := if profile.creative_root.trim_space().len > 0 {
+		[profile.creative_root.trim_space()]
+	} else {
+		[]string{}
+	}
+	disk := WorkspaceStudioProfileDisk{
+		spec:           'agent-toolkit/studio-profile@1'
+		id:             disk_id
+		name:           profile.name.trim_space()
+		description:    desc
+		enabled:        profile.enabled
+		plugin_refs:    profile.plugin_refs
+		mcp_refs:       profile.mcp_refs
+		team_template:  profile.team_template.trim_space()
+		required_bins:  profile.required_bins
+		optional_bins:  profile.optional_bins
+		surfaces:       profile.surfaces
+		default_policy: policy
+		custom_roots:   custom_roots
+		updated_at:     profile.updated_at.trim_space()
+	}
+	write_private_file_atomic(target, json2.encode(disk))!
 }
 
 fn studio_profile_readiness(profile StudioProfile) string {

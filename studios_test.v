@@ -92,7 +92,20 @@ fn test_studios_custom_crud_live_patch_event_and_non_destructive_uninstall() {
 		assert false, err.msg()
 		panic(err)
 	}
-	assert os.is_file(os.join_path(ws, 'studios', 'motion-lab.json'))
+	custom_disk_path := os.join_path(ws, 'studios', 'motion-lab.json')
+	assert os.is_file(custom_disk_path)
+	disk_raw := os.read_file(custom_disk_path) or { panic(err) }
+	disk_map := json2.decode[map[string]json2.Any](disk_raw) or { panic(err) }
+	assert (disk_map['spec'] or { json2.Any('') }).str() == 'agent-toolkit/studio-profile@1'
+	assert (disk_map['id'] or { json2.Any('') }).str() == 'custom:motion-lab'
+	assert 'builtin' !in disk_map
+	assert 'readiness' !in disk_map
+	assert 'creative_root' !in disk_map
+	assert 'custom_roots' in disk_map
+	reloaded_profiles := read_workspace_studio_profiles(ws)
+	assert 'motion-lab' in reloaded_profiles
+	assert reloaded_profiles['motion-lab'].builtin == false
+	assert reloaded_profiles['motion-lab'].creative_root == ws
 
 	// Live toggle & setup trust gate check on creative-studio:
 	// Calling setup without allow_community must fail closed when apply=true.

@@ -191,7 +191,7 @@ pub fn (app &App) create_project_route(mut ctx Context) veb.Result {
 	if ctx.req.data.len > max_project_file_bytes {
 		return json_request_error(mut ctx, 'Project request exceeds 64 KiB limit')
 	}
-	input := json2.decode[UniversalProject](ctx.req.data) or {
+	input := parse_universal_project_json(ctx.req.data, '') or {
 		return json_request_error(mut ctx, 'Expected universal project JSON')
 	}
 	mut store := app.store

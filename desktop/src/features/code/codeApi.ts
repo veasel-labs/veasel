@@ -95,9 +95,32 @@ export interface WorkspaceFileRead {
 
 export interface GitChangeEntry {
   path: string;
-  status: string;
-  staged: boolean;
-  unstaged: boolean;
+  status?: string;
+  staged?: boolean;
+  unstaged?: boolean;
+  index?: string;
+  worktree?: string;
+  untracked?: boolean;
+}
+
+export function normalizeGitChangeEntry(change: GitChangeEntry): GitChangeEntry {
+  const index = typeof change.index === 'string' ? change.index : '';
+  const worktree = typeof change.worktree === 'string' ? change.worktree : '';
+  const untracked = Boolean(change.untracked);
+  const derivedStatus =
+    typeof change.status === 'string'
+      ? change.status
+      : untracked
+        ? '??'
+        : [index, worktree].filter((v) => v && v.trim()).join('') || 'M';
+  const staged = typeof change.staged === 'boolean' ? change.staged : index.trim().length > 0 && !untracked;
+  const unstaged = typeof change.unstaged === 'boolean' ? change.unstaged : untracked || worktree.trim().length > 0;
+  return {
+    ...change,
+    status: derivedStatus,
+    staged,
+    unstaged,
+  };
 }
 
 export interface GitChangesResponse {
@@ -465,7 +488,7 @@ export async function fetchSessionGitChanges(
   );
   return {
     branch: typeof raw?.branch === 'string' ? raw.branch : '',
-    changes: Array.isArray(raw?.changes) ? raw.changes : [],
+    changes: Array.isArray(raw?.changes) ? raw.changes.map(normalizeGitChangeEntry) : [],
     truncated: Boolean(raw?.truncated),
   };
 }

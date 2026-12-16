@@ -4,12 +4,13 @@ import {
   executeExtensionCommand,
   fetchExtensionHostStatus,
   fetchLspDiagnostics,
+  fetchSessionGitChanges,
   probeEditorCapabilities,
   readSessionWorkspaceFile,
   saveSessionWorkspaceFile,
   type GitChangeEntry,
 } from './codeApi';
-import { buildFileTree, detectLanguage, filterQuickOpenFiles } from './fileTree';
+import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge } from './fileTree';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 
 vi.mock('../../data/veasel-focus', () => ({
@@ -28,6 +29,46 @@ describe('Code Workbench fileTree & quick-open helpers', () => {
     expect(tree[0]?.hasDirtyChild).toBe(true);
     expect(tree[0]?.children.map((n) => `${n.name}:${n.gitStatus ?? ''}`)).toEqual(['main.v:M', 'util.v:']);
     expect(tree[1]?.gitStatus).toBe('?');
+  });
+
+  it('derives gitStatusBadge cleanly for both status-present and index/worktree/untracked-only payloads', async () => {
+    expect(gitStatusBadge({ path: 'a.ts', status: ' D', staged: false, unstaged: true })).toBe('D');
+    expect(gitStatusBadge({ path: 'b.ts', index: ' ', worktree: 'M', untracked: false })).toBe('M');
+    expect(gitStatusBadge({ path: 'c.ts', index: 'A', worktree: ' ', untracked: false })).toBe('A');
+    expect(gitStatusBadge({ path: 'd.ts', index: ' ', worktree: ' ', untracked: true })).toBe('?');
+
+    const rawChanges = new Map<string, GitChangeEntry>([
+      ['src/unstaged.ts', { path: 'src/unstaged.ts', index: ' ', worktree: 'M', untracked: false }],
+      ['src/added.ts', { path: 'src/added.ts', index: 'A', worktree: ' ', untracked: false }],
+      ['src/untracked.ts', { path: 'src/untracked.ts', index: '?', worktree: '?', untracked: true }],
+    ]);
+    const tree = buildFileTree(['src/unstaged.ts', 'src/added.ts', 'src/untracked.ts'], rawChanges);
+    expect(tree[0]?.hasDirtyChild).toBe(true);
+    expect(tree[0]?.children.map((n) => `${n.name}:${n.gitStatus ?? ''}`)).toEqual([
+      'added.ts:A',
+      'unstaged.ts:M',
+      'untracked.ts:?',
+    ]);
+
+    const fetcher = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            branch: 'main',
+            truncated: false,
+            changes: [
+              { path: 'src/unstaged.ts', index: ' ', worktree: 'M', untracked: false },
+              { path: 'README.new', index: '?', worktree: '?', untracked: true },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    const res = await fetchSessionGitChanges('sess-1', fetcher as unknown as typeof fetch);
+    expect(res.changes).toEqual([
+      expect.objectContaining({ path: 'src/unstaged.ts', status: 'M', staged: false, unstaged: true }),
+      expect.objectContaining({ path: 'README.new', status: '??', staged: false, unstaged: true }),
+    ]);
   });
 
   it('scores basename prefix matches above path substring matches in Ctrl+P quick open', () => {

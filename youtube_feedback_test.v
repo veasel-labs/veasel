@@ -132,3 +132,51 @@ fn test_feedback_triage_isolation_proposal_only_and_goal_followup() {
 	assert links.any(it.link_kind == 'goal' && it.target_id == 'goal-wayland-fix')
 	assert links.any(it.link_kind == 'follow_up_draft' && it.target_id == draft.id)
 }
+
+fn test_youtube_relative_media_resolution_against_creative_project_root() {
+	ws := ytfb_test_temp_dir('veasel-yt-rel-ws')
+	proj_dir := ytfb_test_temp_dir('veasel-yt-rel-proj')
+	db_dir := ytfb_test_temp_dir('veasel-yt-rel-db')
+	defer { os.rmdir_all(ws) or {} }
+	defer { os.rmdir_all(proj_dir) or {} }
+	defer { os.rmdir_all(db_dir) or {} }
+
+	mut store := open_store(os.join_path(db_dir, 'veasel.db')) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	defer { store.close() or {} }
+
+	cp := store.create_creative_project_on_disk('hornero-yt', 'Hornero YT', proj_dir, '', '',
+		'founder', '16:9') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	rel_vid := os.join_path(cp.root_path, 'export', 'master.mp4')
+	rel_thumb := os.join_path(cp.root_path, 'export', 'thumb.png')
+	os.write_file(rel_vid, 'MP4_BYTES') or { panic(err) }
+	os.write_file(rel_thumb, 'PNG_BYTES') or { panic(err) }
+
+	item := SocialCampaignItem{
+		id:                  'camp-rel-1'
+		creative_project_id: cp.id
+		media_paths:         ['export/master.mp4']
+		thumbnail_path:      'export/thumb.png'
+	}
+	got_vid := resolve_youtube_campaign_file_path(mut store, ws, item, 'export/master.mp4') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	got_thumb := resolve_youtube_campaign_file_path(mut store, ws, item, 'export/thumb.png') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert got_vid == os.real_path(rel_vid)
+	assert got_thumb == os.real_path(rel_thumb)
+
+	outside_secret := os.join_path(ws, 'outside.mp4')
+	os.write_file(outside_secret, 'SECRET') or { panic(err) }
+	if _ := resolve_youtube_campaign_file_path(mut store, ws, item, '../${os.file_name(ws)}/outside.mp4') {
+		assert false, 'escaping relative media path must be rejected'
+	}
+}

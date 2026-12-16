@@ -141,3 +141,63 @@ fn test_unified_artifacts_fts5_registration_and_search() {
 	assert hits.len == 1
 	assert hits[0].id == art.id
 }
+
+fn test_creative_qa_attention_items_resolve_on_approve_and_reject() {
+	ws := att_test_temp_dir('veasel-cqa-ws')
+	db_dir := att_test_temp_dir('veasel-cqa-db')
+	defer { os.rmdir_all(ws) or {} }
+	defer { os.rmdir_all(db_dir) or {} }
+
+	mut store := open_store(os.join_path(db_dir, 'veasel.db')) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	defer { store.close() or {} }
+
+	cp := store.create_creative_project_on_disk('hornero-qa', 'Hornero QA', ws, '', '',
+		'founder', '16:9') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	timeline_path := os.join_path(cp.root_path, 'edit', 'cut.kdenlive')
+	os.write_file(timeline_path, '<mlt/>') or { panic(err) }
+
+	job1 := store.start_creative_render_job(cp.id, 'ffmpeg', 'edit/cut.kdenlive', 'export/master.mp4',
+		1, true) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	job2 := store.start_creative_render_job(cp.id, 'ffmpeg', 'edit/cut.kdenlive', 'export/short.mp4',
+		1, true) or {
+		assert false, err.msg()
+		panic(err)
+	}
+
+	pending1 := store.list_attention_items(cp.id, 'creative_qa', 'pending') or { panic(err) }
+	assert pending1.len == 2
+
+	approved_job := store.decide_creative_qa_render_job(cp.id, job1.id, true, 'LUFS verified') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert approved_job.qa_status == 'approved'
+
+	rejected_job := store.decide_creative_qa_render_job(cp.id, job2.id, false, 'Black frame at 00:05') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert rejected_job.qa_status == 'rejected'
+
+	pending_after := store.list_attention_items(cp.id, 'creative_qa', 'pending') or { panic(err) }
+	assert pending_after.len == 0
+
+	resolved_after := store.list_attention_items(cp.id, 'creative_qa', 'resolved') or { panic(err) }
+	assert resolved_after.len == 2
+	assert resolved_after.any(it.item_id == job1.id && it.status == 'approved')
+	assert resolved_after.any(it.item_id == job2.id && it.status == 'rejected')
+
+	// Duplicate QA decision fails closed.
+	if _ := store.decide_creative_qa_render_job(cp.id, job1.id, false, 'Cannot re-decide') {
+		assert false, 'already decided creative QA item must reject duplicate decision'
+	}
+}

@@ -79,6 +79,8 @@ pub:
 	pid         int
 	pgid        int
 	error       string @[omitempty]
+	qa_status   string @[json: 'qa_status'; omitempty]
+	qa_note     string @[json: 'qa_note'; omitempty]
 	created_at  string @[json: 'created_at']
 	updated_at  string @[json: 'updated_at']
 }
@@ -116,6 +118,8 @@ fn migrate_creative_studio(mut db sqlite.DB) ! {
 		pid INTEGER NOT NULL DEFAULT 0,
 		pgid INTEGER NOT NULL DEFAULT 0,
 		error TEXT NOT NULL DEFAULT '',
+		qa_status TEXT NOT NULL DEFAULT 'pending',
+		qa_note TEXT NOT NULL DEFAULT '',
 		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)")!
@@ -559,6 +563,15 @@ fn (mut store Store) ingest_creative_source(project_id string, rel_path string, 
 	return manifest
 }
 
+fn migrate_creative_qa_decision(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	add_column_if_missing(db, 'creative_render_jobs', 'qa_status', "TEXT NOT NULL DEFAULT 'pending'")!
+	add_column_if_missing(db, 'creative_render_jobs', 'qa_note', "TEXT NOT NULL DEFAULT ''")!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (63)')!
+	db.commit()!
+}
+
 fn creative_render_job_from_row(row sqlite.Row) CreativeRenderJob {
 	return CreativeRenderJob{
 		id:          row.val(0)
@@ -570,6 +583,8 @@ fn creative_render_job_from_row(row sqlite.Row) CreativeRenderJob {
 		pid:         row.val(6).int()
 		pgid:        row.val(7).int()
 		error:       row.val(8)
+		qa_status:   if row.vals.len > 11 && row.val(11).len > 0 { row.val(11) } else { 'pending' }
+		qa_note:     if row.vals.len > 12 { row.val(12) } else { '' }
 		created_at:  row.val(9)
 		updated_at:  row.val(10)
 	}
@@ -607,6 +622,7 @@ fn (mut store Store) start_creative_render_job(project_id string, job_kind strin
 		status:      status
 		pid:         0
 		pgid:        0
+		qa_status:   'pending'
 		created_at:  now
 		updated_at:  now
 	}
@@ -629,12 +645,65 @@ fn (mut store Store) start_creative_render_job(project_id string, job_kind strin
 fn (mut store Store) get_creative_render_job(project_id string, job_id string) !CreativeRenderJob {
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	rows := store.db.exec_param_many('SELECT id, project_id, job_kind, input_path, output_path, status, pid, pgid, error, created_at, updated_at FROM creative_render_jobs WHERE project_id = ? AND id = ?',
+	rows := store.db.exec_param_many("SELECT id, project_id, job_kind, input_path, output_path, status, pid, pgid, error, created_at, updated_at, COALESCE(qa_status, 'pending'), COALESCE(qa_note, '') FROM creative_render_jobs WHERE project_id = ? AND id = ?",
 		[project_id, job_id])!
 	if rows.len != 1 {
 		return error('render job not found')
 	}
 	return creative_render_job_from_row(rows[0])
+}
+
+fn (mut store Store) decide_creative_qa_render_job(project_id string, job_id string, approve bool, note string) !CreativeRenderJob {
+	manifest := store.get_creative_project(project_id)!
+	job := store.get_creative_render_job(project_id, job_id)!
+	if job.status != 'completed' {
+		return error('qa conflict: render job status is ${job.status}, expected completed')
+	}
+	if job.qa_status in ['approved', 'rejected'] {
+		return error('qa conflict: creative QA already decided as ${job.qa_status}')
+	}
+	if approve {
+		verify_creative_sources_integrity(manifest)!
+	}
+	next_qa := if approve { 'approved' } else { 'rejected' }
+	clean_note := note.trim_space()
+	now := time.utc().format_rfc3339()
+	store.mu.lock()
+	_ = store.db.exec_param_many('UPDATE creative_render_jobs SET qa_status = ?, qa_note = ?, updated_at = ? WHERE project_id = ? AND id = ?',
+		[next_qa, clean_note, now, project_id, job_id])!
+	store.mu.unlock()
+	next_stage := if approve {
+		if manifest.stage in ['brief', 'edit', 'render', 'qa'] { 'ready' } else { manifest.stage }
+	} else {
+		'qa'
+	}
+	mut ops := manifest.operations.clone()
+	ops << CreativeOperationLog{
+		id:        uuid.new_v4().str()
+		kind:      'qa_decision'
+		stage:     next_stage
+		detail:    'Creative QA ${next_qa} for render job ${job_id}' + if clean_note.len > 0 {
+			': ${clean_note}'
+		} else {
+			''
+		}
+		timestamp: now
+	}
+	updated_manifest := CreativeProjectManifest{
+		...manifest
+		stage:      next_stage
+		operations: ops
+		updated_at: now
+	}
+	write_project_manifest_atomic(updated_manifest)!
+	store.upsert_creative_project(updated_manifest)!
+	updated_job := store.get_creative_render_job(project_id, job_id)!
+	store.publish_system_event('creative.render_updated', EventData{
+		creative_project_id: project_id
+		render_job_id:       job_id
+		status:              next_qa
+	})
+	return updated_job
 }
 
 fn (mut store Store) cancel_creative_render_job(project_id string, job_id string) !CreativeRenderJob {

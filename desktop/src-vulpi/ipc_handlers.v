@@ -194,6 +194,9 @@ pub fn validate_open_local_path_in_roots(target_path string, project_roots []str
 	if has_blocked_open_path_extension(resolved) {
 		return error('executable or launcher file types cannot be opened via desktop.open_path')
 	}
+	if is_creative_project_extension(trimmed) && project_roots.len == 0 {
+		return error('creative project files require authorized projectRoots')
+	}
 	if project_roots.len > 0 {
 		mut contained := false
 		for r in project_roots {
@@ -421,6 +424,9 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 			}
 		}
 		resolved := if is_creative_project_extension(target) || 'projectRoots' in m {
+			if roots.len == 0 {
+				return '{"ok":false}'
+			}
 			validate_open_local_path_in_roots(target, roots) or { return '{"ok":false}' }
 		} else {
 			validate_open_local_path(target) or { return '{"ok":false}' }

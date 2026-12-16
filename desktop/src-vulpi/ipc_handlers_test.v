@@ -205,4 +205,26 @@ fn test_validate_open_local_path_rejects_null_bytes_and_directories() {
 	if _ := validate_open_local_path_in_roots(px_js_file, [creative_root]) {
 		assert false, 'expected .px.js to stay blocked even inside creative root'
 	}
+	if _ := validate_open_local_path_in_roots(kdenlive_file, []string{}) {
+		assert false, 'expected creative project extension without projectRoots to fail closed'
+	}
+
+	// When ctx.harness is nil and projectRoots is omitted (or empty), creative extensions and
+	// explicit projectRoots calls must fail closed rather than bypassing containment.
+	mut rec2 := &IpcTestRecorder{}
+	mut no_harness_ctx := &DesktopIpcContext{
+		home_dir:     tmp
+		open_path_fn: fn [mut rec2] (p string) bool {
+			rec2.opened_paths << p
+			return true
+		}
+	}
+	mut router := ipc.new_router()
+	register_desktop_ipc(mut router, mut no_harness_ctx)
+	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${kdenlive_file.replace('\\', '\\\\')}"}') == '{"ok":false}'
+	note_file := os.join_path(creative_root, 'notes.md')
+	os.write_file(note_file, '# notes\n') or { panic(err) }
+	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${note_file.replace('\\', '\\\\')}","projectRoots":[]}') == '{"ok":false}'
+	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${kdenlive_file.replace('\\', '\\\\')}","projectRoots":["${creative_root.replace('\\', '\\\\')}"]}') == '{"ok":true}'
+	assert rec2.opened_paths == [os.real_path(kdenlive_file)]
 }

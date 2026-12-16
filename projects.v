@@ -908,11 +908,17 @@ fn (mut store Store) enforce_session_project_and_goal_boundary(root string, sess
 	// 1. Check public/social project boundary against private path leakage.
 	clean_root := if root.len > 0 && os.exists(root) { os.real_path(root) } else { root }
 	store.mu.lock()
-	pub_rows := store.db.exec_param("SELECT id FROM projects WHERE (target = ? OR workspace = ?) AND (public_visibility = 'public' OR social_enabled = 1) LIMIT 1",
-		clean_root) or { []sqlite.Row{} }
+	pub_rows := store.db.exec_param_many("SELECT id FROM projects WHERE (target = ? OR workspace = ?) AND (public_visibility = 'public' OR social_enabled = 1) LIMIT 1",
+		[clean_root, clean_root]) or {
+		store.mu.unlock()
+		return error('unable to verify project privacy boundary: ${err.msg()}')
+	}
 	// 2. Check linked goal task permissions if this session belongs to a Goal task attempt.
 	goal_rows := store.db.exec_param_many('SELECT g.manifest, a.task_id FROM goal_task_attempts a JOIN goal_admissions g ON g.id = a.goal_id WHERE a.session_id = ? ORDER BY a.attempt DESC LIMIT 1',
-		[session_id]) or { []sqlite.Row{} }
+		[session_id]) or {
+		store.mu.unlock()
+		return error('unable to verify goal task boundary: ${err.msg()}')
+	}
 	store.mu.unlock()
 
 	if target_arg.trim_space().len > 0 {

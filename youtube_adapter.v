@@ -184,6 +184,40 @@ fn (mut store Store) save_youtube_checkpoints(id string, cp YouTubeUploadCheckpo
 	return store.get_social_campaign(id)
 }
 
+fn resolve_youtube_campaign_file_path(mut store Store, workspace string, item SocialCampaignItem, raw_path string) !string {
+	clean := raw_path.trim_space()
+	if clean.len == 0 || clean.contains('\0') {
+		return error('YouTube media path is empty or invalid')
+	}
+	mut base_root := ''
+	if item.creative_project_id.len > 0 {
+		if cp_proj := store.get_creative_project(item.creative_project_id) {
+			base_root = cp_proj.root_path.trim_space()
+		}
+	}
+	if base_root.len == 0 {
+		base_root = workspace.trim_space()
+	}
+	candidate := if os.is_abs_path(clean) {
+		clean
+	} else if base_root.len > 0 {
+		os.join_path(base_root, clean)
+	} else {
+		clean
+	}
+	if os.is_link(candidate) || !os.is_file(candidate) {
+		return error('YouTube media file not found or symlink rejected: ${candidate}')
+	}
+	resolved := os.real_path(candidate)
+	if !os.is_abs_path(clean) && base_root.len > 0 && os.exists(base_root) {
+		canon_base := os.real_path(base_root).trim_right('/')
+		if resolved != canon_base && !resolved.starts_with(canon_base + '/') {
+			return error('YouTube relative media path escapes project root: ${clean}')
+		}
+	}
+	return resolved
+}
+
 // execute_youtube_resumable_launch advances a YouTube campaign idempotently using
 // persisted per-step checkpoints. Never uploads a duplicate video if youtube_video_id
 // is already set, verifies TOCTOU disk hashes before starting, and falls back cleanly
@@ -246,10 +280,7 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 		if cur.media_paths.len == 0 {
 			return error('YouTube upload requires a local video path in media_paths')
 		}
-		video_path := cur.media_paths[0]
-		if os.is_link(video_path) || !os.is_file(video_path) {
-			return error('YouTube video file not found or symlink rejected: ${video_path}')
-		}
+		video_path := resolve_youtube_campaign_file_path(mut store, workspace, cur, cur.media_paths[0])!
 		total_bytes := i64(os.lstat(video_path)!.size)
 		cp.total_bytes = total_bytes
 		if cp.upload_session_uri.len == 0 {
@@ -323,38 +354,108 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 			'https://www.youtube.com/watch?v=${vid}', '')!
 	}
 
-	// Post-upload idempotent checkpoints: thumbnail -> captions -> playlist
+	// Post-upload idempotent checkpoints: thumbnail -> captions -> playlist -> processing status poll
+	ext_watch_url := 'https://www.youtube.com/watch?v=${cp.youtube_video_id}'
 	if cur.thumbnail_path.len > 0 && !cp.thumbnail_done {
-		if os.is_file(cur.thumbnail_path) && !os.is_link(cur.thumbnail_path) {
-			thumb_bytes := os.read_file(cur.thumbnail_path)!
-			mut t_req := http.Request{
-				url:    'https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${cp.youtube_video_id}'
-				method: .post
-				data:   thumb_bytes
-			}
-			t_req.add_header(.authorization, 'Bearer ${token}')
-			t_resp := t_req.do() or {
-				return store.save_youtube_checkpoints(id, cp, 'failed',
-					'https://www.youtube.com/watch?v=${cp.youtube_video_id}',
-					'Thumbnail upload failed: ${err.msg()}')
-			}
-			if t_resp.status_code !in [200, 201] {
-				return store.save_youtube_checkpoints(id, cp, 'failed',
-					'https://www.youtube.com/watch?v=${cp.youtube_video_id}',
-					'Thumbnail upload HTTP ${t_resp.status_code}')
-			}
+		thumb_path := resolve_youtube_campaign_file_path(mut store, workspace, cur, cur.thumbnail_path) or {
+			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
+				'Thumbnail resolution failed: ${err.msg()}')
+		}
+		thumb_bytes := os.read_file(thumb_path)!
+		mut t_req := http.Request{
+			url:    'https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${cp.youtube_video_id}'
+			method: .post
+			data:   thumb_bytes
+		}
+		t_req.add_header(.authorization, 'Bearer ${token}')
+		t_resp := t_req.do() or {
+			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
+				'Thumbnail upload failed: ${err.msg()}')
+		}
+		if t_resp.status_code !in [200, 201] {
+			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
+				'Thumbnail upload HTTP ${t_resp.status_code}')
 		}
 		cp.thumbnail_done = true
 	}
 	for cap_path in cur.captions_paths {
-		if cap_path !in cp.captions_done {
-			cp.captions_done << cap_path
+		if cap_path in cp.captions_done {
+			continue
+		}
+		resolved_cap := resolve_youtube_campaign_file_path(mut store, workspace, cur, cap_path) or {
+			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
+				'Caption file resolution failed: ${err.msg()}')
+		}
+		cap_bytes := os.read_file(resolved_cap)!
+		cap_meta := json2.encode({
+			'snippet': json2.Any({
+				'videoId':  json2.Any(cp.youtube_video_id)
+				'language': json2.Any('en')
+				'name':     json2.Any(os.file_name(resolved_cap))
+			})
+		})
+		boundary := 'veasel_yt_cap_${cur.idempotency_key[..8]}'
+		multipart := '--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${cap_meta}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n${cap_bytes}\r\n--${boundary}--\r\n'
+		mut cap_req := http.Request{
+			url:    'https://www.googleapis.com/upload/youtube/v3/captions?part=snippet&uploadType=multipart'
+			method: .post
+			data:   multipart
+		}
+		cap_req.add_header(.authorization, 'Bearer ${token}')
+		cap_req.add_header(.content_type, 'multipart/related; boundary=${boundary}')
+		cap_resp := cap_req.do() or {
+			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
+				'Caption upload failed (${cap_path}): ${err.msg()}')
+		}
+		if cap_resp.status_code !in [200, 201] {
+			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
+				'Caption upload HTTP ${cap_resp.status_code} (${cap_path})')
+		}
+		cp.captions_done << cap_path
+	}
+	// Do not fabricate playlist_done in live mode when no playlistItems.insert call was made.
+	cp.playlist_done = false
+	// Poll YouTube Data API v3 videos.list processingDetails before reporting processing_status = 'succeeded'.
+	mut poll_req := http.Request{
+		url:    'https://www.googleapis.com/youtube/v3/videos?part=processingDetails,status&id=${cp.youtube_video_id}'
+		method: .get
+	}
+	poll_req.add_header(.authorization, 'Bearer ${token}')
+	poll_resp := poll_req.do() or {
+		cp.processing_status = 'unknown'
+		return store.save_youtube_checkpoints(id, cp, 'uncertain', ext_watch_url,
+			'YouTube videos.list processing poll failed: ${err.msg()}')
+	}
+	if poll_resp.status_code != 200 {
+		cp.processing_status = 'unknown'
+		return store.save_youtube_checkpoints(id, cp, 'uncertain', ext_watch_url,
+			'YouTube videos.list processing poll HTTP ${poll_resp.status_code}')
+	}
+	mut proc_status := 'processing'
+	if poll_map := json2.decode[map[string]json2.Any](poll_resp.body) {
+		if items_any := poll_map['items'] {
+			if items_any is []json2.Any && (items_any as []json2.Any).len > 0 {
+				first := (items_any as []json2.Any)[0]
+				if first is map[string]json2.Any {
+					if pd := (first as map[string]json2.Any)['processingDetails'] {
+						if pd is map[string]json2.Any {
+							ps := json_string_field(pd as map[string]json2.Any, 'processingStatus')
+							if ps.len > 0 {
+								proc_status = ps
+							}
+						}
+					}
+				}
+			}
 		}
 	}
-	cp.playlist_done = true
-	cp.processing_status = 'succeeded'
-	return store.save_youtube_checkpoints(id, cp, 'published',
-		'https://www.youtube.com/watch?v=${cp.youtube_video_id}', '')
+	cp.processing_status = proc_status
+	final_status := match proc_status {
+		'succeeded' { 'published' }
+		'failed', 'terminated' { 'failed' }
+		else { 'publishing' }
+	}
+	return store.save_youtube_checkpoints(id, cp, final_status, ext_watch_url, '')
 }
 
 // --- HTTP Routes ---

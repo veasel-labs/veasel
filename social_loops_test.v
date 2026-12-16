@@ -273,3 +273,34 @@ fn test_loops_lease_fencing_and_time_skew_safety() {
 	}
 	assert paused_tick.action == 'paused'
 }
+
+fn test_public_source_allowlist_canonical_projects_yaml_formats() {
+	ws := social_test_temp_dir('veasel-social-pyaml')
+	defer { os.rmdir_all(ws) or {} }
+
+	yaml_text := 'projects:
+  - name: hornero
+    source: github.com/HorneroOS/hornero
+    visibility: public
+    social_enabled: true
+  - name: veasel
+    source: github.com/veasel-labs/veasel
+    public_visibility: public
+    social_enabled: true
+  - name: client-secret
+    source: github.com/private/client-secret
+    visibility: private
+    social_enabled: false
+'
+	os.write_file(os.join_path(ws, 'projects.yaml'), yaml_text) or { panic(err) }
+
+	brand := SocialBrandProfile{
+		id:                      'open-brand'
+		owner:                   'ulisesjcf'
+		public_source_allowlist: []string{}
+	}
+	assert is_public_source_allowed_in_workspace(ws, 'HorneroOS/hornero', brand) == true
+	assert is_public_source_allowed_in_workspace(ws, 'veasel-labs/veasel', brand) == true
+	assert is_public_source_allowed_in_workspace(ws, 'private/client-secret', brand) == false
+	assert is_public_source_allowed_in_workspace(ws, 'nanlabs/any', brand) == false
+}

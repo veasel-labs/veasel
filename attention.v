@@ -199,7 +199,7 @@ fn (mut store Store) list_attention_items(project_filter string, kind_filter str
 	// 6. Creative render QA / interrupted items
 	if kf == '' || kf == 'creative_qa' {
 		store.mu.lock()
-		r_rows := store.db.exec("SELECT id, project_id, job_kind, output_path, status, created_at FROM creative_render_jobs WHERE status IN ('completed', 'failed', 'uncertain') ORDER BY created_at DESC LIMIT 50") or {
+		r_rows := store.db.exec("SELECT id, project_id, job_kind, output_path, status, created_at, COALESCE(qa_status, 'pending') FROM creative_render_jobs WHERE status IN ('completed', 'failed', 'uncertain') ORDER BY created_at DESC LIMIT 50") or {
 			[]
 		}
 		store.mu.unlock()
@@ -207,7 +207,12 @@ fn (mut store Store) list_attention_items(project_filter string, kind_filter str
 			if pf.len > 0 && r.val(1).to_lower() != pf {
 				continue
 			}
-			st := if r.val(4) == 'completed' { 'pending' } else { 'resolved' }
+			qa_st := r.val(6)
+			st := if r.val(4) == 'completed' {
+				if qa_st in ['approved', 'rejected'] { qa_st } else { 'pending' }
+			} else {
+				'resolved'
+			}
 			if sf == 'pending' && st != 'pending' {
 				continue
 			}
@@ -349,11 +354,13 @@ pub fn (app &App) decide_attention_route(mut ctx Context, id string) veb.Result 
 			}
 		}
 		'creative_qa' {
-			manifest := store.get_creative_project(scope_id) or {
+			_ = store.decide_creative_qa_render_job(scope_id, item_id, dec == 'approve',
+				input.note) or {
+				if err.msg().starts_with('qa conflict:') || err.msg().contains('immutable')
+					|| err.msg().contains('tampered') {
+					return json_conflict_error(mut ctx, err.msg())
+				}
 				return json_request_error(mut ctx, err.msg())
-			}
-			verify_creative_sources_integrity(manifest) or {
-				return json_conflict_error(mut ctx, err.msg())
 			}
 		}
 		else {

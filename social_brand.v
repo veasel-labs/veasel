@@ -284,24 +284,52 @@ fn is_public_source_allowed_in_workspace(workspace string, source_ref string, br
 	mut matched := false
 	for line in lines {
 		t := line.trim_space()
-		if t.starts_with('- name:') {
+		if t.starts_with('- ') {
 			if matched {
 				return cur_pub && cur_social
 			}
-			cur_name = t['- name:'.len..].trim_space().trim('\'"')
+			rest := t[2..].trim_space()
+			cur_name = if rest.starts_with('name:') {
+				rest['name:'.len..].trim_space().trim('\'"')
+			} else {
+				''
+			}
 			cur_source = ''
 			cur_pub = false
 			cur_social = false
-			matched = cur_name == source_ref
+			matched = cur_name.len > 0 && cur_name == source_ref
+		} else if t.starts_with('name:') {
+			cur_name = t['name:'.len..].trim_space().trim('\'"')
+			if cur_name == source_ref {
+				matched = true
+			}
 		} else if t.starts_with('source:') {
 			cur_source = t['source:'.len..].trim_space().trim('\'"')
 			if cur_source == source_ref || cur_source.ends_with('/' + source_ref) {
 				matched = true
 			}
+		} else if t.starts_with('visibility:') {
+			v := t['visibility:'.len..].trim_space().trim('\'"').to_lower()
+			if v in ['public', 'true'] {
+				cur_pub = true
+			} else if v in ['private', 'false'] {
+				cur_pub = false
+			}
 		} else if t.starts_with('public_visibility:') {
-			cur_pub = t['public_visibility:'.len..].trim_space() == 'true'
+			v := t['public_visibility:'.len..].trim_space().trim('\'"').to_lower()
+			if v in ['public', 'true'] {
+				cur_pub = true
+			} else if v in ['private', 'false'] {
+				cur_pub = false
+			}
+		} else if t.starts_with('social_enabled:') {
+			if t['social_enabled:'.len..].trim_space().trim('\'"').to_lower() == 'true' {
+				cur_social = true
+			}
 		} else if t.starts_with('social_allowlist:') {
-			cur_social = t['social_allowlist:'.len..].trim_space() == 'true'
+			if t['social_allowlist:'.len..].trim_space().trim('\'"').to_lower() == 'true' {
+				cur_social = true
+			}
 		}
 	}
 	if matched {

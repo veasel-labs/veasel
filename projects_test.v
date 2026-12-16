@@ -173,6 +173,21 @@ fn test_universal_projects_privacy_confinement_and_git_workbench() {
 		assert false, 'public session subagent spawning into nanlabs dir must fail closed'
 	}
 
+	// Cross-project privacy boundary also binds workspace (= ? OR target = ?) when session runs at ws != project.target!
+	ws_sess := store.create_session(SessionInput{
+		title:     'Workspace root session'
+		directory: os.real_path(ws)
+	}) or { panic(err) }
+	ws_op := store.create_session_operation(ws_sess.id, uuid.new_v4().str()) or { panic(err) }
+	if _ := store.enforce_session_project_and_goal_boundary(os.real_path(ws), ws_sess.id,
+		nanlabs_dir, 'read_file') {
+		assert false, 'workspace-level session containing a public project must block nanlabs path'
+	}
+	if _ := store.create_subagent_run_with_task(ws_sess.id, ws_op.id, 'req-ws-leak', 'explorer',
+		1, 'Workspace leak probe', nanlabs_dir, 'Read secret') {
+		assert false, 'workspace-level session containing public project must block subagent into nanlabs'
+	}
+
 	// Git workbench status snapshot reads clean state, stages modified file, and reports staged list.
 	os.write_file(os.join_path(pub_dir, 'README.md'), 'updated veasel\n') or { panic(err) }
 	st1 := project_git_status_snapshot(os.real_path(pub_dir), pub_proj.id) or {

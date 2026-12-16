@@ -285,4 +285,62 @@ describe('WorldView HD-2D Isometric Diorama', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent('Connection lost; showing last known workspace data.');
   });
+
+  it('renders Creative & Social Studio workstations with zero fake presence and seats real active TeamworkMembers', async () => {
+    const user = userEvent.setup();
+    renderWorld('/world?scene=creative-studio');
+
+    expect(screen.getByTestId('diorama-scene-creative-studio')).toBeInTheDocument();
+    expect(screen.getByTestId('creative-workstation-director-desk')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining("Director's Desk"),
+    );
+    expect(screen.getByTestId('creative-workstation-edit-suite')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Edit Suite'),
+    );
+    expect(screen.getByTestId('creative-workstation-motion-sound-booth')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Motion & Sound Booth'),
+    );
+    expect(screen.getByTestId('creative-workstation-social-dispatch-desk')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Social Dispatch Desk'),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('no active PersonSessions or TeamworkMembers seated');
+
+    // Now provide a real active TeamworkMember for Social Dispatch
+    live.snapshot.teamwork = [
+      {
+        sessionId: 'thread-social',
+        sessionTitle: 'Launch Dispatch',
+        mergeQueue: [],
+        ciRemediations: [],
+        snapshot: {
+          run: { status: 'running' },
+          tasks: [],
+          members: [
+            {
+              id: 'm-social',
+              team_id: 'team-1',
+              name: 'Dana Dispatch',
+              role: 'social-copywriter',
+              agent_id: 'social',
+              status: 'working',
+              owned_paths: [],
+              provider: 'claude',
+              created_at: '',
+              updated_at: '',
+            },
+          ],
+        },
+      },
+    ];
+
+    renderWorld('/world?scene=creative-studio');
+    const seatedBtn = await screen.findByTestId('creative-seat-tw:thread-social:m-social');
+    expect(seatedBtn).toHaveAttribute('data-workstation', 'social-dispatch-desk');
+    await user.click(seatedBtn);
+    expect(screen.getByTestId('diorama-inspector')).toHaveTextContent('Dana Dispatch');
+  });
 });

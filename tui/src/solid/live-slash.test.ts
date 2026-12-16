@@ -60,6 +60,12 @@ describe("resolveLiveSlash", () => {
     expect(resolveLiveSlash("/export")).toEqual({ kind: "export" })
     expect(resolveLiveSlash("/sessions")).toEqual({ kind: "session-list" })
     expect(resolveLiveSlash("/fork")).toEqual({ kind: "fork" })
+    expect(resolveLiveSlash("/studios")).toEqual({ kind: "studios" })
+    expect(resolveLiveSlash("/people")).toEqual({ kind: "people" })
+    expect(resolveLiveSlash("/doctor")).toEqual({ kind: "doctor", studioId: undefined })
+    expect(resolveLiveSlash("/doctor social-studio")).toEqual({ kind: "doctor", studioId: "social-studio" })
+    expect(resolveLiveSlash("/intents")).toEqual({ kind: "intents", filter: "" })
+    expect(resolveLiveSlash("/intents pause social")).toEqual({ kind: "intents", filter: "pause social" })
   })
 
   test("routes mcp calls, patch, and command into reviews", () => {

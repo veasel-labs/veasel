@@ -1,6 +1,8 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Link, useLocation } from 'react-router';
+import { QueryClientContext } from '@tanstack/react-query';
+import { useContext, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { useBackend } from '../data/backend';
+import { useProjects } from '../data/projects';
 import { Kbd } from '../ui';
 import { openCommandPalette } from './CommandPalette';
 import { displayWorkspacePath } from './sessionContext';
@@ -58,16 +60,63 @@ function Field({
   );
 }
 
+function ContextProjectSelect({
+  workspace,
+  value,
+  onSelect,
+}: {
+  workspace: string;
+  value: string;
+  onSelect: (projectId: string) => void;
+}) {
+  const { client } = useBackend();
+  const hasProjectsClient = Boolean(client && typeof client.projects === 'function');
+  const projectsQuery = useProjects(workspace, { enabled: hasProjectsClient && workspace.trim().length > 0 });
+  const projects = projectsQuery.data?.projects ?? [];
+
+  return (
+    <label className={styles.contextField} title="Active project context">
+      <span className={styles.contextLabel}>Project</span>
+      <select
+        className={styles.contextSelect}
+        aria-label="Active project"
+        value={value}
+        onChange={(event) => onSelect(event.target.value)}
+      >
+        <option value="">All projects</option>
+        {projects.map((proj) => {
+          const id = proj.id || proj.name;
+          return (
+            <option key={id} value={id}>
+              {proj.name}
+            </option>
+          );
+        })}
+      </select>
+    </label>
+  );
+}
+
 /** Persistent context strip; World keeps workspace and commands, values stay in the URL. */
 export function ContextBar() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const queryClient = useContext(QueryClientContext);
   const isWorld = pathname === '/world';
   const { backend } = useBackend();
   const { context, setContext, href } = useSessionContext();
   const harness = backend?.harness ?? null;
+  const effectiveWorkspace = context.workspace || harness?.path || '';
 
   const onWorkspace = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+  };
+
+  const handleProjectChange = (projectId: string) => {
+    setContext({ project: projectId });
+    if (pathname.startsWith('/projects/') && projectId) {
+      navigate(href(`/projects/${encodeURIComponent(projectId)}`, { project: projectId }));
+    }
   };
 
   return (
@@ -89,11 +138,18 @@ export function ContextBar() {
         <span className={styles.contextMeta} data-tone={harness.notice ? 'warn' : undefined}>
           <span>{harness.source}</span>
           {harness.notice ? (
-            <Link to={href('/settings')} title={harness.notice}>
+            <Link to={href('/providers')} title={harness.notice}>
               notice
             </Link>
           ) : null}
         </span>
+      ) : null}
+      {queryClient ? (
+        <ContextProjectSelect
+          workspace={effectiveWorkspace}
+          value={context.project ?? ''}
+          onSelect={handleProjectChange}
+        />
       ) : null}
       {!isWorld ? (
         <Field

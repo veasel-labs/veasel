@@ -44,7 +44,7 @@ function spawnParticle(scene: DioramaSceneId, width: number, height: number): Pa
     };
   }
 
-  if (scene === 'studio') {
+  if (scene === 'studio' || scene === 'creative-studio') {
     const isHearth = Math.random() < 0.65;
     if (isHearth) {
       return {

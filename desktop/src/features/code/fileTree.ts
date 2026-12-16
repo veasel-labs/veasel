@@ -11,7 +11,13 @@ export interface FileTreeNode {
 
 export function gitStatusBadge(change: GitChangeEntry | undefined): string | undefined {
   if (!change) return undefined;
-  const raw = change.status.trim();
+  const rawStatus =
+    typeof change.status === 'string'
+      ? change.status
+      : change.untracked
+        ? '?'
+        : [change.index, change.worktree].filter((v) => v && v.trim()).join('') || 'M';
+  const raw = rawStatus.trim();
   if (!raw) return 'M';
   if (raw.includes('?')) return '?';
   if (raw.includes('A')) return 'A';

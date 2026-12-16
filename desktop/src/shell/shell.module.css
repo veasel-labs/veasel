@@ -670,6 +670,25 @@
   background: var(--surface-chrome-selected);
 }
 
+.contextSelect {
+  min-width: 7.5rem;
+  max-width: 15rem;
+  min-height: 1.625rem;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-on-chrome);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+
+.contextSelect:hover,
+.contextSelect:focus {
+  border-color: var(--border-default);
+  background: var(--surface-chrome-selected);
+}
+
 .contextMeta {
   display: inline-flex;
   align-items: baseline;

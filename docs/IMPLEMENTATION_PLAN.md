@@ -44,6 +44,32 @@ remain open. See [`RESEARCH.md`](RESEARCH.md) and
 
 ## Milestones and backlog
 
+### Unified Agentic Work Environment & Projects IA (`0.141.0-unified`)
+
+- [x] **Universal Projects & Non-Git Goals (`projects.v`, `goals.v`):**
+  Canonical `/v1/projects*` entity linking Git repositories, non-git creative folders, websites, social channels, and brand/intent scopes alongside workspace `projects.yaml` sync. `goals.v` executes both Git worktree goals and non-git project goals cleanly.
+- [x] **Unified Attention Inbox, YouTube Tier-1 & Feedback-to-Engineering (`attention.v`, `youtube.v`, `feedback_ingest.v`):**
+  `GET /v1/attention` unifies pending tool approvals, social review drafts, feedback escalations, lease alerts, and paused loops under one prioritized attention contract. YouTube Data API v3 (`youtube.v`) provides Tier-1 resumable uploads, metadata updates, and quota-honest status polling under explicit approval gates; `/v1/feedback/*` triages external community feedback directly into engineering goals/tasks.
+- [x] **Adaptive Teamwork Topologies (`teamwork.v`):**
+  Selects between `single_direct`, `single_agent_multi_role`, `subagent_team`, and `full_teamwork` according to task scope, avoiding unnecessary subagent fanout on direct edits while preserving isolated worktree verification for multi-file delivery.
+- [x] **Unified Desktop IA & TUI Parity (`destinations.ts`, `ProjectWorkbenchView.tsx`, `tui/src/solid/*`):**
+  Elevated `/projects` and the 8-tab `/projects/:id` workbench (Overview, Goals, Sessions, Code, Creative, Social, Feedback, People) as the project-centered home, moved `/creative` and `/social` into contextual workbench tabs while preserving direct deep-link routes, added the unified Attention tab in `/mission-control`, added the 4th `Creative Studio` room in `/world`, and shipped `/projects` and `/attention` commands in TUI v2.
+- [x] **Competitive Intelligence, Ecosystem Boundaries & 20-Journey Documentation:**
+  Published evidence-backed [`COMPETITOR_MATRIX.md`](COMPETITOR_MATRIX.md), [`COMPETITIVE_CAPABILITIES.md`](COMPETITIVE_CAPABILITIES.md), [`ECOSYSTEM_BOUNDARIES.md`](ECOSYSTEM_BOUNDARIES.md), and all 20 outcome-focused user journeys in [`guides/README.md`](guides/README.md).
+
+### Studios, Durable People, Creative/Social Studios & Persistent Intents (`0.140.0-studios`)
+
+- [x] **Configurable Studio Profiles & Zero-Restart Settings (`studio_profiles.v`, `studio_doctor.v`, `headless_studios.v`):**
+  Built-in profiles (`engineering`, `creative-studio`, `social-studio`, `research`, `personal-ops`) plus `custom:<id>` under `<workspace>/studios/`. Live toggle via `PATCH /v1/studios/:id` (SQLite + workspace JSON + `EventBus` `studio.updated`), Doctor probe delegating OS/hardware/PipeWire checks to `horneroctl studio doctor --json` and detecting vendored `pxl.js`, trust-gated `POST /v1/studios/:id/setup` with `CREATIVE_PROJECT_ROOT` interpolation fix, and non-destructive `uninstall`. Lightweight coding invariant preserved (zero creative MCPs/indexers/social loops when disabled).
+- [x] **Consolidated Durable People & Runtime Session Binding (`people.v`, `people_api.v`, `teamwork.v`):**
+  Non-colliding `/v1/people*` and `/v1/people/sessions*` routes backed by atomic `<workspace>/people/<id>.json` + `people/bindings.yaml` and SQLite `person_sessions`. Consumes `preferred_provider`, `preferred_model`, `skills`, `mcp_servers`, and `budget`; resolves `/teamwork` slots via explicit choice -> `bindings.yaml` priority -> role/definition match -> `Ephemeral` specialist. `WorldView`, `MissionControlView`, and `FocusView` project active sessions strictly with zero fabricated presence.
+- [x] **Creative Studio 11-Stage Lifecycle & Asset Intelligence (`creative.v`, `creative_assets.v`, `durable_jobs.v`):**
+  11-stage `project.json` schema v2 (auto-migrating v1), SHA-256 immutable `sources/`, render jobs bound to `durable_jobs.v` with pre-render disk check and stale `.render.lock` cleanup, loopback range-capable `/v1/creative/projects/:id/media` proxy, `SEC-01`-hardened native app launch (`.px.js` routed to `/code`), and SQLite FTS5 `creative_assets` index in `store.v`.
+- [x] **Social Studio, Persistent Intent Stack & Bounded Loops (`social_*.v`, `intents.v`, `loops_runtime.v`):**
+  `SocialPlatformAdapter` (`x` via `xurl`/Draft-Only, `github-discussions`, Tier-2 adapter contract), X Pay-Per-Use cost estimator, fail-closed `public_source_allowlist`, `brands/*.yaml` deterministic em-dash & AI-hype linter, Review Inbox with `idempotency_key` + `uncertain` reconciliation, NL Intent Stack (`POST /v1/intents/parse-diff` -> `apply-diff`) with fail-closed safety guardrails, host-local SQLite + atomic workspace `lease.json` fencing, sleep/NTP skew detection, and `POST /v1/social/pause` kill-switch.
+- [x] **Vulpi Desktop & TUI Surface Integration:**
+  Aligned `desktop/scripts/gen-api.mjs` with `docs/openapi.yaml`, mounted `/studios`, `/people`, `/creative`, `/social`, updated `WorldView` with `creative-studio` diorama, consolidated `operations`/`workspace`/`onboarding` into `/mission-control`/`/studios`/`/code`, removed orphaned feature dirs (`office/`, `operations/`, `workspace/`, `onboarding/`) and `tui/src/classic-main.ts`, and added TUI `/studios`, `/doctor`, `/intents`, `/people` commands and dialogs.
+
 ### Historical installed daily-driver evidence (#550; repeat on current package)
 
 - Linux preview `v0.103.2-next.0` reproduced a Desktop-first startup failure:

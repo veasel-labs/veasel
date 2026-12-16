@@ -1502,6 +1502,276 @@ export class VeaselApiClient {
       }
     }
   }
+
+  async listStudios(workspace?: string): Promise<{ ok: boolean; studios: ApiStudioProfile[] }> {
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+    const response = await fetch(`${this.base}/v1/studios${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; studios: ApiStudioProfile[] }
+  }
+
+  async patchStudio(
+    id: string,
+    patch: { enabled?: boolean; default_policy?: string; creative_root?: string; workspace?: string },
+  ): Promise<{ ok: boolean; studio: ApiStudioProfile }> {
+    const response = await fetch(`${this.base}/v1/studios/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(patch),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; studio: ApiStudioProfile }
+  }
+
+  async getStudioDoctor(id = "creative-studio", workspace?: string): Promise<ApiStudioDoctorReport> {
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+    const response = await fetch(`${this.base}/v1/studios/${encodeURIComponent(id)}/doctor${query}`, {
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiStudioDoctorReport
+  }
+
+  async listPeople(workspace?: string): Promise<{ ok: boolean; people: ApiPerson[] }> {
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+    const response = await fetch(`${this.base}/v1/people${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; people: ApiPerson[] }
+  }
+
+  async listPersonSessions(workspace?: string): Promise<{ ok: boolean; sessions: ApiPersonSession[] }> {
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+    const response = await fetch(`${this.base}/v1/people/sessions${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; sessions: ApiPersonSession[] }
+  }
+
+  async startPersonSession(
+    personId: string,
+    input: { workspace?: string; provider?: string; model?: string; project_id?: string } = {},
+  ): Promise<{ ok: boolean; session: ApiPersonSession }> {
+    const response = await fetch(`${this.base}/v1/people/${encodeURIComponent(personId)}/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; session: ApiPersonSession }
+  }
+
+  async listIntents(workspace?: string): Promise<{ ok: boolean; intents: ApiIntent[] }> {
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+    const response = await fetch(`${this.base}/v1/intents${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; intents: ApiIntent[] }
+  }
+
+  async pauseIntent(id: string): Promise<{ ok: boolean; intent: ApiIntent }> {
+    const response = await fetch(`${this.base}/v1/intents/${encodeURIComponent(id)}/pause`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; intent: ApiIntent }
+  }
+
+  async resumeIntent(id: string): Promise<{ ok: boolean; intent: ApiIntent }> {
+    const response = await fetch(`${this.base}/v1/intents/${encodeURIComponent(id)}/resume`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; intent: ApiIntent }
+  }
+
+  async parseIntentDiff(instruction: string, intentId?: string): Promise<ApiIntentDiffPreview> {
+    const response = await fetch(`${this.base}/v1/intents/parse-diff`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ instruction, ...(intentId ? { intent_id: intentId } : {}) }),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiIntentDiffPreview
+  }
+
+  async applyIntentDiff(id: string, instruction: string): Promise<{ ok: boolean; intent: ApiIntent }> {
+    const response = await fetch(`${this.base}/v1/intents/${encodeURIComponent(id)}/apply-diff`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ instruction }),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; intent: ApiIntent }
+  }
+
+  async listProjects(workspace?: string): Promise<{ ok: boolean; projects: ApiUniversalProject[] }> {
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+    const response = await fetch(`${this.base}/v1/projects${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; projects: ApiUniversalProject[] }
+  }
+
+  async createProject(
+    input: Partial<ApiUniversalProject> & { name: string },
+  ): Promise<{ ok: boolean; project: ApiUniversalProject }> {
+    const response = await fetch(`${this.base}/v1/projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; project: ApiUniversalProject }
+  }
+
+  async listAttention(
+    options: { project_id?: string; kind?: string; status?: string } = {},
+  ): Promise<{ ok: boolean; items: ApiAttentionItem[] }> {
+    const params = new URLSearchParams()
+    if (options.project_id) params.set("project_id", options.project_id)
+    if (options.kind) params.set("kind", options.kind)
+    if (options.status) params.set("status", options.status)
+    const query = params.toString() ? `?${params.toString()}` : ""
+    const response = await fetch(`${this.base}/v1/attention${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; items: ApiAttentionItem[] }
+  }
+
+  async decideAttention(
+    id: string,
+    input: ApiAttentionDecideInput,
+  ): Promise<{ ok: boolean; id: string; decision: "approve" | "reject" }> {
+    const response = await fetch(`${this.base}/v1/attention/${encodeURIComponent(id)}/decide`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; id: string; decision: "approve" | "reject" }
+  }
+}
+
+export type ApiStudioProfile = {
+  id: string
+  name: string
+  description: string
+  enabled: boolean
+  surfaces: string[]
+  plugins: string[]
+  mcps: string[]
+  default_policy?: string
+  creative_root?: string
+  installed?: boolean
+}
+
+export type ApiStudioDoctorCheck = {
+  id: string
+  category: string
+  state: string
+  path?: string
+  detail: string
+  remediation?: string
+  requires_sudo?: boolean
+}
+
+export type ApiStudioDoctorReport = {
+  ok: boolean
+  studio_id: string
+  overall_state: string
+  checks: ApiStudioDoctorCheck[]
+  hornero?: {
+    available: boolean
+    ok: boolean
+    message?: string
+  }
+  checked_at: string
+}
+
+export type ApiPerson = {
+  id: string
+  name: string
+  role: string
+  goal: string
+  archived: boolean
+  preferred_provider?: string
+  preferred_model?: string
+}
+
+export type ApiPersonSession = {
+  id: string
+  person_id: string
+  person: string
+  role: string
+  project_id: string
+  provider: string
+  status: string
+  started_at: string
+}
+
+export type ApiIntent = {
+  id: string
+  title: string
+  kind: string
+  scope: string
+  priority: number
+  status: string
+  natural_language_spec: string
+}
+
+export type ApiIntentDiffPreview = {
+  ok: boolean
+  action: string
+  intent_id?: string
+  summary: string
+  diff: string[]
+  warnings: string[]
+  requires_confirmation: boolean
+}
+
+export type ApiUniversalProject = {
+  id: string
+  name: string
+  target: string
+  status: string
+  kind?: string
+  workspace?: string
+  repositories?: Array<{ id: string; name: string; path: string }>
+  directories?: string[]
+  public_visibility?: string
+  social_enabled?: boolean
+}
+
+export type ApiAttentionItem = {
+  id: string
+  kind: string
+  scope_id: string
+  item_id: string
+  project_id?: string
+  title: string
+  summary: string
+  status: string
+  priority: number
+  revision_hash?: string
+  invalidated_reason?: string
+  source_route: string
+  created_at: string
+}
+
+export type ApiAttentionDecideInput = {
+  decision: "approve" | "reject"
+  expected_revision_hash?: string
+  workspace?: string
+  note?: string
+  linked_goal_id?: string
 }
 
 export function mergeIncomingMessages(existing: ChatTurn[], incoming: ChatTurn[]): ChatTurn[] {

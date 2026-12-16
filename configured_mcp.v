@@ -358,8 +358,63 @@ fn (state &ConfiguredMCPState) persist(settings PersistedConfiguredMCP) ! {
 	write_private_file_atomic(state.path, json2.encode(settings))!
 }
 
+const creative_project_root_placeholder = '$' + '{CREATIVE_PROJECT_ROOT}'
+
+fn resolve_configured_mcp_creative_root_string(value string, creative_project_root string) !string {
+	if !value.contains(creative_project_root_placeholder) {
+		return value
+	}
+	trimmed_root := creative_project_root.trim_space()
+	if trimmed_root.len == 0 || trimmed_root.contains('\0') {
+		return error('CREATIVE_PROJECT_ROOT must be set to an existing directory before configuring this MCP server')
+	}
+	canonical := os.real_path(trimmed_root)
+	if !os.is_abs_path(canonical) || os.is_link(trimmed_root) || !os.is_dir(canonical) {
+		return error('CREATIVE_PROJECT_ROOT must resolve to an existing non-symlink directory')
+	}
+	return value.replace(creative_project_root_placeholder, canonical)
+}
+
+fn resolve_configured_mcp_creative_root(input ConfiguredMCPServerInput, creative_project_root string) !ConfiguredMCPServerInput {
+	command := resolve_configured_mcp_creative_root_string(input.command, creative_project_root)!
+	cwd := resolve_configured_mcp_creative_root_string(input.cwd, creative_project_root)!
+	url := resolve_configured_mcp_creative_root_string(input.url, creative_project_root)!
+	mut args := []string{cap: input.args.len}
+	for arg in input.args {
+		args << resolve_configured_mcp_creative_root_string(arg, creative_project_root)!
+	}
+	mut env := map[string]string{}
+	for k, v in input.env {
+		resolved_v := resolve_configured_mcp_creative_root_string(v, creative_project_root)!
+		env[k] = resolved_v
+	}
+	return ConfiguredMCPServerInput{
+		...input
+		command: command
+		args:    args
+		cwd:     cwd
+		url:     url
+		env:     env
+	}
+}
+
 fn parse_configured_mcp_input(input ConfiguredMCPServerInput) !ConfiguredMCPServerSpec {
 	transport := input.transport.trim_space()
+	if input.command.contains(creative_project_root_placeholder)
+		|| input.cwd.contains(creative_project_root_placeholder)
+		|| input.url.contains(creative_project_root_placeholder) {
+		return error('unexpanded CREATIVE_PROJECT_ROOT placeholder is not allowed')
+	}
+	for arg in input.args {
+		if arg.contains(creative_project_root_placeholder) {
+			return error('unexpanded CREATIVE_PROJECT_ROOT placeholder is not allowed in args')
+		}
+	}
+	for _, val in input.env {
+		if val.contains(creative_project_root_placeholder) {
+			return error('unexpanded CREATIVE_PROJECT_ROOT placeholder is not allowed in env')
+		}
+	}
 	match transport {
 		'stdio' {
 			command := input.command.trim_space()

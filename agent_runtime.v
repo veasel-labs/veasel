@@ -2107,6 +2107,9 @@ fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontex
 		return encode_agent_tool_error('Tool is not available under the active Agent Skill tool restrictions.')
 	}
 	target_arg := agent_tool_target_argument(call, mcp_bindings)
+	mut bound_store := app.store
+	bound_store.enforce_session_project_and_goal_boundary(root, session_id, target_arg,
+		call.function.name) or { return encode_agent_tool_error(err.msg()) }
 	if binding := mcp_bindings[call.function.name] {
 		if mcp_catalog.active && mcp_catalog.mark_hydrated(call.function.name) {
 			app.record_mcp_lazy_hydrated_tools(session_id, [call.function.name])
@@ -2234,6 +2237,13 @@ fn execute_agent_tool_if_allowed_with_status_and_mcp_catalog(app &App, mut turn_
 			}
 		}
 		target_arg := agent_tool_target_argument(call, mcp_bindings)
+		mut bound_store := app.store
+		bound_store.enforce_session_project_and_goal_boundary(root, session_id, target_arg,
+			call.function.name) or {
+			return AgentToolExecutionResult{
+				result: encode_agent_tool_error(err.msg())
+			}
+		}
 		if decide_execution_permission_with_rules(policy, call.function.name, target_arg, false) == .deny {
 			return AgentToolExecutionResult{
 				result: encode_agent_tool_error('`workspace_read_file` is denied by execution policy rules.')

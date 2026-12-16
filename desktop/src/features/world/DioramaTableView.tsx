@@ -1,17 +1,30 @@
 import { Link } from 'react-router';
-import { VILLAGE_HOTSPOTS, type DioramaSceneId } from './dioramaConfig';
-import { statusLabelForAgent, type LiveAgentSeat, type WorldDioramaSnapshot } from './dioramaTypes';
+import { CREATIVE_STUDIO_WORKSTATIONS, VILLAGE_HOTSPOTS, type DioramaSceneId } from './dioramaConfig';
+import {
+  statusLabelForAgent,
+  type CreativePresenceSeat,
+  type LiveAgentSeat,
+  type WorldDioramaSnapshot,
+} from './dioramaTypes';
 import styles from './worldDiorama.module.css';
 
 export interface DioramaTableViewProps {
   agents: readonly LiveAgentSeat[];
+  creativeSeats: readonly CreativePresenceSeat[];
   snapshot: WorldDioramaSnapshot;
   href: (path: string, extra?: Record<string, string>) => string;
   onSelectAgent: (sessionId: string) => void;
   onSelectScene: (scene: DioramaSceneId) => void;
 }
 
-export function DioramaTableView({ agents, snapshot, href, onSelectAgent, onSelectScene }: DioramaTableViewProps) {
+export function DioramaTableView({
+  agents,
+  creativeSeats,
+  snapshot,
+  href,
+  onSelectAgent,
+  onSelectScene,
+}: DioramaTableViewProps) {
   const mergeQueue = snapshot.teamwork.flatMap((entry) => entry.mergeQueue);
   const ciRuns = snapshot.teamwork.flatMap((entry) => entry.ciRemediations);
 
@@ -38,6 +51,7 @@ export function DioramaTableView({ agents, snapshot, href, onSelectAgent, onSele
             <thead>
               <tr>
                 <th scope="col">Session</th>
+                <th scope="col">Identity</th>
                 <th scope="col">Role</th>
                 <th scope="col">Harness</th>
                 <th scope="col">Status</th>
@@ -53,6 +67,7 @@ export function DioramaTableView({ agents, snapshot, href, onSelectAgent, onSele
                       {agent.title}
                     </button>
                   </td>
+                  <td>{agent.persistent ? 'Persistent' : 'Ephemeral'}</td>
                   <td>{agent.archetype.name}</td>
                   <td>{agent.thread.provider}</td>
                   <td>{statusLabelForAgent(agent.status, agent.attention.state)}</td>
@@ -141,6 +156,35 @@ export function DioramaTableView({ agents, snapshot, href, onSelectAgent, onSele
             </tbody>
           </table>
         )}
+      </section>
+      <section className={styles.tableSection} aria-labelledby="world-table-creative">
+        <h2 id="world-table-creative" className={styles.tableSectionTitle}>
+          Creative &amp; Social Studio Workstations (<span className={styles.tabular}>{creativeSeats.length}</span>{' '}
+          active)
+        </h2>
+        <table className={styles.accessibleTable}>
+          <thead>
+            <tr>
+              <th scope="col">Workstation</th>
+              <th scope="col">Collaborator</th>
+              <th scope="col">Role</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {CREATIVE_STUDIO_WORKSTATIONS.map((ws) => {
+              const seat = creativeSeats.find((item) => item.workstationId === ws.id);
+              return (
+                <tr key={ws.id}>
+                  <td>{ws.label}</td>
+                  <td>{seat ? seat.name : 'Open seat'}</td>
+                  <td>{seat ? seat.role : ws.subtitle}</td>
+                  <td>{seat ? `${seat.status} (${seat.runner})` : 'Standby'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </section>
     </div>
   );

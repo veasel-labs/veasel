@@ -538,6 +538,45 @@ fn test_subagent_preparation_lock_keeps_one_inode_and_excludes_same_process_stor
 	assert os.exists(lock_path)
 }
 
+fn test_public_workspace_session_blocks_subagent_into_private_directory() {
+	root := os.join_path(os.temp_dir(), 'veasel-subagent-ws-priv-${uuid.new_v4().str()}')
+	ws := os.join_path(root, 'ws')
+	pub_repo := os.join_path(root, 'pub-repo')
+	priv_dir := os.join_path(root, 'nanlabs', 'secret-client')
+	os.mkdir_all(ws) or { panic(err) }
+	os.mkdir_all(pub_repo) or { panic(err) }
+	os.mkdir_all(priv_dir) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	_ = store.upsert_universal_project(UniversalProject{
+		id:                'hornero-pub'
+		name:              'Hornero Public'
+		kind:              'engineering'
+		workspace:         ws
+		repositories:      [
+			ProjectRepositorySpec{
+				name: 'hornero'
+				path: pub_repo
+			},
+		]
+		public_visibility: 'public'
+		social_enabled:    true
+	}) or { panic(err) }
+
+	// Session directory is ws (which matches projects.workspace, NOT projects.target).
+	parent := store.create_session(SessionInput{ title: 'Parent WS', directory: ws }) or {
+		panic(err)
+	}
+	operation_id := uuid.new_v4().str()
+	_ = store.create_session_operation(parent.id, operation_id) or { panic(err) }
+	if _ := store.create_subagent_run_with_task(parent.id, operation_id, 'ws-priv-probe',
+		'explorer', 1, 'Leak probe', priv_dir, 'Inspect private dir') {
+		assert false, 'workspace-matched public project must block subagent spawn into private directory'
+	}
+}
+
 fn init_subagent_test_repo(root string) string {
 	repo := os.join_path(root, 'workspace')
 	os.mkdir_all(repo) or { panic(err) }

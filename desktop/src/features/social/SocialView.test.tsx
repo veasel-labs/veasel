@@ -1,0 +1,263 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { describe, expect, it, vi } from 'vitest';
+import { ReceiptsProvider } from '../../ui';
+import SocialView from './SocialView';
+
+const socialState = vi.hoisted(() => ({
+  estimateSocialCost: vi.fn(async () => ({
+    ok: true,
+    platform: 'x',
+    draft_only: false,
+    estimated_cost_usd: 0.21,
+    has_url: true,
+    warnings: ['External URL card enrichment estimates ~$0.200/request on pay-per-use X API v2.'],
+    breakdown: ['Post create: $0.010', 'URL metadata card: $0.200'],
+    subscription_truth: 'Consumer X Premium / Basic does NOT include API v2 credits.',
+  })),
+  parseIntentDiff: vi.fn(async (instruction: string) => ({
+    ok: true,
+    intent_id: 'int_1',
+    safe_to_apply: true,
+    blocked_reasons: [],
+    changes: [{ field: 'status', from: 'active', to: 'paused' }],
+    proposed: {
+      id: 'int_1',
+      title: 'Weekly HorneroOS Dispatch',
+      kind: 'campaign',
+      scope: 'social',
+      priority: 1,
+      status: 'paused',
+      natural_language_spec: instruction,
+      constraints: {
+        public_source_allowlist: ['HorneroOS'],
+        auto_reply_enabled: false,
+        review_required: true,
+        max_budget_usd: 2,
+        max_daily_posts: 2,
+        channel_exclusions: [],
+      },
+      revisions: [],
+    },
+  })),
+  applyIntentDiff: vi.fn(async () => ({ ok: true, intent: { id: 'int_1', status: 'paused' } })),
+  pauseSocialGlobal: vi.fn(async () => ({
+    ok: true,
+    paused: true,
+    pause_reason: 'Global operator freeze',
+    updated_at: '',
+  })),
+  approveSocialCampaign: vi.fn(async () => ({ ok: true, campaign: { id: 'camp_1', status: 'approved' } })),
+}));
+
+vi.mock('../../data/studios', () => ({
+  useEnabledStudioSurfaces: () => ({ creativeEnabled: false, socialEnabled: true, studiosLoaded: true }),
+  useContinuousLoops: () => ({ data: { ok: true, loops: [] } }),
+}));
+
+vi.mock('../../data/backend', () => ({
+  requireClient: (c: unknown) => c,
+  useBackend: () => ({
+    client: {
+      socialStatus: async () => ({ ok: true, paused: false, updated_at: '' }),
+      listSocialAdapters: async () => ({
+        ok: true,
+        adapters: [
+          {
+            id: 'x',
+            name: 'X (Twitter)',
+            tier: 1,
+            available: true,
+            notes: 'Draft-only safe without API credits',
+            capabilities: {
+              read_timeline: true,
+              read_metrics: true,
+              publish_text: true,
+              publish_media: true,
+              publish_thread: true,
+              schedule_native: false,
+              delete_post: true,
+              auth_mode: 'oauth2-pkce-or-draft-only',
+              cost_model: 'pay-per-use',
+              draft_only_fallback: true,
+            },
+          },
+        ],
+      }),
+      listSocialAccounts: async () => ({
+        ok: true,
+        accounts: [
+          {
+            id: 'x_unverified',
+            platform: 'x',
+            handle: '',
+            verified: false,
+            identity_label: 'Unverified / Draft-Only',
+            auth_mode: 'draft-only',
+            status: 'draft-only',
+            paused: false,
+            auto_reply_enabled: false,
+            updated_at: '',
+          },
+        ],
+      }),
+      listSocialBrands: async () => ({
+        ok: true,
+        brands: [
+          {
+            id: 'ulises',
+            owner: 'ulises',
+            voice_traits: ['technical', 'direct'],
+            languages: ['en'],
+            banned_phrases: ['delve', 'game-changer'],
+            ban_em_dashes: true,
+            require_claim_links: true,
+            public_source_allowlist: ['HorneroOS'],
+            feedback_log: [],
+          },
+        ],
+      }),
+      listIntents: async () => ({
+        ok: true,
+        intents: [
+          {
+            id: 'int_1',
+            title: 'Weekly HorneroOS Dispatch',
+            kind: 'campaign',
+            scope: 'social',
+            priority: 1,
+            status: 'active',
+            natural_language_spec: 'Post concise changelog updates',
+            constraints: {
+              public_source_allowlist: ['HorneroOS'],
+              auto_reply_enabled: false,
+              review_required: true,
+              max_budget_usd: 2,
+              max_daily_posts: 2,
+              channel_exclusions: [],
+            },
+            revisions: [],
+          },
+        ],
+      }),
+      listSocialCampaigns: async () => ({
+        ok: true,
+        campaigns: [
+          {
+            id: 'camp_1',
+            platform: 'x',
+            account_id: 'x_unverified',
+            brand_id: 'ulises',
+            title: 'HorneroOS 0.9',
+            body: 'Released deterministic scheduler.',
+            media_paths: [],
+            content_hash: 'hash1',
+            idempotency_key: 'idem1234567890',
+            status: 'review_pending',
+            lint_warnings: [],
+            cost_estimate_usd: 0,
+            created_at: '',
+            updated_at: '',
+          },
+        ],
+      }),
+      listSocialMetrics: async () => ({ ok: true, metrics: [] }),
+      listSocialExperiments: async () => ({ ok: true, experiments: [] }),
+      estimateSocialCost: socialState.estimateSocialCost,
+      parseIntentDiff: socialState.parseIntentDiff,
+      applyIntentDiff: socialState.applyIntentDiff,
+      pauseSocialGlobal: socialState.pauseSocialGlobal,
+      approveSocialCampaign: socialState.approveSocialCampaign,
+      resumeSocialGlobal: vi.fn(),
+      upsertSocialAccount: vi.fn(),
+      verifySocialAccount: vi.fn(),
+      pauseSocialAccount: vi.fn(),
+      saveSocialBrand: vi.fn(),
+      lintSocialCopy: vi.fn(),
+      createSocialCampaign: vi.fn(),
+      scheduleSocialCampaign: vi.fn(),
+      cancelSocialCampaign: vi.fn(),
+      publishSocialCampaign: vi.fn(),
+      reconcileSocialCampaign: vi.fn(),
+      pauseIntent: vi.fn(),
+      resumeIntent: vi.fn(),
+      reprioritizeIntent: vi.fn(),
+      recordSocialMetric: vi.fn(),
+      createSocialExperiment: vi.fn(),
+      tickContinuousLoop: vi.fn(),
+      pauseContinuousLoop: vi.fn(),
+      resumeContinuousLoop: vi.fn(),
+    },
+  }),
+}));
+
+vi.mock('../../shell/useSessionContext', () => ({
+  useSessionContext: () => ({ context: { workspace: '/ws' }, href: (p: string) => p }),
+}));
+
+function renderSocial() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <ReceiptsProvider>
+        <MemoryRouter>
+          <SocialView />
+        </MemoryRouter>
+      </ReceiptsProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('SocialView', () => {
+  it('enforces live em-dash/AI-hype linting, NL intent diff preview, X honesty & cost estimation, Review Inbox, and Global Pause', async () => {
+    const user = userEvent.setup();
+    renderSocial();
+
+    // Live linter flags em-dash, double-hyphen, and AI-hype words on default Review Inbox tab
+    const copyBox = await screen.findByLabelText('Post copy');
+    await user.type(copyBox, 'Let us delve into this game-changer — fast -- now');
+    const warnList = screen.getByRole('list', { name: 'Live editorial warnings' });
+    expect(within(warnList).getByText(/Em dash/i)).toBeInTheDocument();
+    expect(within(warnList).getByText(/Double-hyphen/i)).toBeInTheDocument();
+    expect(within(warnList).getByText(/Generic AI hype phrase "delve"/i)).toBeInTheDocument();
+
+    // Review Inbox Approve & Global Pause
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => {
+      expect(socialState.approveSocialCampaign).toHaveBeenCalledWith(
+        'camp_1',
+        expect.objectContaining({ expected_revision_hash: 'hash1' }),
+      );
+    });
+    await user.click(screen.getByRole('button', { name: 'Pause All Social' }));
+    await waitFor(() => {
+      expect(socialState.pauseSocialGlobal).toHaveBeenCalled();
+    });
+
+    // Switch to X Wizard, Cost & Adapters tab
+    await user.click(screen.getByRole('tab', { name: 'X Wizard, Cost & Adapters' }));
+    expect(await screen.findByText(/Consumer X subscriptions/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Unverified \/ Draft-Only/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/auto_reply_enabled: false/i).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: 'Estimate Pre-Flight Cost' }));
+    await waitFor(() => {
+      expect(socialState.estimateSocialCost).toHaveBeenCalled();
+    });
+    expect(await screen.findByText('$0.210 USD')).toBeInTheDocument();
+
+    // Switch to Persistent Intent Stack tab & preview/apply NL Intent Diff
+    await user.click(screen.getByRole('tab', { name: 'Persistent Intent Stack' }));
+    await user.selectOptions(screen.getByLabelText(/Target intent/i), 'int_1');
+    const nlInput = screen.getByLabelText(/Natural-language instruction/i);
+    await user.type(nlInput, 'pause social posting');
+    await user.click(screen.getByRole('button', { name: 'Preview NL Diff' }));
+    const confirmApply = await screen.findByRole('button', { name: 'Apply Verified Diff' });
+    await user.click(confirmApply);
+    await waitFor(() => {
+      expect(socialState.applyIntentDiff).toHaveBeenCalledWith('int_1', 'pause social posting');
+    });
+  });
+});

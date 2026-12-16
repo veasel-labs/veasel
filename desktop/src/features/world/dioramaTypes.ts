@@ -9,7 +9,7 @@ import type {
 } from '../mission-control/missionControlApi';
 import type { FleetAttentionSummary } from '../focus/attentionState';
 import type { CliProviderStatus } from '../../data/workspace-capabilities';
-import type { DioramaSceneId, ForgeStation, HeroArchetype, VillageHotspot } from './dioramaConfig';
+import type { CreativeWorkstation, DioramaSceneId, ForgeStation, HeroArchetype, VillageHotspot } from './dioramaConfig';
 
 export interface LiveAgentSeat {
   readonly id: string;
@@ -24,6 +24,7 @@ export interface LiveAgentSeat {
   readonly approvals: readonly PendingApprovalItem[];
   readonly teamwork?: TeamworkEntry;
   readonly worktree?: WorktreeEntry;
+  readonly persistent?: boolean;
 }
 
 export interface WorldDioramaSnapshot {
@@ -36,11 +37,29 @@ export interface WorldDioramaSnapshot {
   readonly directProviders: readonly DirectProviderModelStatus[];
 }
 
+export interface CreativePresenceSeat {
+  readonly id: string;
+  readonly kind: 'person-session' | 'teamwork-member';
+  readonly name: string;
+  readonly role: string;
+  readonly runner: string;
+  readonly status: string;
+  readonly workstationId: CreativeWorkstation['id'];
+  readonly portrait: string;
+  readonly accent: string;
+  readonly projectRef?: string;
+  readonly projectId?: string;
+  readonly threadId?: string;
+  readonly persistent?: boolean;
+}
+
 export type DioramaSelection =
   | { readonly kind: 'agent'; readonly sessionId: string }
   | { readonly kind: 'archetype'; readonly archetypeId: HeroArchetype['id'] }
   | { readonly kind: 'building'; readonly buildingId: VillageHotspot['id'] }
-  | { readonly kind: 'forge-station'; readonly stationId: ForgeStation['id'] };
+  | { readonly kind: 'forge-station'; readonly stationId: ForgeStation['id'] }
+  | { readonly kind: 'creative-seat'; readonly seatId: string }
+  | { readonly kind: 'creative-workstation'; readonly workstationId: CreativeWorkstation['id'] };
 
 export function toneForAgentStatus(status: string, attentionState?: string): 'urgent' | 'working' | 'review' | 'idle' {
   if (

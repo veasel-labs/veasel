@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { useBackend } from '../../data/backend';
 import {
   useFocusBackendDown,
   useFocusBridge,
@@ -10,6 +11,7 @@ import {
   useFocusOperations,
 } from '../../data/focus';
 import { useFocusFolders } from '../../data/focus-folders';
+import { useUniversalProjects } from '../../data/unified';
 import {
   cancelTeamworkRun,
   consumePendingOpenTeamwork,
@@ -535,10 +537,33 @@ function Inspector({
 export default function FocusView() {
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
+  const { backend, client } = useBackend();
   const { threads, loaded } = useFocusThreads();
   const backendDown = useFocusBackendDown();
   const providers = useFocusProviders();
   const folders = useFocusFolders(threads);
+  const workspaceScope = params.get('workspace') || backend?.harness?.path || '';
+  const universalProjectsQuery = useUniversalProjects(workspaceScope, {
+    enabled: Boolean(client && typeof client.projects === 'function'),
+  });
+  const startProjects = useMemo(() => {
+    const merged = [...folders.folders];
+    const seenTargets = new Set(merged.map((entry) => entry.target));
+    for (const proj of universalProjectsQuery.data?.projects ?? []) {
+      const target = proj.target || proj.directories?.[0] || workspaceScope;
+      if (!target || seenTargets.has(target)) continue;
+      seenTargets.add(target);
+      merged.push({
+        name: proj.name || proj.id,
+        target,
+        status: proj.status || 'ok',
+      });
+    }
+    if (merged.length === 0 && workspaceScope) {
+      merged.push({ name: 'Orchestrator Workspace', target: workspaceScope, status: 'ok' });
+    }
+    return merged;
+  }, [folders.folders, universalProjectsQuery.data?.projects, workspaceScope]);
   const terminals = useTerminalSessions();
   const bridge = useFocusBridge();
   const [error, setError] = useState<string | null>(null);
@@ -881,7 +906,7 @@ export default function FocusView() {
           </div>
         ) : (
           <NewSession
-            projects={folders.folders}
+            projects={startProjects}
             projectsLoading={false}
             onChooseFolder={folders.choose}
             providers={providers.data ?? []}

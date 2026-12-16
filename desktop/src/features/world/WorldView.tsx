@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useFocusBackendDown, useFocusOperations, useFocusProviders, useFocusThreads } from '../../data/focus';
+import { useEnabledStudioSurfaces, usePersonSessions } from '../../data/studios';
+import type { PersonSession } from '../../lib/api/contracts';
 import {
   classifySessionAttention,
   getCachedSessionSignals,
@@ -22,13 +25,16 @@ import { ToolRecordInspector } from './ToolRecordInspector';
 import { worldDetailBackExtra, worldDetailBackLabel } from './inspectors';
 import { useWorldDetailEscape } from './useWorldDetailEscape';
 import {
+  getHeroArchetype,
+  resolveCreativeWorkstationId,
   resolveSessionArchetype,
+  type CreativeWorkstation,
   type DioramaSceneId,
   type ForgeStation,
   type HeroArchetypeId,
   type VillageHotspot,
 } from './dioramaConfig';
-import type { DioramaSelection, LiveAgentSeat, WorldDioramaSnapshot } from './dioramaTypes';
+import type { CreativePresenceSeat, DioramaSelection, LiveAgentSeat, WorldDioramaSnapshot } from './dioramaTypes';
 import { DioramaRosterBar } from './DioramaRosterBar';
 import { DioramaStage } from './DioramaStage';
 import { DioramaInspector } from './DioramaInspector';
@@ -76,9 +82,29 @@ function workspaceLabelOf(workspacePath: string): string {
 }
 
 function parseSceneParam(raw: string | null, focusProject: string | null): DioramaSceneId {
-  if (raw === 'studio' || raw === 'forge' || raw === 'village') return raw;
+  if (raw === 'studio' || raw === 'forge' || raw === 'village' || raw === 'creative-studio') return raw;
   if (focusProject) return 'studio';
   return 'village';
+}
+
+function WorldStudiosSync({
+  workspace,
+  onSync,
+}: {
+  workspace: string;
+  onSync: (state: {
+    creativeEnabled: boolean;
+    socialEnabled: boolean;
+    personSessions: readonly PersonSession[];
+  }) => void;
+}) {
+  const { creativeEnabled, socialEnabled } = useEnabledStudioSurfaces(workspace);
+  const sessionsQuery = usePersonSessions(workspace);
+  const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data?.sessions]);
+  useEffect(() => {
+    onSync({ creativeEnabled, socialEnabled, personSessions: sessions });
+  }, [creativeEnabled, onSync, sessions, socialEnabled]);
+  return null;
 }
 
 /**
@@ -109,10 +135,24 @@ export default function WorldView() {
   const [tableViewOpen, setTableViewOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<WorldDioramaSnapshot>(EMPTY_SNAPSHOT);
   const [snapshotTick, setSnapshotTick] = useState(0);
+  const [studioPresence, setStudioPresence] = useState<{
+    creativeEnabled: boolean;
+    socialEnabled: boolean;
+    personSessions: readonly PersonSession[];
+  }>({
+    creativeEnabled: false,
+    socialEnabled: false,
+    personSessions: [],
+  });
 
   // Sync scene if query parameters change (e.g. Command Palette jump to ?project=... or ?scene=forge)
   useEffect(() => {
-    if (sceneParam === 'village' || sceneParam === 'studio' || sceneParam === 'forge') {
+    if (
+      sceneParam === 'village' ||
+      sceneParam === 'studio' ||
+      sceneParam === 'forge' ||
+      sceneParam === 'creative-studio'
+    ) {
       setScene(sceneParam);
     } else if (focusProject) {
       setScene('studio');
@@ -191,13 +231,14 @@ export default function WorldView() {
     return { latest, counts };
   }, [operationsQuery.data]);
 
-  const { queryClient, tick: attentionTick } = useAttentionCacheTick();
+  const { queryClient: attentionClient, tick: attentionTick } = useAttentionCacheTick();
+  const rootQueryClient = useContext(QueryClientContext);
 
   const threadAttention = useMemo(() => {
     void attentionTick;
     return threads.map((thread) => {
       const opStatus = operationsBySession.latest.get(thread.id);
-      const signals = getCachedSessionSignals(queryClient, thread.id);
+      const signals = getCachedSessionSignals(attentionClient, thread.id);
       const summary = classifySessionAttention({
         threadStatus: thread.status,
         operationStatus: opStatus,
@@ -207,7 +248,7 @@ export default function WorldView() {
       });
       return { thread, opStatus, summary };
     });
-  }, [attentionTick, operationsBySession.latest, queryClient, threads]);
+  }, [attentionTick, operationsBySession.latest, attentionClient, threads]);
 
   const fleetSummary = useMemo(
     () => summarizeFleetAttention(threadAttention.map((item) => item.summary)),
@@ -233,6 +274,12 @@ export default function WorldView() {
     }
     const teamworkBySession = new Map(snapshot.teamwork.map((entry) => [entry.sessionId, entry]));
     const worktreeBySession = new Map(snapshot.worktrees.map((wt) => [wt.sessionId, wt]));
+
+    const activePersonThreadIds = new Set(
+      studioPresence.personSessions
+        .filter((ps) => (ps.status === 'running' || ps.status === 'launching') && ps.session_id)
+        .map((ps) => ps.session_id!),
+    );
 
     return threadAttention.map(({ thread, opStatus, summary }, index) => {
       const baseStatus = activityStatusFromOperation(thread.status, opStatus);
@@ -264,9 +311,17 @@ export default function WorldView() {
         approvals: approvalsBySession.get(thread.id) ?? [],
         teamwork: teamworkBySession.get(thread.id),
         worktree: worktreeBySession.get(thread.id),
+        persistent: activePersonThreadIds.has(thread.id),
       };
     });
-  }, [threadAttention, operationsBySession.counts, snapshot.approvals, snapshot.teamwork, snapshot.worktrees]);
+  }, [
+    threadAttention,
+    operationsBySession.counts,
+    snapshot.approvals,
+    snapshot.teamwork,
+    snapshot.worktrees,
+    studioPresence.personSessions,
+  ]);
 
   const visibleAgents = useMemo(() => {
     if (!focusProject) return agents;
@@ -275,6 +330,62 @@ export default function WorldView() {
     );
     return filtered.length > 0 ? filtered : agents;
   }, [agents, focusProject]);
+
+  // Real active PersonSessions and TeamworkMembers only — zero fake presence.
+  const creativeSeats = useMemo<CreativePresenceSeat[]>(() => {
+    const seats: CreativePresenceSeat[] = [];
+    const seen = new Set<string>();
+    for (const ps of studioPresence.personSessions) {
+      if (ps.status !== 'running' && ps.status !== 'launching') continue;
+      const role = ps.role || 'Collaborator';
+      const personLabel = ps.person || ps.person_id;
+      const archetype = resolveSessionArchetype(
+        { id: ps.id, title: `${personLabel} ${role}`, provider: ps.provider },
+        seats.length,
+      );
+      seats.push({
+        id: ps.id,
+        kind: 'person-session',
+        name: personLabel,
+        role,
+        runner: ps.provider || 'local',
+        status: ps.status === 'launching' ? 'Launching' : 'Running',
+        workstationId: resolveCreativeWorkstationId(`${role} ${personLabel}`),
+        portrait: archetype.portrait,
+        accent: archetype.accent,
+        projectRef: ps.project_id || undefined,
+        projectId: ps.project_id || undefined,
+        threadId: ps.session_id || undefined,
+        persistent: true,
+      });
+      seen.add(ps.person_id);
+    }
+    for (const entry of snapshot.teamwork) {
+      for (const member of entry.snapshot.members ?? []) {
+        const st = member.status.toLowerCase();
+        if (st !== 'running' && st !== 'working' && st !== 'active' && st !== 'in_progress') continue;
+        if (seen.has(member.id)) continue;
+        const hero = getHeroArchetype(
+          resolveSessionArchetype({ id: member.id, title: member.role, provider: member.provider }, seats.length).id,
+        );
+        seats.push({
+          id: `tw:${entry.sessionId}:${member.id}`,
+          kind: 'teamwork-member',
+          name: member.name || member.id,
+          role: member.role || 'Teamwork member',
+          runner: member.provider || 'teamwork',
+          status: 'Working',
+          workstationId: resolveCreativeWorkstationId(member.role || member.name || member.id),
+          portrait: hero.portrait,
+          accent: hero.accent,
+          projectRef: entry.snapshot.run.goal || undefined,
+          threadId: entry.sessionId,
+          persistent: Boolean(member.person_id && member.ephemeral === false),
+        });
+      }
+    }
+    return seats;
+  }, [snapshot.teamwork, studioPresence.personSessions]);
 
   const focusToggleThreadId = useMemo(() => {
     const lastId = readLastFocusThreadId();
@@ -344,6 +455,14 @@ export default function WorldView() {
     setSelection({ kind: 'forge-station', stationId });
   }, []);
 
+  const handleSelectCreativeSeat = useCallback((seatId: string) => {
+    setSelection({ kind: 'creative-seat', seatId });
+  }, []);
+
+  const handleSelectCreativeWorkstation = useCallback((workstationId: CreativeWorkstation['id']) => {
+    setSelection({ kind: 'creative-workstation', workstationId });
+  }, []);
+
   const handleDecideApproval = useCallback(async (approval: PendingApprovalItem, decision: 'approve' | 'reject') => {
     await decideMissionApproval(approval, decision);
     setSnapshotTick((n) => n + 1);
@@ -354,9 +473,11 @@ export default function WorldView() {
   const codeHref = href('/code');
   const missionHref = href('/mission-control');
   const newSessionHref = href('/focus');
+  const peopleHref = href('/people');
 
   return (
     <div className={styles.worldShell} data-scene={scene} data-focus={focusProject ? 'interior' : 'grounds'}>
+      {rootQueryClient ? <WorldStudiosSync workspace={workspacePath} onSync={setStudioPresence} /> : null}
       <DioramaRosterBar
         title={title}
         scene={scene}
@@ -419,6 +540,7 @@ export default function WorldView() {
             {tableViewOpen ? (
               <DioramaTableView
                 agents={visibleAgents}
+                creativeSeats={creativeSeats}
                 snapshot={snapshot}
                 href={href}
                 onSelectAgent={(sessionId) => {
@@ -430,15 +552,23 @@ export default function WorldView() {
               <DioramaStage
                 scene={scene}
                 agents={visibleAgents}
+                creativeSeats={creativeSeats}
+                studioSurfaces={{
+                  creativeEnabled: studioPresence.creativeEnabled,
+                  socialEnabled: studioPresence.socialEnabled,
+                }}
                 snapshot={snapshot}
                 detectedToolCount={detectedToolLabels.length}
                 selection={selection}
                 focusHref={focusHref}
+                peopleHref={peopleHref}
                 onEnterScene={handleSelectScene}
                 onSelectBuilding={handleSelectBuilding}
                 onSelectAgent={handleSelectAgent}
                 onSelectArchetype={handleSelectArchetype}
                 onSelectForgeStation={handleSelectForgeStation}
+                onSelectCreativeSeat={handleSelectCreativeSeat}
+                onSelectCreativeWorkstation={handleSelectCreativeWorkstation}
               />
             )}
 
@@ -447,6 +577,7 @@ export default function WorldView() {
                 selection={selection}
                 scene={scene}
                 agents={visibleAgents}
+                creativeSeats={creativeSeats}
                 snapshot={snapshot}
                 detectedToolLabels={detectedToolLabels}
                 href={href}

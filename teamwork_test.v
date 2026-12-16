@@ -909,3 +909,72 @@ fn test_teamwork_duplicate_launch_and_skip_replay_regressions() {
 			return s.run.status in ['completed', 'failed', 'cancelled']
 		})
 }
+
+fn test_adaptive_teamwork_topology_and_permission_ceiling() {
+	assert select_teamwork_topology('convert thumbnail.png to webp', false, false) == 'single_direct'
+	assert select_teamwork_topology('normalize audio loudnorm -14 LUFS', false, false) == 'single_direct'
+	assert select_teamwork_topology('capture footage then edit and render trailer pipeline',
+		false, false) == 'sequential_pipeline'
+	assert select_teamwork_topology('refactor auth and database across modules in parallel',
+		true, false) == 'parallel_specialists'
+
+	// Parent permission ceiling prevents worker escalation.
+	enforce_parent_permission_ceiling(['workspace.read', 'creative.edit'], ['workspace.read']) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	if _ := enforce_parent_permission_ceiling(['workspace.read', 'creative.edit'], [
+		'social.publish',
+	]) {
+		assert false, 'worker exceeding parent_permission_ceiling must fail closed'
+	}
+
+	// Promote ephemeral specialist creates people/<id>.json atomically and rejects slug collisions.
+	ws := os.join_path(os.temp_dir(), 'veasel-promote-${uuid.new_v4().str()}')
+	os.mkdir_all(ws, mode: 0o700) or { panic(err) }
+	defer { os.rmdir_all(ws) or {} }
+
+	person := Person{
+		spec:               person_spec_id
+		id:                 'motion-specialist'
+		name:               'Koda'
+		role:               'motion-designer'
+		goal:               'Create Blender intros cleanly'
+		preferred_provider: 'anthropic'
+		preferred_model:    'claude-sonnet'
+		skills:             ['blender']
+	}
+	saved := save_workspace_person(ws, person, true) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert saved.id == 'motion-specialist'
+	if _ := save_workspace_person(ws, person, true) {
+		assert false, 'duplicate slug promotion must return collision conflict'
+	}
+
+	// Non-git creative workspace simple prompt selects single_direct and create_teamwork_run leaves
+	// topology unset ('') so run_teamwork_orchestrator never gets overridden by a SQLite 'dynamic_team' default.
+	assert select_teamwork_topology('summarize trailer shots in folder', false, false) == 'single_direct'
+	db_dir := os.join_path(ws, 'db')
+	os.mkdir_all(db_dir, mode: 0o700) or { panic(err) }
+	mut store := open_store(os.join_path(db_dir, 'veasel.db')) or { panic(err) }
+	defer { store.close() or {} }
+	sess := store.create_session(SessionInput{
+		title:     'Non-git creative session'
+		directory: ws
+	}) or { panic(err) }
+	snap, created := store.create_teamwork_run(sess.id, 'req-nongit-direct', 'summarize trailer shots in folder',
+		true, 'ask', '', '') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert created == true
+	assert snap.run.topology == ''
+	resolved_topo := if snap.run.topology.len > 0 && snap.run.topology != 'auto' {
+		snap.run.topology
+	} else {
+		select_teamwork_topology(snap.run.goal, os_is_git_repo(sess.directory), false)
+	}
+	assert resolved_topo == 'single_direct'
+}

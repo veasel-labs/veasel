@@ -1,9 +1,11 @@
 import { QueryClientContext } from '@tanstack/react-query';
-import { Suspense, useContext, useEffect } from 'react';
+import { lazy, Suspense, useContext, useEffect, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { useBackend, useHealth } from '../data/backend';
 import { FocusProvider, useFocusOperations } from '../data/focus';
 import { LiveProvider } from '../data/live';
+import { useProjects } from '../data/projects';
+import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
 import { setThemePreference, useAppearance } from '../design/theme';
@@ -18,7 +20,7 @@ import {
   type VectorIconName,
 } from '../ui';
 import { CommandPalette, openCommandPalette } from './CommandPalette';
-import { DESTINATIONS } from './destinations';
+import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
 import { HOME_PATH } from './home';
 import styles from './shell.module.css';
 import { useSessionContext } from './useSessionContext';
@@ -26,14 +28,21 @@ import { useSessionContext } from './useSessionContext';
 type HealthTone = 'ok' | 'warn' | 'err' | 'idle';
 
 function destinationVectorIcon(path: string): VectorIconName {
+  if (path === '/projects') return 'projects';
   if (path === '/code') return 'code';
   if (path === '/mission-control') return 'mission';
   if (path === '/world') return 'world';
+  if (path === '/studios') return 'studios';
+  if (path === '/people') return 'people';
+  if (path === '/creative') return 'creative';
+  if (path === '/social') return 'social';
   if (path === '/providers') return 'providers';
   if (path === '/library') return 'library';
   if (path === '/terminal') return 'terminal';
   return 'focus';
 }
+
+const ProjectWorkbench = lazy(() => import('../features/projects/ProjectWorkbench'));
 
 function workspaceBasename(path: string | undefined | null): string {
   if (!path) return 'Veasel';
@@ -76,19 +85,64 @@ function NavBadge({ path }: { path: string }) {
   );
 }
 
+function TopBarProjectSwitcher({
+  workspace,
+  selectedProject,
+  onSelect,
+}: {
+  workspace: string;
+  selectedProject: string;
+  onSelect: (projectId: string) => void;
+}) {
+  const { client } = useBackend();
+  const hasProjectsClient = Boolean(client && typeof client.projects === 'function');
+  const projectsQuery = useProjects(workspace, { enabled: hasProjectsClient && workspace.trim().length > 0 });
+  const projects = projectsQuery.data?.projects ?? [];
+  if (projects.length === 0) return null;
+  return (
+    <select
+      aria-label="Switch active project"
+      className={styles.contextSelect}
+      value={selectedProject}
+      onChange={(event) => onSelect(event.target.value)}
+      title="Switch active project context"
+    >
+      <option value="">All projects</option>
+      {projects.map((proj) => {
+        const id = proj.id || proj.name;
+        return (
+          <option key={id} value={id}>
+            {proj.name}
+          </option>
+        );
+      })}
+    </select>
+  );
+}
+
 function TopBar() {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useContext(QueryClientContext);
   const { backend } = useBackend();
-  const { context, href } = useSessionContext();
+  const { context, setContext, href } = useSessionContext();
   const { counts, nextUrgentThread } = useOptionalFleetAttention();
   const { resolvedTheme } = useAppearance();
   const health = useBackendHealthIndicator();
 
   const workspacePath = context.workspace || backend?.harness?.path || '';
   const workspaceLabel = workspaceBasename(workspacePath);
-  const currentDest = DESTINATIONS.find((d) => d.path === location.pathname);
+  const currentDest =
+    DESTINATIONS.find((d) => d.path === location.pathname) ??
+    (location.pathname.startsWith('/projects/') ? DESTINATIONS.find((d) => d.path === '/projects') : undefined);
   const isDark = resolvedTheme === 'dusk';
+
+  const handleProjectSelect = (projectId: string) => {
+    setContext({ project: projectId });
+    if (location.pathname.startsWith('/projects/') && projectId) {
+      navigate(href(`/projects/${encodeURIComponent(projectId)}`, { project: projectId }));
+    }
+  };
 
   const handleAgentRibbonClick = () => {
     if (nextUrgentThread) {
@@ -109,6 +163,14 @@ function TopBar() {
         <div className={styles.contextPill} title={workspacePath || 'Veasel workspace'}>
           <VectorIcon name="git-branch" size={13} className={styles.contextPillIcon} />
           <span className={styles.contextPillName}>{workspaceLabel}</span>
+          {context.project ? (
+            <>
+              <span className={styles.contextPillSep} aria-hidden="true">
+                /
+              </span>
+              <span className={styles.contextPillName}>{context.project}</span>
+            </>
+          ) : null}
           {currentDest ? (
             <>
               <span className={styles.contextPillSep} aria-hidden="true">
@@ -118,6 +180,13 @@ function TopBar() {
             </>
           ) : null}
         </div>
+        {queryClient ? (
+          <TopBarProjectSwitcher
+            workspace={workspacePath}
+            selectedProject={context.project ?? ''}
+            onSelect={handleProjectSelect}
+          />
+        ) : null}
       </div>
 
       <div className={styles.topBarCenter}>
@@ -190,18 +259,38 @@ function TopBar() {
   );
 }
 
+function StudioSurfacesRailSync({
+  workspace,
+  onChange,
+}: {
+  workspace: string;
+  onChange: (surfaces: { creativeEnabled: boolean; socialEnabled: boolean }) => void;
+}) {
+  const { creativeEnabled, socialEnabled } = useEnabledStudioSurfaces(workspace);
+  useEffect(() => {
+    onChange({ creativeEnabled, socialEnabled });
+  }, [creativeEnabled, onChange, socialEnabled]);
+  return null;
+}
+
 function LeftRail() {
   const location = useLocation();
-  const { href } = useSessionContext();
+  const queryClient = useContext(QueryClientContext);
+  const { context, href } = useSessionContext();
+  const [surfaces, setSurfaces] = useState({ creativeEnabled: false, socialEnabled: false });
+  const visibleDestinations = DESTINATIONS.filter((destination) => isDestinationVisibleInNav(destination, surfaces));
 
   return (
     <nav className={styles.rail} aria-label="Destinations">
+      {queryClient ? <StudioSurfacesRailSync workspace={context.workspace} onChange={setSurfaces} /> : null}
       <div className={styles.railBrand} title="Veasel">
         <VeaselMark size={20} />
       </div>
       <ul className={styles.railList}>
-        {DESTINATIONS.map((destination) => {
-          const isActive = location.pathname === destination.path;
+        {visibleDestinations.map((destination) => {
+          const isActive =
+            location.pathname === destination.path ||
+            (destination.path === '/projects' && location.pathname.startsWith('/projects/'));
           return (
             <li key={destination.path} className={styles.railItem}>
               <Link
@@ -340,6 +429,16 @@ function ShellFrame() {
           <main id="main" className={styles.content} tabIndex={-1}>
             <Routes>
               <Route path="/" element={<RedirectTo path={HOME_PATH} />} />
+              <Route
+                path="/projects/:id"
+                element={
+                  <DestinationBoundary name="Project Workbench">
+                    <Suspense fallback={<LoadingState label="Opening Project Workbench" />}>
+                      <ProjectWorkbench />
+                    </Suspense>
+                  </DestinationBoundary>
+                }
+              />
               {DESTINATIONS.map(({ path, label, component: Destination }) => (
                 <Route
                   key={path}

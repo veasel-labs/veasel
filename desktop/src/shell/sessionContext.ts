@@ -7,21 +7,23 @@
  * the backend — serve is cwd-rooted; a later picker can call restart.
  */
 
-export const CONTEXT_KEYS = ['workspace', 'agent', 'run'] as const;
+export const CONTEXT_KEYS = ['workspace', 'project', 'agent', 'run'] as const;
 
 export type ContextKey = (typeof CONTEXT_KEYS)[number];
 
 export interface SessionContext {
   workspace: string;
+  project?: string;
   agent: string;
   run: string;
 }
 
-export const EMPTY_CONTEXT: SessionContext = { workspace: '', agent: '', run: '' };
+export const EMPTY_CONTEXT: SessionContext = { workspace: '', project: '', agent: '', run: '' };
 
 export function readContext(params: URLSearchParams): SessionContext {
   return {
     workspace: params.get('workspace') ?? '',
+    project: params.get('project') ?? '',
     agent: params.get('agent') ?? '',
     run: params.get('run') ?? '',
   };
@@ -31,7 +33,7 @@ export function writeContext(params: URLSearchParams, patch: Partial<SessionCont
   const next = new URLSearchParams(params);
   for (const key of CONTEXT_KEYS) {
     if (!(key in patch)) continue;
-    const value = patch[key]?.trim() ?? '';
+    const value = (patch[key] ?? '').trim();
     if (value) next.set(key, value);
     else next.delete(key);
   }
@@ -46,7 +48,7 @@ export function withContext(
 ): string {
   const params = new URLSearchParams();
   for (const key of CONTEXT_KEYS) {
-    const value = context[key].trim();
+    const value = (context[key] ?? '').trim();
     if (value) params.set(key, value);
   }
   for (const [key, value] of Object.entries(extra)) {

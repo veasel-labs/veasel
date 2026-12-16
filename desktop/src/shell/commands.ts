@@ -13,7 +13,7 @@ export type PaletteAction =
   | { type: 'world-project'; projectName: string }
   | {
       type: 'session';
-      intent: 'new-terminal' | 'start-teamwork' | 'find-in-thread' | 'restart-backend' | 'replay-onboarding';
+      intent: 'new-terminal' | 'start-teamwork' | 'find-in-thread' | 'restart-backend' | 'open-studio-wizard';
     }
   | { type: 'theme'; theme: 'meadow' | 'dusk' | 'system' }
   | { type: 'help'; intent: 'shortcuts' };
@@ -112,12 +112,12 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     action: { type: 'session', intent: 'restart-backend' },
   },
   {
-    id: 'session:replay-onboarding',
+    id: 'session:open-studio-wizard',
     group: 'Session',
-    title: 'Run first-run setup again',
-    hint: 'Replay harness confirm, then enter the world',
-    keywords: ['onboarding', 'setup', 'welcome'],
-    action: { type: 'session', intent: 'replay-onboarding' },
+    title: 'Open Studios & Guided Setup Wizard',
+    hint: 'Enable studio profiles, run Doctor checks, and verify workspace setup',
+    keywords: ['studios', 'doctor', 'setup', 'wizard', 'creative', 'social'],
+    action: { type: 'session', intent: 'open-studio-wizard' },
   },
   {
     id: 'appearance:meadow',

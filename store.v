@@ -6,6 +6,7 @@ import math
 import os
 import strings
 import sync
+import time
 import uuid
 
 const max_session_history_page_size = 100
@@ -45,7 +46,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 50
+const latest_schema_version = 63
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -57,6 +58,68 @@ fn add_column_if_missing(db &sqlite.DB, table string, column string, ddl string)
 		}
 	}
 	db.exec('ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}')!
+}
+
+fn sqlite_supports_fts5(db &sqlite.DB) bool {
+	rows := db.exec('PRAGMA compile_options') or { return false }
+	for row in rows {
+		if row.val(0).trim_space().to_upper() == 'ENABLE_FTS5' {
+			return true
+		}
+	}
+	return false
+}
+
+fn sqlite_table_exists(db &sqlite.DB, table_name string) bool {
+	rows := db.exec_param("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
+		table_name) or { return false }
+	return rows.len > 0
+}
+
+fn sqlite_fts5_table_active(db &sqlite.DB, table_name string) bool {
+	return sqlite_supports_fts5(db) && sqlite_table_exists(db, table_name)
+}
+
+fn sanitize_search_tokens(raw string) []string {
+	mut tokens := []string{}
+	for part in raw.fields() {
+		mut clean := []u8{}
+		for ch in part {
+			if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
+				|| (ch >= `0` && ch <= `9`) || ch in [`_`, `-`] {
+				clean << ch
+			}
+		}
+		if clean.len > 0 {
+			tokens << clean.bytestr()
+		}
+	}
+	return tokens
+}
+
+fn sanitize_fts5_query(raw string) string {
+	tokens := sanitize_search_tokens(raw)
+	if tokens.len == 0 {
+		return ''
+	}
+	mut quoted := []string{cap: tokens.len}
+	for tok in tokens {
+		quoted << '"${tok}"*'
+	}
+	return quoted.join(' AND ')
+}
+
+fn append_like_token_filters(tokens []string, columns []string, mut filters []string, mut params []string) {
+	for tok in tokens {
+		escaped := tok.to_lower().replace('!', '!!').replace('%', '!%').replace('_', '!_')
+		pattern := '%${escaped}%'
+		mut clauses := []string{cap: columns.len}
+		for col in columns {
+			clauses << "LOWER(${col}) LIKE ? ESCAPE '!'"
+			params << pattern
+		}
+		filters << '(${clauses.join(' OR ')})'
+	}
 }
 
 const valid_session_permission_modes = ['ask', 'accept-edits', 'plan', 'bypass']
@@ -266,6 +329,18 @@ pub:
 	refinery_status                string @[omitempty]
 	refinery_branch                string @[omitempty]
 	diff_comment_id                string @[omitempty]
+	studio_id                      string @[omitempty]
+	person_id                      string @[omitempty]
+	person_session_id              string @[omitempty]
+	intent_id                      string @[omitempty]
+	creative_project_id            string @[omitempty]
+	render_job_id                  string @[omitempty]
+	campaign_id                    string @[omitempty]
+	loop_id                        string @[omitempty]
+	project_id                     string @[omitempty]
+	attention_id                   string @[omitempty]
+	artifact_id                    string @[omitempty]
+	feedback_id                    string @[omitempty]
 }
 
 pub struct SessionPluginSkill {
@@ -1390,6 +1465,96 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate refinery and verification tables: ${err}')
 		}
 	}
+	if current < 51 {
+		migrate_studio_profiles(mut db) or {
+			db.close() or {}
+			return error('unable to migrate studio profiles tables: ${err}')
+		}
+	}
+	if current < 52 {
+		migrate_person_sessions(mut db) or {
+			db.close() or {}
+			return error('unable to migrate person sessions tables: ${err}')
+		}
+	}
+	if current < 53 {
+		migrate_intents(mut db) or {
+			db.close() or {}
+			return error('unable to migrate intents tables: ${err}')
+		}
+	}
+	if current < 54 {
+		migrate_creative_studio(mut db) or {
+			db.close() or {}
+			return error('unable to migrate creative studio tables: ${err}')
+		}
+	}
+	if current < 55 {
+		migrate_social_and_loops(mut db) or {
+			db.close() or {}
+			return error('unable to migrate social and loops tables: ${err}')
+		}
+	}
+	if current < 56 {
+		migrate_universal_projects(mut db) or {
+			db.close() or {}
+			return error('unable to migrate universal projects tables: ${err}')
+		}
+	}
+	if current < 57 {
+		migrate_nongit_goals_and_acceptances(mut db) or {
+			db.close() or {}
+			return error('unable to migrate non-git goals and acceptances tables: ${err}')
+		}
+	}
+	if current < 58 {
+		migrate_adaptive_teamwork(mut db) or {
+			db.close() or {}
+			return error('unable to migrate adaptive teamwork columns: ${err}')
+		}
+	}
+	if current < 59 {
+		migrate_unified_artifacts(mut db) or {
+			db.close() or {}
+			return error('unable to migrate unified artifacts tables: ${err}')
+		}
+	}
+	if current < 60 {
+		migrate_youtube_and_revision_approvals(mut db) or {
+			db.close() or {}
+			return error('unable to migrate youtube and revision approval columns: ${err}')
+		}
+	}
+	if current < 61 {
+		migrate_feedback_triage(mut db) or {
+			db.close() or {}
+			return error('unable to migrate feedback triage tables: ${err}')
+		}
+	}
+	if current < 62 {
+		migrate_goal_task_workspaces_nongit(mut db) or {
+			db.close() or {}
+			return error('unable to migrate non-git goal task workspaces: ${err}')
+		}
+	}
+	if current < 63 {
+		migrate_creative_qa_decision(mut db) or {
+			db.close() or {}
+			return error('unable to migrate creative QA columns: ${err}')
+		}
+	}
+	recover_interrupted_person_sessions(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted person sessions: ${err}')
+	}
+	recover_interrupted_creative_render_jobs(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted creative render jobs: ${err}')
+	}
+	recover_interrupted_continuous_loops(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted continuous loops: ${err}')
+	}
 	recover_interrupted_teamwork_runs(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted teamwork runs: ${err}')
@@ -2119,6 +2284,16 @@ pub fn (mut store Store) unsubscribe_events(id u64) {
 fn (mut store Store) notify_events_published() {
 	if store.event_bus != unsafe { nil } {
 		store.event_bus.notify_wakeup()
+	}
+}
+
+fn (mut store Store) publish_system_event(event_type string, data EventData) {
+	if store.event_bus != unsafe { nil } {
+		store.event_bus.publish(Event{
+			type:       event_type
+			created_at: time.utc().format_rfc3339()
+			data:       data
+		})
 	}
 }
 

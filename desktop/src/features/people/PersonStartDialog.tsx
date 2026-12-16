@@ -5,9 +5,10 @@ import { useModels, useProviders } from '../../data/catalog';
 import { requireClient, useBackend } from '../../data/backend';
 import { useProjects } from '../../data/projects';
 import { errorMessage, type Person, type PersonSession } from '../../lib/api';
+import { qk } from '../../lib/query/keys';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
-import { Button, ButtonRow, Dialog, ErrorState, Field, Panel, Select } from '../../ui';
+import { Button, ButtonRow, Dialog, Field, Panel, Select } from '../../ui';
 import { initialPromptMode, personInitialPrompt, personSessionOptions } from './personRunner';
 import styles from './people.module.css';
 
@@ -44,7 +45,6 @@ export function PersonStartDialog({
   const models = useMemo(() => modelsQuery.data?.models ?? [], [modelsQuery.data]);
   const matchingModels = useMemo(() => models.filter((model) => model.runner === providerId), [models, providerId]);
   const chosenProvider = providers.find((provider) => provider.id === providerId);
-  const hasInstalledRunner = providers.some((provider) => provider.available && provider.id !== 'skeleton');
   const chosenModel = matchingModels.find((model) => model.model === modelName);
   const chosenProject = projects.find((project) => project.name === projectName);
   const initialPrompt = person ? personInitialPrompt(person, task) : null;
@@ -84,15 +84,31 @@ export function PersonStartDialog({
     );
   }, [person, projects, providers, projectsQuery.isSuccess, providersQuery.isSuccess]);
 
-  const previousProjectAvailable = Boolean(
-    previousSession &&
-    projects.some((project) => project.name === previousSession.project_id && project.status === 'ok'),
-  );
-  const previousProviderAvailable = Boolean(
-    previousSession && providers.some((provider) => provider.id === previousSession.provider && provider.available),
-  );
+  const beginCanonicalSession = async () => {
+    if (!person || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const api = requireClient(client);
+      const started = await api.startPersonSession(person.id, {
+        workspace,
+        ...(chosenProject ? { project_id: chosenProject.name } : projectName ? { project_id: projectName } : {}),
+        ...(providerId ? { provider: providerId } : {}),
+        ...(modelName ? { model: modelName } : {}),
+      });
+      await queryClient.invalidateQueries({ queryKey: qk.people.sessions(workspace) });
+      onClose();
+      if (started.veasel_session?.id) {
+        navigate(href('/focus', { thread: started.veasel_session.id }));
+      }
+    } catch (startError) {
+      setError(errorMessage(startError));
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  const begin = async () => {
+  const beginPtySession = async () => {
     if (!person || !chosenProvider || !chosenProject || busy) return;
     if (unenforcedPersonPolicy.length > 0 && !acknowledgeUnenforcedPolicy) return;
     setError(null);
@@ -105,7 +121,9 @@ export function PersonStartDialog({
       task,
     );
     if (!options) {
-      setError('This runner is not available for a local PTY session. Choose an installed runner and a valid project.');
+      setError(
+        'This runner is not available for a local PTY session. Starting canonical Focus session instead is available.',
+      );
       return;
     }
     setBusy(true);
@@ -128,7 +146,7 @@ export function PersonStartDialog({
         });
         if (!session) throw new Error('Desktop could not start the local PTY process.');
         try {
-          await api.updatePersonSession(workspace, record.session.id, 'running');
+          await api.updatePersonSession(workspace, record.session.id, 'running', -1, session.id);
         } catch (updateError) {
           const current = await api.personSessions(workspace).catch(() => null);
           const saved = current?.sessions.find((candidate) => candidate.id === record.session.id);
@@ -140,7 +158,7 @@ export function PersonStartDialog({
         await api.updatePersonSession(workspace, record.session.id, 'failed').catch(() => null);
         throw launchError;
       }
-      void queryClient.invalidateQueries({ queryKey: ['person-sessions', workspace] });
+      await queryClient.invalidateQueries({ queryKey: qk.people.sessions(workspace) });
       onClose();
       navigate(href('/terminal', { pty: session.id }));
     } catch (startError) {
@@ -166,16 +184,19 @@ export function PersonStartDialog({
     }
   };
 
+  const canStartPty = Boolean(
+    terminals.available &&
+    chosenProject &&
+    chosenProvider &&
+    (!needsPolicyAcknowledgement || acknowledgeUnenforcedPolicy),
+  );
+
   return (
     <Dialog
       open={person !== null}
       onClose={onClose}
       title={person ? `Start ${person.name}${previousSession ? ' again' : ''}` : 'Start Person'}
-      description={
-        previousSession
-          ? 'Starts a fresh PTY with the previous project and runner settings as a starting point. It does not restore a transcript or continue the prior conversation. Review every choice before starting.'
-          : 'Reviews a real local runner session before it starts. The Person stays durable; this task belongs only to the new session. Max runtime is enforced; token/cost limits and worktree/session isolation are not supported by this interactive PTY yet.'
-      }
+      description="Starts a real PersonSession bound to a canonical Veasel session (/v1/people/:id/start) or local Desktop PTY."
       size="wide"
       footer={
         <div className={styles.startFooter}>
@@ -187,26 +208,31 @@ export function PersonStartDialog({
                 onChange={(event) => setAcknowledgeUnenforcedPolicy(event.target.checked)}
               />
               <span>
-                Start without enforcing {unenforcedPersonPolicy.join(', ')}. This session will use the selected project
-                folder; its files may be changed by the runner.
+                Start PTY without enforcing {unenforcedPersonPolicy.join(', ')}. This session will use the selected
+                project folder.
               </span>
             </label>
           ) : null}
           <ButtonRow>
             <Button onClick={onClose}>Cancel</Button>
+            {terminals.available ? (
+              <Button
+                variant="secondary"
+                busy={busy}
+                disabled={!canStartPty || busy}
+                onClick={() => void beginPtySession()}
+              >
+                Start local PTY
+              </Button>
+            ) : null}
             <Button
               variant="primary"
               busy={busy}
               busyLabel="Starting…"
-              disabled={
-                !chosenProject ||
-                !chosenProvider ||
-                busy ||
-                (needsPolicyAcknowledgement && !acknowledgeUnenforcedPolicy)
-              }
-              onClick={() => void begin()}
+              disabled={!person || busy}
+              onClick={() => void beginCanonicalSession()}
             >
-              Start and open terminal
+              Start Session
             </Button>
           </ButtonRow>
         </div>
@@ -214,42 +240,11 @@ export function PersonStartDialog({
     >
       {person ? (
         <div className={styles.form}>
-          {previousSession ? (
-            <p className={styles.recoveryNote} role="note">
-              Previous setup: {previousSession.project_id} with {previousSession.provider}
-              {previousSession.model ? ` · ${previousSession.model}` : ''}. This opens a fresh session; conversation
-              state is not restored. Review the selected settings below.
-            </p>
-          ) : null}
-          {previousSession && projectsQuery.isSuccess && !previousProjectAvailable ? (
-            <p role="status" className={styles.recoveryNote}>
-              The previous project is no longer linked or healthy. Choose another project before starting.
-            </p>
-          ) : null}
-          {previousSession && providersQuery.isSuccess && !previousProviderAvailable ? (
-            <p role="status" className={styles.recoveryNote}>
-              The previous runner is unavailable. Choose an installed runner before starting.
-            </p>
-          ) : null}
-          {providersQuery.isError ? (
-            <ErrorState title="Could not discover runners" error={providersQuery.error} />
-          ) : null}
-          {providersQuery.isSuccess && !hasInstalledRunner ? (
-            <p role="status" className={styles.recoveryNote}>
-              No interactive runner is installed. Configure one in Library, then return here.
-            </p>
-          ) : null}
-          {projectsQuery.isError ? <ErrorState title="Could not load projects" error={projectsQuery.error} /> : null}
-          {projectsQuery.isSuccess && !projects.some((project) => project.status === 'ok') ? (
-            <p role="status" className={styles.recoveryNote}>
-              No healthy project is linked. Link a folder from World or Workspace before starting this Person.
-            </p>
-          ) : null}
           <div className={styles.formGrid}>
-            <Field label="Project and working folder">
+            <Field label="Project (optional for canonical session)">
               {(control) => (
                 <Select {...control} value={projectName} onChange={(event) => setProjectName(event.target.value)}>
-                  <option value="">Choose a project</option>
+                  <option value="">Workspace root</option>
                   {projects
                     .filter((project) => project.status === 'ok')
                     .map((project) => (
@@ -270,7 +265,7 @@ export function PersonStartDialog({
                     setModelName('');
                   }}
                 >
-                  <option value="">Choose an installed runner</option>
+                  <option value="">{person.preferred_provider || 'Backend default runner'}</option>
                   {providers.map((provider) => (
                     <option
                       key={provider.id}
@@ -284,15 +279,10 @@ export function PersonStartDialog({
                 </Select>
               )}
             </Field>
-            <Field label="Model" hint="Optional. Only models discovered for this runner are offered.">
+            <Field label="Model" hint="Optional override.">
               {(control) => (
                 <Select {...control} value={modelName} onChange={(event) => setModelName(event.target.value)}>
-                  <option value="">Runner default</option>
-                  {modelName && !matchingModels.some((model) => model.model === modelName) ? (
-                    <option value={modelName} disabled>
-                      {modelName} · not discovered
-                    </option>
-                  ) : null}
+                  <option value="">{person.preferred_model || 'Runner default'}</option>
                   {matchingModels.map((model) => (
                     <option key={`${model.profile}:${model.model}`} value={model.model}>
                       {model.profile} · {model.model}
@@ -326,28 +316,7 @@ export function PersonStartDialog({
               <strong>Configured goal:</strong> {person.goal}
             </p>
             <p>
-              <strong>Command:</strong>{' '}
-              <code>
-                {chosenProvider?.bin || 'Choose a runner'}
-                {chosenModel ? ` --model ${chosenModel.model}` : ''}
-              </code>
-            </p>
-            {modelName && !chosenModel ? (
-              <p role="status">
-                Model “{modelName}” is not in this runner&apos;s discovered catalog; the runner default will be used.
-              </p>
-            ) : null}
-            <p>
-              <strong>Initial task:</strong>{' '}
-              {!chosenProvider
-                ? 'Choose an installed runner to review how this task will be sent.'
-                : canSendInitialPrompt
-                  ? initialPrompt
-                    ? 'Sent to the runner as the first interactive prompt.'
-                    : 'None. The terminal opens ready for you to type.'
-                  : initialPrompt
-                    ? 'This runner has no verified initial-prompt option; copy it into the terminal after it opens.'
-                    : 'None. The terminal opens ready for you to type.'}
+              <strong>Skills:</strong> {person.skills?.join(', ') || 'None'}
             </p>
             {initialPrompt ? <pre className={styles.promptPreview}>{initialPrompt}</pre> : null}
             {chosenProvider && !canSendInitialPrompt && initialPrompt ? (
@@ -357,30 +326,6 @@ export function PersonStartDialog({
                 {taskCopyError ? <span role="alert">{taskCopyError}</span> : null}
               </div>
             ) : null}
-            <p>
-              <strong>Working folder:</strong> <code>{chosenProject?.target || 'Choose a project'}</code>
-            </p>
-            <p>
-              <strong>Isolation:</strong> {person.isolation || 'inherited'} · this session uses the selected project
-              folder
-            </p>
-            <p>
-              <strong>Runtime cap:</strong>{' '}
-              {person.budget?.max_seconds ? `${person.budget.max_seconds}s · enforced by Desktop` : 'None configured'}
-            </p>
-            {person.budget?.max_tokens || person.budget?.max_cost_usd ? (
-              <p>
-                <strong>Usage limits:</strong>{' '}
-                {[
-                  person.budget.max_tokens ? `${person.budget.max_tokens.toLocaleString()} tokens` : null,
-                  person.budget.max_cost_usd ? `$${person.budget.max_cost_usd.toFixed(2)}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}{' '}
-                · not enforced for this interactive runner
-              </p>
-            ) : null}
-            <p>Desktop leaves the runner’s normal permission prompts in place. No approval-bypass flags are added.</p>
           </Panel>
           {error ? (
             <p role="alert" className={styles.error}>

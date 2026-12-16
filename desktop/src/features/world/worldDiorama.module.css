@@ -420,6 +420,10 @@
   user-select: none;
 }
 
+.stageViewport[data-scene='creative-studio'] .stageArt {
+  filter: hue-rotate(-14deg) saturate(1.08) brightness(1.03);
+}
+
 .particlesCanvas {
   position: absolute;
   inset: 0;

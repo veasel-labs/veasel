@@ -458,6 +458,11 @@ export type LivePaletteHandlers = {
   showErrorDetails: () => void
   startTeamwork?: () => void
   showTeamworkStatus?: () => void
+  showStudios?: () => void
+  showDoctor?: () => void
+  showIntents?: () => void
+  showProjects?: () => void
+  showAttention?: () => void
   previousUserMessage: () => void
   nextUserMessage: () => void
   lastUserMessage: () => void
@@ -813,6 +818,56 @@ export function buildLivePaletteCommands(handlers: LivePaletteHandlers): Palette
           group: "agents",
           keywords: ["teamwork", "team", "status", "board", "/teamwork"],
           run: () => handlers.showTeamworkStatus?.(),
+        }]
+      : []),
+    ...(handlers.showStudios
+      ? [{
+          id: "veasel.studios",
+          title: "Studios & People",
+          description: "Toggle studio profiles and start People sessions (/studios)",
+          group: "setup",
+          keywords: ["studios", "people", "creative", "social", "/studios"],
+          run: () => handlers.showStudios?.(),
+        }]
+      : []),
+    ...(handlers.showDoctor
+      ? [{
+          id: "veasel.doctor",
+          title: "Studio Doctor",
+          description: "Run horneroctl, native tool, and PXL checks (/doctor)",
+          group: "setup",
+          keywords: ["doctor", "hornero", "kdenlive", "blender", "pxl", "/doctor"],
+          run: () => handlers.showDoctor?.(),
+        }]
+      : []),
+    ...(handlers.showIntents
+      ? [{
+          id: "veasel.intents",
+          title: "Persistent Intent Stack",
+          description: "View, pause/resume, or apply NL intent diffs (/intents)",
+          group: "session",
+          keywords: ["intents", "social", "creative", "goals", "/intents"],
+          run: () => handlers.showIntents?.(),
+        }]
+      : []),
+    ...(handlers.showProjects
+      ? [{
+          id: "veasel.projects",
+          title: "Unified Projects",
+          description: "Browse engineering, creative, and research projects (/projects)",
+          group: "session",
+          keywords: ["projects", "creative", "research", "engineering", "/projects"],
+          run: () => handlers.showProjects?.(),
+        }]
+      : []),
+    ...(handlers.showAttention
+      ? [{
+          id: "veasel.attention",
+          title: "Attention & Approvals Inbox",
+          description: "Review pending edits, CLI, MCP, QA, and social approvals (/attention)",
+          group: "session",
+          keywords: ["attention", "approvals", "qa", "social", "feedback", "/attention"],
+          run: () => handlers.showAttention?.(),
         }]
       : []),
     {

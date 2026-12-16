@@ -15,8 +15,6 @@ const provider: ProviderInfo = {
   id: 'opencode',
   bin: '/usr/bin/opencode',
   available: true,
-  capability: 'interactive',
-  version: '1.0',
 };
 
 describe('personSessionOptions', () => {

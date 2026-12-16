@@ -24,22 +24,27 @@ function dropJob(queryClient: QueryClient, jobId: string): void {
   queryClient.removeQueries({ queryKey: qk.jobs.live(jobId) });
 }
 
-/**
- * Families LiveProvider subscribes to on GET /api/v1/events.
- * Includes memory so the world archive refreshes without inventing entry payloads.
- */
-export const BUS_TYPE_FILTER = 'backend.,job.,loop.,swarm.,memory.,install.';
+export const BUS_TYPE_FILTER =
+  'backend.,job.,loop.,swarm.,memory.,install.,studio.,people.,intent.,creative.,social.,attention.,artifact.,feedback.,project.';
 
-/** Foreign boot / ready: refetch domains the world and operations share. Never invents rows. */
 function refetchWorldDomains(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: qk.domain('jobs') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('memory') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('loops') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('swarms') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('doctor') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('studios') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('people') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('person-sessions') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('intents') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('creative') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('social') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('artifacts') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
 }
 
-/** Write one live event into the Query cache. The only writer of `qk.jobs.live`. */
 export function applyLiveEvent(queryClient: QueryClient, { jobId, event }: LiveEvent): void {
   switch (event.type) {
     case 'reset':
@@ -57,7 +62,6 @@ export function applyLiveEvent(queryClient: QueryClient, { jobId, event }: LiveE
       return;
     case 'done':
       setJobStatus(queryClient, jobId, event.status);
-      // exit_code and ended_at arrive only through the registry.
       void queryClient.invalidateQueries({ queryKey: qk.jobs.list() });
       void queryClient.invalidateQueries({ queryKey: qk.jobs.log(jobId) });
       return;
@@ -66,23 +70,56 @@ export function applyLiveEvent(queryClient: QueryClient, { jobId, event }: LiveE
   }
 }
 
-/**
- * Apply one GET /api/v1/events frame. Events are hints: they patch a known
- * job status or invalidate the owning domain. They never invent a job, log
- * line, or progress value that the read APIs have not returned.
- */
 export function applyBusEvent(queryClient: QueryClient, event: ApiEvent): void {
+  if (event.type.startsWith('studio.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('studios') });
+    return;
+  }
+  if (event.type.startsWith('people.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('people') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('person-sessions') });
+    return;
+  }
+  if (event.type.startsWith('intent.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('intents') });
+    return;
+  }
+  if (event.type.startsWith('creative.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('creative') });
+    return;
+  }
+  if (event.type.startsWith('social.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('social') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('attention.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('artifact.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('artifacts') });
+    return;
+  }
+  if (event.type.startsWith('feedback.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('project.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
+    return;
+  }
+
   switch (event.type) {
     case 'backend.ready':
     case 'backend.resync':
-      // Foreign boot and ready share one path: resync from read APIs, never guess.
       refetchWorldDomains(queryClient);
       return;
     case 'job.created':
       void queryClient.invalidateQueries({ queryKey: qk.jobs.list() });
       return;
     case 'job.updated':
-      // Patch known status immediately so house lamps/characters update before poll.
       if (event.subject && event.status) setJobStatus(queryClient, event.subject, event.status);
       void queryClient.invalidateQueries({ queryKey: qk.jobs.list() });
       return;
@@ -92,17 +129,13 @@ export function applyBusEvent(queryClient: QueryClient, event: ApiEvent): void {
       return;
     case 'loop.started':
     case 'loop.finished':
-      // Event has loop name + status + optional job ref — no project id. Do not
-      // invent house activity; invalidate loops and the linked job list only.
       void queryClient.invalidateQueries({ queryKey: qk.domain('loops') });
       if (event.ref) void queryClient.invalidateQueries({ queryKey: qk.jobs.list() });
       return;
     case 'swarm.changed':
-      // Payload is run_id + ok — no project id. Skip house mapping; refetch list.
       void queryClient.invalidateQueries({ queryKey: qk.domain('swarms') });
       return;
     case 'memory.changed':
-      // subject is entry type only — never invent an archive row from the event.
       void queryClient.invalidateQueries({ queryKey: qk.domain('memory') });
       return;
     case 'install.started':

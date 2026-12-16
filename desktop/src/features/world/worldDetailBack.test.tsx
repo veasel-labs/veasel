@@ -1,4 +1,3 @@
-// eslint-disable-next-line import-x/named -- screen is re-exported by Testing Library React at runtime.
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';

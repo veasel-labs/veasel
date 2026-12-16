@@ -31,9 +31,9 @@ fn migrate_goal_task_workspaces(mut db sqlite.DB) ! {
 		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY (goal_id, task_id, attempt),
-		UNIQUE (worktree_path),
 		FOREIGN KEY (goal_id, task_id, attempt) REFERENCES goal_task_attempts(goal_id, task_id, attempt) ON DELETE CASCADE
 	)")!
+	db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_goal_task_attempt_workspaces_git_path ON goal_task_attempt_workspaces(worktree_path) WHERE base_sha != ''")!
 	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (39)')!
 	db.commit()!
 }
@@ -90,6 +90,82 @@ fn (mut store Store) prepare_goal_task_attempt_worktree(goal_id string, task_id 
 		return err
 	}
 	return GoalTaskWorktree{ ...prepared, status: 'ready' }
+}
+
+fn migrate_goal_task_workspaces_nongit(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	db.exec('ALTER TABLE goal_task_attempt_workspaces RENAME TO goal_task_attempt_workspaces_v61')!
+	db.exec("CREATE TABLE goal_task_attempt_workspaces (
+		goal_id TEXT NOT NULL,
+		task_id TEXT NOT NULL,
+		attempt INTEGER NOT NULL CHECK (attempt > 0),
+		repository_root TEXT NOT NULL,
+		worktree_path TEXT NOT NULL,
+		base_sha TEXT NOT NULL,
+		status TEXT NOT NULL CHECK (status IN ('preparing', 'ready', 'uncertain')),
+		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (goal_id, task_id, attempt),
+		FOREIGN KEY (goal_id, task_id, attempt) REFERENCES goal_task_attempts(goal_id, task_id, attempt) ON DELETE CASCADE
+	)")!
+	db.exec('INSERT INTO goal_task_attempt_workspaces (goal_id, task_id, attempt, repository_root, worktree_path, base_sha, status, created_at, updated_at) SELECT goal_id, task_id, attempt, repository_root, worktree_path, base_sha, status, created_at, updated_at FROM goal_task_attempt_workspaces_v61')!
+	db.exec('DROP TABLE goal_task_attempt_workspaces_v61')!
+	db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_goal_task_attempt_workspaces_git_path ON goal_task_attempt_workspaces(worktree_path) WHERE base_sha != ''")!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (62)')!
+	db.commit()!
+}
+
+// prepare_goal_task_attempt_nongit_workspace links a non-git attempt to its
+// confined authorized_paths / project directory so attach_goal_task_attempt_session
+// can verify session directory containment without creating a Git worktree.
+fn (mut store Store) prepare_goal_task_attempt_nongit_workspace(goal_id string, task_id string,
+	claim GoalTaskClaim, root_path string) !GoalTaskWorktree {
+	if claim.fencing_token.len == 0 || claim.state.attempt_count <= 0
+		|| claim.state.status != 'running' {
+		return error('goal task attempt is not a valid linked running claim')
+	}
+	manifest := store.admitted_goal_manifest(goal_id)!
+	if manifest == '' {
+		return error('goal admission not found')
+	}
+	goal := json2.decode[GoalAdmission](manifest)!
+	validate_goal_admission(goal)!
+	if goal.authorized_repositories.len > 0 {
+		return error('git goal must use prepare_goal_task_attempt_worktree')
+	}
+	mut found_task := false
+	for task in goal.tasks {
+		if task.id == task_id {
+			if task.repository.len > 0 {
+				return error('git task must use prepare_goal_task_attempt_worktree')
+			}
+			found_task = true
+			break
+		}
+	}
+	if !found_task {
+		return error('goal task not found')
+	}
+	resolved_root := resolve_nongit_goal_root(mut store, goal)!
+	if os.real_path(root_path) != resolved_root {
+		return error('non-git goal workspace root does not match admitted scope')
+	}
+	intent := GoalTaskWorktree{
+		goal_id:         goal.id
+		task_id:         task_id
+		attempt:         claim.state.attempt_count
+		repository_root: resolved_root
+		path:            resolved_root
+		base_sha:        ''
+		status:          'preparing'
+	}
+	store.record_goal_task_worktree_intent(intent, claim)!
+	store.classify_goal_task_worktree(intent, claim, 'ready') or {
+		store.classify_goal_task_worktree(intent, claim, 'uncertain') or {}
+		return err
+	}
+	return GoalTaskWorktree{ ...intent, status: 'ready' }
 }
 
 fn goal_task_attempt_worktree_path(store_path string, repository_root string, goal_id string,

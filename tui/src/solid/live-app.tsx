@@ -90,6 +90,11 @@ import {
   teamworkStatusCue,
 } from "./teamwork"
 import { openUsageDashboardDialog } from "./component/usage-dashboard-dialog"
+import { openStudiosDialog } from "./component/studios-dialog"
+import { openDoctorDialog } from "./component/doctor-dialog"
+import { openIntentsDialog } from "./component/intents-dialog"
+import { openProjectsDialog } from "./component/projects-dialog"
+import { openAttentionDialog } from "./component/attention-dialog"
 import type { ApiGlobalSessionOperation } from "../api-client"
 import { openErrorDetailsDialog } from "./component/error-details-dialog"
 import {
@@ -858,6 +863,197 @@ function LiveAppShell(props: LiveAppProps) {
   const openLivePair = () => {
     setComposerFocused(false)
     openPairDialog(dialog)
+  }
+
+  const openLiveStudios = async () => {
+    setComposerFocused(false)
+    const dir = directory()
+    try {
+      const [studiosRes, peopleRes, sessionsRes] = await Promise.all([
+        props.api.listStudios(dir),
+        props.api.listPeople(dir),
+        props.api.listPersonSessions(dir),
+      ])
+      openStudiosDialog(dialog, {
+        studios: studiosRes.studios,
+        people: peopleRes.people,
+        sessions: sessionsRes.sessions,
+        onToggleStudio: (studio) => {
+          void (async () => {
+            try {
+              const updated = await props.api.patchStudio(studio.id, {
+                enabled: !studio.enabled,
+                workspace: dir,
+              })
+              toast.success(
+                `${updated.studio.name} · ${updated.studio.enabled ? "enabled" : "disabled"}`,
+                "Studios",
+              )
+              void openLiveStudios()
+            } catch (error) {
+              toast.info(error instanceof Error ? error.message : "Failed to update studio", "Studios")
+              setComposerFocused(true)
+            }
+          })()
+        },
+        onStartPerson: (person) => {
+          void (async () => {
+            try {
+              const res = await props.api.startPersonSession(person.id, {
+                workspace: dir,
+                provider: person.preferred_provider,
+                model: person.preferred_model,
+              })
+              toast.success(`Started ${person.name} (${res.session.status})`, "People")
+              void openLiveStudios()
+            } catch (error) {
+              toast.info(error instanceof Error ? error.message : "Failed to start Person session", "People")
+              setComposerFocused(true)
+            }
+          })()
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not load Studios/People", "Studios")
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveDoctor = async (studioId = "creative-studio") => {
+    setComposerFocused(false)
+    const dir = directory()
+    try {
+      const report = await props.api.getStudioDoctor(studioId, dir)
+      openDoctorDialog(dialog, {
+        report,
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not run Studio Doctor", "Doctor")
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveIntents = async (filterOrInstruction = "") => {
+    setComposerFocused(false)
+    const dir = directory()
+    try {
+      const res = await props.api.listIntents(dir)
+      if (filterOrInstruction.trim()) {
+        const preview = await props.api.parseIntentDiff(filterOrInstruction.trim(), res.intents[0]?.id)
+        const lines = [
+          `Summary: ${preview.summary}`,
+          ...preview.diff.map((line) => `  ${line}`),
+          ...(preview.warnings.length > 0 ? [`Warnings: ${preview.warnings.join("; ")}`] : []),
+        ].join("\n")
+        if (preview.intent_id) {
+          openDialogConfirm(dialog, {
+            title: "Apply Intent Diff?",
+            message: lines,
+            label: { confirm: "Apply Diff", cancel: "Cancel" },
+            onConfirm: () => {
+              void props.api.applyIntentDiff(preview.intent_id!, filterOrInstruction.trim()).then(
+                () => {
+                  toast.success("Intent diff applied", "Intents")
+                  void openLiveIntents()
+                },
+                (err) => {
+                  toast.info(err instanceof Error ? err.message : "Failed to apply intent diff", "Intents")
+                  setComposerFocused(true)
+                },
+              )
+            },
+            onCancel: () => setComposerFocused(true),
+          })
+          return
+        }
+      }
+
+      openIntentsDialog(dialog, {
+        intents: res.intents,
+        onTogglePause: (intent) => {
+          void (async () => {
+            try {
+              const updated =
+                intent.status === "paused"
+                  ? await props.api.resumeIntent(intent.id)
+                  : await props.api.pauseIntent(intent.id)
+              toast.success(`${updated.intent.title} · ${updated.intent.status}`, "Intents")
+              void openLiveIntents()
+            } catch (error) {
+              toast.info(error instanceof Error ? error.message : "Failed to toggle intent", "Intents")
+              setComposerFocused(true)
+            }
+          })()
+        },
+        onParseDiff: (instruction, intentId) => props.api.parseIntentDiff(instruction, intentId),
+        onApplyDiff: async (intentId, instruction) => {
+          await props.api.applyIntentDiff(intentId, instruction)
+          toast.success("Intent diff applied", "Intents")
+          void openLiveIntents()
+        },
+        onError: (msg) => toast.info(msg, "Intents"),
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not load Persistent Intent Stack", "Intents")
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveProjects = async (filter = "") => {
+    setComposerFocused(false)
+    const dir = directory()
+    try {
+      const res = await props.api.listProjects(dir)
+      openProjectsDialog(dialog, {
+        projects: res.projects,
+        filter,
+        onSelectProject: (project) => {
+          toast.success(`Project: ${project.name} (${project.kind ?? "engineering"})`, "Projects")
+          setComposerFocused(true)
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not load Projects", "Projects")
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveAttention = async (kindFilter = "") => {
+    setComposerFocused(false)
+    const dir = directory()
+    try {
+      const res = await props.api.listAttention({
+        kind: kindFilter.trim() || undefined,
+        status: "pending",
+      })
+      openAttentionDialog(dialog, {
+        items: res.items,
+        onDecide: (item, decision) => {
+          void (async () => {
+            try {
+              await props.api.decideAttention(item.id, {
+                decision,
+                expected_revision_hash: item.revision_hash,
+                workspace: dir,
+              })
+              toast.success(`${decision === "approve" ? "Approved" : "Rejected"}: ${item.title}`, "Attention")
+              void openLiveAttention(kindFilter)
+            } catch (error) {
+              toast.info(error instanceof Error ? error.message : "Failed to submit attention decision", "Attention")
+              setComposerFocused(true)
+            }
+          })()
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not load Attention inbox", "Attention")
+      setComposerFocused(true)
+    }
   }
 
   const openLiveShellOutput = async () => {
@@ -2459,6 +2655,27 @@ function LiveAppShell(props: LiveAppProps) {
         dismissHomeComposer()
         void openLiveStatus()
         return
+      case "studios":
+      case "people":
+        dismissHomeComposer()
+        void openLiveStudios()
+        return
+      case "doctor":
+        dismissHomeComposer()
+        void openLiveDoctor(action.studioId)
+        return
+      case "intents":
+        dismissHomeComposer()
+        void openLiveIntents(action.filter)
+        return
+      case "projects":
+        dismissHomeComposer()
+        void openLiveProjects(action.filter)
+        return
+      case "attention":
+        dismissHomeComposer()
+        void openLiveAttention(action.filter)
+        return
       case "usage":
         dismissHomeComposer()
         openUsageDashboardDialog(dialog, props.api)
@@ -3416,6 +3633,21 @@ function LiveAppShell(props: LiveAppProps) {
         },
         showTeamworkStatus: () => {
           void openLiveTeamworkStatus()
+        },
+        showStudios: () => {
+          void openLiveStudios()
+        },
+        showDoctor: () => {
+          void openLiveDoctor()
+        },
+        showIntents: () => {
+          void openLiveIntents()
+        },
+        showProjects: () => {
+          void openLiveProjects()
+        },
+        showAttention: () => {
+          void openLiveAttention()
         },
         previousUserMessage: () => requestMessageNav({ direction: "prev", userOnly: true }),
         nextUserMessage: () => requestMessageNav({ direction: "next", userOnly: true }),

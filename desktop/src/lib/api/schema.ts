@@ -2,15 +2,12 @@
  * Type-level bridge from the generated OpenAPI contract (api-schema.d.ts,
  * `pnpm gen:api`) to the client. Nothing here exists at runtime.
  *
- * Every client call names its route as a literal that must exist in
- * `paths` for the given method, so regenerating the schema after a route is
- * removed or renamed breaks the build at the call site. Response bodies are
- * taken from the schema when it documents them (`ResponseOf`) and fall back
- * to the hand-declared contracts in contracts.ts until it does.
+ * Veasel routes use `PathWith<M>` so regenerating the schema after a route is
+ * removed or renamed breaks the build at the call site.
  */
 import type { paths } from '../api-schema';
 
-export type HttpMethod = 'get' | 'post' | 'put' | 'delete';
+export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
 
 /** Route templates that declare `method` in the OpenAPI contract. */
 export type PathWith<M extends HttpMethod> = {
@@ -28,16 +25,23 @@ export type BodyOf<Op> = Op extends { requestBody?: { content: { 'application/js
 
 type SubTemplate = Extract<keyof paths, `/api/v1/${string}/{sub}`>;
 
-/** Command families exposed as `/api/v1/<family>/{sub}` (skills, mcp, swarms, ...). */
-export type SubFamily = SubTemplate extends `/api/v1/${infer F}/{sub}` ? F : never;
+/** Command families exposed as `/api/v1/<family>/{sub}` when present in OpenAPI, else open legacy family name. */
+export type SubFamily = [SubTemplate] extends [never]
+  ? 'workspace' | 'project' | 'skills' | 'plugin' | 'mcp' | 'loops' | 'swarms'
+  : SubTemplate extends `/api/v1/${infer F}/{sub}`
+    ? F
+    : never;
 
 type SubPath<F extends SubFamily> = Extract<SubTemplate, `/api/v1/${F}/{sub}`>;
 
-export type SubOperation<F extends SubFamily> = OperationOf<SubPath<F>, 'post'>;
+export type SubOperation<F extends SubFamily> = [SubPath<F>] extends [never] ? never : OperationOf<SubPath<F>, 'post'>;
 
-/** Allowlisted subcommands for a family (server returns 404 for anything else). */
-export type SubCommand<F extends SubFamily> =
-  SubOperation<F> extends { parameters: { path: { sub: infer S } } } ? S : never;
+export type SubCommand<F extends SubFamily> = [SubOperation<F>] extends [never]
+  ? string
+  : SubOperation<F> extends { parameters: { path: { sub: infer S } } }
+    ? S
+    : string;
 
-/** Typed request body for a family; the route path, never the body, names the subcommand. */
-export type SubBody<F extends SubFamily> = BodyOf<SubOperation<F>>;
+export type SubBody<F extends SubFamily> = [SubOperation<F>] extends [never]
+  ? Record<string, unknown>
+  : BodyOf<SubOperation<F>>;

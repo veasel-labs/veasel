@@ -6,15 +6,15 @@ import { threadTitle } from '../features/focus/labels';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import { useBackend } from '../data/backend';
 import { useProjects } from '../data/projects';
+import { useEnabledStudioSurfaces } from '../data/studios';
 import { requestOpenTeamwork } from '../data/teamwork';
 import { useTerminalSessions } from '../data/terminal';
 import { setThemePreference } from '../design/theme';
 import { OPEN_THREAD_FIND_EVENT } from '../features/focus/Conversation';
-import { requestOnboardingReplay } from '../features/onboarding/complete';
 import { projectWorldCommands, resolveProjectWorldJump, resolveWorldJump } from '../features/world/worldJumps';
 import { Button, Dialog, Kbd, TextInput, VisuallyHidden } from '../ui';
 import { PALETTE_COMMANDS, filterCommands, SHORTCUTS, type PaletteCommand } from './commands';
-import { DESTINATIONS } from './destinations';
+import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
 import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
 
@@ -51,6 +51,20 @@ function CommandPaletteProjects({
   return null;
 }
 
+function CommandPaletteStudioSurfaces({
+  workspace,
+  onChange,
+}: {
+  workspace: string;
+  onChange: (surfaces: { creativeEnabled: boolean; socialEnabled: boolean }) => void;
+}) {
+  const { creativeEnabled, socialEnabled } = useEnabledStudioSurfaces(workspace);
+  useEffect(() => {
+    onChange({ creativeEnabled, socialEnabled });
+  }, [creativeEnabled, onChange, socialEnabled]);
+  return null;
+}
+
 /**
  * Global command palette (Ctrl/Cmd+K). Runs navigation and a few session
  * actions; destination-specific work stays on those screens.
@@ -61,6 +75,7 @@ export function CommandPalette() {
   const [selected, setSelected] = useState(0);
   const [shortcuts, setShortcuts] = useState(false);
   const [projectCommands, setProjectCommands] = useState<readonly PaletteCommand[]>([]);
+  const [studioSurfaces, setStudioSurfaces] = useState({ creativeEnabled: false, socialEnabled: false });
   const inputRef = useRef<HTMLInputElement>(null);
   const restartCancelRef = useRef<HTMLButtonElement>(null);
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
@@ -138,9 +153,18 @@ export function CommandPalette() {
     return items;
   }, [fleet.items, fleet.nextUrgentThread]);
 
+  const visiblePaletteCommands = useMemo(() => {
+    return PALETTE_COMMANDS.filter((command) => {
+      if (command.action.type !== 'navigate') return true;
+      const targetPath = command.action.path;
+      const dest = DESTINATIONS.find((d) => d.path === targetPath);
+      return dest ? isDestinationVisibleInNav(dest, studioSurfaces) : true;
+    });
+  }, [studioSurfaces]);
+
   const catalog = useMemo(
-    () => [...PALETTE_COMMANDS, ...sessionCommands, ...projectCommands],
-    [projectCommands, sessionCommands],
+    () => [...visiblePaletteCommands, ...sessionCommands, ...projectCommands],
+    [projectCommands, sessionCommands, visiblePaletteCommands],
   );
   const matches = useMemo(() => filterCommands(catalog, query), [catalog, query]);
   const active = matches[Math.min(selected, Math.max(matches.length - 1, 0))];
@@ -209,8 +233,8 @@ export function CommandPalette() {
           case 'restart-backend':
             setRestartConfirmOpen(true);
             return;
-          case 'replay-onboarding':
-            requestOnboardingReplay();
+          case 'open-studio-wizard':
+            navigate(href('/studios', { wizard: '1' }));
             return;
         }
         return;
@@ -223,7 +247,10 @@ export function CommandPalette() {
   return (
     <>
       {queryClient ? (
-        <CommandPaletteProjects workspace={context.workspace} open={open} onChange={setProjectCommands} />
+        <>
+          <CommandPaletteProjects workspace={context.workspace} open={open} onChange={setProjectCommands} />
+          <CommandPaletteStudioSurfaces workspace={context.workspace} onChange={setStudioSurfaces} />
+        </>
       ) : null}
       <Dialog
         open={open}

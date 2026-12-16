@@ -3498,6 +3498,9 @@ fn stream_events(mut ctx Context, store &Store, start_after int) {
 			payload := json2.encode[Event](ev)
 			stream.send_message(id: ev.id.str(), event: ev.type, data: payload) or { return }
 			cursor = ev.id
+		} else if ev.id == 0 && ev.type.len > 0 {
+			payload := json2.encode[Event](ev)
+			stream.send_message(event: ev.type, data: payload) or { return }
 		} else if overflowed || (ev.id == 0 && ev.type.len == 0) || ev.id > cursor {
 			// Coalesce any already-queued wakeup notifications before querying SQLite
 			// so an N-event burst does not trigger N-1 redundant empty queries.

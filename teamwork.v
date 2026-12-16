@@ -73,35 +73,42 @@ pub:
 	status          string // 'queued' | 'working' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'uncertain'
 	activity        string @[omitempty]
 	owned_paths     []string
-	provider        string @[omitempty]
-	model           string @[omitempty]
-	result_summary  string @[omitempty]
-	error           string @[omitempty]
+	provider        string   @[omitempty]
+	model           string   @[omitempty]
+	person_id       string   @[omitempty]
+	ephemeral       bool     @[omitempty]
+	specialty       string   @[omitempty]
+	skills          []string @[omitempty]
+	result_summary  string   @[omitempty]
+	error           string   @[omitempty]
 	created_at      string
 	updated_at      string
 }
 
 pub struct TeamworkTask {
 pub:
-	id                     string
-	team_id                string
-	seq                    int
-	title                  string
-	description            string
-	role                   string // 'explorer' | 'implementer' | 'reviewer'
-	assigned_member        string @[omitempty]
-	subagent_run_id        string @[omitempty]
-	owned_paths            []string
-	depends_on             []string // persisted teamwork_tasks.id UUIDs
-	status                 string   // 'queued' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'skipped'
-	note                   string @[omitempty]
-	created_at             string
-	updated_at             string
-	spec_review_status     string @[omitempty]
-	spec_review_summary    string @[omitempty]
-	quality_review_status  string @[omitempty]
-	quality_review_summary string @[omitempty]
-	verification_stage     string @[omitempty]
+	id                        string
+	team_id                   string
+	seq                       int
+	title                     string
+	description               string
+	role                      string // 'explorer' | 'implementer' | 'reviewer'
+	specialty                 string @[omitempty]
+	assigned_member           string @[omitempty]
+	subagent_run_id           string @[omitempty]
+	owned_paths               []string
+	depends_on                []string // persisted teamwork_tasks.id UUIDs
+	status                    string   // 'queued' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'skipped'
+	note                      string @[omitempty]
+	created_at                string
+	updated_at                string
+	spec_review_status        string   @[omitempty]
+	spec_review_summary       string   @[omitempty]
+	quality_review_status     string   @[omitempty]
+	quality_review_summary    string   @[omitempty]
+	verification_stage        string   @[omitempty]
+	topology                  string   @[omitempty] // single_direct | single_with_skills | parallel_specialists | sequential_pipeline | dynamic_team
+	parent_permission_ceiling []string @[json: 'parent_permission_ceiling'; omitempty]
 }
 
 pub struct TeamworkBoardPost {
@@ -118,29 +125,31 @@ pub:
 
 pub struct TeamworkRun {
 pub:
-	id                     string
-	request_id             string
-	session_id             string
-	goal                   string
-	refined_brief          string
-	status                 string // 'interviewing' | 'planning' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled'
-	phase_label            string
-	phase_index            int
-	phase_total            int
-	skip_interview         bool
-	execution_policy       string
-	target_provider        string @[omitempty]
-	target_model           string @[omitempty]
-	summary                string @[omitempty]
-	error                  string @[omitempty]
-	cancel_requested       bool
-	created_at             string
-	updated_at             string
-	spec_review_status     string @[omitempty]
-	spec_review_summary    string @[omitempty]
-	quality_review_status  string @[omitempty]
-	quality_review_summary string @[omitempty]
-	verification_stage     string @[omitempty]
+	id                        string
+	request_id                string
+	session_id                string
+	goal                      string
+	refined_brief             string
+	status                    string // 'interviewing' | 'planning' | 'running' | 'verifying' | 'completed' | 'failed' | 'cancelled'
+	phase_label               string
+	phase_index               int
+	phase_total               int
+	skip_interview            bool
+	execution_policy          string
+	target_provider           string @[omitempty]
+	target_model              string @[omitempty]
+	summary                   string @[omitempty]
+	error                     string @[omitempty]
+	cancel_requested          bool
+	created_at                string
+	updated_at                string
+	spec_review_status        string   @[omitempty]
+	spec_review_summary       string   @[omitempty]
+	quality_review_status     string   @[omitempty]
+	quality_review_summary    string   @[omitempty]
+	verification_stage        string   @[omitempty]
+	topology                  string   @[omitempty] // single_direct | single_with_skills | parallel_specialists | sequential_pipeline | dynamic_team
+	parent_permission_ceiling []string @[json: 'parent_permission_ceiling'; omitempty]
 }
 
 pub struct TeamworkRunSnapshot {
@@ -188,6 +197,7 @@ pub:
 	prompt           string
 	skip_interview   bool                 @[omitempty]
 	execution_policy string               @[omitempty]
+	topology         string               @[omitempty]
 	target           ?TeamworkTargetInput @[omitempty]
 }
 
@@ -582,12 +592,87 @@ fn (app &App) spawn_teamwork_orchestrator(session Session, run TeamworkRun) ! {
 	}(app, workers, mut turn_ctx, cancel, cancel_token, session, run)
 }
 
+fn select_teamwork_topology(goal string, is_git bool, has_bound_people bool) string {
+	low := goal.trim_space().to_lower()
+	// Simple deterministic single-step tasks execute via single_direct with zero subagents/worktrees.
+	simple_direct_markers := ['convert ', 'resize ', 'loudnorm', 'normalize audio', 'extract frame',
+		'check status', 'inspect ', 'format ', 'single-step', 'one-shot']
+	multi_markers := [' and ', ' then ', 'pipeline', 'refactor', 'implement ', 'build ', 'multiple ',
+		'parallel', 'end-to-end']
+	if simple_direct_markers.any(low.contains(it)) && !multi_markers.any(low.contains(it))
+		&& low.len < 220 {
+		return 'single_direct'
+	}
+	if low.contains('skill') && !multi_markers.any(low.contains(it)) && low.len < 220 {
+		return 'single_with_skills'
+	}
+	if !is_git && !multi_markers.any(low.contains(it)) && low.len < 220
+		&& !low.contains('pipeline') && !low.contains('stage') && !low.contains('capture')
+		&& !low.contains('render') {
+		return 'single_direct'
+	}
+	if low.contains('pipeline') || low.contains('stage') || low.contains('capture')
+		|| low.contains('render') {
+		return 'sequential_pipeline'
+	}
+	if !has_bound_people && (low.contains('parallel') || low.contains('disjoint') || low.contains('across ')) {
+		return 'parallel_specialists'
+	}
+	return 'dynamic_team'
+}
+
+fn enforce_parent_permission_ceiling(parent_ceiling []string, requested []string) ! {
+	if parent_ceiling.len == 0 {
+		return
+	}
+	for perm in requested {
+		if perm !in parent_ceiling {
+			return error('permission escalation blocked: "${perm}" exceeds parent_permission_ceiling')
+		}
+	}
+}
+
 fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session Session,
 	initial_run TeamworkRun) {
 	mut store := app.store
+	topology := if initial_run.topology.len > 0 && initial_run.topology != 'auto' {
+		initial_run.topology
+	} else {
+		select_teamwork_topology(initial_run.goal, os_is_git_repo(session.directory), false)
+	}
+	store.set_teamwork_run_topology(initial_run.id, topology, initial_run.parent_permission_ceiling) or {}
 	config := app.resolve_teamwork_model_config(session, initial_run.target_provider,
 		initial_run.target_model) or {
 		store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '', err.msg()) or {}
+		return
+	}
+	if topology in ['single_direct', 'single_with_skills'] {
+		// Execute simple deterministic / single-step task directly with 1 turn:
+		// zero worktrees, zero subagents, zero mandatory reviewer child task.
+		store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
+			'', 'working', 'Executing direct single-agent topology', []string{}, config.provider,
+			config.model) or { TeamworkMember{} }
+		result := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
+			[
+				ChatMessage{
+					role:    'system'
+					content: 'Execute this focused single-step request concisely and summarize the exact result.'
+				},
+				ChatMessage{
+					role:    'user'
+					content: 'Workspace: ${session.directory}\nRequest: ${initial_run.goal}'
+				},
+			], time.now().add(120 * time.second)) or {
+			store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
+				err.msg()) or {}
+			return
+		}
+		summary := truncate_utf8_bytes(result.content.trim_space(), 2048)
+		store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
+			'', 'completed', 'Completed single_direct task', []string{}, config.provider,
+			config.model) or { TeamworkMember{} }
+		store.finish_teamwork_run(initial_run.id, session.id, 'completed', 'Completed', summary,
+			'') or {}
 		return
 	}
 	_ = store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
@@ -825,9 +910,40 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
 				task_summaries)
 			req_id := 'tw-${initial_run.id}-${t.seq}'
-			// Pass resolved provider/model explicitly so both CLI and session preferences propagate cleanly.
+			mut worker_provider := config.provider
+			mut worker_model := config.model
+			snap_for_member := store.get_teamwork_snapshot(session.id, initial_run.id) or {
+				TeamworkRunSnapshot{}
+			}
+			for m in snap_for_member.members {
+				if m.name == t.assigned_member && m.provider.len > 0 && m.model.len > 0 {
+					worker_provider = m.provider
+					worker_model = m.model
+					break
+				}
+			}
+			// Enforce parent_permission_ceiling before spawning any worker subagent.
+			worker_scope := if t.role == 'implementer' {
+				['repository.read', 'repository.write']
+			} else {
+				['repository.read']
+			}
+			enforce_parent_permission_ceiling(initial_run.parent_permission_ceiling, worker_scope) or {
+				failed_count++
+				err_text := truncate_utf8_bytes(err.msg(), 1024)
+				store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed', '',
+					err_text, t.assigned_member) or {}
+				current_tasks[i] = TeamworkTask{
+					...t
+					status: 'failed'
+					note:   err_text
+				}
+				status_by_id[t.id] = 'failed'
+				continue
+			}
+			// Pass resolved provider/model explicitly so Person, CLI, and session preferences propagate cleanly.
 			prepared := app.prepare_subagent_task_with_attribution(session.id, '', req_id, t.role,
-				brief, config.provider, config.model, policy, AgentToolPolicy{}, initial_run.id,
+				brief, worker_provider, worker_model, policy, AgentToolPolicy{}, initial_run.id,
 				t.assigned_member) or {
 				if t.role == 'implementer' {
 					_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
@@ -1245,10 +1361,43 @@ fn (app &App) plan_teamwork_tasks(mut turn_ctx vcontext.Context, session Session
 		}
 	}
 	if draft.tasks.len == 0 {
-		return fallback_teamwork_plan(run.id, run.refined_brief, config.provider, config.model)
+		fb_title, fb_tasks, fb_members := fallback_teamwork_plan(run.id, run.refined_brief,
+			config.provider, config.model)
+		resolved_members := resolve_teamwork_members_with_people(session.directory, fb_members,
+			config.provider, config.model, map[string]string{})!
+		return fb_title, fb_tasks, resolved_members
 	}
 	tasks, members := normalize_teamwork_plan(run.id, draft.tasks, config.provider, config.model)
-	return truncate_utf8_bytes(draft.headline.trim_space(), 200), tasks, members
+	resolved_members := resolve_teamwork_members_with_people(session.directory, members,
+		config.provider, config.model, map[string]string{})!
+	return truncate_utf8_bytes(draft.headline.trim_space(), 200), tasks, resolved_members
+}
+
+fn resolve_teamwork_members_with_people(workspace string, members []TeamworkMember,
+	default_provider string, default_model string, explicit_bindings map[string]string) ![]TeamworkMember {
+	mut resolved := []TeamworkMember{cap: members.len}
+	for m in members {
+		exp_id := explicit_bindings[m.role] or { '' }
+		p := resolve_teamwork_person(workspace, m.role, exp_id)!
+		eff_provider := if p.provider.len > 0 && p.model.len > 0 {
+			p.provider
+		} else {
+			default_provider
+		}
+		eff_model := if p.provider.len > 0 && p.model.len > 0 {
+			p.model
+		} else {
+			default_model
+		}
+		resolved << TeamworkMember{
+			...m
+			person_id: p.person_id
+			ephemeral: p.ephemeral
+			provider:  eff_provider
+			model:     eff_model
+		}
+	}
+	return resolved
 }
 
 fn fallback_teamwork_plan(team_id string, refined_brief string, provider string,

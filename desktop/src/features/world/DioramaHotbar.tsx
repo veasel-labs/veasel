@@ -51,6 +51,9 @@ export function DioramaHotbar({
       } else if (key === '3') {
         event.preventDefault();
         onSelectScene('forge');
+      } else if (key === '4') {
+        event.preventDefault();
+        onSelectScene('creative-studio');
       } else if (key === 'f') {
         event.preventDefault();
         onNavigate(focusHref);

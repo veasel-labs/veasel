@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { useBackend } from '../../data/backend';
 import { useFocusThreads } from '../../data/focus';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -80,9 +81,11 @@ function TreeBranch({
             <div key={node.path}>
               <button
                 type="button"
+                role="treeitem"
                 className={styles.treeRow}
                 style={{ paddingInlineStart: `${0.5 + depth * 0.75}rem` }}
                 aria-expanded={expanded}
+                aria-selected={false}
                 onClick={() => onToggleDir(node.path)}
               >
                 <span className={styles.treeChevron} aria-hidden="true">
@@ -92,14 +95,16 @@ function TreeBranch({
                 {node.hasDirtyChild ? <span className={styles.dirDot} title="Contains modified files" /> : null}
               </button>
               {expanded ? (
-                <TreeBranch
-                  nodes={node.children}
-                  depth={depth + 1}
-                  expandedDirs={expandedDirs}
-                  activePath={activePath}
-                  onToggleDir={onToggleDir}
-                  onOpenFile={onOpenFile}
-                />
+                <div role="group">
+                  <TreeBranch
+                    nodes={node.children}
+                    depth={depth + 1}
+                    expandedDirs={expandedDirs}
+                    activePath={activePath}
+                    onToggleDir={onToggleDir}
+                    onOpenFile={onOpenFile}
+                  />
+                </div>
               ) : null}
             </div>
           );
@@ -109,6 +114,8 @@ function TreeBranch({
           <button
             key={node.path}
             type="button"
+            role="treeitem"
+            aria-selected={activePath === node.path}
             className={styles.treeRow}
             data-active={activePath === node.path}
             style={{ paddingInlineStart: `${1.375 + depth * 0.75}rem` }}
@@ -130,6 +137,7 @@ function TreeBranch({
 
 export default function CodeView() {
   const { threads, loaded: threadsLoaded } = useFocusThreads();
+  const { client } = useBackend();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { href } = useSessionContext();
@@ -137,6 +145,10 @@ export default function CodeView() {
   const terminal = useTerminalSessions();
 
   const requestedSession = searchParams.get('session') ?? searchParams.get('thread');
+  const requestedFile = searchParams.get('file');
+  const requestedProject = searchParams.get('project');
+  const requestedPreviewPng = searchParams.get('preview');
+  const autoOpenedFileRef = useRef<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(requestedSession);
 
   useEffect(() => {
@@ -336,9 +348,21 @@ export default function CodeView() {
 
   const activeTab = useMemo(() => tabs.find((tab) => tab.path === activeTabPath) ?? null, [activeTabPath, tabs]);
 
+  useEffect(() => {
+    if (!requestedFile || !selectedSessionId) return;
+    if (autoOpenedFileRef.current === `${selectedSessionId}:${requestedFile}`) return;
+    autoOpenedFileRef.current = `${selectedSessionId}:${requestedFile}`;
+    void openFile(requestedFile);
+  }, [openFile, requestedFile, selectedSessionId]);
+
   const activeTabDirty = Boolean(activeTab && !activeTab.loading && activeTab.content !== activeTab.savedContent);
   const activeTabGitChange = activeTab ? changesByPath.get(activeTab.path) : undefined;
   const activeLanguage = activeTab ? detectLanguage(activeTab.path) : 'Plain Text';
+  const isPxlScript = Boolean((activeTab?.path ?? requestedFile ?? '').toLowerCase().endsWith('.px.js'));
+  const pxlPreviewSrc = useMemo(() => {
+    if (!isPxlScript || !client || !requestedProject || !requestedPreviewPng) return null;
+    return client.creativeMediaUrl(requestedProject, requestedPreviewPng);
+  }, [client, isPxlScript, requestedPreviewPng, requestedProject]);
 
   // Fetch Git diff when diff mode is enabled on a modified file.
   useEffect(() => {
@@ -825,7 +849,7 @@ export default function CodeView() {
             </div>
           </div>
 
-          <div className={styles.treeScroll} role="tree" aria-label="Files">
+          <div className={styles.treeScroll} role={treeNodes.length > 0 ? 'tree' : 'region'} aria-label="Files">
             {filesLoading ? (
               <p className={styles.explorerEmpty}>Loading workspace files…</p>
             ) : filesError ? (
@@ -969,6 +993,40 @@ export default function CodeView() {
 
           {/* Editor / Diff Host (kept mounted when PTY mode is active to preserve buffer & scroll state) */}
           <div className={styles.editorHost} hidden={ptyMode}>
+            {isPxlScript ? (
+              <div
+                role="status"
+                aria-label="PXL Pixel-Art Script Mode"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  padding: '8px 12px',
+                  borderBottom: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-elevated)',
+                  fontSize: '0.82rem',
+                }}
+              >
+                <div>
+                  <strong>PXL Pixel-Art Script</strong> — opened safely in Code (never auto-executed). Edit sprites and
+                  inspect companion PNG renders without launching `.px.js` directly.
+                </div>
+                {pxlPreviewSrc ? (
+                  <img
+                    src={pxlPreviewSrc}
+                    alt="PXL rendered PNG preview"
+                    style={{
+                      width: 48,
+                      height: 48,
+                      objectFit: 'contain',
+                      imageRendering: 'pixelated',
+                      borderRadius: 4,
+                    }}
+                  />
+                ) : null}
+              </div>
+            ) : null}
             {!activeTab ? (
               <div className={styles.editorPlaceholder}>
                 <p>Select a file from the Explorer or press Ctrl+P to jump straight to any file.</p>

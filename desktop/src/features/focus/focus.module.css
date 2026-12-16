@@ -120,6 +120,8 @@
 }
 
 .threadTitle {
+  width: 100%;
+  max-width: 100%;
   overflow: hidden;
   font-size: var(--text-sm);
   text-overflow: ellipsis;
@@ -2248,6 +2250,7 @@
   align-items: flex-start;
   gap: 2px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .threadAttentionBadge {

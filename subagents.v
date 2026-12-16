@@ -96,6 +96,26 @@ fn (mut store Store) create_subagent_run_with_cancel_reason(parent_session_id st
 			store.mu.unlock()
 		}
 	}
+	if is_private_project_pattern(directory) {
+		p_sess := store.db.exec_param('SELECT directory FROM sessions WHERE id = ?', parent_session_id) or {
+			return error('unable to verify parent session directory: ${err.msg()}')
+		}
+		if p_sess.len == 1 {
+			raw_p_dir := p_sess[0].val(0)
+			p_dir := if raw_p_dir.len > 0 && os.exists(raw_p_dir) {
+				os.real_path(raw_p_dir)
+			} else {
+				raw_p_dir
+			}
+			pub_hit := store.db.exec_param_many("SELECT 1 FROM projects WHERE (target = ? OR workspace = ?) AND (public_visibility = 'public' OR social_enabled = 1) LIMIT 1",
+				[p_dir, p_dir]) or {
+				return error('unable to verify project privacy boundary: ${err.msg()}')
+			}
+			if pub_hit.len > 0 {
+				return error('child agent denied: public/social session cannot spawn subagent into private directory')
+			}
+		}
+	}
 	store.db.exec('BEGIN IMMEDIATE') or { return error('unable to reserve child agent capacity') }
 	prior := store.db.exec_param_many('SELECT id, agent_id, requested_title, requested_directory, depth, workspace_ready, target_provider, target_model, task FROM subagent_runs WHERE parent_session_id = ? AND parent_operation_id = ? AND request_id = ?', [
 		parent_session_id,

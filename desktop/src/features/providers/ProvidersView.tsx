@@ -166,7 +166,7 @@ export default function ProvidersView() {
                   <div className={styles.policyCardActions}>
                     <Button
                       role="switch"
-                      aria-checked={executionPolicy.data.effective_allow_auto_edit}
+                      aria-checked={Boolean(executionPolicy.data.effective_allow_auto_edit)}
                       aria-label="Allow Auto-Edit (Teamwork & workspace edits)"
                       variant={executionPolicy.data.allow_auto_edit ? 'secondary' : 'primary'}
                       size="sm"
@@ -221,7 +221,7 @@ export default function ProvidersView() {
                   <div className={styles.policyCardActions}>
                     <Button
                       role="switch"
-                      aria-checked={executionPolicy.data.effective_allow_autonomous}
+                      aria-checked={Boolean(executionPolicy.data.effective_allow_autonomous)}
                       aria-label="Allow Autonomous Execution (OS-sandboxed shell + edits)"
                       variant={executionPolicy.data.allow_autonomous ? 'danger' : 'secondary'}
                       size="sm"

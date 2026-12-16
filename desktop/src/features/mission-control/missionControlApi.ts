@@ -7,17 +7,23 @@ import type {
   RefineryQueueResponse,
   TeamworkRunSnapshot,
 } from '../../data/teamwork';
+import type { AttentionItem, AttentionKind } from '../../lib/api/contracts';
 import type { FocusGitWorktree, FocusThread } from '../../types/focus';
 
-export type ApprovalKind = 'cli' | 'edit' | 'command' | 'mcp';
+export type ApprovalKind = AttentionKind | 'command' | string;
 
 export interface PendingApprovalItem {
   id: string;
+  attentionId?: string;
   sessionId: string;
   sessionTitle: string;
+  projectId?: string;
   kind: ApprovalKind;
   title: string;
   detail: string;
+  revisionHash?: string;
+  invalidatedReason?: string;
+  sourceRoute?: string;
   createdAt?: string;
 }
 
@@ -111,12 +117,6 @@ function asArray<T>(value: unknown, key?: string): T[] {
   return [];
 }
 
-function isPendingStatus(status: unknown): boolean {
-  if (typeof status !== 'string') return false;
-  const s = status.toLowerCase();
-  return s === 'pending' || s === 'awaiting_approval' || s === 'awaiting-approval' || s === 'reviewed';
-}
-
 function parseUsage(raw: unknown): MissionUsageSummary {
   if (!raw || typeof raw !== 'object') {
     return { reported: false, inputTokens: 0, outputTokens: 0, costUsd: 0 };
@@ -153,12 +153,13 @@ export async function fetchMissionControlSnapshot(
   threads: readonly FocusThread[],
   fetcher: typeof fetch = fetch,
 ): Promise<MissionControlSnapshot> {
-  const [healthRaw, goalsRaw, cliProvidersRaw, modelsRaw, usageRaw] = await Promise.all([
+  const [healthRaw, goalsRaw, cliProvidersRaw, modelsRaw, usageRaw, attentionRaw] = await Promise.all([
     veaselJson<Record<string, unknown>>('/v1/health', {}, fetcher).catch(() => null),
     veaselJson<unknown>('/v1/goals', {}, fetcher).catch(() => []),
     veaselJson<unknown>('/v1/providers/cli', {}, fetcher).catch(() => []),
     veaselJson<unknown>('/v1/config/models', {}, fetcher).catch(() => null),
     veaselJson<unknown>('/v1/usage', {}, fetcher).catch(() => null),
+    veaselJson<{ items?: AttentionItem[] }>('/v1/attention?status=pending', {}, fetcher).catch(() => null),
   ]);
 
   const health: BackendHealthSummary = healthRaw
@@ -207,6 +208,25 @@ export async function fetchMissionControlSnapshot(
   const teamwork: TeamworkEntry[] = [];
   const worktrees: WorktreeEntry[] = [];
 
+  const threadTitleById = new Map(threads.map((t) => [t.id, t.title || t.cwd || t.id]));
+  const attentionItems = Array.isArray(attentionRaw?.items) ? attentionRaw.items : [];
+  for (const item of attentionItems) {
+    approvals.push({
+      id: item.item_id || item.id,
+      attentionId: item.id,
+      sessionId: item.scope_id,
+      sessionTitle: threadTitleById.get(item.scope_id) ?? item.project_id ?? item.scope_id,
+      projectId: item.project_id,
+      kind: item.kind,
+      title: item.title,
+      detail: item.summary,
+      revisionHash: item.revision_hash,
+      invalidatedReason: item.invalidated_reason,
+      sourceRoute: item.source_route,
+      createdAt: item.created_at,
+    });
+  }
+
   await Promise.all(
     sampledThreads.map(async (thread) => {
       const encodedId = encodeURIComponent(thread.id);
@@ -214,11 +234,7 @@ export async function fetchMissionControlSnapshot(
       const shouldQueryWorktrees = Boolean(thread.cwd && !seenWorktreeDirs.has(thread.cwd));
       if (thread.cwd) seenWorktreeDirs.add(thread.cwd);
 
-      const [cliApprovalsRaw, editsRaw, commandsRaw, mcpRaw, teamworkRaw, worktreesRaw] = await Promise.all([
-        veaselJson<unknown>(`/v1/sessions/${encodedId}/cli-approvals`, {}, fetcher).catch(() => []),
-        veaselJson<unknown>(`/v1/sessions/${encodedId}/workspace/edits`, {}, fetcher).catch(() => []),
-        veaselJson<unknown>(`/v1/sessions/${encodedId}/workspace/commands`, {}, fetcher).catch(() => []),
-        veaselJson<unknown>(`/v1/sessions/${encodedId}/mcp-tool-calls`, {}, fetcher).catch(() => []),
+      const [teamworkRaw, worktreesRaw] = await Promise.all([
         veaselJson<unknown>(`/v1/sessions/${encodedId}/teamwork`, {}, fetcher).catch(() => []),
         shouldQueryWorktrees
           ? veaselJson<{ worktrees?: FocusGitWorktree[] }>(
@@ -228,63 +244,6 @@ export async function fetchMissionControlSnapshot(
             ).catch(() => null)
           : Promise.resolve(null),
       ]);
-
-      for (const item of asArray<Record<string, unknown>>(cliApprovalsRaw, 'approvals')) {
-        const id = String(item.id ?? item.request_id ?? '');
-        if (!id) continue;
-        if (item.status && !isPendingStatus(item.status)) continue;
-        approvals.push({
-          id,
-          sessionId: thread.id,
-          sessionTitle,
-          kind: 'cli',
-          title: String(item.tool_name ?? item.tool ?? item.action ?? 'CLI tool approval'),
-          detail: String(item.command ?? item.summary ?? item.description ?? item.path ?? ''),
-          createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
-        });
-      }
-
-      for (const item of asArray<Record<string, unknown>>(editsRaw, 'edits')) {
-        const id = String(item.id ?? '');
-        if (!id || !isPendingStatus(item.status)) continue;
-        approvals.push({
-          id,
-          sessionId: thread.id,
-          sessionTitle,
-          kind: 'edit',
-          title: `Edit ${String(item.path ?? 'workspace file')}`,
-          detail: String(item.summary ?? item.status ?? 'Pending workspace edit'),
-          createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
-        });
-      }
-
-      for (const item of asArray<Record<string, unknown>>(commandsRaw, 'commands')) {
-        const id = String(item.id ?? '');
-        if (!id || !isPendingStatus(item.status)) continue;
-        approvals.push({
-          id,
-          sessionId: thread.id,
-          sessionTitle,
-          kind: 'command',
-          title: 'Shell command',
-          detail: String(item.command ?? item.raw_command ?? ''),
-          createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
-        });
-      }
-
-      for (const item of asArray<Record<string, unknown>>(mcpRaw, 'calls')) {
-        const id = String(item.id ?? '');
-        if (!id || !isPendingStatus(item.status)) continue;
-        approvals.push({
-          id,
-          sessionId: thread.id,
-          sessionTitle,
-          kind: 'mcp',
-          title: `MCP ${String(item.server_name ?? '')}/${String(item.tool_name ?? 'tool')}`,
-          detail: String(item.arguments_json ?? item.summary ?? ''),
-          createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
-        });
-      }
 
       for (const snap of asArray<TeamworkRunSnapshot>(teamworkRaw, 'runs')) {
         if (snap && snap.run && snap.run.id) {
@@ -343,7 +302,24 @@ export async function decideMissionApproval(
   approval: PendingApprovalItem,
   decision: 'approve' | 'reject',
   fetcher: typeof fetch = fetch,
+  workspace = '',
 ): Promise<void> {
+  if (approval.attentionId) {
+    await veaselJson(
+      `/v1/attention/${encodeURIComponent(approval.attentionId)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          decision,
+          ...(approval.revisionHash ? { expected_revision_hash: approval.revisionHash } : {}),
+          ...(workspace ? { workspace } : {}),
+        }),
+      },
+      fetcher,
+    );
+    return;
+  }
+
   const sessionId = encodeURIComponent(approval.sessionId);
   const itemId = encodeURIComponent(approval.id);
   const action = decision === 'approve' ? 'approve' : 'reject';

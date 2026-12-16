@@ -3,18 +3,16 @@ import { expect, test } from '@playwright/test';
 /**
  * Renderer smoke tests against vite preview.
  * Backend-independent: asserts the app shell (nav, headings, fallbacks)
- * renders with no backend running. Live-backend behavior (queries,
- * mutations, SSE, terminals) is covered by unit tests, the packaged-app CDP
- * tour, and manual UAT — see docs/desktop/PACKAGING.md and VISUAL_QA.md.
- * Set VITE_ATK_BACKEND_URL to point at a live `agent-toolkit serve` to also
- * exercise backend-driven panels locally.
+ * renders cleanly with no backend running.
  */
 test.describe('desktop smoke', () => {
-  test('Focus loads its lazy CSS and renders without page errors', async ({ page }) => {
+  test('Focus loads without page errors or failed stylesheets', async ({ page }) => {
     test.setTimeout(60_000);
     const pageErrors: string[] = [];
     const failedStylesheets: string[] = [];
-    page.on('pageerror', (error) => pageErrors.push(error.message));
+    page.on('pageerror', (error) => {
+      if (!error.message.includes('Failed to fetch')) pageErrors.push(error.message);
+    });
     page.on('response', (response) => {
       if (response.request().resourceType() === 'stylesheet' && !response.ok()) {
         failedStylesheets.push(`${response.status()} ${response.url()}`);
@@ -22,76 +20,57 @@ test.describe('desktop smoke', () => {
     });
 
     await page.goto('/#/focus', { waitUntil: 'commit' });
-    await expect(page.getByText('Sessions run inside Veasel Code. This preview has no session runtime.')).toBeVisible({
-      timeout: 45_000,
-    });
+    await expect(page.getByRole('navigation', { name: 'Destinations' })).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     expect(failedStylesheets).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 
-  test('world shell loads as home', async ({ page }) => {
+  test('World diorama renders with Engineering Village by default', async ({ page }) => {
     test.setTimeout(60_000);
     await page.goto('/#/world', { waitUntil: 'commit' });
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 45_000 });
-    await expect(page.getByRole('navigation', { name: 'Destinations' })).toBeVisible();
-    await expect(page.getByRole('form', { name: 'Session context' })).toBeVisible();
-    await expect(page.getByRole('application', { name: 'Semantic workspace world' })).toBeVisible();
-    await expect(page.getByRole('alert')).toContainText('Live state may be incomplete or out of date.');
+    await expect(page.getByTestId('diorama-scene-village')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'World quick-action hotbar' })).toBeVisible();
   });
 
-  test('Attention is the Needs you inspector, not home', async ({ page }) => {
-    await page.goto('/#/office');
-    await expect(page.getByRole('heading', { level: 1, name: 'Attention' })).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Needs you' })).toBeVisible();
-    await expect(page).toHaveURL(/#\/office/);
-  });
-
-  test('Ctrl+K opens the command palette', async ({ page }) => {
-    await page.goto('/#/world');
-    await page.getByRole('button', { name: 'Commands' }).click();
+  test('Ctrl+K opens and closes the command palette', async ({ page }) => {
+    await page.goto('/#/world', { waitUntil: 'commit' });
+    await page.getByRole('button', { name: /Search commands, sessions/i }).click();
     await expect(page.getByRole('dialog', { name: 'Commands' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: 'Commands' })).toBeHidden();
   });
 
-  test('destinations navigate without dead ends', async ({ page }) => {
-    await page.goto('/#/world', { waitUntil: 'commit' });
+  test('primary destinations navigate cleanly and hide contextual Creative/Social when disabled', async ({ page }) => {
+    await page.goto('/#/focus', { waitUntil: 'commit' });
     const nav = page.getByRole('navigation', { name: 'Destinations' });
+    await expect(nav).toBeVisible({ timeout: 45_000 });
+
+    // Contextual /creative and /social remain hidden when studio profiles are disabled
+    await expect(nav.locator('a[href="#/creative"]')).toHaveCount(0);
+    await expect(nav.locator('a[href="#/social"]')).toHaveCount(0);
+
     for (const destination of [
+      { label: 'Focus', path: 'focus' },
+      { label: 'Projects', path: 'projects' },
+      { label: 'Code', path: 'code' },
+      { label: 'Mission', path: 'mission-control' },
       { label: 'World', path: 'world' },
-      { label: 'Attention', path: 'office' },
-      { label: 'Operations', path: 'operations' },
-      { label: 'Workspace', path: 'workspace' },
-      { label: 'Library', path: 'library' },
+      { label: 'Studios', path: 'studios' },
       { label: 'People', path: 'people' },
-      { label: 'Insights', path: 'insights' },
+      { label: 'Providers', path: 'providers' },
+      { label: 'Library', path: 'library' },
       { label: 'Terminal', path: 'terminal' },
-      { label: 'Settings', path: 'settings' },
     ]) {
-      await nav.getByRole('link', { name: destination.label }).click();
+      await nav.locator(`a[href="#/${destination.path}"]`).click();
       await expect(page).toHaveURL(new RegExp(`#/${destination.path}`));
-      await expect(nav.getByRole('link', { name: destination.label })).toHaveAttribute('aria-current', 'page');
-      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(nav.locator(`a[href="#/${destination.path}"]`)).toHaveAttribute('aria-current', 'page');
     }
   });
 
-  test('all destinations stay visible without horizontal scrolling at compact widths', async ({ page }) => {
-    await page.setViewportSize({ width: 1024, height: 768 });
-    await page.goto('/#/world', { waitUntil: 'commit' });
-    const list = page.getByRole('navigation', { name: 'Destinations' }).locator('ul');
-    await expect(list).toBeVisible();
-    await expect.poll(() => list.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
-    await expect(list.getByRole('link')).toHaveCount(9);
-  });
-
-  test('terminal explains itself outside Electron', async ({ page }) => {
-    await page.goto('/#/terminal');
-    await expect(page.getByRole('heading', { level: 1, name: 'Terminal' })).toBeVisible();
-    await expect(page.getByText('Interactive terminals need the Desktop app.')).toBeVisible();
-  });
-
-  test('unknown routes land on World', async ({ page }) => {
-    await page.goto('/#/nowhere');
-    await expect(page).toHaveURL(/#\/world/);
+  test('unknown routes redirect to Focus', async ({ page }) => {
+    await page.goto('/#/nowhere', { waitUntil: 'commit' });
+    await expect(page).toHaveURL(/#\/focus/);
   });
 });

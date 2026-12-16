@@ -146,6 +146,20 @@ fn migrate_refinery_and_verification(mut db sqlite.DB) ! {
 	db.commit()!
 }
 
+fn migrate_adaptive_teamwork(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	add_column_if_missing(db, 'teamwork_runs', 'topology', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'teamwork_runs', 'parent_permission_ceiling_json', "TEXT NOT NULL DEFAULT '[]'")!
+	add_column_if_missing(db, 'teamwork_members', 'specialty', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'teamwork_members', 'skills_json', "TEXT NOT NULL DEFAULT '[]'")!
+	add_column_if_missing(db, 'teamwork_members', 'person_id', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'teamwork_members', 'ephemeral', 'INTEGER NOT NULL DEFAULT 1')!
+	add_column_if_missing(db, 'teamwork_tasks', 'specialty', "TEXT NOT NULL DEFAULT ''")!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (58)')!
+	db.commit()!
+}
+
 fn recover_interrupted_teamwork_runs(mut db sqlite.DB) ! {
 	db.begin()!
 	defer { db.rollback() or {} }
@@ -198,33 +212,40 @@ fn insert_teamwork_event_unlocked(mut db sqlite.DB, session_id string, event_typ
 	])!
 }
 
-const teamwork_run_select = 'SELECT id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, summary, error, cancel_requested, created_at, updated_at, interview_generating, interview_round, interview_ready_to_launch, interview_questions_json, interview_answers_json, interview_error, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage FROM teamwork_runs'
+const teamwork_run_select = 'SELECT id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, summary, error, cancel_requested, created_at, updated_at, interview_generating, interview_round, interview_ready_to_launch, interview_questions_json, interview_answers_json, interview_error, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage, topology, parent_permission_ceiling_json FROM teamwork_runs'
 
 fn teamwork_run_from_row(row sqlite.Row) TeamworkRun {
+	ceiling := if row.vals.len > 30 {
+		json2.decode[[]string](row.val(30)) or { []string{} }
+	} else {
+		[]string{}
+	}
 	return TeamworkRun{
-		id:                     row.val(0)
-		request_id:             row.val(1)
-		session_id:             row.val(2)
-		goal:                   row.val(3)
-		refined_brief:          row.val(4)
-		status:                 row.val(5)
-		phase_label:            row.val(6)
-		phase_index:            row.val(7).int()
-		phase_total:            row.val(8).int()
-		skip_interview:         row.val(9).int() == 1
-		execution_policy:       row.val(10)
-		target_provider:        row.val(11)
-		target_model:           row.val(12)
-		summary:                row.val(13)
-		error:                  row.val(14)
-		cancel_requested:       row.val(15).int() == 1
-		created_at:             row.val(16)
-		updated_at:             row.val(17)
-		spec_review_status:     row.val(24)
-		spec_review_summary:    row.val(25)
-		quality_review_status:  row.val(26)
-		quality_review_summary: row.val(27)
-		verification_stage:     row.val(28)
+		id:                        row.val(0)
+		request_id:                row.val(1)
+		session_id:                row.val(2)
+		goal:                      row.val(3)
+		refined_brief:             row.val(4)
+		status:                    row.val(5)
+		phase_label:               row.val(6)
+		phase_index:               row.val(7).int()
+		phase_total:               row.val(8).int()
+		skip_interview:            row.val(9).int() == 1
+		execution_policy:          row.val(10)
+		target_provider:           row.val(11)
+		target_model:              row.val(12)
+		summary:                   row.val(13)
+		error:                     row.val(14)
+		cancel_requested:          row.val(15).int() == 1
+		created_at:                row.val(16)
+		updated_at:                row.val(17)
+		spec_review_status:        row.val(24)
+		spec_review_summary:       row.val(25)
+		quality_review_status:     row.val(26)
+		quality_review_summary:    row.val(27)
+		verification_stage:        row.val(28)
+		topology:                  if row.vals.len > 29 { row.val(29) } else { '' }
+		parent_permission_ceiling: ceiling
 	}
 }
 
@@ -248,6 +269,11 @@ fn teamwork_interview_from_row(row sqlite.Row) TeamworkInterviewState {
 
 fn teamwork_member_from_row(row sqlite.Row) TeamworkMember {
 	owned_paths := json2.decode[[]string](row.val(9)) or { []string{} }
+	skills := if row.vals.len > 19 {
+		json2.decode[[]string](row.val(19)) or { []string{} }
+	} else {
+		[]string{}
+	}
 	return TeamworkMember{
 		id:              row.val(0)
 		team_id:         row.val(1)
@@ -265,6 +291,10 @@ fn teamwork_member_from_row(row sqlite.Row) TeamworkMember {
 		error:           row.val(13)
 		created_at:      row.val(14)
 		updated_at:      row.val(15)
+		person_id:       if row.vals.len > 16 { row.val(16) } else { '' }
+		ephemeral:       if row.vals.len > 17 { row.val(17).int() == 1 } else { true }
+		specialty:       if row.vals.len > 18 { row.val(18) } else { '' }
+		skills:          skills
 	}
 }
 
@@ -291,6 +321,7 @@ fn teamwork_task_from_row(row sqlite.Row) TeamworkTask {
 		quality_review_status:  row.val(16)
 		quality_review_summary: row.val(17)
 		verification_stage:     row.val(18)
+		specialty:              if row.vals.len > 19 { row.val(19) } else { '' }
 	}
 }
 
@@ -316,13 +347,13 @@ fn (mut store Store) get_teamwork_snapshot_unlocked(session_id string, team_id s
 	}
 	run := teamwork_run_from_row(run_rows[0])
 	interview := teamwork_interview_from_row(run_rows[0])
-	member_rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at FROM teamwork_members WHERE team_id = ? ORDER BY created_at, rowid',
+	member_rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at, person_id, ephemeral, specialty, skills_json FROM teamwork_members WHERE team_id = ? ORDER BY created_at, rowid',
 		[team_id])!
 	mut members := []TeamworkMember{cap: member_rows.len}
 	for row in member_rows {
 		members << teamwork_member_from_row(row)
 	}
-	task_rows := store.db.exec_param_many('SELECT id, team_id, seq, title, description, role, assigned_member, subagent_run_id, owned_paths_json, depends_on_json, status, note, created_at, updated_at, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage FROM teamwork_tasks WHERE team_id = ? ORDER BY seq',
+	task_rows := store.db.exec_param_many('SELECT id, team_id, seq, title, description, role, assigned_member, subagent_run_id, owned_paths_json, depends_on_json, status, note, created_at, updated_at, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage, specialty FROM teamwork_tasks WHERE team_id = ? ORDER BY seq',
 		[team_id])!
 	mut tasks := []TeamworkTask{cap: task_rows.len}
 	for row in task_rows {
@@ -392,6 +423,13 @@ fn (mut store Store) get_active_teamwork_snapshot(session_id string) !(bool, Tea
 
 fn (mut store Store) create_teamwork_run(session_id string, request_id string, goal string,
 	skip_interview bool, execution_policy string, target_provider string, target_model string) !(TeamworkRunSnapshot, bool) {
+	return store.create_teamwork_run_with_topology(session_id, request_id, goal, skip_interview,
+		execution_policy, target_provider, target_model, '')
+}
+
+fn (mut store Store) create_teamwork_run_with_topology(session_id string, request_id string, goal string,
+	skip_interview bool, execution_policy string, target_provider string, target_model string,
+	requested_topology string) !(TeamworkRunSnapshot, bool) {
 	store.mu.lock()
 	defer { store.mu.unlock() }
 	store.db.exec('BEGIN IMMEDIATE')!
@@ -425,10 +463,10 @@ fn (mut store Store) create_teamwork_run(session_id string, request_id string, g
 	interview_generating := if skip_interview { 0 } else { 1 }
 	interview_ready := if skip_interview { 1 } else { 0 }
 	skip_int := if skip_interview { 1 } else { 0 }
-	_ = store.db.exec_param_many('INSERT INTO teamwork_runs (id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, interview_generating, interview_round, interview_ready_to_launch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, ?, ?, 0, ?)',
+	_ = store.db.exec_param_many('INSERT INTO teamwork_runs (id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, interview_generating, interview_round, interview_ready_to_launch, topology) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, ?, ?, 0, ?, ?)',
 		[team_id, request_id, session_id, goal, goal, status, phase_label, phase_index.str(),
 			skip_int.str(), execution_policy, target_provider, target_model,
-			interview_generating.str(), interview_ready.str()])!
+			interview_generating.str(), interview_ready.str(), requested_topology.trim_space()])!
 	_ = store.db.exec_param_many("INSERT INTO teamwork_board_posts (team_id, seq, author, kind, body, refs_json) VALUES (?, 1, 'coordinator', 'brief', ?, '[]')",
 		[team_id, goal])!
 	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.started', EventData{
@@ -745,11 +783,22 @@ fn (mut store Store) upsert_teamwork_member(team_id string, session_id string, n
 		teamwork_member: name
 		teamwork_status: status
 	})!
-	rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at FROM teamwork_members WHERE id = ?',
+	rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at, person_id, ephemeral, specialty, skills_json FROM teamwork_members WHERE id = ?',
 		[member_id])!
 	store.db.commit()!
 	store.notify_events_published()
 	return teamwork_member_from_row(rows[0])
+}
+
+fn (mut store Store) set_teamwork_run_topology(team_id string, topology string, ceiling []string) ! {
+	if topology !in ['single_direct', 'single_with_skills', 'parallel_specialists',
+		'sequential_pipeline', 'dynamic_team'] {
+		return error('invalid teamwork topology: ${topology}')
+	}
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	_ = store.db.exec_param_many('UPDATE teamwork_runs SET topology = ?, parent_permission_ceiling_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+		[topology, json2.encode(ceiling), team_id])!
 }
 
 fn (mut store Store) update_teamwork_member_state(team_id string, session_id string, name string,
@@ -781,9 +830,11 @@ fn (mut store Store) persist_teamwork_plan(team_id string, session_id string, he
 	defer { store.db.rollback() or {} }
 	for member in members {
 		owned_json := json2.encode(member.owned_paths)
-		_ = store.db.exec_param_many('INSERT INTO teamwork_members (id, team_id, name, role, agent_id, task_id, status, activity, owned_paths_json, provider, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		eph_flag := if member.ephemeral { '1' } else { '0' }
+		_ = store.db.exec_param_many('INSERT INTO teamwork_members (id, team_id, name, role, agent_id, task_id, status, activity, owned_paths_json, provider, model, person_id, ephemeral) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 			[member.id, team_id, member.name, member.role, member.agent_id, member.task_id,
-				member.status, member.activity, owned_json, member.provider, member.model])!
+				member.status, member.activity, owned_json, member.provider, member.model,
+				member.person_id, eph_flag])!
 		insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.member_updated',
 			EventData{
 				teamwork_id:      team_id

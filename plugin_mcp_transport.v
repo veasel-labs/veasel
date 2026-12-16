@@ -103,6 +103,13 @@ fn mcp_stdio_sandbox_mode() ApprovedShellSandboxMode {
 	// Trusted MCP stdio fails closed by default. Operators can explicitly opt
 	// into the compatibility fallback with `auto` or unsandboxed execution with
 	// `off`; an invalid value is handled as `require` by the shared parser.
+	if env_val := runtime_env_nonempty(mcp_stdio_sandbox_mode_env) {
+		return approved_shell_sandbox_mode_from(env_val.to_lower())
+	}
+	has_live, live := live_runtime_settings_snapshot()
+	if has_live {
+		return approved_shell_sandbox_mode_from(live.mcp_stdio_sandbox)
+	}
 	raw := os.getenv(mcp_stdio_sandbox_mode_env).trim_space().to_lower()
 	return approved_shell_sandbox_mode_from(raw)
 }

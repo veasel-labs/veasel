@@ -33,6 +33,7 @@ import {
   type SkillCatalog,
 } from '../../data/workspace-capabilities';
 import styles from './providers.module.css';
+import RuntimeControlsPanel from './RuntimeControlsPanel';
 
 export default function ProvidersView() {
   const { context } = useSessionContext();
@@ -72,6 +73,7 @@ export default function ProvidersView() {
   });
   const refresh = () => {
     void executionPolicy.refetch();
+    void queryClient.invalidateQueries({ queryKey: ['veasel', 'runtime-settings'] });
     void providers.refetch();
     void skills.refetch();
     void mcp.refetch();
@@ -251,6 +253,8 @@ export default function ProvidersView() {
             </div>
           ) : null}
         </Panel>
+
+        <RuntimeControlsPanel />
 
         <Panel title="Coding providers" meta="Detected on this machine through their supported CLI status contracts">
           {providers.isPending ? <LoadingState label="Checking installed provider CLIs" /> : null}

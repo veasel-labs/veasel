@@ -2239,12 +2239,18 @@ fn (provider GeminiProvider) complete(mut turn_ctx vcontext.Context, config Mode
 }
 
 fn gemini_prompt_cache_mode() string {
-	raw := os.getenv_opt(gemini_prompt_cache_env) or { 'auto' }
-	value := raw.trim_space().to_lower()
-	return match value {
-		'off', '0', 'false', 'no' { 'off' }
-		else { 'auto' }
+	if env_val := runtime_env_nonempty(gemini_prompt_cache_env) {
+		value := env_val.to_lower()
+		return match value {
+			'off', '0', 'false', 'no' { 'off' }
+			else { 'auto' }
+		}
 	}
+	has_live, live := live_runtime_settings_snapshot()
+	if has_live && !live.prompt_caching {
+		return 'off'
+	}
+	return 'auto'
 }
 
 fn gemini_prompt_cache_enabled() bool {
@@ -2498,14 +2504,20 @@ fn openai_prompt_cache_provider(provider string) bool {
 }
 
 fn openai_prompt_cache_mode() string {
-	raw := os.getenv_opt(openai_prompt_cache_env) or { 'auto' }
-	value := raw.trim_space().to_lower()
-	return match value {
-		'off', '0', 'false', 'no' { 'off' }
-		'24h' { '24h' }
-		'in_memory', 'in-memory' { 'in_memory' }
-		else { 'auto' }
+	if env_val := runtime_env_nonempty(openai_prompt_cache_env) {
+		value := env_val.to_lower()
+		return match value {
+			'off', '0', 'false', 'no' { 'off' }
+			'24h' { '24h' }
+			'in_memory', 'in-memory' { 'in_memory' }
+			else { 'auto' }
+		}
 	}
+	has_live, live := live_runtime_settings_snapshot()
+	if has_live && !live.prompt_caching {
+		return 'off'
+	}
+	return 'auto'
 }
 
 fn openai_prompt_cache_enabled() bool {
@@ -2636,13 +2648,19 @@ fn build_openai_responses_request(config ModelConfig, messages []ChatMessage, to
 }
 
 fn anthropic_prompt_cache_mode() string {
-	raw := os.getenv_opt(anthropic_prompt_cache_env) or { 'auto' }
-	value := raw.trim_space().to_lower()
-	return match value {
-		'off', '0', 'false', 'no' { 'off' }
-		'1h' { '1h' }
-		else { 'auto' }
+	if env_val := runtime_env_nonempty(anthropic_prompt_cache_env) {
+		value := env_val.to_lower()
+		return match value {
+			'off', '0', 'false', 'no' { 'off' }
+			'1h' { '1h' }
+			else { 'auto' }
+		}
 	}
+	has_live, live := live_runtime_settings_snapshot()
+	if has_live && !live.prompt_caching {
+		return 'off'
+	}
+	return 'auto'
 }
 
 fn anthropic_prompt_cache_enabled() bool {

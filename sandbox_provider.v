@@ -948,7 +948,9 @@ pub fn find_sandbox_provider(raw_id string, env SandboxProbeEnv) !SandboxProvide
 // probe_sandbox_providers discovers all OS-native and pluggable container/microVM
 // sandbox providers available on the current host.
 pub fn probe_sandbox_providers() SandboxProviderCatalog {
-	return probe_sandbox_providers_with(SandboxProbeEnv{})
+	return probe_sandbox_providers_with(SandboxProbeEnv{
+		selected_env: effective_sandbox_provider_env()
+	})
 }
 
 pub fn probe_sandbox_providers_with(env SandboxProbeEnv) SandboxProviderCatalog {

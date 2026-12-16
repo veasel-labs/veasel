@@ -12,6 +12,7 @@ export type LiveSlashAction =
   | { kind: "passthrough" }
   | { kind: "connect" }
   | { kind: "models" }
+  | { kind: "settings"; args: string }
   | { kind: "skills"; filter: string }
   | { kind: "skill-action"; action: "on" | "off" | "run"; key?: string }
   | { kind: "mcp"; filter: string }
@@ -116,6 +117,9 @@ export function resolveLiveSlash(input: string): LiveSlashAction {
   }
   if (isConnectCommand(content)) return { kind: "connect" }
   if (isModelSettingsCommand(content)) return { kind: "models" }
+  if (content === "/settings" || content.startsWith("/settings ")) {
+    return { kind: "settings", args: content === "/settings" ? "" : content.slice("/settings ".length).trim() }
+  }
 
   if (content === "/runs" || content === "/history runs") return { kind: "runs" }
   if (content === "/agents") return { kind: "agents" }

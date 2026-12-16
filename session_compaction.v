@@ -1,7 +1,5 @@
 module main
 
-import os
-
 // Soft pressure uses UTF-8 payload bytes already counted by agent_context_bytes.
 // It is not a provider token window and must not be advertised as one.
 const compaction_pressure_ratio_numerator = 3
@@ -443,12 +441,18 @@ fn native_session_compaction_summarizer(older []ChatMessage, bytes_before int, r
 }
 
 fn session_compaction_summarizer_mode() string {
-	raw := os.getenv_opt(compaction_summarizer_env) or { 'extractive' }
-	value := raw.trim_space().to_lower()
-	return match value {
-		'native', 'llm' { value }
-		else { 'extractive' }
+	if env_val := runtime_env_nonempty(compaction_summarizer_env) {
+		value := env_val.to_lower()
+		return match value {
+			'native', 'llm' { value }
+			else { 'extractive' }
+		}
 	}
+	has_live, live := live_runtime_settings_snapshot()
+	if has_live {
+		return if live.session_compaction_summarizer { 'native' } else { 'extractive' }
+	}
+	return 'extractive'
 }
 
 fn session_compaction_summarizer_enabled() bool {

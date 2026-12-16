@@ -12,6 +12,9 @@ describe("resolveLiveSlash", () => {
     expect(resolveLiveSlash("/connect")).toEqual({ kind: "connect" })
     expect(resolveLiveSlash("  /connect  ")).toEqual({ kind: "connect" })
     expect(resolveLiveSlash("/models")).toEqual({ kind: "models" })
+    expect(resolveLiveSlash("/settings")).toEqual({ kind: "settings", args: "" })
+    expect(resolveLiveSlash("/settings auto-edit on")).toEqual({ kind: "settings", args: "auto-edit on" })
+    expect(resolveLiveSlash("/settings reset")).toEqual({ kind: "settings", args: "reset" })
     expect(resolveLiveSlash("/skills")).toEqual({ kind: "skills", filter: "" })
     expect(resolveLiveSlash("/skills auth oauth")).toEqual({
       kind: "skills",

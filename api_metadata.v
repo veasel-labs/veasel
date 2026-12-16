@@ -167,6 +167,28 @@ pub fn (app &App) update_execution_policy_settings(mut ctx Context) veb.Result {
 	return ctx.json(app.execution_policy_settings_view())
 }
 
+@['/v1/config/runtime'; get]
+pub fn (app &App) get_runtime_settings(mut ctx Context) veb.Result {
+	return ctx.json(app.runtime_settings_view())
+}
+
+@['/v1/config/runtime'; post]
+pub fn (app &App) update_runtime_settings(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'runtime settings request is too large')
+	}
+	input := decode_runtime_settings_input(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut state := app.runtime_settings
+	state.update(input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut exthost := app.extension_host
+	exthost.apply_runtime_mode(app.effective_exthost_runtime_mode())
+	return ctx.json(app.runtime_settings_view())
+}
+
 @['/v1/config/models'; get]
 pub fn (app &App) get_provider_models(mut ctx Context) veb.Result {
 	provider := ctx.query['provider'] or {

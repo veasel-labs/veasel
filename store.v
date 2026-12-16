@@ -1806,6 +1806,13 @@ fn (store &Store) execution_policy_settings_path() string {
 	return os.join_path(os.dir(store.path), 'execution-policy.json')
 }
 
+fn (store &Store) runtime_settings_path() string {
+	if store.path == ':memory:' {
+		return ''
+	}
+	return os.join_path(os.dir(store.path), 'runtime-settings.json')
+}
+
 fn (mut store Store) create_shell_command(session_id string, draft ShellCommandDraft) !ShellCommandSummary {
 	store.mu.lock()
 	defer { store.mu.unlock() }

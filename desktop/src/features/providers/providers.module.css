@@ -157,3 +157,99 @@
   justify-content: space-between;
   gap: var(--space-2);
 }
+
+.runtimeHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.runtimeLayout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.runtimeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  gap: var(--space-3);
+}
+
+.runtimeGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  background-image: var(--hearth-surface);
+  box-shadow: var(--shadow-chip), var(--hearth-bevel);
+}
+
+.runtimeGroupHeader {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.runtimeGroupHeader h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.runtimeFields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.runtimeBudgetGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-2);
+}
+
+.runtimeInlineForm {
+  margin: 0;
+}
+
+.runtimeInputRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.runtimeLabelRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.runtimeSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.runtimeSwitchCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.runtimeSwitchTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+}

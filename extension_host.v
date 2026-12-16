@@ -17,6 +17,7 @@ pub enum ExtensionHostRuntimeMode {
 	auto
 	bun
 	node
+	disabled
 }
 
 pub fn parse_exthost_runtime_mode(raw string) !ExtensionHostRuntimeMode {
@@ -25,7 +26,10 @@ pub fn parse_exthost_runtime_mode(raw string) !ExtensionHostRuntimeMode {
 		'', 'auto' { .auto }
 		'bun' { .bun }
 		'node' { .node }
-		else { error('invalid extension host runtime "${raw}"; expected auto, bun, or node') }
+		'disabled' { .disabled }
+		else {
+			error('invalid extension host runtime "${raw}"; expected auto, bun, node, or disabled')
+		}
 	}
 }
 
@@ -34,6 +38,7 @@ pub fn exthost_runtime_mode_label(mode ExtensionHostRuntimeMode) string {
 		.auto { 'auto' }
 		.bun { 'bun' }
 		.node { 'node' }
+		.disabled { 'disabled' }
 	}
 }
 
@@ -211,6 +216,9 @@ pub fn discover_exthost_runtime(mode ExtensionHostRuntimeMode, custom_bun string
 			}
 			return error('no extension host runtime found (install bun or node)')
 		}
+		.disabled {
+			return error('extension host runtime is disabled')
+		}
 	}
 }
 
@@ -348,7 +356,11 @@ pub fn new_extension_host_manager_with_config(data_dir string, plugin_directory 
 		synced_docs:        map[string]u64{}
 		doc_texts:          map[string]string{}
 	}
-	if rt_kind, rt_path := discover_exthost_runtime(config.runtime_mode, config.bun_path,
+	if config.runtime_mode == .disabled {
+		mgr.runtime_kind = 'disabled'
+		mgr.state = 'disabled'
+		mgr.last_error = 'extension host runtime is disabled'
+	} else if rt_kind, rt_path := discover_exthost_runtime(config.runtime_mode, config.bun_path,
 		config.node_path)
 	{
 		mgr.runtime_kind = rt_kind
@@ -358,6 +370,50 @@ pub fn new_extension_host_manager_with_config(data_dir string, plugin_directory 
 		mgr.last_error = err.msg()
 	}
 	return mgr
+}
+
+pub fn (mut mgr ExtensionHostManager) apply_runtime_mode(mode ExtensionHostRuntimeMode) {
+	mgr.start_mu.lock()
+	defer {
+		mgr.start_mu.unlock()
+	}
+	mgr.mu.lock()
+	previous := mgr.config.runtime_mode
+	mgr.config.runtime_mode = mode
+	mgr.mu.unlock()
+
+	if mode == .disabled {
+		mgr.stop_internal()
+		mgr.mu.lock()
+		mgr.state = 'disabled'
+		mgr.runtime_kind = 'disabled'
+		mgr.runtime_path = ''
+		mgr.last_error = 'extension host runtime is disabled'
+		mgr.mu.unlock()
+		return
+	}
+	if previous != mode {
+		mgr.stop_internal()
+	}
+	mgr.mu.lock()
+	if rt_kind, rt_path := discover_exthost_runtime(mgr.config.runtime_mode, mgr.config.bun_path,
+		mgr.config.node_path)
+	{
+		mgr.runtime_kind = rt_kind
+		mgr.runtime_path = rt_path
+		mgr.last_error = ''
+		if mgr.state == 'disabled' || mgr.state == 'unavailable' {
+			mgr.state = 'stopped'
+		}
+	} else {
+		mgr.runtime_kind = 'unavailable'
+		mgr.runtime_path = ''
+		mgr.last_error = err.msg()
+		if mgr.state == 'disabled' || mgr.state == 'stopped' {
+			mgr.state = 'unavailable'
+		}
+	}
+	mgr.mu.unlock()
 }
 
 fn (mgr &ExtensionHostManager) scan_roots() []ExtensionScanRoot {
@@ -421,14 +477,22 @@ pub fn (mut mgr ExtensionHostManager) status() ExtensionHostStatus {
 	catalog := mgr.scan_catalog()
 
 	mgr.mu.lock()
-	rt_kind, rt_path := discover_exthost_runtime(mgr.config.runtime_mode, mgr.config.bun_path,
-		mgr.config.node_path) or { 'unavailable', '' }
-	if rt_kind != 'unavailable' {
-		mgr.runtime_kind = rt_kind
-		mgr.runtime_path = rt_path
-	} else {
-		mgr.runtime_kind = 'unavailable'
+	mut rt_kind := 'unavailable'
+	mut rt_path := ''
+	if mgr.config.runtime_mode == .disabled {
+		rt_kind = 'disabled'
+		mgr.runtime_kind = 'disabled'
 		mgr.runtime_path = ''
+	} else {
+		rt_kind, rt_path = discover_exthost_runtime(mgr.config.runtime_mode, mgr.config.bun_path,
+			mgr.config.node_path) or { 'unavailable', '' }
+		if rt_kind != 'unavailable' {
+			mgr.runtime_kind = rt_kind
+			mgr.runtime_path = rt_path
+		} else {
+			mgr.runtime_kind = 'unavailable'
+			mgr.runtime_path = ''
+		}
 	}
 	mut alive := false
 	mut pid := 0
@@ -446,7 +510,9 @@ pub fn (mut mgr ExtensionHostManager) status() ExtensionHostStatus {
 		mgr.state = 'stopped'
 	}
 	mut state := mgr.state
-	if rt_kind == 'unavailable' && state == 'stopped' {
+	if rt_kind == 'disabled' {
+		state = 'disabled'
+	} else if rt_kind == 'unavailable' && state == 'stopped' {
 		state = 'unavailable'
 	}
 	mut activated_list := []ExtensionHostActivatedInfo{}
@@ -486,7 +552,7 @@ pub fn (mut mgr ExtensionHostManager) status() ExtensionHostStatus {
 	loaded_count := catalog.extensions.filter(it.compatibility == extension_compat_requires_exthost
 		&& it.main.len > 0).len
 	status := ExtensionHostStatus{
-		available:         rt_kind != 'unavailable'
+		available:         rt_kind != 'unavailable' && rt_kind != 'disabled'
 		runtime:           rt_kind
 		runtime_mode:      exthost_runtime_mode_label(mgr.config.runtime_mode)
 		runtime_path:      rt_path

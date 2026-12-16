@@ -1,18 +1,47 @@
 import type { ModelInfo, Person, ProviderInfo } from '../../lib/api';
 import type { PtyCreateOptions } from '../../types/desktop-bridge';
 
-export type InitialPromptMode = 'positional' | 'opencode-mini' | 'copilot-interactive' | 'unsupported';
+export type InitialPromptMode =
+  'positional' | 'opencode-mini' | 'copilot-interactive' | 'agy-interactive' | 'unsupported';
+
+const INTERACTIVE_CLI_RUNNERS = new Set([
+  'claude',
+  'claude-code',
+  'codex',
+  'opencode',
+  'agy',
+  'copilot',
+  'copilot-cli',
+  'cursor-agent',
+  'muse',
+  'pi',
+  'goose',
+  'aider',
+  'qwen-code',
+]);
+
+/** Whether a runner ID maps to a local interactive CLI binary rather than `custom` or an HTTP AI provider. */
+export function isInteractiveCliRunner(runnerId: string, harness?: string): boolean {
+  if (harness === 'custom') return false;
+  return INTERACTIVE_CLI_RUNNERS.has(runnerId);
+}
 
 /** Runner prompt support is explicit: unknown CLIs open normally and never receive guessed flags. */
 export function initialPromptMode(providerId: string): InitialPromptMode {
   switch (providerId) {
     case 'claude':
+    case 'claude-code':
     case 'codex':
+    case 'cursor-agent':
+    case 'muse':
       return 'positional';
     case 'opencode':
       return 'opencode-mini';
     case 'copilot':
+    case 'copilot-cli':
       return 'copilot-interactive';
+    case 'agy':
+      return 'agy-interactive';
     default:
       return 'unsupported';
   }
@@ -33,7 +62,8 @@ export function personSessionOptions(
   task = '',
 ): PtyCreateOptions | null {
   if (!provider.available || provider.id === 'skeleton' || !provider.bin || !cwd) return null;
-  const args = model?.model ? ['--model', model.model] : [];
+  if (person.harness === 'custom' || provider.id === 'custom' || provider.id === 'veasel') return null;
+  const args = model?.model && model.model !== 'default' ? ['--model', model.model] : [];
   const prompt = personInitialPrompt(person, task);
   switch (initialPromptMode(provider.id)) {
     case 'positional':
@@ -45,6 +75,9 @@ export function personSessionOptions(
       break;
     case 'copilot-interactive':
       if (prompt) args.push('--interactive', prompt);
+      break;
+    case 'agy-interactive':
+      if (prompt) args.push('--prompt-interactive', prompt);
       break;
     case 'unsupported':
       break;

@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,12 +54,16 @@ vi.mock('../../data/focus', () => ({
   useFocusOperations: () => live.operations,
   useFocusProviders: () => live.providers,
   useFocusBackendDown: () => live.backendDown,
+  useOptionalFocusStore: () => null,
 }));
 vi.mock('../../data/memory', () => ({ useMemoryList: () => live.memory, useMemoryFile: () => live.memoryFile }));
 vi.mock('../../shell/useSessionContext', () => ({
   useSessionContext: () => ({ context: live.session, href: (path: string) => path }),
 }));
-vi.mock('../../data/backend', () => ({ useBackend: () => ({ client: live.client }) }));
+vi.mock('../../data/backend', () => ({
+  useBackend: () => ({ client: live.client }),
+  requireClient: (c: unknown) => c,
+}));
 vi.mock('./useWorldDetailEscape', () => ({ useWorldDetailEscape: () => undefined }));
 vi.mock('../mission-control/missionControlApi', () => ({
   fetchMissionControlSnapshot: vi.fn(async () => live.snapshot),
@@ -340,7 +345,500 @@ describe('WorldView HD-2D Isometric Diorama', () => {
     renderWorld('/world?scene=creative-studio');
     const seatedBtn = await screen.findByTestId('creative-seat-tw:thread-social:m-social');
     expect(seatedBtn).toHaveAttribute('data-workstation', 'social-dispatch-desk');
+    expect(within(seatedBtn).getByTestId('world-npc-sprite')).toHaveAttribute('data-npc-state', 'working');
     await user.click(seatedBtn);
     expect(screen.getByTestId('diorama-inspector')).toHaveTextContent('Dana Dispatch');
+  });
+
+  it('renders full-body animated HD-2D NPCs with speech bubbles across all 4 rooms including forge & village', async () => {
+    const user = userEvent.setup();
+    live.focus.threads = [{ ...thread('running') }];
+    live.operations.data = [{ id: 'op-1', sessionId: 'thread-1', status: 'running' }];
+    live.snapshot.worktrees = [
+      {
+        sessionId: 'thread-1',
+        sessionTitle: 'Veasel work',
+        path: '/repo/veasel/.wt/feat',
+        branch: 'feat/npc',
+        locked: false,
+        missing: false,
+        is_main: false,
+      },
+    ];
+
+    renderWorld('/world?scene=village');
+
+    // Village displays full-body NPC sprite + contextual speech bubble
+    const villageNpc = screen.getByTestId('village-agent-thread-1');
+    expect(within(villageNpc).getByTestId('world-npc-sprite')).toHaveAttribute('data-npc-state', 'working');
+    expect(villageNpc).toHaveTextContent(/Running/i);
+    expect(villageNpc).toHaveTextContent(/codex/i);
+
+    // Studio displays full-body NPC sprite (replacing portrait-only pin)
+    await user.keyboard('2');
+    const studioNpc = screen.getByTestId('studio-agent-thread-1');
+    expect(within(studioNpc).getByTestId('world-npc-sprite')).toHaveAttribute('data-npc-state', 'working');
+
+    // Forge displays active worktree NPC alongside Merge Anvil
+    await user.keyboard('3');
+    expect(screen.getByTestId('diorama-scene-forge')).toBeInTheDocument();
+    const forgeNpc = screen.getByTestId('forge-agent-thread-1');
+    expect(within(forgeNpc).getByTestId('world-npc-sprite')).toHaveAttribute('data-npc-state', 'working');
+  });
+
+  it('renders standby bound People across all 4 rooms without faking active presence and supports click-to-converse', async () => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const messagesBySession: Record<
+      string,
+      Array<{ id: number; role: string; content: string; created_at: string }>
+    > = {
+      'vs-standby-1': [],
+    };
+    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/v1/sessions/vs-standby-1') && (!init?.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'vs-standby-1',
+            title: 'Aria Architect',
+            directory: '/workspace',
+            created_at: '2026-12-16T00:00:00Z',
+            preferred_provider: 'agy',
+            preferred_model: 'gemini-4-neon',
+          }),
+        };
+      }
+      if (url.endsWith('/v1/sessions/vs-standby-1/messages') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as { content?: string };
+        messagesBySession['vs-standby-1']!.push(
+          { id: 1, role: 'user', content: parsed.content ?? '', created_at: '2026-12-16T00:00:01Z' },
+          { id: 2, role: 'assistant', content: 'Design review complete!', created_at: '2026-12-16T00:00:02Z' },
+        );
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (url.endsWith('/v1/sessions/vs-standby-1/messages')) {
+        return { ok: true, status: 200, json: async () => messagesBySession['vs-standby-1'] };
+      }
+      if (url.endsWith('/v1/sessions/vs-standby-1/events')) return { ok: true, status: 200, json: async () => [] };
+      if (url.endsWith('/v1/sessions/vs-standby-1/cli-approvals'))
+        return { ok: true, status: 200, json: async () => [] };
+      if (url.endsWith('/v1/sessions/vs-standby-1/operations')) return { ok: true, status: 200, json: async () => [] };
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const startPersonSession = vi.fn(async () => ({
+      ok: true,
+      session: {
+        id: 'ps-aria-1',
+        workspace: '/workspace',
+        person_id: 'aria',
+        person: 'Aria Architect',
+        role: 'architect',
+        project_id: '',
+        cwd: '/workspace',
+        provider: 'agy',
+        model: 'gemini-4-neon',
+        session_id: 'vs-standby-1',
+        status: 'running',
+        started_at: '2026-12-16T00:00:00Z',
+        ended_at: '',
+        exit_code: -1,
+      },
+      veasel_session: {
+        id: 'vs-standby-1',
+        title: 'Aria Architect',
+        directory: '/workspace',
+        created_at: '2026-12-16T00:00:00Z',
+        preferred_provider: 'agy',
+        preferred_model: 'gemini-4-neon',
+      },
+    }));
+
+    live.client = {
+      url: 'http://127.0.0.1:4097',
+      listStudios: vi.fn(async () => ({ ok: true, studios: [] })),
+      personSessions: vi.fn(async () => ({ ok: true, sessions: [] })),
+      people: vi.fn(async () => ({
+        ok: true,
+        people: [
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'aria',
+            name: 'Aria Architect',
+            role: 'architect',
+            goal: 'Keep systems clean across rooms',
+            archived: false,
+            harness: 'agy',
+            preferred_provider: 'agy',
+            preferred_model: 'gemini-4-neon',
+            studio_bindings: ['engineering-village', 'guild-studio', 'refinery-forge', 'creative-studio'],
+            avatar: {
+              character: 'scholar',
+              accent: '#6CC4F0',
+              sprite: 'architect',
+              outfit: 'hearth-robe',
+              hat: 'hood',
+              accessory: 'crystal',
+            },
+          },
+        ],
+      })),
+      projects: vi.fn(async () => ({ ok: true, projects: [] })),
+      startPersonSession,
+      eventsUrl: () => 'http://127.0.0.1:4097/v1/events',
+    };
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/world?scene=creative-studio']}>
+            <WorldView />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      // Standby NPC appears with truthful Standby · Idle badge and zero creative-seat-*
+      const standbyNpc = await screen.findByTestId('standby-npc-aria');
+      expect(standbyNpc).toHaveAttribute('data-standby', 'true');
+      expect(standbyNpc).toHaveTextContent('Standby · Idle');
+      expect(within(standbyNpc).getByTestId('world-npc-sprite')).toHaveAttribute('data-npc-state', 'idle');
+      expect(screen.queryByTestId(/creative-seat-/)).not.toBeInTheDocument();
+      expect(screen.getByText(/no active PersonSessions or TeamworkMembers seated/i)).toBeVisible();
+
+      // Click standby NPC -> opens drawer -> send prompt -> starts PersonSession + sends message + renders reply
+      await user.click(standbyNpc);
+      const inspector = screen.getByTestId('diorama-inspector');
+      expect(inspector).toHaveTextContent('Aria Architect');
+      expect(within(inspector).getByTestId('world-npc-chat-drawer')).toBeInTheDocument();
+
+      const input = within(inspector).getByLabelText('Message Aria Architect');
+      await user.type(input, 'Review the room layout');
+      await user.click(within(inspector).getByRole('button', { name: 'Send' }));
+
+      await waitFor(() => {
+        expect(startPersonSession).toHaveBeenCalledWith(
+          'aria',
+          expect.objectContaining({
+            workspace: '/workspace',
+            harness: 'agy',
+            provider: 'agy',
+            model: 'gemini-4-neon',
+          }),
+        );
+      });
+      expect(await within(inspector).findByText('Design review complete!')).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves the optimistic user prompt while an async turn is in flight before persistence', async () => {
+    const user = userEvent.setup();
+    live.focus.threads = [{ ...thread('running') }];
+    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/v1/sessions/thread-1') && (!init?.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'thread-1',
+            title: 'Veasel work',
+            directory: '/repo/veasel',
+            created_at: '2026-12-15T00:00:00Z',
+            preferred_provider: 'codex',
+          }),
+        };
+      }
+      if (url.endsWith('/v1/sessions/thread-1/messages') && init?.method === 'POST') {
+        // Prefer: respond-async returns 202 before the backend persists the turn to /messages
+        return { ok: true, status: 202, json: async () => ({ accepted: true }) };
+      }
+      if (url.endsWith('/v1/sessions/thread-1/messages')) {
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (url.endsWith('/v1/sessions/thread-1/events')) return { ok: true, status: 200, json: async () => [] };
+      if (url.endsWith('/v1/sessions/thread-1/cli-approvals')) return { ok: true, status: 200, json: async () => [] };
+      if (url.endsWith('/v1/sessions/thread-1/operations')) {
+        return { ok: true, status: 200, json: async () => [{ operation: { id: 'op-1', status: 'running' } }] };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    live.client = { url: 'http://127.0.0.1:4097', eventsUrl: () => 'http://127.0.0.1:4097/v1/events' };
+
+    try {
+      renderWorld('/world?scene=studio');
+      await user.click(screen.getByTestId('studio-agent-thread-1'));
+      const inspector = screen.getByTestId('diorama-inspector');
+      await user.type(within(inspector).getByLabelText('Message Veasel work'), 'Check the forge queue');
+      await user.click(within(inspector).getByRole('button', { name: 'Send' }));
+
+      // Wait for send + subsequent refreshThread to settle, then confirm the user prompt is not wiped out
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          'http://127.0.0.1:4097/v1/sessions/thread-1/messages',
+          expect.objectContaining({ method: 'POST' }),
+        );
+      });
+      expect(within(inspector).getByText('Check the forge queue')).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('deduplicates replayed SSE assistant.delta frames by event id and clears streaming text on snapshot completion', async () => {
+    const user = userEvent.setup();
+    live.focus.threads = [{ ...thread('running') }];
+    const listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
+    class MockEventSource {
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        const list = listeners.get(type) ?? [];
+        listeners.set(
+          type,
+          list.filter((entry) => entry !== fn),
+        );
+      }
+      close() {}
+    }
+    vi.stubGlobal('EventSource', MockEventSource);
+    const fetchMock = vi.fn(async (input: string) => {
+      const url = String(input);
+      if (url.endsWith('/v1/sessions/thread-1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'thread-1',
+            title: 'Veasel work',
+            directory: '/repo/veasel',
+            created_at: '2026-12-15T00:00:00Z',
+            preferred_provider: 'codex',
+          }),
+        };
+      }
+      if (url.endsWith('/v1/sessions/thread-1/messages')) return { ok: true, status: 200, json: async () => [] };
+      if (url.endsWith('/v1/sessions/thread-1/events')) return { ok: true, status: 200, json: async () => [] };
+      if (url.endsWith('/v1/sessions/thread-1/cli-approvals')) return { ok: true, status: 200, json: async () => [] };
+      if (url.endsWith('/v1/sessions/thread-1/operations')) return { ok: true, status: 200, json: async () => [] };
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    live.client = { url: 'http://127.0.0.1:4097', eventsUrl: () => 'http://127.0.0.1:4097/v1/events' };
+
+    try {
+      renderWorld('/world?scene=studio');
+      await user.click(screen.getByTestId('studio-agent-thread-1'));
+      const inspector = screen.getByTestId('diorama-inspector');
+
+      const frame = JSON.stringify({
+        id: 101,
+        type: 'assistant.delta',
+        session_id: 'thread-1',
+        data: { delta: 'Hello world' },
+      });
+      await act(async () => {
+        for (const fn of listeners.get('assistant.delta') ?? []) {
+          fn({ data: frame } as MessageEvent);
+          fn({ data: frame } as MessageEvent);
+        }
+      });
+
+      const log = within(inspector).getByRole('log', { name: 'Conversation history' });
+      expect(log).toHaveTextContent('Hello world');
+      expect(log).not.toHaveTextContent('Hello worldHello world');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ignores stale async readThread responses after switching to another NPC', async () => {
+    const user = userEvent.setup();
+    live.focus.threads = [
+      { ...thread('idle'), id: 'thread-a', title: 'Alpha Agent' },
+      { ...thread('idle'), id: 'thread-b', title: 'Architect Beta' },
+    ];
+    let resolveAlphaMessages!: (val: unknown) => void;
+    const alphaMessagesPromise = new Promise((resolve) => {
+      resolveAlphaMessages = resolve;
+    });
+
+    const fetchMock = vi.fn(async (input: string) => {
+      const url = String(input);
+      if (url.endsWith('/v1/sessions/thread-a')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'thread-a', title: 'Alpha Agent', directory: '/repo/a', created_at: '' }),
+        };
+      }
+      if (url.endsWith('/v1/sessions/thread-a/messages')) {
+        return { ok: true, status: 200, json: async () => alphaMessagesPromise };
+      }
+      if (url.endsWith('/v1/sessions/thread-b')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'thread-b', title: 'Architect Beta', directory: '/repo/b', created_at: '' }),
+        };
+      }
+      if (url.endsWith('/v1/sessions/thread-b/messages')) {
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    live.client = { url: 'http://127.0.0.1:4097', eventsUrl: () => 'http://127.0.0.1:4097/v1/events' };
+
+    try {
+      renderWorld('/world?scene=studio');
+      await user.click(screen.getByTestId('studio-agent-thread-a'));
+      await user.click(screen.getByTestId('studio-agent-thread-b'));
+
+      const inspector = screen.getByTestId('diorama-inspector');
+      expect(inspector).toHaveTextContent('Architect Beta');
+
+      resolveAlphaMessages([{ id: 1, role: 'assistant', content: 'SECRET_FROM_ALPHA', created_at: '' }]);
+      await waitFor(() =>
+        expect(fetchMock).toHaveBeenCalledWith(
+          'http://127.0.0.1:4097/v1/sessions/thread-b/messages',
+          expect.anything(),
+        ),
+      );
+      expect(inspector).not.toHaveTextContent('SECRET_FROM_ALPHA');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('renders all active agents in Guild Studio even when multiple share the implementer archetype', () => {
+    live.focus.threads = [
+      { ...thread('idle'), id: 'thread-1', title: 'Alpha Implementer', provider: 'codex' },
+      { ...thread('idle'), id: 'thread-2', title: 'Beta Implementer', provider: 'codex' },
+    ];
+
+    renderWorld('/world?scene=studio');
+
+    expect(screen.getByTestId('studio-agent-thread-1')).toBeInTheDocument();
+    expect(screen.getByTestId('studio-agent-thread-2')).toBeInTheDocument();
+  });
+
+  it('surfaces startPersonSession failure and preserves the typed draft in WorldNpcChatDrawer', async () => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const startPersonSession = vi.fn(async () => {
+      throw new Error('Provider agy is not authenticated');
+    });
+    live.client = {
+      url: 'http://127.0.0.1:4097',
+      listStudios: vi.fn(async () => ({ ok: true, studios: [] })),
+      personSessions: vi.fn(async () => ({ ok: true, sessions: [] })),
+      people: vi.fn(async () => ({
+        ok: true,
+        people: [
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'aria',
+            name: 'Aria Architect',
+            role: 'architect',
+            goal: 'Keep systems clean',
+            archived: false,
+            harness: 'agy',
+            studio_bindings: ['guild-studio'],
+          },
+        ],
+      })),
+      projects: vi.fn(async () => ({ ok: true, projects: [] })),
+      startPersonSession,
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/world?scene=studio']}>
+          <WorldView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByTestId('standby-npc-aria'));
+    const inspector = screen.getByTestId('diorama-inspector');
+    const input = within(inspector).getByLabelText('Message Aria Architect');
+    await user.type(input, 'Check architecture');
+    await user.click(within(inspector).getByRole('button', { name: 'Send' }));
+
+    expect(await within(inspector).findByRole('alert')).toHaveTextContent('Provider agy is not authenticated');
+    expect(input).toHaveValue('Check architecture');
+  });
+
+  it('does not duplicate an active TeamworkMember with person_id as a standby NPC in the same room', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    live.snapshot.teamwork = [
+      {
+        sessionId: 'thread-social',
+        sessionTitle: 'Launch Dispatch',
+        mergeQueue: [],
+        ciRemediations: [],
+        snapshot: {
+          run: { status: 'running' },
+          tasks: [],
+          members: [
+            {
+              id: 'm-social',
+              person_id: 'dana',
+              team_id: 'team-1',
+              name: 'Dana Dispatch',
+              role: 'social-copywriter',
+              agent_id: 'social',
+              status: 'working',
+              owned_paths: [],
+              provider: 'claude',
+              created_at: '',
+              updated_at: '',
+            },
+          ],
+        },
+      },
+    ];
+    live.client = {
+      url: 'http://127.0.0.1:4097',
+      listStudios: vi.fn(async () => ({ ok: true, studios: [] })),
+      personSessions: vi.fn(async () => ({ ok: true, sessions: [] })),
+      people: vi.fn(async () => ({
+        ok: true,
+        people: [
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'dana',
+            name: 'Dana Dispatch',
+            role: 'social-copywriter',
+            goal: 'Publish verified updates',
+            archived: false,
+            studio_bindings: ['creative-studio'],
+          },
+        ],
+      })),
+      projects: vi.fn(async () => ({ ok: true, projects: [] })),
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/world?scene=creative-studio']}>
+          <WorldView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId('creative-seat-tw:thread-social:m-social')).toBeInTheDocument();
+    expect(screen.queryByTestId('standby-npc-dana')).not.toBeInTheDocument();
   });
 });

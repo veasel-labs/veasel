@@ -15,15 +15,37 @@ function authSummary(provider: ApiCliProvider): string {
     if (provider.auth_method === "console") return "signed in with Claude Console; quota unknown"
     return "sign-in verified by native CLI; plan and quota unknown"
   }
-  if (provider.auth_state === "signed-out") return "native CLI reports signed out"
+  if (provider.auth_state === "signed-out") {
+    return provider.id === "agy"
+      ? "native CLI reports signed out (run `agy login`)"
+      : "native CLI reports signed out"
+  }
   if (provider.auth_error === "status-command-timeout") return "sign-in check timed out; state unknown"
   if (provider.auth_error) return "native sign-in check failed; state unknown"
-  if (provider.auth_state === "probe-present") return "credentials detected; sign-in unverified"
-  if (provider.auth_state === "probe-missing") return "no credential file detected; sign-in may still use another method"
+  if (provider.auth_state === "probe-present") {
+    return provider.id === "agy"
+      ? "credentials detected (`agy acp` ready); sign-in unverified"
+      : "credentials detected; sign-in unverified"
+  }
+  if (provider.auth_state === "probe-missing") {
+    return provider.id === "agy"
+      ? "no credential file detected; sign in with `agy login`"
+      : "no credential file detected; sign-in may still use another method"
+  }
   return "sign-in state unknown"
 }
 
-export function cliProviderOptions(providers: ApiCliProvider[], permissionMode = "ask") {
+export type CliProviderOptionsConfig = {
+  includeCustom?: boolean
+  customCommand?: string
+  cliFlags?: string[]
+}
+
+export function cliProviderOptions(
+  providers: ApiCliProvider[],
+  permissionMode = "ask",
+  config?: CliProviderOptionsConfig,
+) {
   const installed = providers.filter((provider) => provider.installed)
   const defaultOption = {
     title: "Default model provider",
@@ -31,13 +53,27 @@ export function cliProviderOptions(providers: ApiCliProvider[], permissionMode =
     description: "Use the configured Veasel model provider for this session.",
     searchText: "default model HTTP provider",
   }
+  const customOption = config?.includeCustom
+    ? [
+        {
+          title: "Custom Harness Command",
+          value: "custom",
+          description: config.customCommand
+            ? `command: ${safeModelCatalogText(config.customCommand)}${config.cliFlags?.length ? ` · flags: ${safeModelCatalogText(config.cliFlags.join(" "))}` : ""}`
+            : "Configure a custom argv-safe CLI binary and flags (e.g. via /people)",
+          searchText: `custom harness command flags ${config.customCommand ?? ""}`,
+          disabled: false,
+        },
+      ]
+    : []
   if (installed.length === 0) {
     return [
       defaultOption,
+      ...customOption,
       {
         title: "No installed CLI providers detected",
         value: "__none__",
-        description: "Install Claude Code, Codex, OpenCode, Muse, or Cursor Agent and reopen this picker.",
+        description: "Install Claude Code, Codex, OpenCode, Antigravity CLI (agy), Copilot, Cursor Agent, or Muse and reopen this picker.",
         disabled: true,
       },
     ]
@@ -52,6 +88,12 @@ export function cliProviderOptions(providers: ApiCliProvider[], permissionMode =
       const launchable = provider.id === "cursor-agent"
         ? provider.launchable === true
         : provider.launchable !== false
+      const protocolHint =
+        provider.id === "agy"
+          ? "agy acp / agy login"
+          : provider.id === "copilot-cli"
+            ? "copilot --acp"
+            : provider.protocol
       return {
         title: provider.name,
         value: provider.id,
@@ -66,10 +108,11 @@ export function cliProviderOptions(providers: ApiCliProvider[], permissionMode =
               : []),
           ...(!supportsMode && launchable ? [`unavailable in ${mode} mode`] : []),
         ].join(" · "),
-        searchText: `${provider.id} ${provider.exec} ${provider.protocol}`,
+        searchText: `${provider.id} ${provider.name} ${provider.exec} ${provider.protocol} ${protocolHint}`,
         disabled: !supportsMode || !launchable,
       }
     }),
+    ...customOption,
   ]
 }
 
@@ -79,6 +122,9 @@ export function openCliProviderDialog(
     providers: ApiCliProvider[]
     current?: string
     permissionMode?: string
+    includeCustom?: boolean
+    customCommand?: string
+    cliFlags?: string[]
     onSelect: (provider: string) => void
     onCancel?: () => void
   },
@@ -87,7 +133,11 @@ export function openCliProviderDialog(
     title: "Choose session runner",
     placeholder: "Filter installed CLI providers…",
     current: props.current ?? "",
-    options: cliProviderOptions(props.providers, props.permissionMode),
+    options: cliProviderOptions(props.providers, props.permissionMode, {
+      includeCustom: props.includeCustom,
+      customCommand: props.customCommand,
+      cliFlags: props.cliFlags,
+    }),
     onSelect: (option) => {
       if (option.value !== "__none__") props.onSelect(option.value)
     },

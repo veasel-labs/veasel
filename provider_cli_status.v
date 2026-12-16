@@ -72,9 +72,10 @@ pub fn provider_cli_status_from_probe(spec ProviderCliSpec, installed_path strin
 
 fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, version string,
 	auth_probe_present bool, auth ProviderCliAuthResult) ProviderCliStatus {
+	has_probe_paths := provider_cli_auth_probe_paths(spec).len > 0
 	state := if auth.state.len > 0 {
 		auth.state
-	} else if spec.auth_probe_path.len == 0 {
+	} else if !has_probe_paths {
 		'unknown'
 	} else if auth_probe_present {
 		'probe-present'
@@ -89,6 +90,11 @@ fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, ve
 		'${spec.name} is experimental (discovery/adapter-only): protocol ${spec.protocol} is not yet wired for Veasel session turns'
 	} else if spec.permission_modes.len == 0 {
 		'${spec.name} has no verified permission mode; refusing to launch'
+	} else if spec.auth_status_kind == 'cursor-json' && auth.state.len > 0
+		&& auth.state != 'verified' {
+		'${spec.name} is not authenticated; run `cursor-agent login` and confirm `cursor-agent status --format json` reports isAuthenticated: true'
+	} else if spec.auth_status_kind == 'cursor-json' && auth.error.len > 0 {
+		'${spec.name} authentication check failed (${auth.error})'
 	} else {
 		''
 	}
@@ -318,9 +324,12 @@ fn provider_cli_probe(spec ProviderCliSpec) ProviderCliStatus {
 		break
 	}
 	mut auth_present := false
-	if spec.auth_probe_path.len > 0 {
-		probe := spec.auth_probe_path.replace_once('~/', os.home_dir() + '/')
-		auth_present = os.is_file(probe)
+	for probe_candidate in provider_cli_auth_probe_paths(spec) {
+		probe := probe_candidate.replace_once('~/', os.home_dir() + '/')
+		if os.is_file(probe) {
+			auth_present = true
+			break
+		}
 	}
 	mut auth := ProviderCliAuthResult{}
 	if installed_path.len > 0 && spec.auth_status_args.len > 0 && spec.auth_status_kind.len > 0 {

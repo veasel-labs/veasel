@@ -4,6 +4,27 @@ export const PERSON_CHARACTERS = ['scout', 'maker', 'scholar', 'keeper'] as cons
 export type PersonCharacter = (typeof PERSON_CHARACTERS)[number];
 export type PersonCharacterSprite = `char-${PersonCharacter}`;
 
+export const PERSON_SPRITES = ['architect', 'implementer', 'reviewer', 'security', 'director', 'custom'] as const;
+export type PersonSpriteKind = (typeof PERSON_SPRITES)[number];
+
+export const PERSON_OUTFITS = ['hearth-robe', 'tinker-apron', 'sentinel-plate', 'studio-jacket'] as const;
+export type PersonOutfitKind = (typeof PERSON_OUTFITS)[number];
+
+export const PERSON_HATS = ['none', 'goggles', 'hood', 'beret', 'helm'] as const;
+export type PersonHatKind = (typeof PERSON_HATS)[number];
+
+export const PERSON_ACCESSORIES = ['crystal', 'wrench', 'lantern', 'quill', 'mic', 'none'] as const;
+export type PersonAccessoryKind = (typeof PERSON_ACCESSORIES)[number];
+
+export interface ResolvedPersonNpcAppearance {
+  character: PersonCharacter;
+  accent: string;
+  sprite: PersonSpriteKind;
+  outfit: PersonOutfitKind;
+  hat: PersonHatKind;
+  accessory: PersonAccessoryKind;
+}
+
 /** The same durable choice is used in the roster portrait and the live world character. */
 export function personCharacter(person: Person): PersonCharacter {
   const configured = person.avatar?.character;
@@ -15,4 +36,53 @@ export function personCharacter(person: Person): PersonCharacter {
 
 export function personCharacterSprite(person: Person): PersonCharacterSprite {
   return `char-${personCharacter(person)}`;
+}
+
+function defaultSpriteForRole(role: string): PersonSpriteKind {
+  const lower = role.toLowerCase();
+  if (lower.includes('architect') || lower.includes('planner')) return 'architect';
+  if (lower.includes('review') || lower.includes('qa')) return 'reviewer';
+  if (lower.includes('sec') || lower.includes('audit')) return 'security';
+  if (lower.includes('director') || lower.includes('community') || lower.includes('social')) return 'director';
+  return 'implementer';
+}
+
+export function personNpcAppearance(person: Person): ResolvedPersonNpcAppearance {
+  const character = personCharacter(person);
+  const sprite = PERSON_SPRITES.includes(person.avatar?.sprite as PersonSpriteKind)
+    ? (person.avatar?.sprite as PersonSpriteKind)
+    : defaultSpriteForRole(person.role);
+  const outfit = PERSON_OUTFITS.includes(person.avatar?.outfit as PersonOutfitKind)
+    ? (person.avatar?.outfit as PersonOutfitKind)
+    : sprite === 'director'
+      ? 'studio-jacket'
+      : sprite === 'security'
+        ? 'sentinel-plate'
+        : sprite === 'architect'
+          ? 'hearth-robe'
+          : 'tinker-apron';
+  const hat = PERSON_HATS.includes(person.avatar?.hat as PersonHatKind)
+    ? (person.avatar?.hat as PersonHatKind)
+    : sprite === 'security'
+      ? 'helm'
+      : sprite === 'director'
+        ? 'beret'
+        : 'none';
+  const accessory = PERSON_ACCESSORIES.includes(person.avatar?.accessory as PersonAccessoryKind)
+    ? (person.avatar?.accessory as PersonAccessoryKind)
+    : sprite === 'architect'
+      ? 'crystal'
+      : sprite === 'reviewer'
+        ? 'lantern'
+        : sprite === 'director'
+          ? 'mic'
+          : 'wrench';
+  return {
+    character,
+    accent: person.avatar?.accent || '#56a6a0',
+    sprite,
+    outfit,
+    hat,
+    accessory,
+  };
 }

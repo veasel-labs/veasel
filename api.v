@@ -91,17 +91,60 @@ pub:
 // model_config_for_chat_input resolves a per-turn target without changing the
 // session's global model default. An omitted target inherits that default.
 fn (app &App) model_config_for_chat_input(session_id string, input ChatMessageInput) !ModelConfig {
-	permission_mode := input.permission_mode.trim_space()
+	mut permission_mode := input.permission_mode.trim_space()
 	if permission_mode.len > 0 && permission_mode !in ['ask', 'accept-edits', 'plan', 'bypass'] {
 		return error('permission_mode is invalid')
 	}
+	mut store := app.store
+	mut has_session := false
+	session := store.get_session(session_id) or { Session{} }
+	if session.id.len > 0 {
+		has_session = true
+	}
+	if has_session && permission_mode.len == 0
+		&& (session.permission_mode !in ['', 'ask'] || (session.harness.len > 0 && session.harness != 'veasel')) {
+		permission_mode = session.permission_mode
+	}
 	mut config := if input.provider.len == 0 && input.model.len == 0 {
-		app.model_config_for_session(session_id)!
+		if session.harness == 'custom' {
+			cmd := validate_custom_command(session.custom_command)!
+			ModelConfig{
+				provider:       'custom'
+				model:          if session.preferred_model.len > 0 {
+					session.preferred_model
+				} else {
+					cmd
+				}
+				harness:        'custom'
+				custom_command: cmd
+				cli_flags:      session.cli_flags
+			}
+		} else if session.harness.len > 0 && session.harness != 'veasel' {
+			app.resolve_explicit_target(session.harness, session.preferred_model)!
+		} else if session.preferred_provider.len > 0 {
+			app.resolve_explicit_target(session.preferred_provider, session.preferred_model)!
+		} else {
+			app.model_config_for_session(session_id)!
+		}
 	} else {
 		app.resolve_explicit_target(input.provider, input.model)!
 	}
 	config.session_id = session_id
 	config.permission_mode = permission_mode
+	if config.provider == 'custom' || (session.harness == 'custom' && input.provider.len == 0) {
+		cmd := validate_custom_command(session.custom_command)!
+		config.harness = 'custom'
+		config.custom_command = cmd
+		config.cli_flags = session.cli_flags
+	} else if config.provider == session.harness
+		|| config.provider == normalize_cli_provider_target(session.preferred_provider) {
+		if config.harness.len == 0 {
+			config.harness = session.harness
+		}
+		if config.cli_flags.len == 0 && session.cli_flags.len > 0 {
+			config.cli_flags = session.cli_flags
+		}
+	}
 	return config
 }
 
@@ -555,17 +598,18 @@ fn (app &App) complete_agent_with_model_override(mut turn_ctx vcontext.Context,
 	// reservation does not apply (no API call); actual usage is still
 	// reported. Approvals are fail-closed inside the runner until the
 	// interactive approval layer owns decisions.
-	if _ := provider_cli_by_id(config.provider) {
+	if config.harness == 'custom' || config.provider == 'custom'
+		|| provider_cli_by_id(config.provider) != none {
 		// Installed-CLI providers publish no trustworthy per-call pricing,
 		// so a configured dollar ceiling cannot be enforced for them:
 		// fail closed unless the operator explicitly allowed unpriced
 		// routes (#637). Their usage stays reported-as-unknown either way.
-		cli_policy := agent_token_budget_policy()!
+		mut cli_store := app.store
+		session := cli_store.get_session(session_id)!
+		cli_policy := agent_token_budget_policy_for_session(session)!
 		if cli_policy.cost_ceiling_configured() && !cli_policy.allow_unpriced_cost {
 			return error('agent cost budget cannot be enforced: installed-CLI provider ${config.provider} has no trustworthy per-call pricing; unset the dollar ceiling or set VEASEL_AGENT_COST_BUDGET_ALLOW_UNPRICED=1 to run it without one')
 		}
-		mut cli_store := app.store
-		session := cli_store.get_session(session_id)!
 		// Approval decisions and CLI-reported side effects feed the durable
 		// turn outcome (turn_outcome.v).
 		mut registry := app.turn_facts
@@ -586,7 +630,9 @@ fn (app &App) complete_agent_with_model_override(mut turn_ctx vcontext.Context,
 		resume_store.expire_pending_cli_tool_approvals(session_id) or {}
 		return output
 	}
-	policy := agent_token_budget_policy()!
+	mut budget_store := app.store
+	budget_session := budget_store.get_session(session_id) or { Session{} }
+	policy := agent_token_budget_policy_for_session(budget_session)!
 	reservation_tokens := provider_call_reservation_tokens(messages, tools, config)
 	mut store := app.store
 	// #637 dollar ceiling: price the reservation from the pinned schedule
@@ -2584,13 +2630,6 @@ pub fn (app &App) send_session_message(mut ctx Context, id string) veb.Result {
 			return json_request_error(mut ctx, err.msg())
 		}
 	}
-	policy := execution_policy_turn_from_chat_input(raw_input)
-	if err_msg := app.execution_policy_forbidden_reason(policy) {
-		ctx.res.set_status(.forbidden)
-		return ctx.json(APIError{
-			error: err_msg
-		})
-	}
 	user_message := ChatMessage{
 		role:    'user'
 		content: raw_input.content
@@ -2602,6 +2641,13 @@ pub fn (app &App) send_session_message(mut ctx Context, id string) veb.Result {
 		ctx.res.set_status(.not_found)
 		return ctx.json(APIError{
 			error: 'session not found'
+		})
+	}
+	policy := execution_policy_turn_for_session(session, raw_input)
+	if err_msg := app.execution_policy_forbidden_reason(policy) {
+		ctx.res.set_status(.forbidden)
+		return ctx.json(APIError{
+			error: err_msg
 		})
 	}
 	if handoff_cmd := parse_handoff_slash_command(raw_input.content) {
@@ -2934,12 +2980,14 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 	input ChatMessageInput, operation_id string, request_deadline time.Time) !ChatExchange {
 	mut turn_facts_registry := app.turn_facts
 	turn_facts_registry.begin(id)
+	effective_deadline := clamp_turn_deadline_with_budget(request_deadline, session.budget,
+		time.now())
 	model_config := app.model_config_for_chat_input(id, input)!
 	user_message := ChatMessage{
 		role:    'user'
 		content: input.content
 	}
-	policy := execution_policy_turn_from_chat_input(input)
+	policy := execution_policy_turn_for_session(session, input)
 	mut handoff_store := app.store
 	prior_operations := handoff_store.list_session_operations(id)!
 	mut source_operation := SessionOperation{}
@@ -2954,13 +3002,19 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		handoff_store.persist_context_handoff_retained(id, operation_id, model_config.provider,
 			model_config.model, policy, 'parent_turn')!
 	}
-	system_message := agent_system_message_for_provider(model_config.provider,
+	base_system_message := agent_system_message_for_provider(model_config.provider,
 		model_config.permission_mode, policy,
 		explicit_agent_code_change_request([user_message]))
+	system_message := if session.system_prompt.trim_space().len > 0 {
+		session.system_prompt.trim_space() + '\n\n' + base_system_message
+	} else {
+		base_system_message
+	}
 	mut messages := [ChatMessage{
 		role:    'system'
 		content: system_message
 	}]
+	mut symbolic_skills := []string{}
 	mut skill_context := if policy.isolated {
 		SessionSkillContext{}
 	} else {
@@ -2980,13 +3034,55 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		session_for_skills := app.store.get_session(id) or {
 			return error('Unable to read session')
 		}
-		load_session_skill_context_for_project(app.plugin_directory, project_directory_for_skills(session_for_skills.directory),
-			turn_skills) or { return error('Unable to load an enabled plugin skill') }
+		skill_proj_dir := project_directory_for_skills(session_for_skills.directory)
+		for skill_ref in session_for_skills.skills {
+			mut resolved_plugin := ''
+			mut resolved_skill := ''
+			if slash := skill_ref.index('/') {
+				p := skill_ref[..slash].trim_space()
+				s := skill_ref[slash + 1..].trim_space()
+				if _, _ := find_session_skill(app.plugin_directory, skill_proj_dir, p, s) {
+					resolved_plugin = p
+					resolved_skill = s
+				}
+			} else {
+				if _, _ := find_session_skill(app.plugin_directory, skill_proj_dir, skill_ref,
+					skill_ref) {
+					resolved_plugin = skill_ref
+					resolved_skill = skill_ref
+				} else if _, _ := find_session_skill(app.plugin_directory, skill_proj_dir,
+					'standalone-agents', skill_ref) {
+					resolved_plugin = 'standalone-agents'
+					resolved_skill = skill_ref
+				}
+			}
+			if resolved_plugin.len > 0 && resolved_skill.len > 0 {
+				if !turn_skills.any(it.plugin_name == resolved_plugin
+					&& it.skill_name == resolved_skill) {
+					turn_skills << SessionPluginSkill{
+						plugin_name: resolved_plugin
+						skill_name:  resolved_skill
+					}
+				}
+			} else if skill_ref.trim_space().len > 0 {
+				symbolic_skills << skill_ref.trim_space()
+			}
+		}
+		load_session_skill_context_for_project(app.plugin_directory, skill_proj_dir, turn_skills) or {
+			return error('Unable to load an enabled plugin skill')
+		}
 	}
 	if skill_context.instructions.len > 0 {
 		messages[0] = ChatMessage{
 			role:    'system'
 			content: messages[0].content + '\n\n' + skill_context.instructions
+		}
+	}
+	if symbolic_skills.len > 0 {
+		messages[0] = ChatMessage{
+			role:    'system'
+			content: messages[0].content + '\n\nConfigured session skills: ' +
+				symbolic_skills.join(', ')
 		}
 	}
 	// Sticky hint-free map on system keeps the prompt-cacheable prefix stable
@@ -3037,7 +3133,7 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 	}
 	mut partial_trace_steps := []ATIFStep{}
 	result := app.run_workspace_agent_turn_with_model_override(mut turn_ctx, mut messages,
-		session.directory, id, operation_id, request_deadline, mut skill_context, on_text_delta,
+		session.directory, id, operation_id, effective_deadline, mut skill_context, on_text_delta,
 		mut partial_trace_steps, input.collect_trace, policy, .regular, model_config) or {
 		delta_buffer.close_and_flush() or {
 			eprintln('veasel: unable to persist streamed assistant text (${err.msg()})')
@@ -3141,7 +3237,23 @@ pub fn (app &App) create_session(mut ctx Context) veb.Result {
 		preferred_model:    input.preferred_model
 		permission_mode:    input.permission_mode
 		confirm_bypass:     input.confirm_bypass
-	}) or { return json_request_error(mut ctx, err.msg()) }
+		person_id:          input.person_id
+		harness:            input.harness
+		custom_command:     input.custom_command
+		cli_flags:          input.cli_flags
+		system_prompt:      input.system_prompt
+		permissions:        input.permissions
+		skills:             input.skills
+		mcp_servers:        input.mcp_servers
+		budget:             input.budget
+	}) or {
+		msg := err.msg()
+		if msg.contains('does not support permission mode') || msg.contains('not launchable')
+			|| msg.contains('unavailable') || msg.contains('blocked') {
+			return json_conflict_error(mut ctx, msg)
+		}
+		return json_request_error(mut ctx, msg)
+	}
 	session := app.store.create_session(prefs) or {
 		eprintln('veasel: create session failed: ${err}')
 		return json_server_error(mut ctx, 'Unable to create session')

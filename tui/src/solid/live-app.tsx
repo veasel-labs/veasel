@@ -91,11 +91,12 @@ import {
 } from "./teamwork"
 import { openUsageDashboardDialog } from "./component/usage-dashboard-dialog"
 import { openStudiosDialog } from "./component/studios-dialog"
+import { openPersonConfigDialog } from "./component/person-config-dialog"
 import { openDoctorDialog } from "./component/doctor-dialog"
 import { openIntentsDialog } from "./component/intents-dialog"
 import { openProjectsDialog } from "./component/projects-dialog"
 import { openAttentionDialog } from "./component/attention-dialog"
-import type { ApiGlobalSessionOperation } from "../api-client"
+import type { ApiGlobalSessionOperation, ApiPerson } from "../api-client"
 import { openErrorDetailsDialog } from "./component/error-details-dialog"
 import {
   recordLiveLastError,
@@ -965,6 +966,30 @@ function LiveAppShell(props: LiveAppProps) {
     openPairDialog(dialog)
   }
 
+  const openLivePeople = (initialPerson?: ApiPerson) => {
+    setComposerFocused(false)
+    openPersonConfigDialog(dialog, {
+      api: props.api,
+      workspace: directory(),
+      initialPerson,
+      onToast: (kind, message, title) => {
+        if (kind === "success") toast.success(message, title ?? "People")
+        else if (kind === "error") toast.error(message, title ?? "People")
+        else toast.info(message, title ?? "People")
+      },
+      onStartSession: (_person, res) => {
+        void (async () => {
+          await refreshSessions()
+          if (res.veasel_session?.id) {
+            upsertSessionDetail(res.veasel_session)
+            await openSession(sessionEntry(res.veasel_session))
+          }
+        })()
+      },
+      onCancel: () => setComposerFocused(true),
+    })
+  }
+
   const openLiveStudios = async () => {
     setComposerFocused(false)
     const dir = directory()
@@ -978,6 +1003,8 @@ function LiveAppShell(props: LiveAppProps) {
         studios: studiosRes.studios,
         people: peopleRes.people,
         sessions: sessionsRes.sessions,
+        onConfigurePeople: () => openLivePeople(),
+        onEditPerson: (person) => openLivePeople(person),
         onToggleStudio: (studio) => {
           void (async () => {
             try {
@@ -1001,10 +1028,17 @@ function LiveAppShell(props: LiveAppProps) {
             try {
               const res = await props.api.startPersonSession(person.id, {
                 workspace: dir,
-                provider: person.preferred_provider,
-                model: person.preferred_model,
+                provider: person.preferred_provider || undefined,
+                model: person.preferred_model || undefined,
+                harness: person.harness || undefined,
+                custom_command: person.custom_command || undefined,
+                cli_flags: person.cli_flags?.length ? person.cli_flags : undefined,
+                system_prompt: person.system_prompt || undefined,
+                permission_mode: person.permission_mode || undefined,
+                confirm_bypass: person.permission_mode === "bypass" ? true : undefined,
               })
               toast.success(`Started ${person.name} (${res.session.status})`, "People")
+              await refreshSessions()
               void openLiveStudios()
             } catch (error) {
               toast.info(error instanceof Error ? error.message : "Failed to start Person session", "People")
@@ -2760,9 +2794,12 @@ function LiveAppShell(props: LiveAppProps) {
         void openLiveStatus()
         return
       case "studios":
-      case "people":
         dismissHomeComposer()
         void openLiveStudios()
+        return
+      case "people":
+        dismissHomeComposer()
+        openLivePeople()
         return
       case "doctor":
         dismissHomeComposer()

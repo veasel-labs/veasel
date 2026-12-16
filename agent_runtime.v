@@ -1299,6 +1299,19 @@ fn (app &App) run_workspace_agent_turn(mut turn_ctx vcontext.Context, mut messag
 		mut trace_steps, collect_trace, policy, provider_pool, none)
 }
 
+fn session_mcp_server_matches(allowed []string, plugin_name string, server_name string) bool {
+	if allowed.len == 0 {
+		return true
+	}
+	for entry in allowed {
+		if entry == server_name || entry == '${plugin_name}/${server_name}'
+			|| entry == '${plugin_name}:${server_name}' {
+			return true
+		}
+	}
+	return false
+}
+
 fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext.Context, mut messages []ChatMessage, root string,
 	session_id string, operation_id string, request_deadline time.Time, mut skill_context SessionSkillContext,
 	on_text_delta ProviderTextDeltaFn, mut trace_steps []ATIFStep, collect_trace bool,
@@ -1308,14 +1321,20 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		return error(context_error)
 	}
 	provider_config := app.turn_model_config(session_id, model_config_override)!
-	installed_cli_provider := provider_cli_by_id(provider_config.provider) != none
-	active_mcp_servers := if policy.isolated {
+	installed_cli_provider := provider_config.harness == 'custom' || provider_config.provider == 'custom'
+		|| provider_cli_by_id(provider_config.provider) != none
+	session_record := app.store.get_session(session_id) or { Session{} }
+	mut active_mcp_servers := if policy.isolated {
 		[]SessionPluginMCPServer{}
 	} else if skill_context.worker_attribution.active {
 		app.store.session_plugin_mcp_servers(skill_context.worker_attribution.parent_session_id)!.filter(worker_attribution_allows_server(skill_context.worker_attribution,
 			it.plugin_name, it.server_name))
 	} else {
 		app.store.session_plugin_mcp_servers(session_id)!
+	}
+	if session_record.mcp_servers.len > 0 {
+		active_mcp_servers = active_mcp_servers.filter(session_mcp_server_matches(session_record.mcp_servers,
+			it.plugin_name, it.server_name))
 	}
 	if policy.mode == .sandbox_auto && active_mcp_servers.len > 0 && !policy.allow_mcp
 		&& !policy.allow_rules.any(it.to_lower().starts_with('mcp')) {
@@ -1330,13 +1349,30 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 			mcp_slots.post()
 		}
 	}
-	mcp_tools, mcp_bindings, mut mcp_connections := if policy.isolated {
+	raw_mcp_tools, raw_mcp_bindings, mut mcp_connections := if policy.isolated || active_mcp_servers.len == 0 {
 		[]AgentToolDefinition{}, map[string]PluginMCPToolBinding{}, []PluginMCPConnection{}
 	} else if skill_context.worker_attribution.active {
 		app.load_worker_plugin_mcp_tools(skill_context.worker_attribution.parent_session_id,
 			skill_context.worker_attribution)!
 	} else {
 		app.load_session_plugin_mcp_tools(session_id)!
+	}
+	mut mcp_tools := raw_mcp_tools.clone()
+	mut mcp_bindings := raw_mcp_bindings.clone()
+	if session_record.mcp_servers.len > 0 {
+		mut scoped_tools := []AgentToolDefinition{}
+		mut scoped_bindings := map[string]PluginMCPToolBinding{}
+		for tool in raw_mcp_tools {
+			if binding := raw_mcp_bindings[tool.name] {
+				if session_mcp_server_matches(session_record.mcp_servers, binding.plugin_name,
+					binding.server_name) {
+					scoped_tools << tool
+					scoped_bindings[tool.name] = binding
+				}
+			}
+		}
+		mcp_tools = scoped_tools.clone()
+		mcp_bindings = scoped_bindings.clone()
 	}
 	defer {
 		close_plugin_mcp_connections(mut mcp_connections)

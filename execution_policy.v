@@ -84,6 +84,78 @@ fn execution_policy_turn_from_chat_input(input ChatMessageInput) ExecutionPolicy
 	}
 }
 
+fn execution_policy_filter_plan_allow_rules(rules []string) []string {
+	mut kept := []string{}
+	for raw in rules {
+		rule := parse_execution_tool_rule('allow', raw) or { continue }
+		if rule.tool_kind == 'read' || execution_tool_class(rule.tool_kind) == 'read' {
+			kept << raw
+		}
+	}
+	return kept
+}
+
+fn execution_policy_turn_for_session(session Session, input ChatMessageInput) ExecutionPolicyTurn {
+	base := execution_policy_turn_from_chat_input(input)
+	eff_perm_mode := if input.permission_mode.trim_space().len > 0 {
+		input.permission_mode.trim_space()
+	} else {
+		session.permission_mode
+	}
+	mut allow_rules := base.allow_rules.clone()
+	mut deny_rules := base.deny_rules.clone()
+	mut mode := base.mode
+	mut sandbox_edit := base.sandbox_edit
+	mut allow_mcp := base.allow_mcp
+	if perm := session.permissions {
+		mut merged_allow := perm.allow_tools.clone()
+		merged_allow << allow_rules
+		allow_rules = merged_allow.clone()
+		mut merged_deny := perm.deny_tools.clone()
+		merged_deny << deny_rules
+		deny_rules = merged_deny.clone()
+		if eff_perm_mode != 'plan' && input.execution_policy.trim_space().len == 0 && !input.autonomous {
+			if (perm.allow_autonomous or { false }) && eff_perm_mode == 'bypass' {
+				mode = .sandbox_auto
+			} else if (perm.allow_auto_edit or { false }) && eff_perm_mode == 'accept-edits'
+				&& mode == .ask {
+				mode = .auto_edit
+			}
+		}
+		if allow_auto := perm.allow_autonomous {
+			if !allow_auto && mode == .sandbox_auto {
+				if perm.allow_auto_edit or { false } {
+					mode = .auto_edit
+				} else {
+					mode = .ask
+					sandbox_edit = false
+				}
+			}
+		}
+		if allow_edit := perm.allow_auto_edit {
+			if !allow_edit && mode == .auto_edit {
+				mode = .ask
+				sandbox_edit = false
+			}
+		}
+	}
+	if eff_perm_mode == 'plan' {
+		mode = .ask
+		sandbox_edit = false
+		allow_mcp = false
+		allow_rules = execution_policy_filter_plan_allow_rules(allow_rules)
+	}
+	return ExecutionPolicyTurn{
+		mode:         mode
+		interactive:  base.interactive
+		allow_rules:  allow_rules
+		deny_rules:   deny_rules
+		sandbox_edit: sandbox_edit
+		allow_mcp:    allow_mcp
+		isolated:     base.isolated
+	}
+}
+
 fn execution_policy_mode_label(mode ExecutionPolicyMode) string {
 	return match mode {
 		.ask { 'ask' }
@@ -565,7 +637,7 @@ fn installed_cli_code_change_instruction(explicit_request bool) string {
 
 fn agent_system_message_for_provider(provider string, permission_mode string,
 	policy ExecutionPolicyTurn, explicit_request bool) string {
-	installed_cli_provider := provider_cli_by_id(provider) != none
+	installed_cli_provider := provider == 'custom' || provider_cli_by_id(provider) != none
 	workspace_instructions := if installed_cli_provider {
 		"Use the selected installed provider CLI's native workspace tools for repository inspection and edits."
 	} else {

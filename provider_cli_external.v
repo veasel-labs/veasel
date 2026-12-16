@@ -2,11 +2,11 @@ module main
 
 import x.json2
 
-// Declarative external coding harness adapters (Gemini CLI, GitHub Copilot CLI,
-// Pi, Goose, Aider, Qwen Code). All command-line builders return explicit argv
-// slices (never shell command strings) and fail closed on unsafe inputs or
-// unsupported permission modes. All parsers are pure and fixture-testable
-// without invoking live external CLIs.
+// Declarative external coding harness adapters (Antigravity CLI `agy`,
+// Cursor Agent, GitHub Copilot CLI, Pi, Goose, Aider, Qwen Code). All
+// command-line builders return explicit argv slices (never shell command
+// strings) and fail closed on unsafe inputs or unsupported permission modes.
+// All parsers are pure and fixture-testable without invoking live CLIs.
 
 pub struct ExternalHarnessEvent {
 pub:
@@ -54,45 +54,90 @@ pub fn is_safe_cli_prompt(prompt string) bool {
 	return prompt.trim_space().len > 0 && !prompt.contains('\0')
 }
 
-// gemini_permission_mode_args maps Veasel permission modes to Gemini CLI flags.
-// Unknown modes fail closed to `--approval-mode default`.
-pub fn gemini_permission_mode_args(permission_mode string) []string {
+// agy_permission_mode_args maps Veasel permission modes to Antigravity CLI (`agy`) flags.
+// `ask` and unknown modes omit `--mode` (fail closed without `--approval-mode default`).
+pub fn agy_permission_mode_args(permission_mode string) []string {
 	return match permission_mode {
-		'bypass' { ['--yolo'] }
-		'accept-edits' { ['--approval-mode', 'auto_edit'] }
-		'plan' { ['--approval-mode', 'plan'] }
-		else { ['--approval-mode', 'default'] }
+		'bypass' { ['--dangerously-skip-permissions'] }
+		'accept-edits' { ['--mode', 'accept-edits'] }
+		'plan' { ['--mode', 'plan'] }
+		else { []string{} }
 	}
 }
 
-// gemini_cli_args builds argv (without the binary name) for Gemini CLI headless
-// stream-json mode (`gemini -p <prompt> --output-format stream-json ...`).
-pub fn gemini_cli_args(prompt string, permission_mode string, model string,
+// agy_cli_args builds argv (without the binary name) for Antigravity CLI headless
+// stream-json mode (`agy -p <prompt> --output-format stream-json --input-format stream-json ...`).
+pub fn agy_cli_args(prompt string, permission_mode string, model string,
 	resume_session_id string) ![]string {
 	if !is_safe_cli_prompt(prompt) {
-		return error('gemini-cli requires a non-empty prompt without NUL bytes')
+		return error('agy requires a non-empty prompt without NUL bytes')
 	}
 	mut args := [
 		'-p',
 		prompt,
 		'--output-format',
 		'stream-json',
+		'--input-format',
+		'stream-json',
 	]
-	args << gemini_permission_mode_args(permission_mode)
+	args << agy_permission_mode_args(permission_mode)
 	if model.len > 0 && model != 'default' {
 		if !is_safe_cli_model_id(model) {
-			return error('refusing unsafe gemini-cli model id: ${model}')
+			return error('refusing unsafe agy model id: ${model}')
 		}
 		args << '--model'
 		args << model
 	}
 	if resume_session_id.len > 0 {
 		if !is_safe_cli_session_id(resume_session_id) {
-			return error('refusing unsafe gemini-cli session id')
+			return error('refusing unsafe agy session id')
 		}
 		args << '--resume'
 		args << resume_session_id
 	}
+	return args
+}
+
+// cursor_permission_mode_args maps Veasel permission modes to Cursor Agent CLI flags.
+// Unsupported modes fail closed.
+pub fn cursor_permission_mode_args(permission_mode string) ![]string {
+	return match permission_mode {
+		'ask' { ['--mode', 'ask'] }
+		'plan' { ['--mode', 'plan'] }
+		'bypass' { ['-f'] }
+		else { error('Cursor Agent does not support permission mode "${permission_mode}"') }
+	}
+}
+
+// cursor_cli_args builds argv (without the binary name) for Cursor Agent
+// (`cursor-agent -p --output-format stream-json --stream-partial-output ... <prompt>`).
+pub fn cursor_cli_args(prompt string, permission_mode string, model string,
+	resume_session_id string) ![]string {
+	if !is_safe_cli_prompt(prompt) {
+		return error('cursor-agent requires a non-empty prompt without NUL bytes')
+	}
+	mut args := [
+		'-p',
+		'--output-format',
+		'stream-json',
+		'--stream-partial-output',
+	]
+	args << cursor_permission_mode_args(permission_mode)!
+	if model.len > 0 && model != 'default' {
+		if !is_safe_cli_model_id(model) {
+			return error('refusing unsafe cursor-agent model id: ${model}')
+		}
+		args << '--model'
+		args << model
+	}
+	if resume_session_id.len > 0 {
+		if !is_safe_cli_session_id(resume_session_id) {
+			return error('refusing unsafe cursor-agent session id')
+		}
+		args << '--resume'
+		args << resume_session_id
+	}
+	args << prompt
 	return args
 }
 
@@ -256,7 +301,8 @@ pub fn external_harness_args(harness_id string, binary string, prompt string,
 		return error('${spec.name} does not support permission mode "${permission_mode}"')
 	}
 	return match spec.id {
-		'gemini-cli' { gemini_cli_args(prompt, permission_mode, model, resume_session_id)! }
+		'agy' { agy_cli_args(prompt, permission_mode, model, resume_session_id)! }
+		'cursor-agent' { cursor_cli_args(prompt, permission_mode, model, resume_session_id)! }
 		'copilot-cli' { copilot_cli_args(binary, prompt, permission_mode, model)! }
 		'pi' { pi_cli_args(prompt, model, resume_session_id)! }
 		'goose' { goose_cli_args(prompt, resume_session_id)! }
@@ -297,9 +343,9 @@ fn external_json_i64(values map[string]json2.Any, key string) i64 {
 	return i64(provider_usage_amount_from_map(values, key) or { 0 })
 }
 
-// parse_gemini_cli_line parses one NDJSON line from `gemini --output-format stream-json`.
+// parse_agy_cli_line parses one NDJSON line from `agy --output-format stream-json`.
 // Malformed lines and unknown frames return kind='other', never errors.
-pub fn parse_gemini_cli_line(line string) ExternalHarnessEvent {
+pub fn parse_agy_cli_line(line string) ExternalHarnessEvent {
 	trimmed := line.trim_space()
 	if trimmed.len == 0 {
 		return ExternalHarnessEvent{
@@ -312,11 +358,48 @@ pub fn parse_gemini_cli_line(line string) ExternalHarnessEvent {
 		}
 	}
 	match external_json_string(frame, 'type') {
+		'system' {
+			if external_json_string(frame, 'subtype') == 'init' {
+				return ExternalHarnessEvent{
+					kind:       'init'
+					session_id: external_json_string(frame, 'session_id')
+					model:      external_json_string(frame, 'model')
+				}
+			}
+		}
 		'init' {
 			return ExternalHarnessEvent{
 				kind:       'init'
 				session_id: external_json_string(frame, 'session_id')
 				model:      external_json_string(frame, 'model')
+			}
+		}
+		'assistant' {
+			message := external_json_map(frame, 'message')
+			if content := message['content'] {
+				if content is []json2.Any {
+					mut text_parts := []string{}
+					for entry in content {
+						if entry is map[string]json2.Any {
+							if external_json_string(entry, 'type') == 'tool_use' {
+								return ExternalHarnessEvent{
+									kind:      'tool_use'
+									tool_id:   external_json_string(entry, 'id')
+									tool_name: external_json_string(entry, 'name')
+								}
+							}
+							if external_json_string(entry, 'type') == 'text' {
+								text_parts << external_json_string(entry, 'text')
+							}
+						}
+					}
+					if text_parts.len > 0 {
+						return ExternalHarnessEvent{
+							kind: 'assistant_text'
+							text: text_parts.join('')
+						}
+					}
+				}
 			}
 		}
 		'message' {
@@ -349,13 +432,18 @@ pub fn parse_gemini_cli_line(line string) ExternalHarnessEvent {
 			}
 		}
 		'result' {
+			subtype := external_json_string(frame, 'subtype')
 			status := external_json_string(frame, 'status')
-			outcome := if status == 'success' || status == '' { 'completed' } else { 'failed' }
+			failed := (subtype.len > 0 && subtype != 'success')
+				|| (status.len > 0 && status != 'success')
+			outcome := if failed { 'failed' } else { 'completed' }
+			response_text := external_json_string(frame, 'response')
+			result_text := external_json_string(frame, 'result')
 			mut event := ExternalHarnessEvent{
 				kind:       'result'
 				session_id: external_json_string(frame, 'session_id')
 				outcome:    outcome
-				text:       external_json_string(frame, 'response')
+				text:       if response_text.len > 0 { response_text } else { result_text }
 			}
 			if _ := frame['stats'] {
 				stats := external_json_map(frame, 'stats')
@@ -370,8 +458,130 @@ pub fn parse_gemini_cli_line(line string) ExternalHarnessEvent {
 						reported:          true
 					}
 				}
+			} else if _ := frame['usage'] {
+				usage := external_json_map(frame, 'usage')
+				event = ExternalHarnessEvent{
+					...event
+					usage_reported: true
+					usage:          ProviderUsage{
+						input_tokens:      external_json_i64(usage, 'input_tokens')
+						output_tokens:     external_json_i64(usage, 'output_tokens')
+						cache_read_tokens: external_json_i64(usage, 'cache_read_input_tokens')
+						cache_reported:    'cache_read_input_tokens' in usage
+						reported:          true
+					}
+				}
 			}
 			return event
+		}
+		'error' {
+			return ExternalHarnessEvent{
+				kind:    'error'
+				outcome: 'failed'
+				text:    external_json_string(frame, 'message')
+			}
+		}
+		else {}
+	}
+	return ExternalHarnessEvent{
+		kind: 'other'
+	}
+}
+
+// parse_cursor_cli_line parses one NDJSON line from `cursor-agent -p --output-format stream-json --stream-partial-output`.
+pub fn parse_cursor_cli_line(line string) ExternalHarnessEvent {
+	trimmed := line.trim_space()
+	if trimmed.len == 0 {
+		return ExternalHarnessEvent{
+			kind: 'other'
+		}
+	}
+	frame := json2.decode[map[string]json2.Any](trimmed) or {
+		return ExternalHarnessEvent{
+			kind: 'other'
+		}
+	}
+	match external_json_string(frame, 'type') {
+		'system' {
+			if external_json_string(frame, 'subtype') == 'init' {
+				return ExternalHarnessEvent{
+					kind:       'init'
+					session_id: external_json_string(frame, 'session_id')
+					model:      external_json_string(frame, 'model')
+				}
+			}
+		}
+		'init' {
+			return ExternalHarnessEvent{
+				kind:       'init'
+				session_id: external_json_string(frame, 'session_id')
+				model:      external_json_string(frame, 'model')
+			}
+		}
+		'assistant' {
+			message := external_json_map(frame, 'message')
+			mut text_parts := []string{}
+			if content := message['content'] {
+				if content is []json2.Any {
+					for entry in content {
+						if entry is map[string]json2.Any {
+							if external_json_string(entry, 'type') == 'text' {
+								text_parts << external_json_string(entry, 'text')
+							}
+						}
+					}
+				} else if content is string {
+					text_parts << content
+				}
+			}
+			joined := text_parts.join('')
+			if joined.len > 0 {
+				is_partial := external_json_bool(frame, 'delta')
+					|| external_json_string(frame, 'subtype') == 'delta'
+					|| external_json_string(frame, 'timestamp_ms').len > 0
+				return ExternalHarnessEvent{
+					kind: if is_partial { 'text_delta' } else { 'assistant_text' }
+					text: joined
+				}
+			}
+		}
+		'tool_call', 'tool_use' {
+			subtype := external_json_string(frame, 'subtype')
+			if subtype == 'completed' {
+				return ExternalHarnessEvent{
+					kind:    'tool_result'
+					tool_id: external_json_string(frame, 'call_id')
+					outcome: 'completed'
+				}
+			}
+			tool_name := external_json_string(frame, 'tool_name')
+			return ExternalHarnessEvent{
+				kind:      'tool_use'
+				tool_id:   external_json_string(frame, 'call_id')
+				tool_name: if tool_name.len > 0 {
+					tool_name
+				} else {
+					external_json_string(frame, 'name')
+				}
+			}
+		}
+		'result' {
+			subtype := external_json_string(frame, 'subtype')
+			status := external_json_string(frame, 'status')
+			is_err := external_json_bool(frame, 'is_error')
+			failed := is_err || (subtype.len > 0 && subtype != 'success')
+				|| (status.len > 0 && status != 'success')
+			res_text := external_json_string(frame, 'result')
+			return ExternalHarnessEvent{
+				kind:       'result'
+				session_id: external_json_string(frame, 'session_id')
+				outcome:    if failed { 'failed' } else { 'completed' }
+				text:       if res_text.len > 0 {
+					res_text
+				} else {
+					external_json_string(frame, 'response')
+				}
+			}
 		}
 		'error' {
 			return ExternalHarnessEvent{
@@ -727,7 +937,8 @@ pub fn parse_aider_cli_output(stdout string, stderr string, exit_code int) Exter
 // parse_external_harness_line dispatches one streaming line to the harness parser.
 pub fn parse_external_harness_line(harness_id string, line string) ExternalHarnessEvent {
 	return match harness_id {
-		'gemini-cli' { parse_gemini_cli_line(line) }
+		'agy' { parse_agy_cli_line(line) }
+		'cursor-agent' { parse_cursor_cli_line(line) }
 		'pi' { parse_pi_cli_line(line) }
 		'goose' { parse_goose_cli_line(line) }
 		'qwen-code' { parse_qwen_cli_line(line) }

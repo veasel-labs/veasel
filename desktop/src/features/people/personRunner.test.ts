@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelInfo, Person, ProviderInfo } from '../../lib/api';
-import { initialPromptMode, personInitialPrompt, personSessionOptions } from './personRunner';
+import { initialPromptMode, isInteractiveCliRunner, personInitialPrompt, personSessionOptions } from './personRunner';
 
 const person: Person = {
   spec: 'agent-toolkit/person@1',
@@ -35,10 +35,26 @@ describe('personSessionOptions', () => {
     });
   });
 
-  it('refuses unavailable, skeleton, or unresolved runners', () => {
+  it('refuses unavailable, skeleton, custom, HTTP AI providers, or unresolved runners', () => {
     expect(personSessionOptions(person, { ...provider, available: false }, undefined, '/work', 'p')).toBeNull();
     expect(personSessionOptions(person, { ...provider, id: 'skeleton' }, undefined, '/work', 'p')).toBeNull();
     expect(personSessionOptions(person, provider, undefined, '', 'p')).toBeNull();
+    expect(
+      personSessionOptions(
+        { ...person, harness: 'custom', custom_command: 'my-runner' },
+        { ...provider, id: 'custom', bin: 'my-runner' },
+        undefined,
+        '/work',
+        'p',
+      ),
+    ).toBeNull();
+    expect(
+      personSessionOptions(person, { id: 'anthropic', available: true, bin: undefined }, undefined, '/work', 'p'),
+    ).toBeNull();
+    expect(isInteractiveCliRunner('anthropic')).toBe(false);
+    expect(isInteractiveCliRunner('custom')).toBe(false);
+    expect(isInteractiveCliRunner('agy')).toBe(true);
+    expect(isInteractiveCliRunner('claude-code')).toBe(true);
   });
 
   it.each([
@@ -51,7 +67,31 @@ describe('personSessionOptions', () => {
       ],
     ],
     [
+      'claude-code',
+      [
+        '--model',
+        'model-x',
+        'Role: reviewer\nConfigured goal: Review changes\n\nTask for this session:\nReview this PR',
+      ],
+    ],
+    [
       'codex',
+      [
+        '--model',
+        'model-x',
+        'Role: reviewer\nConfigured goal: Review changes\n\nTask for this session:\nReview this PR',
+      ],
+    ],
+    [
+      'cursor-agent',
+      [
+        '--model',
+        'model-x',
+        'Role: reviewer\nConfigured goal: Review changes\n\nTask for this session:\nReview this PR',
+      ],
+    ],
+    [
+      'muse',
       [
         '--model',
         'model-x',
@@ -77,6 +117,24 @@ describe('personSessionOptions', () => {
         'Role: reviewer\nConfigured goal: Review changes\n\nTask for this session:\nReview this PR',
       ],
     ],
+    [
+      'copilot-cli',
+      [
+        '--model',
+        'model-x',
+        '--interactive',
+        'Role: reviewer\nConfigured goal: Review changes\n\nTask for this session:\nReview this PR',
+      ],
+    ],
+    [
+      'agy',
+      [
+        '--model',
+        'model-x',
+        '--prompt-interactive',
+        'Role: reviewer\nConfigured goal: Review changes\n\nTask for this session:\nReview this PR',
+      ],
+    ],
   ])('sends a reviewed initial task to %s using its interactive CLI contract', (providerId, args) => {
     expect(
       personSessionOptions(
@@ -92,6 +150,8 @@ describe('personSessionOptions', () => {
 
   it('keeps unsupported runners interactive and never guesses prompt flags', () => {
     expect(initialPromptMode('cursor')).toBe('unsupported');
+    expect(initialPromptMode('custom')).toBe('unsupported');
+    expect(initialPromptMode('pi')).toBe('unsupported');
     expect(
       personSessionOptions(person, { ...provider, id: 'cursor' }, undefined, '/work/project', 'project', 'task')?.args,
     ).toEqual([]);

@@ -6391,6 +6391,18 @@ export interface components {
             permission_mode: "ask" | "accept-edits" | "plan" | "bypass";
             /** @description Must be true to create a session in bypass mode; the choice is audited. */
             confirm_bypass?: boolean;
+            /** @description Optional Person ID bound to this session. */
+            person_id?: string;
+            /** @enum {string} */
+            harness?: "veasel" | "claude-code" | "codex" | "opencode" | "agy" | "copilot-cli" | "cursor-agent" | "muse" | "pi" | "goose" | "aider" | "qwen-code" | "custom";
+            /** @description Single executable token when harness is custom. */
+            custom_command?: string;
+            cli_flags?: string[];
+            system_prompt?: string;
+            permissions?: components["schemas"]["PersonPermissions"];
+            skills?: string[];
+            mcp_servers?: string[];
+            budget?: components["schemas"]["PersonBudget"];
         };
         /** @description At least one of title, preferred_provider/preferred_model, permission_mode. */
         UpdateSession: {
@@ -6432,15 +6444,27 @@ export interface components {
             last_provider: string;
             /** @description Model of the latest completed turn; empty before the first completed turn. */
             last_model: string;
+            person_id?: string;
+            harness?: string;
+            custom_command?: string;
+            cli_flags?: string[];
+            system_prompt?: string;
+            permissions?: components["schemas"]["PersonPermissions"];
+            skills?: string[];
+            mcp_servers?: string[];
+            budget?: components["schemas"]["PersonBudget"];
         };
         ProviderCliStatus: {
             id: string;
             name: string;
             exec: string;
+            binary_names: string[];
+            version_args: string[];
             protocol: string;
             installed: boolean;
             version: string;
             auth_probe_present: boolean;
+            auth_check: string[];
             /** @enum {string} */
             auth_state: "verified" | "signed-out" | "probe-present" | "probe-missing" | "unknown";
             /** @description Safe provider-native login method label; never an account identifier. */
@@ -6451,7 +6475,15 @@ export interface components {
             auth_error: string;
             permission_modes: string[];
             session_resume_verified: boolean;
+            supports_streaming_json: boolean;
+            supports_session_resume: boolean;
+            supports_mcp: boolean;
+            supports_approvals: boolean;
+            /** @enum {string} */
+            status: "verified" | "experimental" | "blocked";
             usage_reporting: string;
+            launchable: boolean;
+            launch_reason: string;
         };
         GlobalUsageSummary: {
             sessions: number;
@@ -7091,27 +7123,111 @@ export interface components {
             trust_gate: string;
             steps: Record<string, never>[];
         };
+        PersonAvatar: {
+            character?: string;
+            accent?: string;
+            sprite?: string;
+            outfit?: string;
+            hat?: string;
+            accessory?: string;
+        };
+        PersonPermissions: {
+            allow_tools?: string[];
+            deny_tools?: string[];
+            allow_auto_edit?: boolean;
+            allow_autonomous?: boolean;
+        };
+        PersonBudget: {
+            max_tokens?: number;
+            max_cost_usd?: number;
+            max_seconds?: number;
+        };
+        PersonImportSource: {
+            spec: string;
+            id?: string;
+            review_required: boolean;
+            auto_spawn: boolean;
+            auto_install: boolean;
+            live_sync: boolean;
+            original_character?: string;
+            original_accent?: string;
+        };
         Person: {
-            schema: string;
+            spec: string;
             id: string;
             name: string;
-            role?: string;
-            archived?: boolean;
+            role: string;
+            goal: string;
+            notes?: string;
+            archived: boolean;
+            definition_id?: string;
+            avatar?: components["schemas"]["PersonAvatar"];
+            /** @enum {string} */
+            harness?: "veasel" | "claude-code" | "codex" | "opencode" | "agy" | "copilot-cli" | "cursor-agent" | "muse" | "pi" | "goose" | "aider" | "qwen-code" | "custom";
+            custom_command?: string;
+            cli_flags?: string[];
+            system_prompt?: string;
+            preferred_provider?: string;
+            preferred_model?: string;
+            /** @enum {string} */
+            permission_mode?: "ask" | "accept-edits" | "plan" | "bypass";
+            permissions?: components["schemas"]["PersonPermissions"];
+            capabilities?: string[];
+            skills?: string[];
+            mcp_servers?: string[];
+            studio_bindings?: string[];
+            project_bindings?: string[];
+            /** @enum {string} */
+            isolation?: "inherited" | "worktree" | "session";
+            budget?: components["schemas"]["PersonBudget"];
+            import_source?: components["schemas"]["PersonImportSource"];
         };
         PersonBindings: {
-            schema?: string;
+            spec?: string;
             roles?: Record<string, never>;
             studios?: Record<string, never>;
         };
         PersonSession: {
             id: string;
-            person_id: string;
             workspace: string;
-            kind: string;
+            person_id: string;
+            person: string;
+            role: string;
+            project_id: string;
+            cwd: string;
+            provider: string;
+            model: string;
             session_id?: string;
             pty_id?: string;
-            status: string;
-            started_at?: string;
+            /** @enum {string} */
+            status: "launching" | "running" | "completed" | "failed" | "stopped" | "timed_out" | "interrupted";
+            started_at: string;
+            ended_at: string;
+            exit_code: number;
+        };
+        PersonStartRequest: {
+            workspace?: string;
+            directory?: string;
+            project_id?: string;
+            provider?: string;
+            model?: string;
+            harness?: string;
+            custom_command?: string;
+            cli_flags?: string[];
+            system_prompt?: string;
+            /** @enum {string} */
+            permission_mode?: "ask" | "accept-edits" | "plan" | "bypass";
+            permissions?: components["schemas"]["PersonPermissions"];
+            skills?: string[];
+            mcp_servers?: string[];
+            budget?: components["schemas"]["PersonBudget"];
+            confirm_bypass?: boolean;
+            pty_id?: string;
+        };
+        PersonStartResponse: {
+            ok: boolean;
+            session: components["schemas"]["PersonSession"];
+            veasel_session: components["schemas"]["Session"];
         };
         PersistentIntent: {
             id: string;
@@ -11429,7 +11545,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        people: components["schemas"]["Person"][];
+                    };
+                };
             };
         };
     };
@@ -11442,16 +11563,26 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    directory?: string;
+                    confirm_bypass?: boolean;
+                    person?: components["schemas"]["Person"];
+                };
             };
         };
         responses: {
             /** @description Created person record. */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -11559,7 +11690,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        sessions: components["schemas"]["PersonSession"][];
+                    };
+                };
             };
         };
     };
@@ -11577,11 +11713,16 @@ export interface operations {
         };
         responses: {
             /** @description Recorded person runtime session. */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        session: components["schemas"]["PersonSession"];
+                    };
+                };
             };
         };
     };
@@ -11631,7 +11772,10 @@ export interface operations {
     };
     getPerson: {
         parameters: {
-            query?: never;
+            query?: {
+                workspace?: string;
+                directory?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -11645,7 +11789,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -11660,7 +11809,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    directory?: string;
+                    confirm_bypass?: boolean;
+                    person?: components["schemas"]["Person"];
+                };
             };
         };
         responses: {
@@ -11669,7 +11823,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -11689,7 +11848,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -11709,7 +11873,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -11724,12 +11893,28 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": components["schemas"]["PersonStartRequest"];
             };
         };
         responses: {
-            /** @description Registered live person runtime session bound to an explicit chat or PTY session. */
-            200: {
+            /** @description Registered live person runtime session bound to an explicit canonical Veasel session. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonStartResponse"];
+                };
+            };
+            /** @description Invalid person session launch preferences. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Selected provider or permission mode is unavailable or unsupported. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17697,7 +17882,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        people: components["schemas"]["Person"][];
+                    };
+                };
             };
         };
     };
@@ -17710,16 +17900,26 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    directory?: string;
+                    confirm_bypass?: boolean;
+                    person?: components["schemas"]["Person"];
+                };
             };
         };
         responses: {
             /** @description Created person record. */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -17827,7 +18027,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        sessions: components["schemas"]["PersonSession"][];
+                    };
+                };
             };
         };
     };
@@ -17845,11 +18050,16 @@ export interface operations {
         };
         responses: {
             /** @description Recorded person runtime session. */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        session: components["schemas"]["PersonSession"];
+                    };
+                };
             };
         };
     };
@@ -17899,7 +18109,10 @@ export interface operations {
     };
     getPerson: {
         parameters: {
-            query?: never;
+            query?: {
+                workspace?: string;
+                directory?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -17913,7 +18126,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -17928,7 +18146,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    directory?: string;
+                    confirm_bypass?: boolean;
+                    person?: components["schemas"]["Person"];
+                };
             };
         };
         responses: {
@@ -17937,7 +18160,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -17957,7 +18185,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -17977,7 +18210,12 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        person: components["schemas"]["Person"];
+                    };
+                };
             };
         };
     };
@@ -17992,12 +18230,28 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": components["schemas"]["PersonStartRequest"];
             };
         };
         responses: {
-            /** @description Registered live person runtime session bound to an explicit chat or PTY session. */
-            200: {
+            /** @description Registered live person runtime session bound to an explicit canonical Veasel session. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonStartResponse"];
+                };
+            };
+            /** @description Invalid person session launch preferences. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Selected provider or permission mode is unavailable or unsupported. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

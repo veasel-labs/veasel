@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
+import type { Person, PersonStartResponse } from '../../lib/api/contracts';
+import { personNpcAppearance } from '../people/avatar';
 import {
   CREATIVE_STUDIO_WORKSTATIONS,
   FORGE_STATIONS,
@@ -8,14 +10,18 @@ import {
   type DioramaSceneId,
 } from './dioramaConfig';
 import {
+  appearanceFromArchetype,
   statusLabelForAgent,
   toneForAgentStatus,
   type CreativePresenceSeat,
   type DioramaSelection,
   type LiveAgentSeat,
+  type StandbyNpcSeat,
   type WorldDioramaSnapshot,
 } from './dioramaTypes';
 import type { PendingApprovalItem } from '../mission-control/missionControlApi';
+import { WorldNpcCharacter } from './WorldNpcCharacter';
+import { WorldNpcChatDrawer } from './WorldNpcChatDrawer';
 import styles from './worldDiorama.module.css';
 
 export interface DioramaInspectorProps {
@@ -23,12 +29,17 @@ export interface DioramaInspectorProps {
   scene: DioramaSceneId;
   agents: readonly LiveAgentSeat[];
   creativeSeats: readonly CreativePresenceSeat[];
+  standbyNpcs?: readonly StandbyNpcSeat[];
+  people?: readonly Person[];
+  workspace?: string;
   snapshot: WorldDioramaSnapshot;
   detectedToolLabels: readonly string[];
   href: (path: string, extra?: Record<string, string>) => string;
   onClose: () => void;
   onSelectScene: (scene: DioramaSceneId) => void;
   onDecideApproval: (approval: PendingApprovalItem, decision: 'approve' | 'reject') => Promise<void>;
+  onPersonSessionStarted?: (res: PersonStartResponse) => void;
+  onRefreshWorld?: () => void;
 }
 
 export function DioramaInspector({
@@ -36,12 +47,17 @@ export function DioramaInspector({
   scene,
   agents,
   creativeSeats,
+  standbyNpcs = [],
+  people = [],
+  workspace = '',
   snapshot,
   detectedToolLabels,
   href,
   onClose,
   onSelectScene,
   onDecideApproval,
+  onPersonSessionStarted,
+  onRefreshWorld,
 }: DioramaInspectorProps) {
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
@@ -68,6 +84,8 @@ export function DioramaInspector({
     const activeGoals = snapshot.goals.slice(0, 3);
     const teamworkTasks = agent.teamwork?.snapshot.tasks ?? [];
     const activeTasks = teamworkTasks.filter((task) => task.status !== 'completed').slice(0, 3);
+    const appearance = agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
+    const npcState = tone === 'urgent' ? 'attention' : tone === 'working' || tone === 'review' ? 'working' : 'idle';
 
     return (
       <aside
@@ -77,18 +95,12 @@ export function DioramaInspector({
       >
         <div className={styles.inspectorHeader}>
           <div className={styles.inspectorIdentity}>
-            <span className={styles.inspectorPortraitFrame}>
-              <img
-                src={agent.archetype.portrait}
-                alt={agent.archetype.name}
-                width={52}
-                height={52}
-                className={styles.inspectorPortraitImg}
-              />
+            <span className={styles.inspectorNpcFrame}>
+              <WorldNpcCharacter appearance={appearance} state={npcState} facing="right" size="preview" />
             </span>
             <div className={styles.inspectorTitleBlock}>
               <span className={styles.inspectorEyebrow}>
-                {agent.archetype.name} · {agent.thread.provider}
+                {agent.person?.role || agent.archetype.name} · {agent.person?.harness || agent.thread.provider}
               </span>
               <h2 className={styles.inspectorTitle}>{agent.title}</h2>
               <span className={styles.statusChip} data-tone={tone}>
@@ -221,10 +233,30 @@ export function DioramaInspector({
           )}
         </section>
 
+        <WorldNpcChatDrawer
+          npcName={agent.title}
+          npcRole={agent.person?.role || agent.archetype.name}
+          personId={agent.personId}
+          person={agent.person}
+          threadId={agent.id}
+          workspace={workspace || agent.thread.workspace || agent.thread.cwd}
+          projectId={agent.projectName || undefined}
+          harness={agent.person?.harness}
+          provider={agent.thread.provider}
+          model={modelLabel}
+          onSessionStarted={onPersonSessionStarted}
+          onRefreshParent={onRefreshWorld}
+        />
+
         <div className={styles.inspectorActions}>
           <Link className={styles.primaryActionBtn} to={href('/focus', { thread: agent.id })}>
             Open in Focus
           </Link>
+          {agent.personId ? (
+            <Link className={styles.secondaryActionBtn} to={href('/people')}>
+              Edit Person
+            </Link>
+          ) : null}
           {agent.projectName ? (
             <Link
               className={styles.secondaryActionBtn}
@@ -430,6 +462,7 @@ export function DioramaInspector({
     const seat = creativeSeats.find((item) => item.id === selection.seatId);
     if (!seat) return null;
     const desk = CREATIVE_STUDIO_WORKSTATIONS.find((ws) => ws.id === seat.workstationId);
+    const appearance = seat.appearance ?? appearanceFromArchetype(desk?.archetype ?? 'implementer', seat.accent);
     return (
       <aside
         className={styles.inspectorPanel}
@@ -438,8 +471,8 @@ export function DioramaInspector({
       >
         <div className={styles.inspectorHeader}>
           <div className={styles.inspectorIdentity}>
-            <span className={styles.inspectorPortraitFrame}>
-              <img src={seat.portrait} alt={seat.name} width={52} height={52} className={styles.inspectorPortraitImg} />
+            <span className={styles.inspectorNpcFrame}>
+              <WorldNpcCharacter appearance={appearance} state="working" facing="right" size="preview" />
             </span>
             <div className={styles.inspectorTitleBlock}>
               <span className={styles.inspectorEyebrow}>
@@ -487,10 +520,25 @@ export function DioramaInspector({
           ) : null}
         </dl>
 
+        <WorldNpcChatDrawer
+          npcName={seat.name}
+          npcRole={seat.role}
+          personId={seat.personId}
+          person={seat.person}
+          threadId={seat.threadId}
+          workspace={workspace}
+          projectId={seat.projectId}
+          harness={seat.person?.harness}
+          provider={seat.runner}
+          model={seat.person?.preferred_model}
+          onSessionStarted={onPersonSessionStarted}
+          onRefreshParent={onRefreshWorld}
+        />
+
         <div className={styles.inspectorActions}>
           {seat.threadId ? (
             <Link className={styles.primaryActionBtn} to={href('/focus', { thread: seat.threadId })}>
-              Open Thread
+              Open in Focus
             </Link>
           ) : null}
           {seat.projectId ? (
@@ -498,11 +546,11 @@ export function DioramaInspector({
               className={styles.secondaryActionBtn}
               to={href(`/projects/${encodeURIComponent(seat.projectId)}`, { project: seat.projectId })}
             >
-              Project Artifacts
+              Project Workbench
             </Link>
           ) : null}
           <Link className={styles.secondaryActionBtn} to={href('/people')}>
-            Open People
+            Edit Person
           </Link>
           {seat.workstationId === 'social-dispatch-desk' ? (
             <Link className={styles.secondaryActionBtn} to={href('/social')}>
@@ -513,6 +561,106 @@ export function DioramaInspector({
               Open Creative
             </Link>
           )}
+        </div>
+      </aside>
+    );
+  }
+
+  if (selection.kind === 'standby-npc') {
+    const npc = standbyNpcs.find((item) => item.id === selection.personId);
+    const person = npc?.person ?? people.find((item) => item.id === selection.personId);
+    if (!person) return null;
+
+    const appearance = npc?.appearance ?? personNpcAppearance(person);
+    const harness = npc?.harness ?? person.harness ?? 'veasel';
+    const provider = npc?.provider ?? person.preferred_provider ?? 'default';
+    const model = npc?.model ?? person.preferred_model ?? 'default';
+    const projectId = npc?.projectId ?? person.project_bindings?.[0];
+
+    return (
+      <aside
+        className={styles.inspectorPanel}
+        aria-label={`Person inspector: ${person.name}`}
+        data-testid="diorama-inspector"
+      >
+        <div className={styles.inspectorHeader}>
+          <div className={styles.inspectorIdentity}>
+            <span className={styles.inspectorNpcFrame}>
+              <WorldNpcCharacter appearance={appearance} state="idle" facing="right" standby size="preview" />
+            </span>
+            <div className={styles.inspectorTitleBlock}>
+              <span className={styles.inspectorEyebrow}>
+                {person.role} · {harness}
+              </span>
+              <h2 className={styles.inspectorTitle}>{person.name}</h2>
+              <span className={styles.statusChip} data-tone="idle">
+                Standby · Idle
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={styles.inspectorClose}
+            onClick={onClose}
+            aria-label="Close inspector"
+            title="Close inspector (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+
+        {person.goal ? <p className={styles.inspectorDescription}>{person.goal}</p> : null}
+
+        <dl className={styles.inspectorStats}>
+          <div>
+            <dt>Harness</dt>
+            <dd>{harness}</dd>
+          </div>
+          <div>
+            <dt>Provider / Model</dt>
+            <dd>
+              {provider} · {model}
+            </dd>
+          </div>
+          <div>
+            <dt>Permission Mode</dt>
+            <dd>{person.permission_mode ?? 'ask'}</dd>
+          </div>
+          <div>
+            <dt>Station Room</dt>
+            <dd>{selection.scene}</dd>
+          </div>
+        </dl>
+
+        <WorldNpcChatDrawer
+          npcName={person.name}
+          npcRole={person.role}
+          personId={person.id}
+          person={person}
+          workspace={workspace}
+          projectId={projectId}
+          harness={harness}
+          provider={provider}
+          model={model}
+          onSessionStarted={onPersonSessionStarted}
+          onRefreshParent={onRefreshWorld}
+        />
+
+        <div className={styles.inspectorActions}>
+          <Link className={styles.primaryActionBtn} to={href('/people')}>
+            Edit Person
+          </Link>
+          <Link className={styles.secondaryActionBtn} to={href('/focus')}>
+            Open in Focus
+          </Link>
+          {projectId ? (
+            <Link
+              className={styles.secondaryActionBtn}
+              to={href(`/projects/${encodeURIComponent(projectId)}`, { project: projectId })}
+            >
+              Project Workbench
+            </Link>
+          ) : null}
         </div>
       </aside>
     );

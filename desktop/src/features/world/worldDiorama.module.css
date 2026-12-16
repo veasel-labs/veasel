@@ -672,6 +672,127 @@
   text-overflow: ellipsis;
 }
 
+/* ---------- Full-Body HD-2D Animated NPC Sprites ---------- */
+
+.npcCharacterPin {
+  animation: none;
+  transform: translate(-50%, -74%);
+  z-index: 6;
+  transition:
+    left 140ms linear,
+    top 140ms linear,
+    transform 140ms ease;
+}
+
+.npcCharacterPin:hover,
+.npcCharacterPin[data-selected='true'] {
+  z-index: 9;
+  transform: translate(-50%, -77%) scale(1.04);
+}
+
+.npcCharacterPin[data-standby='true'] {
+  opacity: 0.92;
+}
+
+.npcSpriteRoot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.68));
+}
+
+.npcSvg {
+  display: block;
+  overflow: visible;
+  image-rendering: pixelated;
+}
+
+.npcSpriteRoot[data-facing='left'] .npcFacingGroup {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scaleX(-1);
+}
+
+.npcAuraRing {
+  opacity: 0.35;
+}
+
+.npcSpriteRoot[data-standby='true'] .npcAuraRing {
+  opacity: 0.16;
+  stroke-dasharray: 2 2;
+}
+
+.npcSpriteRoot[data-npc-state='idle'] .npcBodyBob {
+  animation: npc-breathe 2.4s ease-in-out infinite;
+  transform-origin: 16px 36px;
+}
+
+.npcSpriteRoot[data-npc-state='idle'] .npcPropGlint {
+  animation: npc-glint 2.2s ease-in-out infinite;
+}
+
+.npcSpriteRoot[data-npc-state='walk'] .npcBodyBob {
+  animation: npc-walk-bounce 0.38s steps(2) infinite;
+  transform-origin: 16px 36px;
+}
+
+.npcSpriteRoot[data-npc-state='walk'] .npcLegLeft {
+  animation: npc-stride-left 0.38s steps(2) infinite;
+  transform-origin: 13px 27px;
+}
+
+.npcSpriteRoot[data-npc-state='walk'] .npcLegRight {
+  animation: npc-stride-right 0.38s steps(2) infinite;
+  transform-origin: 19px 27px;
+}
+
+.npcSpriteRoot[data-npc-state='walk'] .npcArmLeft {
+  animation: npc-stride-right 0.38s steps(2) infinite;
+  transform-origin: 9px 17px;
+}
+
+.npcSpriteRoot[data-npc-state='walk'] .npcArmRight {
+  animation: npc-stride-left 0.38s steps(2) infinite;
+  transform-origin: 23px 17px;
+}
+
+.npcSpriteRoot[data-npc-state='working'] .npcBodyBob {
+  animation: npc-breathe 1.3s ease-in-out infinite;
+  transform-origin: 16px 36px;
+}
+
+.npcSpriteRoot[data-npc-state='working'] .npcArmRight {
+  animation: npc-work-arm 0.55s steps(2) infinite;
+  transform-origin: 23px 18px;
+}
+
+.npcSpriteRoot[data-npc-state='working'] .npcAuraRing {
+  opacity: 0.9;
+  animation: npc-work-ring 1.4s ease-in-out infinite;
+  transform-origin: 16px 37px;
+}
+
+.npcSpriteRoot[data-npc-state='working'] .npcSparkA {
+  animation: npc-spark 0.8s steps(2) infinite;
+}
+
+.npcSpriteRoot[data-npc-state='working'] .npcSparkB {
+  animation: npc-spark 0.8s steps(2) 0.4s infinite;
+}
+
+.npcSpriteRoot[data-npc-state='attention'] .npcAttentionBeacon {
+  animation: npc-attention-beacon 1.1s ease-in-out infinite;
+  transform-origin: 16px 2px;
+}
+
+.npcSpriteRoot[data-npc-state='attention'] .npcAuraRing {
+  stroke: var(--diorama-urgent);
+  opacity: 0.92;
+  animation: npc-work-ring 1.1s ease-in-out infinite;
+  transform-origin: 16px 37px;
+}
+
 .workstationMarker {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -839,6 +960,17 @@
   border: 2px solid var(--diorama-gold);
   background: #0d1017;
   overflow: hidden;
+  flex-shrink: 0;
+}
+
+.inspectorNpcFrame {
+  width: 58px;
+  height: 68px;
+  border-radius: 8px;
+  border: 2px solid var(--diorama-gold);
+  background: radial-gradient(circle at 50% 65%, rgba(229, 169, 76, 0.16), #0d1017 75%);
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
 }
 
@@ -1131,6 +1263,119 @@
   border-top: 1px solid rgba(229, 169, 76, 0.2);
 }
 
+/* ---------- In-Map NPC Chat Drawer ---------- */
+
+.npcChatSection {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: rgba(9, 12, 18, 0.84);
+  border: 1px solid rgba(229, 169, 76, 0.3);
+}
+
+.npcChatHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.npcChatStatusTag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--diorama-ink-muted);
+}
+
+.npcChatStatusTag[data-active='true'] {
+  background: rgba(74, 222, 128, 0.16);
+  color: #bbf7d0;
+}
+
+.npcChatMeta {
+  margin: 0;
+  font-size: 0.7rem;
+  color: var(--diorama-ink-muted);
+}
+
+.npcChatLog {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 170px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+.npcChatPlaceholder {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--diorama-ink-muted);
+}
+
+.npcChatTurn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.npcChatTurn[data-role='user'] {
+  background: rgba(229, 169, 76, 0.12);
+  border-color: rgba(229, 169, 76, 0.32);
+}
+
+.npcChatRole {
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--diorama-gold-bright);
+}
+
+.npcChatText {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.42;
+  color: var(--diorama-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.npcChatForm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.npcChatInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(229, 169, 76, 0.36);
+  background: rgba(14, 17, 24, 0.96);
+  color: var(--diorama-ink);
+  font-size: 0.76rem;
+}
+
+.npcChatInput::placeholder {
+  color: var(--diorama-ink-subtle);
+}
+
+.npcChatInput:focus-visible {
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 1px;
+}
+
 .primaryActionBtn,
 .secondaryActionBtn {
   display: inline-flex;
@@ -1394,12 +1639,118 @@
   }
 }
 
+@keyframes npc-breathe {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-0.8px);
+  }
+}
+
+@keyframes npc-walk-bounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-1.8px);
+  }
+}
+
+@keyframes npc-stride-left {
+  0%,
+  100% {
+    transform: rotate(-14deg);
+  }
+  50% {
+    transform: rotate(14deg);
+  }
+}
+
+@keyframes npc-stride-right {
+  0%,
+  100% {
+    transform: rotate(14deg);
+  }
+  50% {
+    transform: rotate(-14deg);
+  }
+}
+
+@keyframes npc-work-arm {
+  0%,
+  100% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+}
+
+@keyframes npc-work-ring {
+  0%,
+  100% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes npc-glint {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes npc-spark {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes npc-attention-beacon {
+  0%,
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 0.5;
+    transform: translateY(-2px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .heroStatusDot[data-tone='urgent'],
   .urgentPulseDot,
   .speechDot[data-tone='urgent'],
   .forgeMarker[data-tone='working'] .forgePulse,
-  .agentToken {
+  .agentToken,
+  .npcSpriteRoot .npcBodyBob,
+  .npcSpriteRoot .npcLegLeft,
+  .npcSpriteRoot .npcLegRight,
+  .npcSpriteRoot .npcArmLeft,
+  .npcSpriteRoot .npcArmRight,
+  .npcSpriteRoot .npcAuraRing,
+  .npcSpriteRoot .npcPropGlint,
+  .npcSpriteRoot .npcSparkA,
+  .npcSpriteRoot .npcSparkB,
+  .npcSpriteRoot .npcAttentionBeacon {
     animation: none;
   }
 
@@ -1408,6 +1759,7 @@
   .buildingHalo,
   .buildingPlate,
   .agentTokenFrame,
+  .npcCharacterPin,
   .workstationMarker,
   .hotbarSlot {
     transition: none;
@@ -1418,7 +1770,17 @@
 :global([data-motion='reduced']) .urgentPulseDot,
 :global([data-motion='reduced']) .speechDot[data-tone='urgent'],
 :global([data-motion='reduced']) .forgeMarker[data-tone='working'] .forgePulse,
-:global([data-motion='reduced']) .agentToken {
+:global([data-motion='reduced']) .agentToken,
+:global([data-motion='reduced']) .npcSpriteRoot .npcBodyBob,
+:global([data-motion='reduced']) .npcSpriteRoot .npcLegLeft,
+:global([data-motion='reduced']) .npcSpriteRoot .npcLegRight,
+:global([data-motion='reduced']) .npcSpriteRoot .npcArmLeft,
+:global([data-motion='reduced']) .npcSpriteRoot .npcArmRight,
+:global([data-motion='reduced']) .npcSpriteRoot .npcAuraRing,
+:global([data-motion='reduced']) .npcSpriteRoot .npcPropGlint,
+:global([data-motion='reduced']) .npcSpriteRoot .npcSparkA,
+:global([data-motion='reduced']) .npcSpriteRoot .npcSparkB,
+:global([data-motion='reduced']) .npcSpriteRoot .npcAttentionBeacon {
   animation: none;
 }
 
@@ -1427,6 +1789,7 @@
 :global([data-motion='reduced']) .buildingHalo,
 :global([data-motion='reduced']) .buildingPlate,
 :global([data-motion='reduced']) .agentTokenFrame,
+:global([data-motion='reduced']) .npcCharacterPin,
 :global([data-motion='reduced']) .workstationMarker,
 :global([data-motion='reduced']) .hotbarSlot {
   transition: none;

@@ -90,7 +90,7 @@ fn test_codex_native_auth_status_uses_only_known_account_modes() {
 	assert trailing_data.error == 'unrecognized-status-response'
 }
 
-fn test_cursor_status_auth_is_parsed_without_enabling_launch() {
+fn test_cursor_status_auth_gates_launchable_on_is_authenticated() {
 	spec := provider_cli_by_id('cursor-agent') or { panic('missing Cursor Agent spec') }
 	logged_in := provider_cli_auth_result(spec, 0, '{"isAuthenticated":true}')
 	assert logged_in.state == 'verified'
@@ -99,10 +99,28 @@ fn test_cursor_status_auth_is_parsed_without_enabling_launch() {
 	assert logged_out.state == 'signed-out'
 	malformed := provider_cli_auth_result(spec, 0, '{"authenticated":true}')
 	assert malformed.error == 'unrecognized-status-response'
-	status := provider_cli_status_with_auth(spec, '/usr/bin/cursor-agent', '2026.09.15-d2fe57e', false, logged_in)
-	assert status.auth_state == 'verified'
-	assert status.launchable == false
-	assert status.launch_reason.contains('authenticate(cursor_login)')
+	ready_status := provider_cli_status_with_auth(spec, '/usr/bin/cursor-agent', '2026.09.15-d2fe57e', false, logged_in)
+	assert ready_status.auth_state == 'verified'
+	assert ready_status.launchable
+	assert provider_cli_is_ready(ready_status)
+	signed_out_status := provider_cli_status_with_auth(spec, '/usr/bin/cursor-agent', '2026.09.15-d2fe57e', false, logged_out)
+	assert signed_out_status.auth_state == 'signed-out'
+	assert !signed_out_status.launchable
+	assert !provider_cli_is_ready(signed_out_status)
+}
+
+fn test_agy_multi_path_auth_probe_candidates() {
+	agy := provider_cli_by_id('agy') or { panic('missing agy spec') }
+	paths := provider_cli_auth_probe_paths(agy)
+	assert paths == [
+		'~/.gemini/antigravity-cli/antigravity-oauth-token',
+		'~/.gemini/antigravity/oauth_creds.json',
+		'~/.gemini/oauth_creds.json',
+	]
+	status := provider_cli_status_from_probe(agy, '/usr/bin/agy', '1.5.30', true)
+	assert status.auth_probe_present
+	assert status.auth_state == 'probe-present'
+	assert status.launchable
 }
 
 fn test_codex_native_auth_status_accepts_exact_response_from_stderr_only() {

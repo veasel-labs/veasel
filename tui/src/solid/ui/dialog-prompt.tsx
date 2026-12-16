@@ -13,6 +13,8 @@ export type DialogPromptProps = {
   value?: string
   confirmLabel?: string
   secret?: boolean
+  /** When true, Esc / submit pops only this prompt instead of clearing the dialog stack. */
+  stacked?: boolean
   /** Return false to keep the prompt open when the value is invalid. */
   onConfirm?: (value: string) => unknown
   onCancel?: () => void
@@ -26,12 +28,13 @@ export function DialogPrompt(props: DialogPromptProps) {
 
   const submit = () => {
     if (props.onConfirm?.(draft()) === false) return
-    dialog.clear()
+    if (props.stacked) dialog.pop()
+    else dialog.clear()
   }
 
   const cancel = () => {
     props.onCancel?.()
-    dialog.clear()
+    if (!props.stacked) dialog.clear()
   }
 
   onMount(() => {

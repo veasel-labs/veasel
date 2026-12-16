@@ -32,6 +32,9 @@ describe('veasel Focus bridge mapping', () => {
     expect(toFocusProviderId('opencode')).toBe('opencode');
     expect(toFocusProviderId('muse')).toBe('muse');
     expect(toFocusProviderId('cursor-agent')).toBe('cursor-agent');
+    expect(toFocusProviderId('agy')).toBe('agy');
+    expect(toFocusProviderId('copilot-cli')).toBe('copilot-cli');
+    expect(toFocusProviderId('anthropic')).toBe('anthropic');
     // Unknown providers must never be silently presented as Claude.
     expect(toFocusProviderId(null)).toBe('unknown');
     expect(toFocusProviderId('something-else')).toBe('unknown');
@@ -493,10 +496,120 @@ describe('veasel Focus bridge HTTP behavior', () => {
   it('reports provider auth as unknown instead of ready', async () => {
     const bridge = createVeaselFocusBridge({ baseUrl: 'http://veasel.test', fetch: fakeFetch({}) });
     const providers = await bridge.providers();
-    expect(providers).toHaveLength(5);
-    expect(providers.map((provider) => provider.id)).toEqual(['claude', 'codex', 'opencode', 'muse', 'cursor-agent']);
+    expect(providers).toHaveLength(7);
+    expect(providers.map((provider) => provider.id)).toEqual([
+      'claude',
+      'codex',
+      'opencode',
+      'muse',
+      'cursor-agent',
+      'agy',
+      'copilot-cli',
+    ]);
     expect(providers.every((provider) => provider.auth === 'unknown')).toBe(true);
-    expect(providers.find((provider) => provider.id === 'cursor-agent')?.capabilities.sessions).toBe(false);
+  });
+
+  it('exposes launchable agy, copilot-cli, cursor-agent, and configured HTTP AI providers', async () => {
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: fakeFetch({
+        '/v1/providers/cli': [
+          {
+            id: 'agy',
+            name: 'Antigravity CLI',
+            exec: 'agy',
+            protocol: 'acp',
+            installed: true,
+            version: '1.5.30',
+            auth_probe_present: true,
+            auth_state: 'probe-present',
+            auth_method: '',
+            account_mode: '',
+            auth_error: '',
+            permission_modes: ['ask', 'accept-edits', 'plan', 'bypass'],
+            session_resume_verified: true,
+            usage_reporting: 'adapter-reported',
+            launchable: true,
+          },
+          {
+            id: 'copilot-cli',
+            name: 'GitHub Copilot CLI',
+            exec: 'copilot',
+            protocol: 'acp',
+            installed: true,
+            version: '0.0.400',
+            auth_probe_present: true,
+            auth_state: 'probe-present',
+            auth_method: '',
+            account_mode: '',
+            auth_error: '',
+            permission_modes: ['ask', 'bypass'],
+            session_resume_verified: false,
+            usage_reporting: 'not-published',
+            launchable: true,
+          },
+          {
+            id: 'cursor-agent',
+            name: 'Cursor Agent',
+            exec: 'cursor-agent',
+            protocol: 'cursor-stream-json',
+            installed: true,
+            version: '2026.09.15-d2fe57e',
+            auth_probe_present: true,
+            auth_state: 'verified',
+            auth_method: '',
+            account_mode: '',
+            auth_error: '',
+            permission_modes: ['ask', 'plan', 'bypass'],
+            session_resume_verified: false,
+            usage_reporting: 'unknown',
+            launchable: true,
+          },
+        ],
+        '/v1/config/model': {
+          active_provider: 'anthropic',
+          configured_providers: ['anthropic', 'openrouter'],
+          profiles: {
+            anthropic: { model: 'claude-sonnet-4-5', base_url: 'https://api.anthropic.com', api_key_saved: true },
+            openrouter: { model: 'openai/gpt-5', base_url: 'https://openrouter.ai/api/v1', api_key_saved: true },
+          },
+          providers: [
+            { id: 'anthropic', name: 'Anthropic', requires_api_key: true },
+            { id: 'openrouter', name: 'OpenRouter', requires_api_key: true },
+          ],
+        },
+        '/v1/config/models?provider=anthropic': {
+          provider: 'anthropic',
+          models: [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+        },
+      }),
+    });
+
+    const providers = await bridge.providers();
+    const agy = providers.find((p) => p.id === 'agy');
+    expect(agy?.installed).toBe(true);
+    expect(agy?.capabilities.sessions).toBe(true);
+    expect(agy?.launchBlocker).toBeNull();
+
+    const copilot = providers.find((p) => p.id === 'copilot-cli');
+    expect(copilot?.installed).toBe(true);
+    expect(copilot?.capabilities.sessions).toBe(true);
+
+    const cursor = providers.find((p) => p.id === 'cursor-agent');
+    expect(cursor?.installed).toBe(true);
+    expect(cursor?.auth).toBe('ready');
+    expect(cursor?.capabilities.sessions).toBe(true);
+    expect(cursor?.launchBlocker).toBeNull();
+
+    const anthropic = providers.find((p) => p.id === 'anthropic');
+    expect(anthropic?.category).toBe('http');
+    expect(anthropic?.auth).toBe('ready');
+    expect(anthropic?.capabilities.sessions).toBe(true);
+    expect(anthropic?.models[0]?.id).toBe('claude-sonnet-4-5');
+
+    const openrouter = providers.find((p) => p.id === 'openrouter');
+    expect(openrouter?.category).toBe('http');
+    expect(openrouter?.capabilities.sessions).toBe(true);
   });
 
   it('maps verified native sign-in while keeping file presence unverified', async () => {

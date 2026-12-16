@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { filterModelCatalog, filterModelProviders, formatLocalCliBadge, formatModelCatalogCostBadge, formatModelCatalogContextBadge, mergeProvidersWithLocalCli, moveProviderPickerScope, prioritizeModelProviders, providerConnectionGuidance, providerPickerScopeLabel, providerPickerScopes, safeModelCatalogText, type ModelCatalogEntry, type ModelProvider } from "./model-providers"
+import { filterModelCatalog, filterModelProviders, formatLocalCliBadge, formatModelCatalogCostBadge, formatModelCatalogContextBadge, mergeProvidersWithLocalCli, moveProviderPickerScope, PERSON_HARNESS_CATALOG, prioritizeModelProviders, providerConnectionGuidance, providerPickerScopeLabel, providerPickerScopes, safeModelCatalogText, type ModelCatalogEntry, type ModelProvider } from "./model-providers"
 
 const providers: ModelProvider[] = [
   { id: "meta", name: "Meta Model API", description: "Muse Wonder and Muse Spark · OpenAI Responses API", protocol: "openai-responses", base_url: "https://api.meta.ai/v1", environment_key: "MODEL_API_KEY", documentation_url: "https://dev.meta.ai/docs/coding-agents", requires_api_key: true },
@@ -159,6 +159,15 @@ describe("provider model picker", () => {
         requires_api_key: true,
       },
       {
+        id: "gemini",
+        name: "Google Gemini",
+        description: "Google Gemini HTTP API",
+        protocol: "gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta",
+        environment_key: "GEMINI_API_KEY",
+        requires_api_key: true,
+      },
+      {
         id: "opencode",
         name: "OpenCode",
         description: "OpenAI-compatible Chat Completions API",
@@ -200,35 +209,68 @@ describe("provider model picker", () => {
         launchable: true,
       },
       {
+        id: "agy",
+        name: "Antigravity CLI",
+        exec: "agy",
+        protocol: "acp",
+        installed: true,
+        version: "1.5.30",
+        auth_probe_present: true,
+        auth_state: "probe-present" as const,
+        permission_modes: ["ask", "accept-edits", "plan", "bypass"],
+        session_resume_verified: true,
+        usage_reporting: "adapter-reported",
+        launchable: true,
+      },
+      {
         id: "cursor-agent",
         name: "Cursor Agent",
         exec: "cursor-agent",
-        protocol: "acp",
+        protocol: "cursor-stream-json",
         installed: true,
         version: "2026.09",
-        auth_probe_present: false,
+        auth_probe_present: true,
         auth_state: "verified" as const,
-        permission_modes: [],
+        permission_modes: ["ask", "plan", "bypass"],
         session_resume_verified: false,
         usage_reporting: "unknown",
-        launchable: false,
-        launch_reason: "blocked until ACP auth is verified",
+        launchable: true,
       },
     ]
     const merged = mergeProvidersWithLocalCli(apiProviders, cliProviders, "claude-code", [])
     expect(merged.providers[0]?.id).toBe("claude-code")
     expect(merged.providers[0]?.protocol).toBe("installed-cli")
     expect(merged.providers.filter((item) => item.id === "opencode").length).toBe(1)
+    expect(merged.providers.some((item) => item.id === "gemini" && item.protocol === "gemini")).toBe(true)
     expect(merged.configuredProviders).toContain("claude-code")
     expect(merged.configuredProviders).toContain("opencode")
-    expect(merged.configuredProviders).not.toContain("cursor-agent")
+    expect(merged.configuredProviders).toContain("agy")
+    expect(merged.configuredProviders).toContain("cursor-agent")
 
     const localOnly = filterModelProviders(merged.providers, "", "local", new Set(merged.configuredProviders))
-    expect(localOnly.map((item) => item.id)).toEqual(["claude-code", "opencode", "cursor-agent"])
+    expect(localOnly.map((item) => item.id)).toEqual(["claude-code", "opencode", "agy", "cursor-agent"])
 
     expect(formatLocalCliBadge(cliProviders[0]!)).toBe("CLI · MAX")
     expect(formatLocalCliBadge(cliProviders[1]!)).toBe("CLI · ready")
-    expect(formatLocalCliBadge(cliProviders[2]!)).toBe("CLI · blocked")
+    expect(formatLocalCliBadge(cliProviders[2]!)).toBe("CLI · ready")
+    expect(formatLocalCliBadge(cliProviders[3]!)).toBe("CLI · verified")
     expect(providerConnectionGuidance(merged.providers[0]!)).toContain("no API key needed")
+    const agyEntry = merged.providers.find((item) => item.id === "agy")!
+    expect(providerConnectionGuidance(agyEntry)).toContain("agy acp")
+    expect(
+      providerConnectionGuidance({
+        ...agyEntry,
+        cli_status: { ...cliProviders[2]!, auth_state: "signed-out" },
+      }),
+    ).toContain("agy login")
+  })
+
+  test("exposes agy, copilot-cli, cursor-agent, and custom in PERSON_HARNESS_CATALOG without gemini-cli", () => {
+    const ids = PERSON_HARNESS_CATALOG.map((item) => item.id)
+    expect(ids).toContain("agy")
+    expect(ids).toContain("copilot-cli")
+    expect(ids).toContain("cursor-agent")
+    expect(ids).toContain("custom")
+    expect(ids).not.toContain("gemini-cli" as never)
   })
 })

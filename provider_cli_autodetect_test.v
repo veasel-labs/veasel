@@ -80,14 +80,24 @@ fn sample_cli_statuses() []ProviderCliStatus {
 			launchable:         true
 		},
 		ProviderCliStatus{
-			id:            'cursor-agent'
-			name:          'Cursor Agent'
-			exec:          'cursor-agent'
-			protocol:      'acp'
-			installed:     true
-			auth_state:    'verified'
-			launchable:    false
-			launch_reason: 'blocked until ACP auth is verified'
+			id:         'cursor-agent'
+			name:       'Cursor Agent'
+			exec:       'cursor-agent'
+			protocol:   'cursor-stream-json'
+			installed:  true
+			auth_state: 'verified'
+			launchable: true
+		},
+		ProviderCliStatus{
+			id:                 'agy'
+			name:               'Antigravity CLI'
+			exec:               'agy'
+			protocol:           'acp'
+			installed:          true
+			version:            '1.5.30'
+			auth_probe_present: true
+			auth_state:         'probe-present'
+			launchable:         true
 		},
 	]
 }
@@ -157,12 +167,13 @@ fn test_app_auto_detects_ready_local_cli_harness_by_default() {
 		assert view.active_provider == 'claude-code'
 		assert view.active_model == 'default'
 		assert view.active_provider_source == 'auto-cli'
-		assert view.cli_providers.len == 5
+		assert view.cli_providers.len == 6
 		assert 'claude-code' in view.configured_providers
 		assert 'codex' in view.configured_providers
 		assert 'opencode' in view.configured_providers
 		assert 'muse' in view.configured_providers
-		assert 'cursor-agent' !in view.configured_providers
+		assert 'cursor-agent' in view.configured_providers
+		assert 'agy' in view.configured_providers
 		assert !os.is_file(store.model_settings_path())
 
 		// Explicit opt-out disables auto-detection cleanly.
@@ -214,12 +225,21 @@ fn test_model_settings_persists_launchable_cli_harnesses_and_rejects_blocked_one
 	assert reloaded_view.active_provider == 'codex'
 	assert reloaded_view.profiles['codex'].model == 'default'
 
-	// Blocked CLI provider fails closed with its honest launch reason.
+	// Antigravity CLI (agy) persists cleanly as a launchable CLI harness.
+	state.update(ModelSettingsInput{
+		provider: 'agy'
+	}) or {
+		assert false, 'expected launchable CLI provider agy to save cleanly: ${err.msg()}'
+		return
+	}
+	assert state.view().active_provider == 'agy'
+
+	// Pi has permission_modes=[] and must fail closed.
 	if _ := state.update(ModelSettingsInput{
-		provider: 'cursor-agent'
+		provider: 'pi'
 		model:    'default'
 	}) {
-		assert false, 'cursor-agent must remain blocked until ACP auth/permissions are verified'
+		assert false, 'pi with empty permission_modes must remain blocked'
 	}
 }
 

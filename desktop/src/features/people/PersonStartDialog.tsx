@@ -1,16 +1,38 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { useModels, useProviders } from '../../data/catalog';
+import { useCliProviders, useModelSettings, useProviderModels } from '../../data/catalog';
 import { requireClient, useBackend } from '../../data/backend';
 import { useProjects } from '../../data/projects';
-import { errorMessage, type Person, type PersonSession } from '../../lib/api';
+import { PERSON_HARNESS_CATALOG, isReadyLocalCli } from '../../data/workspace-capabilities';
+import {
+  errorMessage,
+  type Person,
+  type PersonHarnessId,
+  type PersonPermissionMode,
+  type PersonSession,
+  type ProviderInfo,
+} from '../../lib/api';
 import { qk } from '../../lib/query/keys';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
-import { Button, ButtonRow, Dialog, Field, Panel, Select } from '../../ui';
-import { initialPromptMode, personInitialPrompt, personSessionOptions } from './personRunner';
+import { Button, ButtonRow, Dialog, Field, Panel, Select, TextInput } from '../../ui';
+import { initialPromptMode, isInteractiveCliRunner, personInitialPrompt, personSessionOptions } from './personRunner';
 import styles from './people.module.css';
+
+const ESCALATION_FLAGS = new Set([
+  '--dangerously-skip-permissions',
+  '--yolo',
+  '--allow-all-tools',
+  '--allow-all',
+  '--trust-all-tools',
+  '--force',
+  '-f',
+]);
+
+function hasEscalationFlags(flags?: readonly string[]): boolean {
+  return (flags ?? []).some((flag) => ESCALATION_FLAGS.has(flag.split('=')[0]!.trim().toLowerCase()));
+}
 
 export function PersonStartDialog({
   person,
@@ -28,27 +50,93 @@ export function PersonStartDialog({
   const queryClient = useQueryClient();
   const workspace = context.workspace || backend?.harness?.path || '';
   const [projectName, setProjectName] = useState('');
+  const [harness, setHarness] = useState<PersonHarnessId>('veasel');
   const [providerId, setProviderId] = useState('');
   const [modelName, setModelName] = useState('');
+  const [permissionMode, setPermissionMode] = useState<PersonPermissionMode>('ask');
+  const [confirmBypass, setConfirmBypass] = useState(false);
   const [task, setTask] = useState('');
   const [taskCopied, setTaskCopied] = useState(false);
   const [taskCopyError, setTaskCopyError] = useState<string | null>(null);
   const [acknowledgeUnenforcedPolicy, setAcknowledgeUnenforcedPolicy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
   const projectsQuery = useProjects(workspace);
-  const providersQuery = useProviders();
-  const modelsQuery = useModels();
+  const cliProvidersQuery = useCliProviders();
+  const modelSettingsQuery = useModelSettings();
 
   const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
-  const providers = useMemo(() => providersQuery.data?.providers ?? [], [providersQuery.data]);
-  const models = useMemo(() => modelsQuery.data?.models ?? [], [modelsQuery.data]);
-  const matchingModels = useMemo(() => models.filter((model) => model.runner === providerId), [models, providerId]);
-  const chosenProvider = providers.find((provider) => provider.id === providerId);
-  const chosenModel = matchingModels.find((model) => model.model === modelName);
-  const chosenProject = projects.find((project) => project.name === projectName);
+  const cliProviders = useMemo(() => cliProvidersQuery.data ?? [], [cliProvidersQuery.data]);
+  const modelSettings = modelSettingsQuery.data;
+
+  // Determine which provider to query models for
+  const modelLookupProvider = useMemo(() => {
+    if (providerId.trim()) return providerId.trim();
+    if (harness !== 'veasel' && harness !== 'custom') return harness;
+    return modelSettings?.active_provider || '';
+  }, [harness, modelSettings?.active_provider, providerId]);
+
+  const providerModelsQuery = useProviderModels(modelLookupProvider, {
+    enabled: person !== null && Boolean(modelLookupProvider) && harness !== 'custom',
+  });
+
+  const runnerOptions = useMemo(() => {
+    const items: Array<ProviderInfo & { group: 'cli' | 'http'; detail?: string }> = [];
+    const seen = new Set<string>();
+    for (const cli of cliProviders) {
+      seen.add(cli.id);
+      const launchable = cli.id === 'cursor-agent' ? cli.launchable === true : cli.launchable !== false;
+      items.push({
+        id: cli.id,
+        display_name: cli.name,
+        bin: cli.exec || undefined,
+        available: cli.installed && launchable,
+        group: 'cli',
+        detail: !cli.installed
+          ? 'not installed'
+          : !launchable
+            ? cli.launch_reason || 'blocked'
+            : isReadyLocalCli(cli)
+              ? 'CLI ready'
+              : cli.auth_state,
+      });
+    }
+    const configured = new Set(modelSettings?.configured_providers ?? []);
+    if (modelSettings?.active_provider) configured.add(modelSettings.active_provider);
+    for (const preset of modelSettings?.providers ?? []) {
+      if (seen.has(preset.id)) continue;
+      seen.add(preset.id);
+      const isConfigured = configured.has(preset.id) || !preset.requires_api_key;
+      items.push({
+        id: preset.id,
+        display_name: preset.name,
+        available: isConfigured,
+        group: 'http',
+        detail:
+          preset.id === modelSettings?.active_provider
+            ? 'active HTTP'
+            : isConfigured
+              ? 'configured HTTP'
+              : 'HTTP (needs key)',
+      });
+    }
+    return items;
+  }, [cliProviders, modelSettings]);
+
+  const effectiveRunnerId = providerId || (harness !== 'veasel' && harness !== 'custom' ? harness : '');
+  const chosenProvider = runnerOptions.find((provider) => provider.id === effectiveRunnerId);
+  const discoveredModels = useMemo(() => providerModelsQuery.data?.models ?? [], [providerModelsQuery.data]);
+  const chosenProject = projects.find((project) => project.name === projectName || project.id === projectName);
   const initialPrompt = person ? personInitialPrompt(person, task) : null;
   const canSendInitialPrompt = chosenProvider ? initialPromptMode(chosenProvider.id) !== 'unsupported' : false;
+  const isCustomOrHttp =
+    harness === 'custom' ||
+    (chosenProvider ? chosenProvider.group === 'http' : false) ||
+    !isInteractiveCliRunner(effectiveRunnerId, harness);
+
+  const needsBypassConfirmation = permissionMode === 'bypass' || hasEscalationFlags(person?.cli_flags);
+
   const unenforcedPersonPolicy = person
     ? [
         person.isolation && person.isolation !== 'inherited' ? `Isolation: ${person.isolation}` : null,
@@ -56,13 +144,18 @@ export function PersonStartDialog({
         person.budget?.max_cost_usd ? `Cost limit: $${person.budget.max_cost_usd.toFixed(2)}` : null,
       ].filter((item): item is string => item !== null)
     : [];
-  const needsPolicyAcknowledgement = Boolean(chosenProvider && chosenProject && unenforcedPersonPolicy.length > 0);
+  const needsPolicyAcknowledgement = Boolean(
+    !isCustomOrHttp && chosenProvider && chosenProject && unenforcedPersonPolicy.length > 0,
+  );
 
   useEffect(() => {
     if (!person) return;
-    setProjectName(previousSession?.project_id || '');
+    setProjectName(previousSession?.project_id || person.project_bindings?.[0] || '');
+    setHarness(person.harness ?? 'veasel');
     setProviderId(previousSession?.provider || person.preferred_provider || '');
     setModelName(previousSession?.model || person.preferred_model || '');
+    setPermissionMode(person.permission_mode ?? 'ask');
+    setConfirmBypass(false);
     setTask(person.goal);
     setTaskCopied(false);
     setTaskCopyError(null);
@@ -71,21 +164,22 @@ export function PersonStartDialog({
   }, [person, previousSession]);
 
   useEffect(() => {
-    if (!person || !projectsQuery.isSuccess || !providersQuery.isSuccess) return;
-    setProjectName((current) =>
-      projects.some((project) => project.name === current && project.status === 'ok')
-        ? current
-        : projects.find((project) => project.status === 'ok')?.name || '',
-    );
-    setProviderId((current) =>
-      providers.some((provider) => provider.id === current && provider.available && provider.id !== 'skeleton')
-        ? current
-        : providers.find((provider) => provider.available && provider.id !== 'skeleton')?.id || '',
-    );
-  }, [person, projects, providers, projectsQuery.isSuccess, providersQuery.isSuccess]);
+    if (!person || !projectsQuery.isSuccess) return;
+    setProjectName((current) => {
+      if (!current) return '';
+      const matched = projects.find(
+        (project) => (project.name === current || project.id === current) && project.status === 'ok',
+      );
+      return matched ? matched.name : '';
+    });
+  }, [person, projects, projectsQuery.isSuccess]);
 
   const beginCanonicalSession = async () => {
     if (!person || busy) return;
+    if (needsBypassConfirmation && !confirmBypass) {
+      setError('Confirm unrestricted bypass execution before starting.');
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
@@ -93,8 +187,18 @@ export function PersonStartDialog({
       const started = await api.startPersonSession(person.id, {
         workspace,
         ...(chosenProject ? { project_id: chosenProject.name } : projectName ? { project_id: projectName } : {}),
+        harness,
+        ...(person.custom_command ? { custom_command: person.custom_command } : {}),
+        ...(person.cli_flags?.length ? { cli_flags: person.cli_flags } : {}),
+        ...(person.system_prompt ? { system_prompt: person.system_prompt } : {}),
         ...(providerId ? { provider: providerId } : {}),
-        ...(modelName ? { model: modelName } : {}),
+        ...(modelName.trim() ? { model: modelName.trim() } : {}),
+        permission_mode: permissionMode,
+        ...(person.permissions ? { permissions: person.permissions } : {}),
+        ...(person.skills?.length ? { skills: person.skills } : {}),
+        ...(person.mcp_servers?.length ? { mcp_servers: person.mcp_servers } : {}),
+        ...(person.budget ? { budget: person.budget } : {}),
+        ...(needsBypassConfirmation ? { confirm_bypass: true } : {}),
       });
       await queryClient.invalidateQueries({ queryKey: qk.people.sessions(workspace) });
       onClose();
@@ -109,20 +213,23 @@ export function PersonStartDialog({
   };
 
   const beginPtySession = async () => {
-    if (!person || !chosenProvider || !chosenProject || busy) return;
+    if (!person || !chosenProvider || !chosenProject || busy || isCustomOrHttp) return;
     if (unenforcedPersonPolicy.length > 0 && !acknowledgeUnenforcedPolicy) return;
     setError(null);
+    const modelObj = modelName.trim()
+      ? { runner: chosenProvider.id, profile: 'selected', model: modelName.trim() }
+      : undefined;
     const options = personSessionOptions(
       person,
       chosenProvider,
-      chosenModel,
+      modelObj,
       chosenProject.target,
       chosenProject.name,
       task,
     );
     if (!options) {
       setError(
-        'This runner is not available for a local PTY session. Starting canonical Focus session instead is available.',
+        'This runner is not available for a local PTY session. Starting a canonical Focus session instead is recommended.',
       );
       return;
     }
@@ -134,7 +241,7 @@ export function PersonStartDialog({
         person_id: person.id,
         project_id: chosenProject.name,
         provider: chosenProvider.id,
-        model: chosenModel?.model ?? '',
+        model: modelName.trim(),
       });
       let session = null;
       try {
@@ -186,8 +293,10 @@ export function PersonStartDialog({
 
   const canStartPty = Boolean(
     terminals.available &&
+    !isCustomOrHttp &&
     chosenProject &&
     chosenProvider &&
+    chosenProvider.available &&
     (!needsPolicyAcknowledgement || acknowledgeUnenforcedPolicy),
   );
 
@@ -196,10 +305,23 @@ export function PersonStartDialog({
       open={person !== null}
       onClose={onClose}
       title={person ? `Start ${person.name}${previousSession ? ' again' : ''}` : 'Start Person'}
-      description="Starts a real PersonSession bound to a canonical Veasel session (/v1/people/:id/start) or local Desktop PTY."
+      description="Starts a real PersonSession bound to a canonical Veasel session (/v1/people/:id/start) with full harness, system prompt, permission, skill, MCP, and budget enforcement."
       size="wide"
       footer={
         <div className={styles.startFooter}>
+          {needsBypassConfirmation ? (
+            <label className={styles.policyAcknowledgement}>
+              <input
+                type="checkbox"
+                checked={confirmBypass}
+                onChange={(event) => setConfirmBypass(event.target.checked)}
+              />
+              <span>
+                Confirm bypass / unrestricted permission mode for {person?.name}. Commands and edits may execute without
+                asking.
+              </span>
+            </label>
+          ) : null}
           {needsPolicyAcknowledgement ? (
             <label className={styles.policyAcknowledgement}>
               <input
@@ -208,14 +330,14 @@ export function PersonStartDialog({
                 onChange={(event) => setAcknowledgeUnenforcedPolicy(event.target.checked)}
               />
               <span>
-                Start PTY without enforcing {unenforcedPersonPolicy.join(', ')}. This session will use the selected
-                project folder.
+                Start PTY without enforcing {unenforcedPersonPolicy.join(', ')}. Canonical Start Session enforces all
+                Person limits.
               </span>
             </label>
           ) : null}
           <ButtonRow>
             <Button onClick={onClose}>Cancel</Button>
-            {terminals.available ? (
+            {terminals.available && !isCustomOrHttp ? (
               <Button
                 variant="secondary"
                 busy={busy}
@@ -229,7 +351,7 @@ export function PersonStartDialog({
               variant="primary"
               busy={busy}
               busyLabel="Starting…"
-              disabled={!person || busy}
+              disabled={!person || busy || (needsBypassConfirmation && !confirmBypass)}
               onClick={() => void beginCanonicalSession()}
             >
               Start Session
@@ -255,7 +377,23 @@ export function PersonStartDialog({
                 </Select>
               )}
             </Field>
-            <Field label="Runner">
+            <Field label="Harness">
+              {(control) => (
+                <Select
+                  {...control}
+                  value={harness}
+                  onChange={(event) => setHarness(event.target.value as PersonHarnessId)}
+                >
+                  {PERSON_HARNESS_CATALOG.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                      {item.experimental ? ' (experimental)' : ''}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <Field label="Provider / Runner">
               {(control) => (
                 <Select
                   {...control}
@@ -265,33 +403,87 @@ export function PersonStartDialog({
                     setModelName('');
                   }}
                 >
-                  <option value="">{person.preferred_provider || 'Backend default runner'}</option>
-                  {providers.map((provider) => (
-                    <option
-                      key={provider.id}
-                      value={provider.id}
-                      disabled={!provider.available || provider.id === 'skeleton'}
-                    >
-                      {provider.id}
-                      {provider.available ? '' : ' · unavailable'}
-                    </option>
-                  ))}
+                  <option value="">
+                    {person.preferred_provider ||
+                      (harness !== 'veasel' && harness !== 'custom'
+                        ? `Harness (${harness})`
+                        : 'Backend active default')}
+                  </option>
+                  <optgroup label="CLI Harnesses">
+                    {runnerOptions
+                      .filter((p) => p.group === 'cli')
+                      .map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.display_name || provider.id}
+                          {provider.detail ? ` · ${provider.detail}` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="AI HTTP Providers">
+                    {runnerOptions
+                      .filter((p) => p.group === 'http')
+                      .map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.display_name || provider.id}
+                          {provider.detail ? ` · ${provider.detail}` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
                 </Select>
               )}
             </Field>
-            <Field label="Model" hint="Optional override.">
+            <Field label="Permission mode">
               {(control) => (
-                <Select {...control} value={modelName} onChange={(event) => setModelName(event.target.value)}>
-                  <option value="">{person.preferred_model || 'Runner default'}</option>
-                  {matchingModels.map((model) => (
-                    <option key={`${model.profile}:${model.model}`} value={model.model}>
-                      {model.profile} · {model.model}
-                    </option>
-                  ))}
+                <Select
+                  {...control}
+                  value={permissionMode}
+                  onChange={(event) => {
+                    setPermissionMode(event.target.value as PersonPermissionMode);
+                    setConfirmBypass(false);
+                  }}
+                >
+                  <option value="ask">Ask before edits</option>
+                  <option value="accept-edits">Accept edits</option>
+                  <option value="plan">Plan only</option>
+                  <option value="bypass">Bypass (unrestricted)</option>
                 </Select>
+              )}
+            </Field>
+            <Field label="Model" hint="Discovered from /v1/config/models or type a custom ID.">
+              {(control) => (
+                <div className={styles.modelCombo}>
+                  {discoveredModels.length > 0 ? (
+                    <Select
+                      {...control}
+                      value={discoveredModels.some((m) => m.id === modelName) ? modelName : ''}
+                      onChange={(event) => setModelName(event.target.value)}
+                    >
+                      <option value="">{person.preferred_model || 'Runner default'}</option>
+                      {discoveredModels.map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.name && entry.name !== entry.id ? `${entry.name} (${entry.id})` : entry.id}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : null}
+                  <TextInput
+                    {...(discoveredModels.length === 0 ? control : {})}
+                    mono
+                    value={modelName}
+                    placeholder={person.preferred_model || 'Model ID (optional)'}
+                    onChange={(event) => setModelName(event.target.value)}
+                  />
+                </div>
               )}
             </Field>
           </div>
+          {isCustomOrHttp && terminals.available ? (
+            <p className={styles.recoveryNote} role="status">
+              {harness === 'custom'
+                ? 'Custom commands run safely via Veasel canonical sessions (argv-only); local interactive shell PTY is disabled for custom runners.'
+                : 'HTTP AI providers run inside Veasel’s built-in canonical session runtime rather than a local CLI PTY.'}
+            </p>
+          ) : null}
           <Field
             label="Task for this session"
             hint="Prefilled from this Person’s goal. Edit it for this run only; the saved Person stays unchanged."
@@ -316,10 +508,18 @@ export function PersonStartDialog({
               <strong>Configured goal:</strong> {person.goal}
             </p>
             <p>
+              <strong>Harness:</strong> {harness}
+              {harness === 'custom' && person.custom_command ? ` (${person.custom_command})` : ''}
+              {person.cli_flags?.length ? ` · flags: ${person.cli_flags.join(' ')}` : ''}
+            </p>
+            <p>
               <strong>Skills:</strong> {person.skills?.join(', ') || 'None'}
             </p>
+            <p>
+              <strong>MCP servers:</strong> {person.mcp_servers?.join(', ') || 'None'}
+            </p>
             {initialPrompt ? <pre className={styles.promptPreview}>{initialPrompt}</pre> : null}
-            {chosenProvider && !canSendInitialPrompt && initialPrompt ? (
+            {chosenProvider && !isCustomOrHttp && !canSendInitialPrompt && initialPrompt ? (
               <div className={styles.copyTaskRow}>
                 <Button onClick={() => void copyPrompt()}>{taskCopied ? 'Copied task' : 'Copy task'}</Button>
                 {taskCopied ? <span role="status">Task copied to clipboard.</span> : null}

@@ -246,4 +246,58 @@ describe('NewSession', () => {
     expect(send).not.toHaveBeenCalled();
     expect(onStarted).not.toHaveBeenCalled();
   });
+
+  it('supports selecting agy CLI harness and configured HTTP providers with model selection', async () => {
+    const createThread = vi.fn(async () => ({ ok: true as const, value: { ...created, provider: 'agy' as const } }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    window.atk = { focus: { createThread, send } as unknown as FocusBridge } as unknown as AtkBridge;
+    const onStarted = vi.fn();
+    const user = userEvent.setup();
+
+    const agyProvider: FocusProviderStatus = {
+      ...provider,
+      id: 'agy',
+      label: 'Antigravity CLI (agy)',
+      binary: '/usr/bin/agy',
+      version: '1.5.30',
+      category: 'cli',
+      models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }],
+    };
+    const httpProvider: FocusProviderStatus = {
+      ...provider,
+      id: 'anthropic',
+      label: 'Anthropic',
+      binary: null,
+      version: null,
+      category: 'http',
+      models: [{ id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' }],
+    };
+
+    render(
+      createElement(NewSession, {
+        projects: [{ name: 'demo', target: '/ws/demo', status: 'ok' }],
+        projectsLoading: false,
+        providers: [agyProvider, httpProvider],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted,
+      }),
+    );
+
+    expect(screen.getByText('HTTP API')).toBeVisible();
+    await user.click(screen.getByRole('radio', { name: /Antigravity CLI/ }));
+    await user.selectOptions(screen.getByLabelText('Model'), 'gemini-3-pro');
+    await user.type(screen.getByLabelText('Task'), 'Audit with agy');
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+
+    await waitFor(() =>
+      expect(createThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'agy',
+          model: 'gemini-3-pro',
+        }),
+      ),
+    );
+    expect(onStarted).toHaveBeenCalledWith(created.id);
+  });
 });

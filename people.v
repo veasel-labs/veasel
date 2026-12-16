@@ -7,14 +7,29 @@ import os
 import time
 
 const max_person_file_bytes = 64 * 1024
+const max_person_system_prompt_bytes = 16 * 1024
 const person_spec_id = 'agent-toolkit/person@1'
 const people_bindings_spec_id = 'agent-toolkit/people-bindings@1'
 const munder_hire_spec_id = 'munder-difflin/hire@1'
+const valid_person_harnesses = ['veasel', 'claude-code', 'codex', 'opencode', 'agy', 'copilot-cli',
+	'cursor-agent', 'muse', 'pi', 'goose', 'aider', 'qwen-code', 'custom']
 
 pub struct PersonAvatar {
 pub:
 	character string @[omitempty]
 	accent    string @[omitempty]
+	sprite    string @[omitempty]
+	outfit    string @[omitempty]
+	hat       string @[omitempty]
+	accessory string @[omitempty]
+}
+
+pub struct PersonPermissions {
+pub:
+	allow_tools      []string @[omitempty]
+	deny_tools       []string @[omitempty]
+	allow_auto_edit  ?bool
+	allow_autonomous ?bool
 }
 
 pub struct PersonBudget {
@@ -47,6 +62,39 @@ pub:
 	archived           bool
 	definition_id      string              @[omitempty]
 	avatar             ?PersonAvatar       @[omitempty]
+	harness            string              @[omitempty]
+	custom_command     string              @[omitempty]
+	cli_flags          []string            @[omitempty]
+	system_prompt      string              @[omitempty]
+	preferred_provider string              @[omitempty]
+	preferred_model    string              @[omitempty]
+	permission_mode    string              @[omitempty]
+	permissions        ?PersonPermissions  @[omitempty]
+	capabilities       []string            @[omitempty]
+	skills             []string            @[omitempty]
+	mcp_servers        []string            @[omitempty]
+	studio_bindings    []string            @[omitempty]
+	project_bindings   []string            @[omitempty]
+	isolation          string              @[omitempty]
+	budget             ?PersonBudget       @[omitempty]
+	import_source      ?PersonImportSource @[omitempty]
+}
+
+struct PersonDiskAvatar {
+	character string @[omitempty]
+	accent    string @[omitempty]
+}
+
+struct PersonDiskRecord {
+	spec               string
+	id                 string
+	name               string
+	role               string
+	goal               string
+	notes              string @[omitempty]
+	archived           bool
+	definition_id      string              @[omitempty]
+	avatar             ?PersonDiskAvatar   @[omitempty]
 	preferred_provider string              @[omitempty]
 	preferred_model    string              @[omitempty]
 	capabilities       []string            @[omitempty]
@@ -55,6 +103,43 @@ pub:
 	isolation          string              @[omitempty]
 	budget             ?PersonBudget       @[omitempty]
 	import_source      ?PersonImportSource @[omitempty]
+}
+
+fn to_person_disk_record(p Person) PersonDiskRecord {
+	disk_avatar := if av := p.avatar {
+		if av.character.len > 0 || av.accent.len > 0 {
+			?PersonDiskAvatar(PersonDiskAvatar{
+				character: av.character
+				accent:    av.accent
+			})
+		} else {
+			none
+		}
+	} else {
+		none
+	}
+	p_name := p.name.trim_space()
+	p_goal := p.goal.trim_space()
+	p_notes := p.notes.trim_space()
+	return PersonDiskRecord{
+		spec:               p.spec
+		id:                 p.id
+		name:               p_name
+		role:               p.role
+		goal:               p_goal
+		notes:              p_notes
+		archived:           p.archived
+		definition_id:      p.definition_id
+		avatar:             disk_avatar
+		preferred_provider: p.preferred_provider
+		preferred_model:    p.preferred_model
+		capabilities:       p.capabilities
+		skills:             p.skills
+		mcp_servers:        p.mcp_servers
+		isolation:          p.isolation
+		budget:             p.budget
+		import_source:      p.import_source
+	}
 }
 
 pub struct PersonRoleBinding {
@@ -191,9 +276,10 @@ fn contains_secret_like_token(text string) bool {
 			return true
 		}
 	}
-	if text.contains('sk-') && text.len >= 24 {
-		idx := text.index('sk-') or { -1 }
-		if idx >= 0 && text.len - idx >= 24 {
+	mut pos := 0
+	for {
+		idx := text.index_after('sk-', pos) or { break }
+		if text.len - idx >= 23 {
 			mut run := 0
 			for ch in text[idx + 3..] {
 				if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) || (ch >= `0` && ch <= `9`)
@@ -207,6 +293,7 @@ fn contains_secret_like_token(text string) bool {
 				return true
 			}
 		}
+		pos = idx + 3
 	}
 	return false
 }
@@ -221,6 +308,14 @@ fn has_control_or_nul(s string) bool {
 }
 
 fn validate_person_json_raw(raw string) !Person {
+	return validate_person_json_internal(raw, false, false)
+}
+
+fn validate_person_dto_json_raw(raw string, confirm_bypass bool) !Person {
+	return validate_person_json_internal(raw, true, confirm_bypass)
+}
+
+fn validate_person_json_internal(raw string, allow_extended bool, confirm_bypass bool) !Person {
 	if raw.len > max_person_file_bytes {
 		return error('Person JSON exceeds 64 KiB limit')
 	}
@@ -232,9 +327,13 @@ fn validate_person_json_raw(raw string) !Person {
 		return error('Person must be a JSON object')
 	}
 	fields := root as map[string]json2.Any
-	allowed_top := ['spec', 'id', 'name', 'role', 'goal', 'notes', 'archived', 'definition_id',
+	mut allowed_top := ['spec', 'id', 'name', 'role', 'goal', 'notes', 'archived', 'definition_id',
 		'avatar', 'preferred_provider', 'preferred_model', 'capabilities', 'skills', 'mcp_servers',
 		'isolation', 'budget', 'import_source']
+	if allow_extended {
+		allowed_top << ['harness', 'custom_command', 'cli_flags', 'system_prompt', 'permission_mode',
+			'permissions', 'studio_bindings', 'project_bindings']
+	}
 	for k, _ in fields {
 		if k !in allowed_top {
 			return error('Person contains unknown property: ${k}')
@@ -275,9 +374,25 @@ fn validate_person_json_raw(raw string) !Person {
 		if av_any !is map[string]json2.Any {
 			return error('Person avatar must be an object')
 		}
+		mut allowed_avatar := ['character', 'accent']
+		if allow_extended {
+			allowed_avatar << ['sprite', 'outfit', 'hat', 'accessory']
+		}
 		for ak, _ in av_any as map[string]json2.Any {
-			if ak !in ['character', 'accent'] {
+			if ak !in allowed_avatar {
 				return error('Person avatar contains unknown property: ${ak}')
+			}
+		}
+	}
+	if allow_extended {
+		if perm_any := fields['permissions'] {
+			if perm_any !is map[string]json2.Any {
+				return error('Person permissions must be an object')
+			}
+			for pk, _ in perm_any as map[string]json2.Any {
+				if pk !in ['allow_tools', 'deny_tools', 'allow_auto_edit', 'allow_autonomous'] {
+					return error('Person permissions contains unknown property: ${pk}')
+				}
 			}
 		}
 	}
@@ -299,11 +414,15 @@ fn validate_person_json_raw(raw string) !Person {
 		}
 	}
 	person := json2.decode[Person](raw) or { return error('Person JSON schema mismatch: ${err.msg()}') }
-	validate_person_struct(person)!
+	validate_person_struct_with_bypass(person, confirm_bypass)!
 	return person
 }
 
 fn validate_person_struct(p Person) ! {
+	validate_person_struct_with_bypass(p, false)!
+}
+
+fn validate_person_struct_with_bypass(p Person, confirm_bypass bool) ! {
 	if p.spec != person_spec_id {
 		return error('Person spec must be ${person_spec_id}')
 	}
@@ -315,10 +434,10 @@ fn validate_person_struct(p Person) ! {
 	}
 	name := p.name.trim_space()
 	goal := p.goal.trim_space()
-	if name.len == 0 || name.len > 128 || has_control_or_nul(name) {
+	if name.len == 0 || p.name.len > 128 || has_control_or_nul(p.name) {
 		return error('Person name must be 1 to 128 characters')
 	}
-	if goal.len == 0 || goal.len > 2048 || has_control_or_nul(goal) {
+	if goal.len == 0 || p.goal.len > 2048 || has_control_or_nul(p.goal) {
 		return error('Person goal must be 1 to 2048 characters')
 	}
 	if contains_secret_like_token(name) || contains_secret_like_token(goal) {
@@ -326,11 +445,45 @@ fn validate_person_struct(p Person) ! {
 	}
 	if p.notes.len > 0 {
 		notes := p.notes.trim_space()
-		if notes.len == 0 || notes.len > 8192 || has_control_or_nul(notes) {
+		if notes.len == 0 || p.notes.len > 8192 || has_control_or_nul(p.notes) {
 			return error('Person notes must be 1 to 8192 printable characters')
 		}
 		if contains_secret_like_token(notes) {
 			return error('Person fields must not contain API keys or secrets')
+		}
+	}
+	if p.system_prompt.len > 0 {
+		prompt := p.system_prompt.trim_space()
+		if prompt.len == 0 || p.system_prompt.len > max_person_system_prompt_bytes
+			|| has_control_or_nul(p.system_prompt) {
+			return error('Person system_prompt must be 1 to ${max_person_system_prompt_bytes} printable characters')
+		}
+		if contains_secret_like_token(p.system_prompt) {
+			return error('Person system_prompt must not contain API keys or secrets')
+		}
+	}
+	if p.harness.len > 0 && p.harness !in valid_person_harnesses {
+		return error('Person harness "${p.harness}" is not supported')
+	}
+	if p.harness == 'custom' || p.custom_command.len > 0 {
+		_ = validate_custom_command(p.custom_command)!
+	}
+	if p.permission_mode.len > 0 && p.permission_mode !in valid_session_permission_modes {
+		return error('Person permission_mode must be ask, accept-edits, plan, or bypass')
+	}
+	_ = validate_cli_flags(p.cli_flags, p.permission_mode, confirm_bypass)!
+	if perm := p.permissions {
+		if perm.allow_tools.len > 32 {
+			return error('Person permissions.allow_tools exceeds 32 entries')
+		}
+		if perm.deny_tools.len > 32 {
+			return error('Person permissions.deny_tools exceeds 32 entries')
+		}
+		for rule in perm.allow_tools {
+			_ = parse_execution_tool_rule('allow', rule)!
+		}
+		for rule in perm.deny_tools {
+			_ = parse_execution_tool_rule('deny', rule)!
 		}
 	}
 	if p.definition_id.len > 0 && !is_valid_person_ref(p.definition_id) {
@@ -352,22 +505,38 @@ fn validate_person_struct(p Person) ! {
 		if av.accent.len > 0 && !is_valid_hex_accent(av.accent) {
 			return error('Person avatar.accent must be #RRGGBB hex')
 		}
+		for ext_field in [av.sprite, av.outfit, av.hat, av.accessory] {
+			if ext_field.len > 0 && !is_valid_person_slug(ext_field) {
+				return error('Person extended avatar field is invalid')
+			}
+		}
 	}
 	for label, list in {
-		'capabilities': p.capabilities
-		'skills':       p.skills
-		'mcp_servers':  p.mcp_servers
+		'capabilities':     p.capabilities
+		'skills':           p.skills
+		'mcp_servers':      p.mcp_servers
+		'project_bindings': p.project_bindings
 	} {
 		if list.len > 32 {
 			return error('Person ${label} exceeds 32 entries')
 		}
 		mut seen := map[string]bool{}
 		for item in list {
-			if !is_valid_person_ref(item) || seen[item] {
+			if !is_valid_person_ref(item) || item.contains('..') || seen[item] {
 				return error('Person ${label} contains invalid or duplicate entry')
 			}
 			seen[item] = true
 		}
+	}
+	if p.studio_bindings.len > 16 {
+		return error('Person studio_bindings exceeds 16 entries')
+	}
+	mut seen_studios := map[string]bool{}
+	for studio in p.studio_bindings {
+		if !is_valid_person_ref(studio) || seen_studios[studio] {
+			return error('Person studio_bindings contains invalid or duplicate entry')
+		}
+		seen_studios[studio] = true
 	}
 	if b := p.budget {
 		if mt := b.max_tokens {
@@ -393,6 +562,14 @@ fn validate_person_struct(p Person) ! {
 		}
 		if imp.id.len > 0 && !is_valid_person_ref(imp.id) {
 			return error('Person import_source.id is invalid')
+		}
+		if imp.original_character.len > 128 || has_control_or_nul(imp.original_character)
+			|| contains_secret_like_token(imp.original_character) {
+			return error('Person import_source.original_character must be <= 128 printable characters')
+		}
+		if imp.original_accent.len > 128 || has_control_or_nul(imp.original_accent)
+			|| contains_secret_like_token(imp.original_accent) {
+			return error('Person import_source.original_accent must be <= 128 printable characters')
 		}
 	}
 }
@@ -503,9 +680,14 @@ fn get_workspace_person(workspace string, id string) !Person {
 }
 
 fn save_workspace_person(workspace string, person Person, expect_create bool) !Person {
-	validate_person_struct(person)!
-	encoded := json2.encode(person)
-	// Round-trip strict validation (ensures finite numbers, size bound, etc.)
+	return save_workspace_person_internal(workspace, person, expect_create, false)
+}
+
+fn save_workspace_person_internal(workspace string, person Person, expect_create bool, confirm_bypass bool) !Person {
+	validate_person_struct_with_bypass(person, confirm_bypass)!
+	disk_record := to_person_disk_record(person)
+	encoded := json2.encode(disk_record)
+	// Round-trip strict agent-toolkit/person@1 validation (ensures zero validate-people.py drift)
 	_ = validate_person_json_raw(encoded)!
 	people_dir := ensure_people_dir_nofollow(workspace)!
 	file_name := '${person.id}.json'
@@ -518,6 +700,101 @@ fn save_workspace_person(workspace string, person Person, expect_create bool) !P
 	}
 	write_person_file_confined(people_dir, file_name, encoded + '\n')!
 	return person
+}
+
+fn merge_person_with_config(person Person, cfg PersonConfigRecord) Person {
+	has_ext_avatar := cfg.avatar_ext.sprite.len > 0 || cfg.avatar_ext.outfit.len > 0
+		|| cfg.avatar_ext.hat.len > 0 || cfg.avatar_ext.accessory.len > 0
+	merged_avatar := if av := person.avatar {
+		?PersonAvatar(PersonAvatar{
+			character: av.character
+			accent:    av.accent
+			sprite:    if cfg.avatar_ext.sprite.len > 0 { cfg.avatar_ext.sprite } else { av.sprite }
+			outfit:    if cfg.avatar_ext.outfit.len > 0 { cfg.avatar_ext.outfit } else { av.outfit }
+			hat:       if cfg.avatar_ext.hat.len > 0 { cfg.avatar_ext.hat } else { av.hat }
+			accessory: if cfg.avatar_ext.accessory.len > 0 {
+				cfg.avatar_ext.accessory
+			} else {
+				av.accessory
+			}
+		})
+	} else if has_ext_avatar {
+		?PersonAvatar(PersonAvatar{
+			sprite:    cfg.avatar_ext.sprite
+			outfit:    cfg.avatar_ext.outfit
+			hat:       cfg.avatar_ext.hat
+			accessory: cfg.avatar_ext.accessory
+		})
+	} else {
+		none
+	}
+	return Person{
+		...person
+		avatar:           merged_avatar
+		harness:          if cfg.harness.len > 0 { cfg.harness } else { person.harness }
+		custom_command:   if cfg.custom_command.len > 0 {
+			cfg.custom_command
+		} else {
+			person.custom_command
+		}
+		cli_flags:        if cfg.cli_flags.len > 0 { cfg.cli_flags } else { person.cli_flags }
+		system_prompt:    if cfg.system_prompt.len > 0 {
+			cfg.system_prompt
+		} else {
+			person.system_prompt
+		}
+		permission_mode:  if cfg.permission_mode.len > 0 {
+			cfg.permission_mode
+		} else {
+			person.permission_mode
+		}
+		permissions:      if cfg.permissions != none {
+			cfg.permissions
+		} else {
+			person.permissions
+		}
+		studio_bindings:  if cfg.studio_bindings.len > 0 {
+			cfg.studio_bindings
+		} else {
+			person.studio_bindings
+		}
+		project_bindings: if cfg.project_bindings.len > 0 {
+			cfg.project_bindings
+		} else {
+			person.project_bindings
+		}
+	}
+}
+
+fn list_workspace_people_with_store(mut store Store, workspace string) ![]Person {
+	base := list_workspace_people(workspace)!
+	configs := store.list_person_configs(workspace)
+	if configs.len == 0 {
+		return base
+	}
+	mut merged := []Person{cap: base.len}
+	for p in base {
+		if cfg := configs[p.id] {
+			merged << merge_person_with_config(p, cfg)
+		} else {
+			merged << p
+		}
+	}
+	return merged
+}
+
+fn get_workspace_person_with_store(mut store Store, workspace string, id string) !Person {
+	base := get_workspace_person(workspace, id)!
+	if cfg := store.get_person_config(workspace, id) {
+		return merge_person_with_config(base, cfg)
+	}
+	return base
+}
+
+fn save_workspace_person_with_store(mut store Store, workspace string, person Person, expect_create bool, confirm_bypass bool) !Person {
+	saved := save_workspace_person_internal(workspace, person, expect_create, confirm_bypass)!
+	store.upsert_person_config(workspace, saved)!
+	return saved
 }
 
 fn load_workspace_person_bindings(workspace string) ![]PersonRoleBinding {

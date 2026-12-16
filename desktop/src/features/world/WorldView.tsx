@@ -1,9 +1,19 @@
 import { QueryClientContext } from '@tanstack/react-query';
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { useFocusBackendDown, useFocusOperations, useFocusProviders, useFocusThreads } from '../../data/focus';
+import { usePeople } from '../../data/catalog';
+import {
+  useFocusBackendDown,
+  useFocusOperations,
+  useFocusProviders,
+  useFocusThreads,
+  useOptionalFocusStore,
+} from '../../data/focus';
+import { useProjects } from '../../data/projects';
 import { useEnabledStudioSurfaces, usePersonSessions } from '../../data/studios';
-import type { PersonSession } from '../../lib/api/contracts';
+import type { Person, PersonSession, ProjectListEntry } from '../../lib/api/contracts';
+import { qk } from '../../lib/query/keys';
+import { personNpcAppearance } from '../people/avatar';
 import {
   classifySessionAttention,
   getCachedSessionSignals,
@@ -27,6 +37,7 @@ import { useWorldDetailEscape } from './useWorldDetailEscape';
 import {
   getHeroArchetype,
   resolveCreativeWorkstationId,
+  resolvePersonStudioScenes,
   resolveSessionArchetype,
   type CreativeWorkstation,
   type DioramaSceneId,
@@ -34,7 +45,13 @@ import {
   type HeroArchetypeId,
   type VillageHotspot,
 } from './dioramaConfig';
-import type { CreativePresenceSeat, DioramaSelection, LiveAgentSeat, WorldDioramaSnapshot } from './dioramaTypes';
+import type {
+  CreativePresenceSeat,
+  DioramaSelection,
+  LiveAgentSeat,
+  StandbyNpcSeat,
+  WorldDioramaSnapshot,
+} from './dioramaTypes';
 import { DioramaRosterBar } from './DioramaRosterBar';
 import { DioramaStage } from './DioramaStage';
 import { DioramaInspector } from './DioramaInspector';
@@ -96,14 +113,20 @@ function WorldStudiosSync({
     creativeEnabled: boolean;
     socialEnabled: boolean;
     personSessions: readonly PersonSession[];
+    people: readonly Person[];
+    projects: readonly ProjectListEntry[];
   }) => void;
 }) {
   const { creativeEnabled, socialEnabled } = useEnabledStudioSurfaces(workspace);
   const sessionsQuery = usePersonSessions(workspace);
+  const peopleQuery = usePeople(workspace, true);
+  const projectsQuery = useProjects(workspace);
   const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data?.sessions]);
+  const people = useMemo(() => peopleQuery.data?.people ?? [], [peopleQuery.data?.people]);
+  const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data?.projects]);
   useEffect(() => {
-    onSync({ creativeEnabled, socialEnabled, personSessions: sessions });
-  }, [creativeEnabled, onSync, sessions, socialEnabled]);
+    onSync({ creativeEnabled, socialEnabled, personSessions: sessions, people, projects });
+  }, [creativeEnabled, onSync, people, projects, sessions, socialEnabled]);
   return null;
 }
 
@@ -122,6 +145,7 @@ export default function WorldView() {
   const toolId = params.get('tool')?.trim() || '';
 
   const { threads, loaded } = useFocusThreads();
+  const focusStore = useOptionalFocusStore();
   const focusBackendDown = useFocusBackendDown();
   const operationsQuery = useFocusOperations();
   const providersQuery = useFocusProviders();
@@ -139,10 +163,14 @@ export default function WorldView() {
     creativeEnabled: boolean;
     socialEnabled: boolean;
     personSessions: readonly PersonSession[];
+    people: readonly Person[];
+    projects: readonly ProjectListEntry[];
   }>({
     creativeEnabled: false,
     socialEnabled: false,
     personSessions: [],
+    people: [],
+    projects: [],
   });
 
   // Sync scene if query parameters change (e.g. Command Palette jump to ?project=... or ?scene=forge)
@@ -275,11 +303,13 @@ export default function WorldView() {
     const teamworkBySession = new Map(snapshot.teamwork.map((entry) => [entry.sessionId, entry]));
     const worktreeBySession = new Map(snapshot.worktrees.map((wt) => [wt.sessionId, wt]));
 
-    const activePersonThreadIds = new Set(
-      studioPresence.personSessions
-        .filter((ps) => (ps.status === 'running' || ps.status === 'launching') && ps.session_id)
-        .map((ps) => ps.session_id!),
-    );
+    const activePersonSessionByThreadId = new Map<string, PersonSession>();
+    for (const ps of studioPresence.personSessions) {
+      if ((ps.status === 'running' || ps.status === 'launching') && ps.session_id) {
+        activePersonSessionByThreadId.set(ps.session_id, ps);
+      }
+    }
+    const peopleById = new Map(studioPresence.people.map((person) => [person.id, person]));
 
     return threadAttention.map(({ thread, opStatus, summary }, index) => {
       const baseStatus = activityStatusFromOperation(thread.status, opStatus);
@@ -298,6 +328,9 @@ export default function WorldView() {
         status = 'in-review';
       }
 
+      const personSession = activePersonSessionByThreadId.get(thread.id);
+      const person = personSession ? peopleById.get(personSession.person_id) : undefined;
+
       return {
         id: thread.id,
         thread,
@@ -311,7 +344,10 @@ export default function WorldView() {
         approvals: approvalsBySession.get(thread.id) ?? [],
         teamwork: teamworkBySession.get(thread.id),
         worktree: worktreeBySession.get(thread.id),
-        persistent: activePersonThreadIds.has(thread.id),
+        persistent: Boolean(personSession),
+        personId: personSession?.person_id,
+        person,
+        appearance: person ? personNpcAppearance(person) : undefined,
       };
     });
   }, [
@@ -321,6 +357,7 @@ export default function WorldView() {
     snapshot.teamwork,
     snapshot.worktrees,
     studioPresence.personSessions,
+    studioPresence.people,
   ]);
 
   const visibleAgents = useMemo(() => {
@@ -335,10 +372,13 @@ export default function WorldView() {
   const creativeSeats = useMemo<CreativePresenceSeat[]>(() => {
     const seats: CreativePresenceSeat[] = [];
     const seen = new Set<string>();
+    const peopleById = new Map(studioPresence.people.map((person) => [person.id, person]));
+
     for (const ps of studioPresence.personSessions) {
       if (ps.status !== 'running' && ps.status !== 'launching') continue;
       const role = ps.role || 'Collaborator';
       const personLabel = ps.person || ps.person_id;
+      const person = peopleById.get(ps.person_id);
       const archetype = resolveSessionArchetype(
         { id: ps.id, title: `${personLabel} ${role}`, provider: ps.provider },
         seats.length,
@@ -352,11 +392,14 @@ export default function WorldView() {
         status: ps.status === 'launching' ? 'Launching' : 'Running',
         workstationId: resolveCreativeWorkstationId(`${role} ${personLabel}`),
         portrait: archetype.portrait,
-        accent: archetype.accent,
+        accent: person?.avatar?.accent || archetype.accent,
         projectRef: ps.project_id || undefined,
         projectId: ps.project_id || undefined,
         threadId: ps.session_id || undefined,
         persistent: true,
+        personId: ps.person_id,
+        person,
+        appearance: person ? personNpcAppearance(person) : undefined,
       });
       seen.add(ps.person_id);
     }
@@ -365,6 +408,7 @@ export default function WorldView() {
         const st = member.status.toLowerCase();
         if (st !== 'running' && st !== 'working' && st !== 'active' && st !== 'in_progress') continue;
         if (seen.has(member.id)) continue;
+        const person = member.person_id ? peopleById.get(member.person_id) : undefined;
         const hero = getHeroArchetype(
           resolveSessionArchetype({ id: member.id, title: member.role, provider: member.provider }, seats.length).id,
         );
@@ -377,15 +421,58 @@ export default function WorldView() {
           status: 'Working',
           workstationId: resolveCreativeWorkstationId(member.role || member.name || member.id),
           portrait: hero.portrait,
-          accent: hero.accent,
+          accent: person?.avatar?.accent || hero.accent,
           projectRef: entry.snapshot.run.goal || undefined,
           threadId: entry.sessionId,
           persistent: Boolean(member.person_id && member.ephemeral === false),
+          personId: member.person_id || undefined,
+          person,
+          appearance: person ? personNpcAppearance(person) : undefined,
         });
       }
     }
     return seats;
-  }, [snapshot.teamwork, studioPresence.personSessions]);
+  }, [snapshot.teamwork, studioPresence.personSessions, studioPresence.people]);
+
+  // Idle bound People rendered strictly as Standby NPCs (never fabricated as Running/Working)
+  const standbyNpcs = useMemo<StandbyNpcSeat[]>(() => {
+    const activePersonIds = new Set(
+      studioPresence.personSessions
+        .filter((ps) => ps.status === 'running' || ps.status === 'launching')
+        .map((ps) => ps.person_id),
+    );
+    for (const entry of snapshot.teamwork) {
+      for (const member of entry.snapshot.members ?? []) {
+        const st = member.status.toLowerCase();
+        if (st !== 'running' && st !== 'working' && st !== 'active' && st !== 'in_progress') continue;
+        if (member.person_id) activePersonIds.add(member.person_id);
+      }
+    }
+    const projectById = new Map(studioPresence.projects.map((p) => [p.id || p.name, p]));
+    return studioPresence.people
+      .filter((person) => !person.archived && !activePersonIds.has(person.id))
+      .map((person) => {
+        const scenes = new Set<DioramaSceneId>(resolvePersonStudioScenes(person.studio_bindings, person.role));
+        for (const pid of person.project_bindings ?? []) {
+          const proj = projectById.get(pid);
+          if (proj?.kind === 'creative' || proj?.social_enabled) {
+            scenes.add('creative-studio');
+          }
+        }
+        return {
+          id: person.id,
+          person,
+          name: person.name,
+          role: person.role,
+          harness: person.harness || 'veasel',
+          provider: person.preferred_provider || 'default',
+          model: person.preferred_model || 'default',
+          scenes: [...scenes],
+          appearance: personNpcAppearance(person),
+          projectId: person.project_bindings?.[0],
+        };
+      });
+  }, [studioPresence.people, studioPresence.personSessions, studioPresence.projects, snapshot.teamwork]);
 
   const focusToggleThreadId = useMemo(() => {
     const lastId = readLastFocusThreadId();
@@ -462,6 +549,18 @@ export default function WorldView() {
   const handleSelectCreativeWorkstation = useCallback((workstationId: CreativeWorkstation['id']) => {
     setSelection({ kind: 'creative-workstation', workstationId });
   }, []);
+
+  const handleSelectStandbyNpc = useCallback((personId: string, targetScene: DioramaSceneId) => {
+    setSelection({ kind: 'standby-npc', personId, scene: targetScene });
+  }, []);
+
+  const handleRefreshWorld = useCallback(() => {
+    setSnapshotTick((n) => n + 1);
+    void focusStore?.reload();
+    if (rootQueryClient) {
+      void rootQueryClient.invalidateQueries({ queryKey: qk.people.sessions(workspacePath) });
+    }
+  }, [focusStore, rootQueryClient, workspacePath]);
 
   const handleDecideApproval = useCallback(async (approval: PendingApprovalItem, decision: 'approve' | 'reject') => {
     await decideMissionApproval(approval, decision);
@@ -553,6 +652,7 @@ export default function WorldView() {
                 scene={scene}
                 agents={visibleAgents}
                 creativeSeats={creativeSeats}
+                standbyNpcs={standbyNpcs}
                 studioSurfaces={{
                   creativeEnabled: studioPresence.creativeEnabled,
                   socialEnabled: studioPresence.socialEnabled,
@@ -569,6 +669,7 @@ export default function WorldView() {
                 onSelectForgeStation={handleSelectForgeStation}
                 onSelectCreativeSeat={handleSelectCreativeSeat}
                 onSelectCreativeWorkstation={handleSelectCreativeWorkstation}
+                onSelectStandbyNpc={handleSelectStandbyNpc}
               />
             )}
 
@@ -578,12 +679,17 @@ export default function WorldView() {
                 scene={scene}
                 agents={visibleAgents}
                 creativeSeats={creativeSeats}
+                standbyNpcs={standbyNpcs}
+                people={studioPresence.people}
+                workspace={workspacePath}
                 snapshot={snapshot}
                 detectedToolLabels={detectedToolLabels}
                 href={href}
                 onClose={() => setSelection(null)}
                 onSelectScene={handleSelectScene}
                 onDecideApproval={handleDecideApproval}
+                onPersonSessionStarted={() => handleRefreshWorld()}
+                onRefreshWorld={handleRefreshWorld}
               />
             ) : null}
 

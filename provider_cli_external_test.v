@@ -2,12 +2,10 @@ module main
 
 fn test_external_harness_registry_descriptors_and_capabilities() {
 	expected := {
-		'gemini-cli':  ['gemini']
-		'copilot-cli': ['copilot', 'gh']
-		'pi':          ['pi']
-		'goose':       ['goose']
-		'aider':       ['aider']
-		'qwen-code':   ['qwen']
+		'pi':        ['pi']
+		'goose':     ['goose']
+		'aider':     ['aider']
+		'qwen-code': ['qwen']
 	}
 	for id, binaries in expected {
 		spec := provider_cli_by_id(id) or { panic('missing external harness spec: ${id}') }
@@ -15,34 +13,49 @@ fn test_external_harness_registry_descriptors_and_capabilities() {
 		assert spec.version_args == ['--version']
 		assert spec.status == 'experimental'
 		assert !spec.session_resume_verified
-		assert !provider_cli_protocol_wired(spec.protocol)
+		assert provider_cli_protocol_wired(spec.protocol)
 		if id == 'pi' {
 			assert spec.permission_modes.len == 0
+			status := provider_cli_status_from_probe(spec, '/usr/local/bin/${spec.exec}',
+				'1.0.0', true)
+			assert !status.launchable
+			assert !provider_cli_is_ready(status)
+			if _ := validate_provider_cli_launch(id, 'ask') {
+				panic('pi without permission modes must fail closed on session launch')
+			}
 		} else {
 			assert 'ask' in spec.permission_modes
-		}
-		status := provider_cli_status_from_probe(spec, '/usr/local/bin/${spec.exec}', '1.0.0',
-			true)
-		assert !status.launchable
-		assert status.launch_reason.contains('experimental')
-		assert !provider_cli_is_ready(status)
-		if _ := validate_provider_cli_launch(id, 'ask') {
-			panic('experimental unwired harness ${id} must fail closed on session launch')
+			status := provider_cli_status_from_probe(spec, '/usr/local/bin/${spec.exec}',
+				'1.0.0', true)
+			assert status.launchable
+			assert provider_cli_is_ready(status)
 		}
 	}
 
-	gemini := provider_cli_by_id('gemini-cli') or { panic('missing gemini-cli') }
-	assert gemini.supports_streaming_json
-	assert gemini.supports_session_resume
-	assert gemini.supports_mcp
-	assert gemini.supports_approvals
-	assert gemini.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
+	agy := provider_cli_by_id('agy') or { panic('missing agy') }
+	assert agy.exec == 'agy'
+	assert agy.binary_names == ['agy']
+	assert agy.protocol == 'acp'
+	assert agy.acp_args == ['acp']
+	assert agy.supports_streaming_json
+	assert agy.supports_session_resume
+	assert agy.supports_mcp
+	assert agy.supports_approvals
+	assert agy.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
 
 	copilot := provider_cli_by_id('copilot-cli') or { panic('missing copilot-cli') }
-	assert !copilot.supports_streaming_json
-	assert !copilot.supports_session_resume
+	assert copilot.binary_names == ['copilot', 'gh']
+	assert copilot.protocol == 'acp'
+	assert copilot.acp_args == ['--acp']
 	assert copilot.supports_mcp
 	assert copilot.supports_approvals
+	assert copilot.permission_modes == ['ask', 'bypass']
+
+	cursor := provider_cli_by_id('cursor-agent') or { panic('missing cursor-agent') }
+	assert cursor.protocol == 'cursor-stream-json'
+	assert cursor.supports_streaming_json
+	assert cursor.supports_approvals
+	assert cursor.permission_modes == ['ask', 'plan', 'bypass']
 
 	pi_spec := provider_cli_by_id('pi') or { panic('missing pi') }
 	assert pi_spec.supports_streaming_json
@@ -103,11 +116,11 @@ fn test_external_harness_discovery_and_status_capability_reporting() {
 	assert path3 == ''
 
 	// Status snapshot exposes honest capability matrix fields.
-	gemini := provider_cli_by_id('gemini-cli') or { panic('missing gemini-cli') }
-	status := provider_cli_status_from_probe(gemini, '/usr/local/bin/gemini', '0.1.22', true)
+	agy := provider_cli_by_id('agy') or { panic('missing agy') }
+	status := provider_cli_status_from_probe(agy, '/usr/bin/agy', '1.5.30', true)
 	assert status.installed
-	assert status.version == '0.1.22'
-	assert status.binary_names == ['gemini']
+	assert status.version == '1.5.30'
+	assert status.binary_names == ['agy']
 	assert status.version_args == ['--version']
 	assert status.auth_check.len == 0
 	assert status.auth_state == 'probe-present'
@@ -115,9 +128,8 @@ fn test_external_harness_discovery_and_status_capability_reporting() {
 	assert status.supports_session_resume
 	assert status.supports_mcp
 	assert status.supports_approvals
-	assert status.status == 'experimental'
-	assert !status.launchable
-	assert status.launch_reason.contains('experimental')
+	assert status.status == 'verified'
+	assert status.launchable
 
 	claude := provider_cli_by_id('claude-code') or { panic('missing claude-code') }
 	claude_status := provider_cli_status_from_probe(claude, '/usr/bin/claude', '2.1.330', false)
@@ -128,19 +140,37 @@ fn test_external_harness_discovery_and_status_capability_reporting() {
 }
 
 fn test_external_harness_argv_construction_and_fail_closed_modes() {
-	// Gemini CLI
-	g_ask := gemini_cli_args('Fix the bug', 'ask', 'gemini-2.5-pro', 'sess_123') or { panic(err) }
-	assert g_ask == ['-p', 'Fix the bug', '--output-format', 'stream-json', '--approval-mode',
-		'default', '--model', 'gemini-2.5-pro', '--resume', 'sess_123']
-	g_edit := gemini_cli_args('Fix', 'accept-edits', 'default', '') or { panic(err) }
-	assert g_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--approval-mode', 'auto_edit']
-	g_plan := gemini_cli_args('Plan it', 'plan', '', '') or { panic(err) }
-	assert g_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--approval-mode', 'plan']
-	g_yolo := gemini_cli_args('Ship it', 'bypass', '', '') or { panic(err) }
-	assert g_yolo == ['-p', 'Ship it', '--output-format', 'stream-json', '--yolo']
-	// Unknown permission mode fails closed to default approval mode.
-	g_unknown := gemini_cli_args('Check', 'totally-unknown', '', '') or { panic(err) }
-	assert g_unknown == ['-p', 'Check', '--output-format', 'stream-json', '--approval-mode', 'default']
+	// Antigravity CLI (agy) — never emits --approval-mode default
+	a_ask := agy_cli_args('Fix the bug', 'ask', 'gemini-3-pro', 'sess_123') or { panic(err) }
+	assert a_ask == ['-p', 'Fix the bug', '--output-format', 'stream-json', '--input-format',
+		'stream-json', '--model', 'gemini-3-pro', '--resume', 'sess_123']
+	assert '--approval-mode' !in a_ask
+	a_edit := agy_cli_args('Fix', 'accept-edits', 'default', '') or { panic(err) }
+	assert a_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--input-format', 'stream-json',
+		'--mode', 'accept-edits']
+	a_plan := agy_cli_args('Plan it', 'plan', '', '') or { panic(err) }
+	assert a_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--input-format', 'stream-json',
+		'--mode', 'plan']
+	a_yolo := agy_cli_args('Ship it', 'bypass', '', '') or { panic(err) }
+	assert a_yolo == ['-p', 'Ship it', '--output-format', 'stream-json', '--input-format', 'stream-json',
+		'--dangerously-skip-permissions']
+	a_unknown := agy_cli_args('Check', 'totally-unknown', '', '') or { panic(err) }
+	assert a_unknown == ['-p', 'Check', '--output-format', 'stream-json', '--input-format',
+		'stream-json']
+
+	// Cursor Agent
+	cur_ask := cursor_cli_args('Inspect', 'ask', 'sonnet-4', '') or { panic(err) }
+	assert cur_ask == ['-p', '--output-format', 'stream-json', '--stream-partial-output', '--mode',
+		'ask', '--model', 'sonnet-4', 'Inspect']
+	cur_plan := cursor_cli_args('Plan', 'plan', '', '') or { panic(err) }
+	assert cur_plan == ['-p', '--output-format', 'stream-json', '--stream-partial-output', '--mode',
+		'plan', 'Plan']
+	cur_bypass := cursor_cli_args('Ship', 'bypass', '', '') or { panic(err) }
+	assert cur_bypass == ['-p', '--output-format', 'stream-json', '--stream-partial-output', '-f',
+		'Ship']
+	if _ := cursor_cli_args('Edit', 'accept-edits', '', '') {
+		panic('cursor-agent must fail closed on unsupported accept-edits mode')
+	}
 
 	// GitHub Copilot CLI (standalone vs `gh copilot`)
 	c_ask := copilot_cli_args('copilot', 'Explain git rebase', 'ask', 'gpt-5') or { panic(err) }
@@ -189,18 +219,24 @@ fn test_external_harness_argv_construction_and_fail_closed_modes() {
 	assert qwen_bypass == ['-p', 'Write docs', '--output-format', 'stream-json', '--yolo']
 
 	// Unified dispatcher enforces registry permission-mode gate.
-	dispatched := external_harness_args('gemini-cli', 'gemini', 'Hello', 'plan', '', '') or {
+	dispatched := external_harness_args('agy', 'agy', 'Hello', 'plan', '', '') or {
 		panic(err)
 	}
-	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--approval-mode', 'plan']
+	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--input-format',
+		'stream-json', '--mode', 'plan']
+	cur_dispatched := external_harness_args('cursor-agent', 'cursor-agent', 'Hello', 'ask', '', '') or {
+		panic(err)
+	}
+	assert cur_dispatched == ['-p', '--output-format', 'stream-json', '--stream-partial-output',
+		'--mode', 'ask', 'Hello']
 	if _ := external_harness_args('aider', 'aider', 'Hello', 'plan', '', '') {
 		panic('aider must reject unsupported permission mode plan')
 	}
 	if _ := external_harness_args('pi', 'pi', 'Hello', 'ask', '', '') {
 		panic('pi has supports_approvals=false and must reject permission mode ask')
 	}
-	if _ := external_harness_args('cursor-agent', 'cursor-agent', 'Hello', 'ask', '', '') {
-		panic('blocked cursor-agent must fail closed')
+	if _ := external_harness_args('cursor-agent', 'cursor-agent', 'Hello', 'accept-edits', '', '') {
+		panic('cursor-agent must fail closed on accept-edits')
 	}
 	if _ := external_harness_args('unknown-cli', 'unknown', 'Hello', 'ask', '', '') {
 		panic('unknown harness must fail closed')
@@ -210,7 +246,7 @@ fn test_external_harness_argv_construction_and_fail_closed_modes() {
 fn test_external_harness_shell_injection_safety() {
 	// Shell metacharacters in prompts stay isolated inside a single argv slot.
 	hostile_prompt := 'fix \$(rm -rf /); `id` | cat /etc/passwd && echo "pwned"'
-	g_args := gemini_cli_args(hostile_prompt, 'ask', '', '') or { panic(err) }
+	g_args := agy_cli_args(hostile_prompt, 'ask', '', '') or { panic(err) }
 	assert g_args[0] == '-p'
 	assert g_args[1] == hostile_prompt
 	assert g_args.len == 6
@@ -220,8 +256,11 @@ fn test_external_harness_shell_injection_safety() {
 	assert a_args[1] == hostile_prompt
 
 	// Embedded NUL bytes and empty prompts are rejected across all harnesses.
-	if _ := gemini_cli_args('hello\0world', 'ask', '', '') {
-		panic('gemini_cli_args must reject NUL byte in prompt')
+	if _ := agy_cli_args('hello\0world', 'ask', '', '') {
+		panic('agy_cli_args must reject NUL byte in prompt')
+	}
+	if _ := cursor_cli_args('hello\0world', 'ask', '', '') {
+		panic('cursor_cli_args must reject NUL byte in prompt')
 	}
 	if _ := copilot_cli_args('copilot', '   ', 'ask', '') {
 		panic('copilot_cli_args must reject whitespace-only prompt')
@@ -249,8 +288,11 @@ fn test_external_harness_shell_injection_safety() {
 	]
 	for bad_model in unsafe_models {
 		assert !is_safe_cli_model_id(bad_model)
-		if _ := gemini_cli_args('ok', 'ask', bad_model, '') {
-			panic('gemini must reject unsafe model: ${bad_model}')
+		if _ := agy_cli_args('ok', 'ask', bad_model, '') {
+			panic('agy must reject unsafe model: ${bad_model}')
+		}
+		if _ := cursor_cli_args('ok', 'ask', bad_model, '') {
+			panic('cursor-agent must reject unsafe model: ${bad_model}')
 		}
 		if _ := copilot_cli_args('copilot', 'ok', 'ask', bad_model) {
 			panic('copilot must reject unsafe model: ${bad_model}')
@@ -268,8 +310,11 @@ fn test_external_harness_shell_injection_safety() {
 
 	unsafe_sessions := ['--exec=sh', '../escape', 'sess;id', 'a b']
 	for bad_session in unsafe_sessions {
-		if _ := gemini_cli_args('ok', 'ask', '', bad_session) {
-			panic('gemini must reject unsafe session id: ${bad_session}')
+		if _ := agy_cli_args('ok', 'ask', '', bad_session) {
+			panic('agy must reject unsafe session id: ${bad_session}')
+		}
+		if _ := cursor_cli_args('ok', 'ask', '', bad_session) {
+			panic('cursor-agent must reject unsafe session id: ${bad_session}')
 		}
 		if _ := pi_cli_args('ok', '', bad_session) {
 			panic('pi must reject unsafe session id: ${bad_session}')
@@ -280,27 +325,40 @@ fn test_external_harness_shell_injection_safety() {
 	}
 }
 
-fn test_external_harness_output_parsing_gemini_pi_goose_qwen() {
-	// Gemini CLI NDJSON stream
-	gemini_stdout := [
-		'{"type":"init","session_id":"gem-sess-1","model":"gemini-2.5-pro"}',
+fn test_external_harness_output_parsing_agy_cursor_pi_goose_qwen() {
+	// Antigravity CLI (agy) NDJSON stream
+	agy_stdout := [
+		'{"type":"init","session_id":"agy-sess-1","model":"gemini-3-pro"}',
 		'not-json-noise',
 		'{"type":"message","role":"assistant","content":"Hello ","delta":true}',
-		'{"type":"message","role":"assistant","content":"Gemini!","delta":true}',
+		'{"type":"message","role":"assistant","content":"Antigravity!","delta":true}',
 		'{"type":"tool_use","tool_id":"t1","tool_name":"read_file"}',
 		'{"type":"tool_result","tool_id":"t1","status":"success"}',
 		'{"type":"result","status":"success","stats":{"input_tokens":120,"output_tokens":45,"cached":30}}',
 	].join('\n')
-	gem_out := reduce_external_harness_output('gemini-cli', gemini_stdout, '', 0)
-	assert gem_out.outcome == 'completed'
-	assert gem_out.session_id == 'gem-sess-1'
-	assert gem_out.model == 'gemini-2.5-pro'
-	assert gem_out.text == 'Hello Gemini!'
-	assert gem_out.usage_reported
-	assert gem_out.usage.input_tokens == 120
-	assert gem_out.usage.output_tokens == 45
-	assert gem_out.usage.cache_read_tokens == 30
-	assert gem_out.usage.cache_reported
+	agy_out := reduce_external_harness_output('agy', agy_stdout, '', 0)
+	assert agy_out.outcome == 'completed'
+	assert agy_out.session_id == 'agy-sess-1'
+	assert agy_out.model == 'gemini-3-pro'
+	assert agy_out.text == 'Hello Antigravity!'
+	assert agy_out.usage_reported
+	assert agy_out.usage.input_tokens == 120
+	assert agy_out.usage.output_tokens == 45
+	assert agy_out.usage.cache_read_tokens == 30
+	assert agy_out.usage.cache_reported
+
+	// Cursor Agent stream-json
+	cursor_stdout := [
+		'{"type":"system","subtype":"init","session_id":"cur-1","model":"sonnet-4"}',
+		'{"type":"assistant","message":{"content":[{"type":"text","text":"Cursor "}]},"delta":true}',
+		'{"type":"assistant","message":{"content":[{"type":"text","text":"ready"}]},"delta":true}',
+		'{"type":"result","subtype":"success","session_id":"cur-1","result":"Cursor ready"}',
+	].join('\n')
+	cur_out := reduce_external_harness_output('cursor-agent', cursor_stdout, '', 0)
+	assert cur_out.outcome == 'completed'
+	assert cur_out.session_id == 'cur-1'
+	assert cur_out.model == 'sonnet-4'
+	assert cur_out.text == 'Cursor ready'
 
 	// Pi JSONL stream
 	pi_stdout := [

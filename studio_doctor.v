@@ -194,7 +194,8 @@ fn find_vendored_pxl_script(workspace string) string {
 	roots << os.join_path(home, '.ai-workspace', 'repos', 'agent-toolkit')
 	roots << os.join_path(home, '.agents', 'skills', 'design', 'pxl-pixel-art')
 	for root in roots {
-		for rel in ['skills/design/pxl-pixel-art/bin/pxl.js', 'bin/pxl.js'] {
+		for rel in ['skills/design/pxl-pixel-art/bin/pxl.js', 'design/pxl-pixel-art/bin/pxl.js',
+			'bin/pxl.js'] {
 			cand := os.join_path(root, rel)
 			if os.is_file(cand) && !os.is_link(cand) {
 				return os.real_path(cand)

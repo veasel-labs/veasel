@@ -218,9 +218,10 @@ fn test_studios_doctor_pxl_semver_and_probes() {
 	// Seed vendored design/pxl-pixel-art/bin/pxl.js to verify vendored script probe (NOT which pxl).
 	pxl_dir := os.join_path(ws, 'design', 'pxl-pixel-art', 'bin')
 	os.mkdir_all(pxl_dir, mode: 0o755) or { panic(err) }
-	os.write_file(os.join_path(pxl_dir, 'pxl.js'), '// pxl placeholder\n') or { panic(err) }
+	pxl_script := os.join_path(pxl_dir, 'pxl.js')
+	os.write_file(pxl_script, '// pxl placeholder\n') or { panic(err) }
 	found_pxl := find_vendored_pxl_script(ws)
-	assert found_pxl.ends_with(os.join_path('design', 'pxl-pixel-art', 'bin', 'pxl.js'))
+	assert found_pxl == os.real_path(pxl_script)
 
 	missing_chk := probe_binary_tool('__nonexistent_studio_tool_999__', 'binary', 'Install manually',
 		true)

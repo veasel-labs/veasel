@@ -169,6 +169,11 @@ fn (mut store Store) scan_creative_assets_directory(root_dir string, project_id 
 		return error('invalid rights_status')
 	}
 	canonical_root := canonical_workspace_root(root_dir)!
+	if project_id.trim_space().len > 0 {
+		if _ := store.get_universal_project(project_id) {
+			_ = store.verify_project_path_access(project_id, canonical_root, false)!
+		}
+	}
 	mut stack := [canonical_root]
 	mut indexed := []CreativeAssetRecord{}
 	mut scanned := 0
@@ -183,6 +188,9 @@ fn (mut store Store) scan_creative_assets_directory(root_dir string, project_id 
 				continue
 			}
 			full := os.join_path(dir, entry)
+			if is_private_project_pattern(full) {
+				continue
+			}
 			if os.is_link(full) {
 				continue
 			}

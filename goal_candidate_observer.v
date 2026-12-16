@@ -259,3 +259,54 @@ fn goal_candidate_path_in_scope(path string, scopes []string) bool {
 	}
 	return false
 }
+
+fn valid_artifact_sha256_hex(digest string) bool {
+	if digest.len != 64 {
+		return false
+	}
+	for ch in digest {
+		if !(ch >= `0` && ch <= `9`) && !(ch >= `a` && ch <= `f`) {
+			return false
+		}
+	}
+	return true
+}
+
+// observe_nongit_goal_task_artifact verifies a non-git task deliverable against
+// canonical workspace confinement, task.paths scope, and SHA-256 artifact digest
+// immutability without requiring a Git repository or commit SHA.
+fn observe_nongit_goal_task_artifact(root string, task GoalTask, artifact_rel_path string, expected_digest string, evidence_type string) !GoalTaskCandidateObservation {
+	if task.repository.trim_space().len > 0 {
+		return error('Git task requires observe_goal_task_candidate_commit, not non-git artifact observation')
+	}
+	if evidence_type !in ['creative', 'research', 'distribution', 'media_qa'] {
+		return error('invalid non-git evidence_type: ${evidence_type}')
+	}
+	if !valid_artifact_sha256_hex(expected_digest) {
+		return error('artifact_digest must be a 64-character lowercase SHA-256 hex digest')
+	}
+	canonical_root := canonical_workspace_root(root)!
+	norm_rel := artifact_rel_path.trim_space().replace('\\', '/')
+	if !valid_goal_relative_path(norm_rel) || workspace_has_hidden_controls(norm_rel) {
+		return error('artifact path is invalid')
+	}
+	if norm_rel.starts_with('sources/') {
+		return error('non-git deliverable cannot modify immutable sources/')
+	}
+	if !goal_candidate_path_in_scope(norm_rel, task.paths) {
+		return error('artifact path "${norm_rel}" is outside task.paths scope')
+	}
+	resolved := resolve_contained_creative_path(canonical_root, norm_rel)!
+	if os.is_link(resolved) || !os.is_file(resolved) {
+		return error('artifact path must be a regular non-symlink file')
+	}
+	actual_digest := sha256_file_hex(resolved)!
+	if actual_digest != expected_digest {
+		return error('artifact digest mismatch: expected ${expected_digest}, got ${actual_digest}')
+	}
+	return GoalTaskCandidateObservation{
+		base_sha:      'nongit'
+		candidate_sha: actual_digest
+		changed_paths: [norm_rel]
+	}
+}

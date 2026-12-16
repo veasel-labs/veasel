@@ -577,3 +577,67 @@ pub fn (app &App) start_person_route(mut ctx Context, id string) veb.Result {
 		veasel_session: veasel_session
 	})
 }
+
+@['/v1/people/promote-ephemeral'; post]
+pub fn (app &App) promote_ephemeral_person_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_person_file_bytes {
+		return json_request_error(mut ctx, 'Promote ephemeral payload exceeds 64 KiB limit')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected promote-ephemeral JSON object')
+	}
+	ws := extract_workspace_from_query_or_body(ctx, ctx.req.data)
+	if ws.len == 0 {
+		return json_request_error(mut ctx, 'workspace is required')
+	}
+	name := json_string_field(fields, 'name').trim_space()
+	raw_id := json_string_field(fields, 'id').trim_space()
+	id := if raw_id.len > 0 { raw_id.to_lower() } else { person_slugify(name) }
+	role := json_string_field(fields, 'role').trim_space().to_lower()
+	goal := json_string_field(fields, 'goal').trim_space()
+	provider := json_string_field(fields, 'preferred_provider').trim_space()
+	model := json_string_field(fields, 'preferred_model').trim_space()
+	mut skills := []string{}
+	if sk_any := fields['skills'] {
+		if sk_any is []json2.Any {
+			for item in sk_any as []json2.Any {
+				if item is string {
+					skills << (item as string).trim_space()
+				}
+			}
+		}
+	}
+	mut mcps := []string{}
+	if mcp_any := fields['mcp_servers'] {
+		if mcp_any is []json2.Any {
+			for item in mcp_any as []json2.Any {
+				if item is string {
+					mcps << (item as string).trim_space()
+				}
+			}
+		}
+	}
+	// Strip runtime/secret fields unconditionally by constructing clean agent-toolkit/person@1
+	person := Person{
+		spec:               person_spec_id
+		id:                 id
+		name:               name
+		role:               role
+		goal:               goal
+		preferred_provider: provider
+		preferred_model:    model
+		skills:             skills
+		mcp_servers:        mcps
+	}
+	saved := save_workspace_person(ws, person, true) or {
+		if err.msg() == 'person already exists' {
+			return json_conflict_error(mut ctx, 'person already exists (${id})')
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(PersonResponse{
+		ok:     true
+		person: saved
+	})
+}

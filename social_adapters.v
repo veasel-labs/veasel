@@ -176,15 +176,26 @@ fn social_platform_adapters() []SocialPlatformAdapter {
 		},
 		SocialPlatformAdapter{
 			id:           'youtube'
-			name:         'YouTube'
-			tier:         2
-			available:    false
+			name:         'YouTube (Data API v3)'
+			tier:         1
+			available:    has_youtube_oauth_credentials()
 			capabilities: SocialAdapterCapabilities{
-				auth_mode:           'draft-only'
-				cost_model:          'youtube-data-api-v3-quota'
+				read_mentions:       true
+				read_metrics:        true
+				publish_text:        false
+				publish_media:       true
+				publish_thread:      false
+				schedule_native:     true
+				delete_post:         true
+				auth_mode:           if has_youtube_oauth_credentials() {
+					'oauth2-pkce'
+				} else {
+					'draft-only'
+				}
+				cost_model:          'youtube-data-api-v3-quota-10k-day'
 				draft_only_fallback: true
 			}
-			notes:        'Tier 2 extensible adapter for video/Shorts upload handoff; Draft-Only mode.'
+			notes:        'Tier 1 Official YouTube Data API v3: resumable upload checkpoints, 10k/day quota (videos.insert=1,600), unverified OAuth apps lock uploads to private; Draft-Only fallback at $0.'
 		},
 		SocialPlatformAdapter{
 			id:           'instagram'

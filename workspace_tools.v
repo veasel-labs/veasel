@@ -15,7 +15,7 @@ const max_workspace_search_bytes = 32_000_000
 const max_workspace_search_results = 100
 const max_workspace_query_bytes = 256
 const ignored_workspace_directories = ['.git', '.hg', '.svn', 'node_modules', 'vendor', '.venv',
-	'venv', 'target', 'dist', 'build', '.next', '.turbo']
+	'venv', 'target', 'dist', 'build', '.next', '.turbo', '.audit-private']
 
 pub struct WorkspaceFileList {
 pub:

@@ -2,6 +2,7 @@ module main
 
 import db.sqlite
 import json2
+import os
 import time
 import veb
 
@@ -9,7 +10,9 @@ struct GoalAdmission {
 	schema_version          int
 	id                      string
 	title                   string
+	project_id              string @[omitempty]
 	authorized_repositories []GoalRepository
+	authorized_paths        []string @[omitempty]
 	acceptance_criteria     []GoalCriterion
 	deadline                string
 	budget                  GoalBudget
@@ -49,6 +52,8 @@ struct GoalTask {
 	permissions       []string @[omitempty]
 	verifier_provider string   @[omitempty]
 	verifier_model    string   @[omitempty]
+	evidence_type     string   @[omitempty]
+	artifact_digest   string   @[omitempty]
 }
 
 struct AdmittedGoal {
@@ -67,6 +72,14 @@ enum GoalAdmissionResult {
 const goal_permission_effects = [
 	'repository.read',
 	'repository.write',
+	'workspace.read',
+	'workspace.write',
+	'creative.edit',
+	'creative.render',
+	'media.qa',
+	'research.fetch',
+	'social.draft',
+	'social.publish',
 	'process.execute',
 	'network.access',
 	'git.commit',
@@ -83,6 +96,17 @@ const goal_permission_effects = [
 	'github.merge',
 	'release.publish',
 ]
+
+fn migrate_nongit_goals_and_acceptances(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	add_column_if_missing(db, 'goal_admissions', 'authorized_paths_json', "TEXT NOT NULL DEFAULT '[]'")!
+	add_column_if_missing(db, 'goal_task_acceptances', 'evidence_type', "TEXT NOT NULL DEFAULT 'engineering'")!
+	add_column_if_missing(db, 'goal_task_acceptances', 'artifact_digest', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'goal_task_acceptances', 'receipt_json', "TEXT NOT NULL DEFAULT '{}'")!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (57)')!
+	db.commit()!
+}
 
 fn migrate_goal_admissions(mut db sqlite.DB) ! {
 	db.begin()!
@@ -138,8 +162,8 @@ fn valid_goal_relative_path(value string) bool {
 }
 
 fn validate_goal_admission(goal GoalAdmission) ! {
-	if goal.schema_version !in [1, 2] || !valid_goal_id(goal.id) || !valid_session_title(goal.title) {
-		return error('Goal requires schema_version 1 or 2, a valid id and a title')
+	if goal.schema_version !in [1, 2, 3] || !valid_goal_id(goal.id) || !valid_session_title(goal.title) {
+		return error('Goal requires schema_version 1, 2, or 3, a valid id and a title')
 	}
 	validate_goal_permission_fields(goal)!
 	if goal.delivery_mode !in ['report', 'draft'] {
@@ -149,8 +173,19 @@ fn validate_goal_admission(goal GoalAdmission) ! {
 	if goal.budget.max_attempts <= 0 || goal.budget.wall_seconds <= 0 || goal.budget.provider_turns <= 0 {
 		return error('Goal budget limits must be positive')
 	}
-	if goal.authorized_repositories.len == 0 || goal.acceptance_criteria.len == 0 || goal.tasks.len == 0 {
-		return error('Goal requires repositories, acceptance criteria and tasks')
+	has_nongit_scope := goal.authorized_paths.len > 0 || goal.project_id.trim_space().len > 0
+	if (goal.authorized_repositories.len == 0 && !has_nongit_scope) || goal.acceptance_criteria.len == 0
+		|| goal.tasks.len == 0 {
+		return error('Goal requires repositories or authorized paths, acceptance criteria and tasks')
+	}
+	for ap in goal.authorized_paths {
+		clean_ap := ap.trim_space()
+		if clean_ap.len == 0 || clean_ap.contains('\x00') || !os.is_abs_path(clean_ap) {
+			return error('Goal authorized_paths entries must be non-empty absolute paths')
+		}
+		if os.is_link(clean_ap) {
+			return error('Goal authorized_paths must not be symbolic links')
+		}
 	}
 	mut repositories := map[string]bool{}
 	for repository in goal.authorized_repositories {
@@ -169,24 +204,36 @@ fn validate_goal_admission(goal GoalAdmission) ! {
 		}
 		criteria[criterion.id] = true
 	}
-	validate_goal_tasks(goal.tasks, repositories)!
+	validate_goal_tasks_with_scope(goal.tasks, repositories, has_nongit_scope)!
 }
 
 fn validate_goal_permission_fields(goal GoalAdmission) ! {
 	if goal.schema_version == 1 {
 		if goal.policy_ceiling.len > 0 || goal.tasks.any(it.permissions.len > 0) {
-			return error('Goal permission declarations require schema_version 2')
+			return error('Goal permission declarations require schema_version 2 or 3')
 		}
 		return
 	}
 	validate_goal_permission_list(goal.policy_ceiling, 'policy_ceiling')!
-	if 'repository.read' !in goal.policy_ceiling {
-		return error('Goal v2 policy_ceiling must include repository.read')
+	if goal.authorized_repositories.len > 0 {
+		if 'repository.read' !in goal.policy_ceiling {
+			return error('Goal v2 policy_ceiling must include repository.read')
+		}
+	} else {
+		if 'repository.read' !in goal.policy_ceiling && 'workspace.read' !in goal.policy_ceiling {
+			return error('Non-git Goal policy_ceiling must include workspace.read or repository.read')
+		}
 	}
 	for task in goal.tasks {
 		validate_goal_permission_list(task.permissions, 'task ${task.id} permissions')!
-		if 'repository.read' !in task.permissions {
-			return error('Goal v2 task ${task.id} permissions must include repository.read')
+		if goal.authorized_repositories.len > 0 {
+			if 'repository.read' !in task.permissions {
+				return error('Goal v2 task ${task.id} permissions must include repository.read')
+			}
+		} else {
+			if 'repository.read' !in task.permissions && 'workspace.read' !in task.permissions {
+				return error('Non-git Goal task ${task.id} permissions must include workspace.read or repository.read')
+			}
 		}
 		for effect in task.permissions {
 			if effect !in goal.policy_ceiling {
@@ -228,24 +275,45 @@ fn validate_goal_permission_json_fields(raw string, goal GoalAdmission) ! {
 		task_permissions_present << ('permissions' in (value as map[string]json2.Any))
 	}
 	if goal.schema_version == 1 && (has_ceiling || task_permissions_present.any(it)) {
-		return error('Goal permission declarations require schema_version 2')
+		return error('Goal permission declarations require schema_version 2 or 3')
 	}
-	if goal.schema_version == 2 && (!has_ceiling || task_permissions_present.any(!it)) {
-		return error('Goal v2 requires policy_ceiling and permissions on every task')
+	if goal.schema_version in [2, 3] && (!has_ceiling || task_permissions_present.any(!it)) {
+		return error('Goal v2/v3 requires policy_ceiling and permissions on every task')
 	}
 }
 
 fn validate_goal_tasks(tasks []GoalTask, repositories map[string]bool) ! {
+	validate_goal_tasks_with_scope(tasks, repositories, false)!
+}
+
+fn validate_goal_tasks_with_scope(tasks []GoalTask, repositories map[string]bool, has_nongit_scope bool) ! {
 	mut seen_tasks := map[string]bool{}
 	for task in tasks {
 		if seen_tasks[task.id] || !valid_goal_id(task.id) || !valid_session_title(task.title) {
 			return error('Goal has an invalid or repeated task')
 		}
 		seen_tasks[task.id] = true
-		if !repositories[task.repository.to_lower()] || !valid_goal_sha(task.base_sha)
-			|| task.paths.len == 0 || task.runner.trim_space() == '' || task.verifier.trim_space() == ''
-			|| task.recipe !in ['research', 'bug', 'feature', 'migration', 'release'] {
-			return error('Goal task requires an authorized repository, pinned base, paths, recipe, runner and verifier')
+		repo := task.repository.trim_space()
+		if repo.len > 0 {
+			if !repositories[repo.to_lower()] || !valid_goal_sha(task.base_sha)
+				|| task.paths.len == 0 || task.runner.trim_space() == '' || task.verifier.trim_space() == ''
+				|| task.recipe !in ['research', 'bug', 'feature', 'migration', 'release', 'creative',
+					'distribution', 'media_qa'] {
+				return error('Goal task requires an authorized repository, pinned base, paths, recipe, runner and verifier')
+			}
+		} else {
+			if !has_nongit_scope || task.paths.len == 0 || task.runner.trim_space() == ''
+				|| task.verifier.trim_space() == ''
+				|| task.recipe !in ['research', 'creative', 'distribution', 'media_qa'] {
+				return error('Non-git Goal task requires authorized paths/project, paths, recipe, runner and verifier')
+			}
+			if task.base_sha.trim_space().len > 0 && !valid_goal_sha(task.base_sha) {
+				return error('Goal task base_sha must be empty or a valid 40/64-hex SHA')
+			}
+		}
+		if task.evidence_type.len > 0
+			&& task.evidence_type !in ['engineering', 'creative', 'research', 'distribution', 'media_qa'] {
+			return error('invalid task evidence_type: ${task.evidence_type}')
 		}
 		if (task.verifier_provider.trim_space().len == 0) != (task.verifier_model.trim_space().len == 0)
 			|| task.verifier_provider.len > 128 || task.verifier_model.len > 256
@@ -253,7 +321,7 @@ fn validate_goal_tasks(tasks []GoalTask, repositories map[string]bool) ! {
 			return error('Goal task verifier provider and model must be supplied together with valid lengths')
 		}
 		if task.paths.any(!valid_goal_relative_path(it)) {
-			return error('Goal task paths must be relative to an authorized repository')
+			return error('Goal task paths must be relative to an authorized repository or path')
 		}
 	}
 	_ := ordered_goal_tasks(tasks)!
@@ -315,10 +383,12 @@ fn (mut store Store) admit_goal(goal GoalAdmission) !GoalAdmissionResult {
 		store.db.commit()!
 		return if rows[0].val(0) == manifest { .replayed } else { .conflict }
 	}
-	store.db.exec_param_many('INSERT INTO goal_admissions (id, title, manifest) VALUES (?, ?, ?)', [
+	store.db.exec_param_many('INSERT INTO goal_admissions (id, title, manifest, project_id, authorized_paths_json) VALUES (?, ?, ?, ?, ?)', [
 		goal.id,
 		goal.title,
 		manifest,
+		goal.project_id.trim_space(),
+		json2.encode(goal.authorized_paths),
 	])!
 	seed_goal_task_state(mut store.db, goal)!
 	store.db.commit()!

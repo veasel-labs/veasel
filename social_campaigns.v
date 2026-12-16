@@ -10,27 +10,58 @@ import veb
 
 pub struct SocialCampaignItem {
 pub:
-	id                  string
-	platform            string
-	account_id          string @[json: 'account_id']
-	brand_id            string @[json: 'brand_id']
-	intent_id           string @[json: 'intent_id'; omitempty]
-	creative_project_id string @[json: 'creative_project_id'; omitempty]
-	title               string
-	body                string
-	media_paths         []string @[json: 'media_paths']
-	content_hash        string   @[json: 'content_hash']
-	idempotency_key     string   @[json: 'idempotency_key']
-	status              string // draft | review_pending | approved | scheduled | publishing | published | uncertain | cancelled | failed | missed_window
-	scheduled_at        string   @[json: 'scheduled_at'; omitempty]
-	published_at        string   @[json: 'published_at'; omitempty]
-	external_post_id    string   @[json: 'external_post_id'; omitempty]
-	external_url        string   @[json: 'external_url'; omitempty]
-	lint_warnings       []string @[json: 'lint_warnings']
-	cost_estimate_usd   f64      @[json: 'cost_estimate_usd']
-	error               string   @[omitempty]
-	created_at          string   @[json: 'created_at']
-	updated_at          string   @[json: 'updated_at']
+	id                          string
+	platform                    string
+	account_id                  string @[json: 'account_id']
+	brand_id                    string @[json: 'brand_id']
+	intent_id                   string @[json: 'intent_id'; omitempty]
+	creative_project_id         string @[json: 'creative_project_id'; omitempty]
+	title                       string
+	body                        string
+	media_paths                 []string @[json: 'media_paths']
+	content_hash                string   @[json: 'content_hash']
+	idempotency_key             string   @[json: 'idempotency_key']
+	status                      string // draft | review_pending | approved | scheduled | publishing | published | uncertain | cancelled | failed | missed_window
+	scheduled_at                string   @[json: 'scheduled_at'; omitempty]
+	published_at                string   @[json: 'published_at'; omitempty]
+	external_post_id            string   @[json: 'external_post_id'; omitempty]
+	external_url                string   @[json: 'external_url'; omitempty]
+	lint_warnings               []string @[json: 'lint_warnings']
+	cost_estimate_usd           f64      @[json: 'cost_estimate_usd']
+	approval_revision_hash      string   @[json: 'approval_revision_hash'; omitempty]
+	approval_invalidated_reason string   @[json: 'approval_invalidated_reason'; omitempty]
+	youtube_video_id            string   @[json: 'youtube_video_id'; omitempty]
+	upload_session_uri          string   @[json: 'upload_session_uri'; omitempty]
+	bytes_uploaded              i64      @[json: 'bytes_uploaded'; omitempty]
+	checkpoints_json            string   @[json: 'checkpoints_json'; omitempty]
+	thumbnail_path              string   @[json: 'thumbnail_path'; omitempty]
+	captions_paths              []string @[json: 'captions_paths'; omitempty]
+	tags                        []string @[json: 'tags'; omitempty]
+	visibility                  string   @[omitempty]
+	error                       string   @[omitempty]
+	created_at                  string   @[json: 'created_at']
+	updated_at                  string   @[json: 'updated_at']
+}
+
+fn migrate_youtube_and_revision_approvals(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	for col in [
+		['approval_revision_hash', "TEXT NOT NULL DEFAULT ''"],
+		['approval_invalidated_reason', "TEXT NOT NULL DEFAULT ''"],
+		['youtube_video_id', "TEXT NOT NULL DEFAULT ''"],
+		['upload_session_uri', "TEXT NOT NULL DEFAULT ''"],
+		['bytes_uploaded', 'INTEGER NOT NULL DEFAULT 0'],
+		['checkpoints_json', "TEXT NOT NULL DEFAULT '{}'"],
+		['thumbnail_path', "TEXT NOT NULL DEFAULT ''"],
+		['captions_json', "TEXT NOT NULL DEFAULT '[]'"],
+		['tags_json', "TEXT NOT NULL DEFAULT '[]'"],
+		['visibility', "TEXT NOT NULL DEFAULT 'private'"],
+	] {
+		add_column_if_missing(db, 'social_campaigns', col[0], col[1])!
+	}
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (60)')!
+	db.commit()!
 }
 
 pub struct SocialPauseStatus {
@@ -173,34 +204,154 @@ fn token_jaccard_similarity(a string, b string) f64 {
 	return f64(inter) / f64(union_sz)
 }
 
-const social_campaign_select = 'SELECT id, platform, account_id, brand_id, intent_id, creative_project_id, title, body, media_paths_json, content_hash, idempotency_key, status, scheduled_at, published_at, external_post_id, external_url, lint_warnings_json, cost_estimate_usd, error, created_at, updated_at FROM social_campaigns'
+const social_campaign_select = 'SELECT id, platform, account_id, brand_id, intent_id, creative_project_id, title, body, media_paths_json, content_hash, idempotency_key, status, scheduled_at, published_at, external_post_id, external_url, lint_warnings_json, cost_estimate_usd, error, created_at, updated_at, approval_revision_hash, approval_invalidated_reason, youtube_video_id, upload_session_uri, bytes_uploaded, checkpoints_json, thumbnail_path, captions_json, tags_json, visibility FROM social_campaigns'
 
 fn social_campaign_row(row sqlite.Row) SocialCampaignItem {
 	media := json2.decode[[]string](row.val(8)) or { []string{} }
 	warnings := json2.decode[[]string](row.val(16)) or { []string{} }
-	return SocialCampaignItem{
-		id:                  row.val(0)
-		platform:            row.val(1)
-		account_id:          row.val(2)
-		brand_id:            row.val(3)
-		intent_id:           row.val(4)
-		creative_project_id: row.val(5)
-		title:               row.val(6)
-		body:                row.val(7)
-		media_paths:         media
-		content_hash:        row.val(9)
-		idempotency_key:     row.val(10)
-		status:              row.val(11)
-		scheduled_at:        row.val(12)
-		published_at:        row.val(13)
-		external_post_id:    row.val(14)
-		external_url:        row.val(15)
-		lint_warnings:       warnings
-		cost_estimate_usd:   row.val(17).f64()
-		error:               row.val(18)
-		created_at:          row.val(19)
-		updated_at:          row.val(20)
+	caps := if row.vals.len > 28 {
+		json2.decode[[]string](row.val(28)) or { []string{} }
+	} else {
+		[]string{}
 	}
+	tags := if row.vals.len > 29 {
+		json2.decode[[]string](row.val(29)) or { []string{} }
+	} else {
+		[]string{}
+	}
+	return SocialCampaignItem{
+		id:                          row.val(0)
+		platform:                    row.val(1)
+		account_id:                  row.val(2)
+		brand_id:                    row.val(3)
+		intent_id:                   row.val(4)
+		creative_project_id:         row.val(5)
+		title:                       row.val(6)
+		body:                        row.val(7)
+		media_paths:                 media
+		content_hash:                row.val(9)
+		idempotency_key:             row.val(10)
+		status:                      row.val(11)
+		scheduled_at:                row.val(12)
+		published_at:                row.val(13)
+		external_post_id:            row.val(14)
+		external_url:                row.val(15)
+		lint_warnings:               warnings
+		cost_estimate_usd:           row.val(17).f64()
+		error:                       row.val(18)
+		created_at:                  row.val(19)
+		updated_at:                  row.val(20)
+		approval_revision_hash:      if row.vals.len > 21 { row.val(21) } else { '' }
+		approval_invalidated_reason: if row.vals.len > 22 { row.val(22) } else { '' }
+		youtube_video_id:            if row.vals.len > 23 { row.val(23) } else { '' }
+		upload_session_uri:          if row.vals.len > 24 { row.val(24) } else { '' }
+		bytes_uploaded:              if row.vals.len > 25 { row.val(25).i64() } else { 0 }
+		checkpoints_json:            if row.vals.len > 26 { row.val(26) } else { '{}' }
+		thumbnail_path:              if row.vals.len > 27 { row.val(27) } else { '' }
+		captions_paths:              caps
+		tags:                        tags
+		visibility:                  if row.vals.len > 30 { row.val(30) } else { 'private' }
+	}
+}
+
+fn hash_campaign_file_refs(base_root string, paths []string) string {
+	if paths.len == 0 {
+		return ''
+	}
+	mut digests := []string{cap: paths.len}
+	for p in paths {
+		clean := p.trim_space()
+		if clean.len == 0 {
+			continue
+		}
+		candidate := if os.is_abs_path(clean) {
+			clean
+		} else if base_root.len > 0 {
+			os.join_path(base_root, clean)
+		} else {
+			clean
+		}
+		if os.is_file(candidate) && !os.is_link(candidate) {
+			digests << (sha256_file_hex(candidate) or { 'unreadable:${clean}' })
+		} else {
+			digests << 'missing:${clean}'
+		}
+	}
+	return sha256.hexhash(digests.join('|'))
+}
+
+fn (mut store Store) compute_campaign_revision_hash(workspace string, item SocialCampaignItem) string {
+	mut base_root := workspace.trim_space()
+	if base_root.len == 0 && item.creative_project_id.len > 0 {
+		if cp := store.get_creative_project(item.creative_project_id) {
+			base_root = cp.root_path
+		}
+	}
+	artifact_sha := hash_campaign_file_refs(base_root, item.media_paths)
+	thumb_sha := if item.thumbnail_path.len > 0 {
+		hash_campaign_file_refs(base_root, [item.thumbnail_path])
+	} else {
+		''
+	}
+	captions_sha := hash_campaign_file_refs(base_root, item.captions_paths)
+	vis := if item.visibility.len > 0 { item.visibility } else { 'private' }
+	raw := [
+		artifact_sha,
+		item.account_id,
+		item.title,
+		item.body,
+		item.tags.join(','),
+		thumb_sha,
+		captions_sha,
+		vis,
+		item.scheduled_at,
+	].join('|')
+	return sha256.hexhash(raw)
+}
+
+fn (mut store Store) approve_social_campaign_with_revision(workspace string, id string, expected_revision_hash string) !SocialCampaignItem {
+	cur := store.get_social_campaign(id)!
+	if cur.status !in ['draft', 'review_pending'] {
+		return error('campaign cannot be approved from status ${cur.status}')
+	}
+	live_hash := store.compute_campaign_revision_hash(workspace, cur)
+	if expected_revision_hash.trim_space().len > 0
+		&& expected_revision_hash.trim_space() != live_hash {
+		return error('revision conflict: campaign changed since render (expected=${expected_revision_hash}, current=${live_hash})')
+	}
+	now := time.utc().format_rfc3339()
+	store.mu.lock()
+	_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'approved', approval_revision_hash = ?, approval_invalidated_reason = '', error = '', updated_at = ? WHERE id = ?",
+		[live_hash, now, id])!
+	store.mu.unlock()
+	store.publish_system_event('attention.updated', EventData{
+		campaign_id:  id
+		attention_id: 'social_publish:default:${id}'
+		status:       'approved'
+	})
+	return store.get_social_campaign(id)
+}
+
+fn (mut store Store) verify_campaign_revision_before_dispatch(workspace string, id string) !SocialCampaignItem {
+	cur := store.get_social_campaign(id)!
+	if cur.approval_revision_hash.len == 0 {
+		return cur
+	}
+	live_hash := store.compute_campaign_revision_hash(workspace, cur)
+	if live_hash != cur.approval_revision_hash {
+		now := time.utc().format_rfc3339()
+		store.mu.lock()
+		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'review_pending', approval_invalidated_reason = 'artifact_modified_on_disk', error = 'Approved artifact or metadata changed on disk after approval; re-approval required', updated_at = ? WHERE id = ?",
+			[now, id])!
+		store.mu.unlock()
+		store.publish_system_event('attention.updated', EventData{
+			campaign_id:  id
+			attention_id: 'social_publish:default:${id}'
+			status:       'review_pending'
+		})
+		return error('approval_invalidated_reason: artifact_modified_on_disk')
+	}
+	return cur
 }
 
 fn (mut store Store) get_social_global_pause() !SocialPauseStatus {
@@ -386,6 +537,8 @@ fn (mut store Store) publish_social_campaign(workspace string, id string, dry_ru
 	}
 	// Synchronous pause check immediately before any external write
 	store.check_social_dispatch_allowed(cur.account_id)!
+	// TOCTOU-safe disk re-hash check immediately before external write
+	_ = store.verify_campaign_revision_before_dispatch(workspace, id)!
 	// Re-run brand linter synchronously before publish
 	brand := load_social_brand(workspace, cur.brand_id) or {
 		default_social_brand_profile(cur.brand_id)
@@ -615,14 +768,23 @@ pub fn (app &App) submit_campaign_review_route(mut ctx Context, id string) veb.R
 
 @['/v1/social/campaigns/:id/approve'; post]
 pub fn (app &App) approve_campaign_route(mut ctx Context, id string) veb.Result {
+	mut expected_hash := ''
+	if ctx.req.data.trim_space().len > 0 {
+		if fields := json2.decode[map[string]json2.Any](ctx.req.data) {
+			expected_hash = json_string_field(fields, 'expected_revision_hash')
+		}
+	}
+	ws := extract_workspace_from_query_or_body(ctx, ctx.req.data)
 	mut store := app.store
-	updated := store.transition_social_campaign(id, ['draft', 'review_pending'], 'approved',
-		'', '') or {
+	updated := store.approve_social_campaign_with_revision(ws, id, expected_hash) or {
 		if err.msg() == 'social campaign not found' {
 			ctx.res.set_status(.not_found)
 			return ctx.json(APIError{
 				error: err.msg()
 			})
+		}
+		if err.msg().starts_with('revision conflict:') {
+			return json_conflict_error(mut ctx, err.msg())
 		}
 		return json_request_error(mut ctx, err.msg())
 	}

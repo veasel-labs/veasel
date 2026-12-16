@@ -18,6 +18,7 @@ pub const valid_creative_stages = ['brief', 'research', 'brand', 'script', 'capt
 pub struct CreativeSourceEntry {
 pub:
 	id            string
+	path          string @[omitempty]
 	rel_path      string @[json: 'rel_path']
 	sha256        string
 	size          i64
@@ -283,12 +284,26 @@ fn decode_and_migrate_project_manifest(raw string, fallback_root string) !Creati
 			timestamp: now
 		}
 	}
+	mut normalized_sources := []CreativeSourceEntry{cap: decoded.sources.len}
+	for src in decoded.sources {
+		eff := if src.rel_path.trim_space().len > 0 {
+			src.rel_path.trim_space()
+		} else {
+			src.path.trim_space()
+		}
+		normalized_sources << CreativeSourceEntry{
+			...src
+			path:     eff
+			rel_path: eff
+		}
+	}
 	return CreativeProjectManifest{
 		...decoded
 		schema:     2
 		id:         effective_id
 		stage:      if decoded.stage in valid_creative_stages { decoded.stage } else { 'brief' }
 		root_path:  effective_root
+		sources:    normalized_sources
 		operations: migrated_ops
 		created_at: if decoded.created_at.len > 0 { decoded.created_at } else { now }
 		updated_at: now
@@ -305,10 +320,15 @@ fn write_project_manifest_atomic(manifest CreativeProjectManifest) ! {
 
 fn verify_creative_sources_integrity(manifest CreativeProjectManifest) ! {
 	for src in manifest.sources {
-		resolved := resolve_contained_creative_path(manifest.root_path, src.rel_path)!
+		eff := if src.rel_path.trim_space().len > 0 {
+			src.rel_path.trim_space()
+		} else {
+			src.path.trim_space()
+		}
+		resolved := resolve_contained_creative_path(manifest.root_path, eff)!
 		actual_sha := sha256_file_hex(resolved)!
 		if src.sha256.len > 0 && actual_sha != src.sha256 {
-			return error('immutable source integrity failure: ${src.rel_path} SHA-256 changed (${actual_sha} != ${src.sha256})')
+			return error('immutable source integrity failure: ${eff} SHA-256 changed (${actual_sha} != ${src.sha256})')
 		}
 	}
 }
@@ -493,7 +513,12 @@ fn (mut store Store) ingest_creative_source(project_id string, rel_path string, 
 	digest := sha256_file_hex(resolved)!
 	st := os.lstat(resolved)!
 	for existing in manifest.sources {
-		if existing.rel_path == norm_rel {
+		ex_rel := if existing.rel_path.trim_space().len > 0 {
+			existing.rel_path.trim_space()
+		} else {
+			existing.path.trim_space()
+		}
+		if ex_rel == norm_rel {
 			if existing.sha256 != digest {
 				return error('refusing to overwrite existing immutable source ${norm_rel}')
 			}
@@ -504,6 +529,7 @@ fn (mut store Store) ingest_creative_source(project_id string, rel_path string, 
 	mut sources := manifest.sources.clone()
 	sources << CreativeSourceEntry{
 		id:            uuid.new_v4().str()
+		path:          norm_rel
 		rel_path:      norm_rel
 		sha256:        digest
 		size:          i64(st.size)

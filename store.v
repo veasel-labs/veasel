@@ -46,7 +46,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 55
+const latest_schema_version = 61
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -275,6 +275,10 @@ pub:
 	render_job_id                  string @[omitempty]
 	campaign_id                    string @[omitempty]
 	loop_id                        string @[omitempty]
+	project_id                     string @[omitempty]
+	attention_id                   string @[omitempty]
+	artifact_id                    string @[omitempty]
+	feedback_id                    string @[omitempty]
 }
 
 pub struct SessionPluginSkill {
@@ -1427,6 +1431,42 @@ fn open_store_at(path string) !&Store {
 		migrate_social_and_loops(mut db) or {
 			db.close() or {}
 			return error('unable to migrate social and loops tables: ${err}')
+		}
+	}
+	if current < 56 {
+		migrate_universal_projects(mut db) or {
+			db.close() or {}
+			return error('unable to migrate universal projects tables: ${err}')
+		}
+	}
+	if current < 57 {
+		migrate_nongit_goals_and_acceptances(mut db) or {
+			db.close() or {}
+			return error('unable to migrate non-git goals and acceptances tables: ${err}')
+		}
+	}
+	if current < 58 {
+		migrate_adaptive_teamwork(mut db) or {
+			db.close() or {}
+			return error('unable to migrate adaptive teamwork columns: ${err}')
+		}
+	}
+	if current < 59 {
+		migrate_unified_artifacts(mut db) or {
+			db.close() or {}
+			return error('unable to migrate unified artifacts tables: ${err}')
+		}
+	}
+	if current < 60 {
+		migrate_youtube_and_revision_approvals(mut db) or {
+			db.close() or {}
+			return error('unable to migrate youtube and revision approval columns: ${err}')
+		}
+	}
+	if current < 61 {
+		migrate_feedback_triage(mut db) or {
+			db.close() or {}
+			return error('unable to migrate feedback triage tables: ${err}')
 		}
 	}
 	recover_interrupted_person_sessions(mut db) or {

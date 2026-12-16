@@ -195,3 +195,104 @@ fn test_headless_goals_builds_only_scoped_requests() {
 	parse_headless_goal_args(['show', '../sessions']) or { return }
 	assert false, 'accepted goal id that can change the API path'
 }
+
+fn test_nongit_goal_admission_observation_and_acceptance() {
+	root := os.join_path(os.temp_dir(), 'veasel-nongit-goal-${rand.ulid()}')
+	export_dir := os.join_path(root, 'export')
+	sources_dir := os.join_path(root, 'sources')
+	db_dir := os.join_path(os.temp_dir(), 'veasel-nongit-db-${rand.ulid()}')
+	os.mkdir_all(export_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(sources_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(db_dir, mode: 0o700) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	defer { os.rmdir_all(db_dir) or {} }
+
+	out_file := os.join_path(export_dir, 'hornero_trailer.mp4')
+	os.write_file(out_file, 'FINAL_RENDERED_MP4') or { panic(err) }
+	digest := sha256_file_hex(out_file) or { panic(err) }
+
+	goal := GoalAdmission{
+		schema_version:          3
+		id:                      'nongit-trailer'
+		title:                   'Render HorneroOS Flagship Trailer'
+		project_id:              'hornero-trailer'
+		authorized_repositories: []GoalRepository{}
+		authorized_paths:        [root]
+		acceptance_criteria:     [
+			GoalCriterion{
+				id:           'qa'
+				description:  'Verified FFprobe & -14 LUFS export'
+				verification: 'creative review'
+			},
+		]
+		deadline:                '2027-01-01T00:00:00Z'
+		budget:                  GoalBudget{
+			max_attempts:   2
+			wall_seconds:   300
+			provider_turns: 4
+		}
+		delivery_mode:           'draft'
+		policy_ceiling:          ['workspace.read', 'creative.edit', 'creative.render', 'media.qa']
+		tasks:                   [
+			GoalTask{
+				id:            'render'
+				title:         'Render & QA trailer'
+				paths:         ['export']
+				recipe:        'creative'
+				runner:        'local-v'
+				verifier:      'review'
+				permissions:   ['workspace.read', 'creative.render', 'media.qa']
+				evidence_type: 'creative'
+			},
+		]
+	}
+	validate_goal_admission(goal) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	goal_task_dispatch_policy_supported(goal) or {
+		assert false, err.msg()
+		panic(err)
+	}
+
+	mut store := open_store(os.join_path(db_dir, 'veasel.db')) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	defer { store.close() or {} }
+	assert (store.admit_goal(goal) or { panic(err) }) == .created
+
+	// Verify non-git candidate artifact observation fails closed for sources/ or wrong digest.
+	obs := observe_nongit_goal_task_artifact(root, goal.tasks[0], 'export/hornero_trailer.mp4',
+		digest, 'creative') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert obs.candidate_sha == digest
+	if _ := observe_nongit_goal_task_artifact(root, goal.tasks[0], 'sources/raw.mp4', digest,
+		'creative') {
+		assert false, 'deliverable targeting sources/ must fail closed'
+	}
+
+	claim := store.claim_goal_task_for_dispatch(goal.id, 'render') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	receipt := store.accept_nongit_goal_task(goal.id, 'render', GoalNonGitAcceptanceRequest{
+		attempt:         claim.state.attempt_count
+		evidence_type:   'creative'
+		artifact_path:   'export/hornero_trailer.mp4'
+		artifact_digest: digest
+		root_path:       root
+		receipt:         {
+			'lufs':    json2.Any(-14.0)
+			'ffprobe': json2.Any('1080p')
+		}
+		decision:        'accept'
+	}) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert receipt.candidate_sha == digest
+	assert receipt.decision == 'accept'
+}

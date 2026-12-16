@@ -8,6 +8,7 @@ agent_token_budget_api_test.v
 agent_token_budget_test.v
 api_auth_acl_test.v
 atif_trace_test.v
+attention_artifacts_test.v
 ci_remediation_test.v
 configured_mcp_test.v
 context_handoff_runtime_test.v
@@ -68,6 +69,7 @@ plugins_components_test.v
 plugins_library_test.v
 plugins_mcp_url_test.v
 private_file_test.v
+projects_test.v
 provider_cache_test.v
 provider_cli_approvals_test.v
 provider_cli_autodetect_test.v
@@ -116,3 +118,4 @@ workspace_git_changes_test.v
 workspace_git_test.v
 workspace_read_identity_test.v
 worktree_pooling_test.v
+youtube_feedback_test.v

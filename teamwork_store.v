@@ -265,6 +265,8 @@ fn teamwork_member_from_row(row sqlite.Row) TeamworkMember {
 		error:           row.val(13)
 		created_at:      row.val(14)
 		updated_at:      row.val(15)
+		person_id:       if row.vals.len > 16 { row.val(16) } else { '' }
+		ephemeral:       if row.vals.len > 17 { row.val(17).int() == 1 } else { true }
 	}
 }
 
@@ -316,7 +318,7 @@ fn (mut store Store) get_teamwork_snapshot_unlocked(session_id string, team_id s
 	}
 	run := teamwork_run_from_row(run_rows[0])
 	interview := teamwork_interview_from_row(run_rows[0])
-	member_rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at FROM teamwork_members WHERE team_id = ? ORDER BY created_at, rowid',
+	member_rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at, person_id, ephemeral FROM teamwork_members WHERE team_id = ? ORDER BY created_at, rowid',
 		[team_id])!
 	mut members := []TeamworkMember{cap: member_rows.len}
 	for row in member_rows {
@@ -745,7 +747,7 @@ fn (mut store Store) upsert_teamwork_member(team_id string, session_id string, n
 		teamwork_member: name
 		teamwork_status: status
 	})!
-	rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at FROM teamwork_members WHERE id = ?',
+	rows := store.db.exec_param_many('SELECT id, team_id, name, role, agent_id, subagent_run_id, task_id, status, activity, owned_paths_json, provider, model, result_summary, error, created_at, updated_at, person_id, ephemeral FROM teamwork_members WHERE id = ?',
 		[member_id])!
 	store.db.commit()!
 	store.notify_events_published()
@@ -781,9 +783,11 @@ fn (mut store Store) persist_teamwork_plan(team_id string, session_id string, he
 	defer { store.db.rollback() or {} }
 	for member in members {
 		owned_json := json2.encode(member.owned_paths)
-		_ = store.db.exec_param_many('INSERT INTO teamwork_members (id, team_id, name, role, agent_id, task_id, status, activity, owned_paths_json, provider, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		eph_flag := if member.ephemeral { '1' } else { '0' }
+		_ = store.db.exec_param_many('INSERT INTO teamwork_members (id, team_id, name, role, agent_id, task_id, status, activity, owned_paths_json, provider, model, person_id, ephemeral) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 			[member.id, team_id, member.name, member.role, member.agent_id, member.task_id,
-				member.status, member.activity, owned_json, member.provider, member.model])!
+				member.status, member.activity, owned_json, member.provider, member.model,
+				member.person_id, eph_flag])!
 		insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.member_updated',
 			EventData{
 				teamwork_id:      team_id

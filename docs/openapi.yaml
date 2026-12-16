@@ -2911,6 +2911,910 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/studios:
+    get:
+      operationId: listStudios
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+      responses:
+        '200':
+          description: Built-in and custom studio profiles with readiness state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, studios]
+                properties:
+                  ok: { type: boolean }
+                  workspace: { type: string }
+                  studios:
+                    type: array
+                    items: { $ref: '#/components/schemas/StudioProfile' }
+    post:
+      operationId: createStudio
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Created custom studio profile.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, studio]
+                properties:
+                  ok: { type: boolean }
+                  studio: { $ref: '#/components/schemas/StudioProfile' }
+  /v1/studios/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getStudio
+      responses:
+        '200':
+          description: Studio profile details.
+    patch:
+      operationId: patchStudio
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Updated studio profile (live zero-restart, emits studio.updated SSE event).
+    delete:
+      operationId: deleteStudio
+      responses:
+        '200':
+          description: Deleted custom studio profile.
+  /v1/studios/{id}/doctor:
+    get:
+      operationId: getStudioDoctor
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Host and HorneroOS diagnostic report for the studio.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioDoctorReport' }
+  /v1/studios/{id}/setup:
+    post:
+      operationId: setupStudio
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Guided studio setup plan or applied result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudioSetupResult' }
+  /v1/studios/{id}/uninstall:
+    post:
+      operationId: uninstallStudio
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Non-destructive studio disable and managed MCP cleanup (preserves user data).
+  /v1/people:
+    get:
+      operationId: listPeople
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+        - in: query
+          name: directory
+          schema: { type: string }
+        - in: query
+          name: include_archived
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Durable people in the workspace.
+    post:
+      operationId: createPerson
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Created person record.
+  /v1/people/bindings:
+    get:
+      operationId: getPeopleBindings
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+        - in: query
+          name: directory
+          schema: { type: string }
+      responses:
+        '200':
+          description: Role and studio bindings from people/bindings.yaml.
+    put:
+      operationId: putPeopleBindings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PersonBindings' }
+      responses:
+        '200':
+          description: Updated people/bindings.yaml.
+  /v1/people/import/munder-preview:
+    post:
+      operationId: previewMunderImport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Reviewed one-way Munder import preview.
+  /v1/people/import/munder:
+    post:
+      operationId: applyMunderImport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Imported person record with review_required=true and auto_spawn=false.
+  /v1/people/sessions:
+    get:
+      operationId: listPersonSessions
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+        - in: query
+          name: person_id
+          schema: { type: string }
+      responses:
+        '200':
+          description: Truthful local person runtime sessions.
+    post:
+      operationId: createPersonSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Recorded person runtime session.
+  /v1/people/sessions/{id}/status:
+    post:
+      operationId: updatePersonSessionStatus
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Updated person runtime session status.
+  /v1/people/sessions/{id}/stop:
+    post:
+      operationId: stopPersonSession
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Stopped person runtime session.
+  /v1/people/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getPerson
+      responses:
+        '200':
+          description: Single durable person definition.
+    put:
+      operationId: updatePerson
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Updated durable person definition.
+  /v1/people/{id}/archive:
+    post:
+      operationId: archivePerson
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Archived person definition.
+  /v1/people/{id}/restore:
+    post:
+      operationId: restorePerson
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Restored archived person definition.
+  /v1/people/{id}/start:
+    post:
+      operationId: startPersonSession
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Registered live person runtime session bound to an explicit chat or PTY session.
+  /v1/intents:
+    get:
+      operationId: listIntents
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+      responses:
+        '200':
+          description: Persistent intents ordered by priority descending.
+    post:
+      operationId: createIntent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Created persistent intent.
+  /v1/intents/parse-diff:
+    post:
+      operationId: parseIntentDiff
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Fail-closed preview diff for a natural-language intent mutation.
+  /v1/intents/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getIntent
+      responses:
+        '200':
+          description: Single persistent intent.
+    patch:
+      operationId: patchIntent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Updated persistent intent (fail-closed against invariant weakening).
+    delete:
+      operationId: deleteIntent
+      responses:
+        '200':
+          description: Deleted persistent intent.
+  /v1/intents/{id}/pause:
+    post:
+      operationId: pauseIntent
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Paused persistent intent.
+  /v1/intents/{id}/resume:
+    post:
+      operationId: resumeIntent
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Resumed persistent intent.
+  /v1/intents/{id}/reprioritize:
+    post:
+      operationId: reprioritizeIntent
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Reprioritized persistent intent.
+  /v1/intents/{id}/apply-diff:
+    post:
+      operationId: applyIntentDiff
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Applied validated intent diff.
+  /v1/creative/projects:
+    get:
+      operationId: listCreativeProjects
+      parameters:
+        - in: query
+          name: root
+          schema: { type: string }
+      responses:
+        '200':
+          description: Creative projects discovered under root.
+    post:
+      operationId: createCreativeProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Initialized schema v2 creative project manifest.
+  /v1/creative/projects/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getCreativeProject
+      responses:
+        '200':
+          description: Creative project manifest (auto-migrated from v1 if needed).
+    patch:
+      operationId: patchCreativeProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Updated mutable creative project fields (immutable sources[] protected).
+  /v1/creative/projects/{id}/ingest:
+    post:
+      operationId: ingestCreativeSource
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Verified and recorded immutable SHA-256 creative source file.
+  /v1/creative/projects/{id}/render:
+    post:
+      operationId: startCreativeRender
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Enqueued durable render job after disk-space and lock checks.
+  /v1/creative/projects/{id}/render/{job_id}:
+    get:
+      operationId: getCreativeRenderJob
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Creative render job state.
+  /v1/creative/projects/{id}/render/{job_id}/cancel:
+    post:
+      operationId: cancelCreativeRenderJob
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Cancelled creative render job and its process group.
+  /v1/creative/projects/{id}/qa:
+    post:
+      operationId: runCreativeQa
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Creative render output QA verification summary.
+  /v1/creative/projects/{id}/media:
+    get:
+      operationId: streamCreativeMedia
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Full media stream within project confinement.
+        '206':
+          description: Byte-range media slice for scrubbing.
+  /v1/creative/assets:
+    get:
+      operationId: searchCreativeAssets
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: rights
+          schema: { type: string }
+      responses:
+        '200':
+          description: FTS5-indexed creative assets.
+  /v1/creative/assets/scan:
+    post:
+      operationId: scanCreativeAssets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Bounded non-recursive asset index scan summary.
+  /v1/social/adapters:
+    get:
+      operationId: listSocialAdapters
+      responses:
+        '200':
+          description: Registered Tier 1 and Tier 2 social platform adapters.
+  /v1/social/accounts:
+    get:
+      operationId: listSocialAccounts
+      responses:
+        '200':
+          description: Configured social accounts.
+    post:
+      operationId: upsertSocialAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Saved social account (auto_reply_enabled hard-clamped false).
+  /v1/social/accounts/{id}/verify:
+    post:
+      operationId: verifySocialAccount
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Live identity verification or Unverified / Draft-Only status.
+  /v1/social/accounts/{id}/pause:
+    post:
+      operationId: pauseSocialAccount
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Paused or resumed social account.
+  /v1/social/cost-estimate:
+    post:
+      operationId: estimateSocialCost
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Pre-flight X Pay-Per-Use / API cost estimate with URL cost warnings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SocialCostEstimate' }
+  /v1/social/brands:
+    get:
+      operationId: listSocialBrands
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+      responses:
+        '200':
+          description: Brand voice profiles under workspace/brands/*.yaml.
+  /v1/social/brands/{id}:
+    put:
+      operationId: putSocialBrand
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SocialBrandProfile' }
+      responses:
+        '200':
+          description: Saved brand voice YAML profile.
+  /v1/social/brands/{id}/lint:
+    post:
+      operationId: lintSocialBrandCopy
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Deterministic brand voice and private-repo leakage lint report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SocialBrandLintResult' }
+  /v1/social/brands/{id}/feedback:
+    post:
+      operationId: recordSocialBrandFeedback
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Recorded human preference / rejection example into the brand profile.
+  /v1/social/status:
+    get:
+      operationId: getSocialStatus
+      responses:
+        '200':
+          description: Global social pause state and pending review queue counts.
+  /v1/social/pause:
+    post:
+      operationId: pauseSocialGlobal
+      responses:
+        '200':
+          description: Activated global social kill-switch pause.
+  /v1/social/resume:
+    post:
+      operationId: resumeSocialGlobal
+      responses:
+        '200':
+          description: Cleared global social kill-switch pause.
+  /v1/social/campaigns:
+    get:
+      operationId: listSocialCampaigns
+      responses:
+        '200':
+          description: Social campaigns in Review Inbox and publish pipeline.
+    post:
+      operationId: createSocialCampaign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Created social campaign draft after brand & source lint checks.
+  /v1/social/campaigns/from-creative:
+    post:
+      operationId: createSocialCampaignFromCreative
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Created social campaign linked to a creative project artifact.
+  /v1/social/campaigns/{id}/submit-review:
+    post:
+      operationId: submitSocialCampaignReview
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Moved campaign to review_pending.
+  /v1/social/campaigns/{id}/approve:
+    post:
+      operationId: approveSocialCampaign
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Approved campaign with human reviewer record.
+  /v1/social/campaigns/{id}/schedule:
+    post:
+      operationId: scheduleSocialCampaign
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Scheduled approved campaign.
+  /v1/social/campaigns/{id}/publish:
+    post:
+      operationId: publishSocialCampaign
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Published or draft-only previewed campaign (blocked if global/account paused).
+  /v1/social/campaigns/{id}/cancel:
+    post:
+      operationId: cancelSocialCampaign
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Atomically cancelled campaign or marked uncertain if publish already in flight.
+  /v1/social/campaigns/{id}/reconcile:
+    post:
+      operationId: reconcileSocialCampaign
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Reconciled an uncertain social campaign using explicit publish receipt or failure.
+  /v1/social/metrics:
+    get:
+      operationId: listSocialMetrics
+      responses:
+        '200':
+          description: Recorded direct_api and estimate social metrics.
+    post:
+      operationId: recordSocialMetric
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SocialMetricEntry' }
+      responses:
+        '200':
+          description: Recorded metric entry.
+  /v1/social/experiments:
+    get:
+      operationId: listSocialExperiments
+      responses:
+        '200':
+          description: Social A/B experiments.
+    post:
+      operationId: createSocialExperiment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SocialExperiment' }
+      responses:
+        '200':
+          description: Saved social A/B experiment.
+  /v1/loops:
+    get:
+      operationId: listLoops
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+      responses:
+        '200':
+          description: Continuous bounded loops in SQLite runtime state.
+    post:
+      operationId: upsertLoop
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContinuousLoopSpec' }
+      responses:
+        '200':
+          description: Registered continuous bounded loop.
+  /v1/loops/{id}/tick:
+    post:
+      operationId: tickLoop
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Executed or deferred one loop step with lease fencing and time-skew safety.
+  /v1/loops/{id}/pause:
+    post:
+      operationId: pauseLoop
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Paused continuous loop.
+  /v1/loops/{id}/resume:
+    post:
+      operationId: resumeLoop
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Resumed continuous loop.
+  /v1/loops/{id}/lease:
+    get:
+      operationId: getLoopLease
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Current workspace atomic lease.json fencing state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopLeaseState' }
 components:
   securitySchemes:
     bearerAuth:
@@ -5229,3 +6133,208 @@ components:
       properties:
         error:
           type: string
+    StudioProfile:
+      type: object
+      required: [id, name, description, builtin, enabled]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        builtin: { type: boolean }
+        enabled: { type: boolean }
+        readiness: { type: string }
+        plugin_refs:
+          type: array
+          items: { type: string }
+        mcp_refs:
+          type: array
+          items: { type: string }
+        team_template: { type: string }
+        required_bins:
+          type: array
+          items: { type: string }
+        optional_bins:
+          type: array
+          items: { type: string }
+        surfaces:
+          type: array
+          items: { type: string }
+        default_policy: { type: string }
+        creative_root: { type: string }
+        updated_at: { type: string }
+    StudioDoctorReport:
+      type: object
+      required: [ok, studio_id, overall_state, checks, hornero, checked_at]
+      properties:
+        ok: { type: boolean }
+        studio_id: { type: string }
+        overall_state: { type: string }
+        checks:
+          type: array
+          items: { type: object }
+        hornero: { type: object }
+        checked_at: { type: string }
+    StudioSetupResult:
+      type: object
+      required: [ok, studio_id, applied, trust_gate, steps]
+      properties:
+        ok: { type: boolean }
+        studio_id: { type: string }
+        applied: { type: boolean }
+        trust_gate: { type: string }
+        steps:
+          type: array
+          items: { type: object }
+    Person:
+      type: object
+      required: [schema, id, name]
+      properties:
+        schema: { type: string }
+        id: { type: string }
+        name: { type: string }
+        role: { type: string }
+        archived: { type: boolean }
+    PersonBindings:
+      type: object
+      properties:
+        schema: { type: string }
+        roles: { type: object }
+        studios: { type: object }
+    PersonSession:
+      type: object
+      required: [id, person_id, workspace, kind, status]
+      properties:
+        id: { type: string }
+        person_id: { type: string }
+        workspace: { type: string }
+        kind: { type: string }
+        session_id: { type: string }
+        pty_id: { type: string }
+        status: { type: string }
+        started_at: { type: string }
+    PersistentIntent:
+      type: object
+      required: [id, workspace, title, priority, status]
+      properties:
+        id: { type: string }
+        workspace: { type: string }
+        studio_id: { type: string }
+        title: { type: string }
+        priority: { type: integer }
+        status: { type: string }
+        review_required: { type: boolean }
+        auto_reply_enabled: { type: boolean }
+    CreativeProject:
+      type: object
+      required: [schema_version, id, title, root_dir, status]
+      properties:
+        schema_version: { type: integer }
+        id: { type: string }
+        title: { type: string }
+        root_dir: { type: string }
+        status: { type: string }
+    CreativeRenderJob:
+      type: object
+      required: [id, project_id, status]
+      properties:
+        id: { type: string }
+        project_id: { type: string }
+        durable_job_id: { type: string }
+        status: { type: string }
+        output_path: { type: string }
+    CreativeAssetRecord:
+      type: object
+      required: [id, sha256, path, kind, rights]
+      properties:
+        id: { type: string }
+        sha256: { type: string }
+        path: { type: string }
+        kind: { type: string }
+        rights: { type: string }
+    SocialAdapterCapability:
+      type: object
+      required: [platform, tier, mode]
+      properties:
+        platform: { type: string }
+        tier: { type: integer }
+        mode: { type: string }
+    SocialAccount:
+      type: object
+      required: [id, platform, verified, auto_reply_enabled, paused]
+      properties:
+        id: { type: string }
+        platform: { type: string }
+        handle: { type: string }
+        verified: { type: boolean }
+        verification_label: { type: string }
+        auto_reply_enabled: { type: boolean }
+        paused: { type: boolean }
+    SocialCostEstimate:
+      type: object
+      required: [platform, auth_mode, estimated_cost_usd, warnings]
+      properties:
+        platform: { type: string }
+        auth_mode: { type: string }
+        estimated_cost_usd: { type: number }
+        contains_url: { type: boolean }
+        warnings:
+          type: array
+          items: { type: string }
+    SocialBrandProfile:
+      type: object
+      required: [id, voice]
+      properties:
+        id: { type: string }
+        voice: { type: string }
+        allow_em_dash: { type: boolean }
+    SocialBrandLintResult:
+      type: object
+      required: [ok, violations]
+      properties:
+        ok: { type: boolean }
+        violations:
+          type: array
+          items: { type: string }
+    SocialCampaign:
+      type: object
+      required: [id, platform, status, text, idempotency_key]
+      properties:
+        id: { type: string }
+        platform: { type: string }
+        status: { type: string }
+        text: { type: string }
+        idempotency_key: { type: string }
+    SocialMetricEntry:
+      type: object
+      required: [id, campaign_id, platform, source, impressions]
+      properties:
+        id: { type: string }
+        campaign_id: { type: string }
+        platform: { type: string }
+        source: { type: string, enum: [direct_api, estimate] }
+        impressions: { type: integer }
+    SocialExperiment:
+      type: object
+      required: [id, hypothesis, variant_a, variant_b, status]
+      properties:
+        id: { type: string }
+        hypothesis: { type: string }
+        variant_a: { type: string }
+        variant_b: { type: string }
+        status: { type: string }
+    ContinuousLoopSpec:
+      type: object
+      required: [id, workspace, kind, cadence_seconds, status]
+      properties:
+        id: { type: string }
+        workspace: { type: string }
+        kind: { type: string }
+        cadence_seconds: { type: integer }
+        status: { type: string }
+    LoopLeaseState:
+      type: object
+      required: [fencing_token, host_id, pid]
+      properties:
+        fencing_token: { type: integer }
+        host_id: { type: string }
+        pid: { type: integer }

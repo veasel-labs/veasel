@@ -13,6 +13,7 @@ configured_mcp_test.v
 context_handoff_runtime_test.v
 context_handoff_test.v
 cost_schedule_test.v
+creative_test.v
 cross_provider_subagent_acceptance_test.v
 editor_buffer_test.v
 editor_transaction_test.v
@@ -43,6 +44,7 @@ headless_review_test.v
 headless_skills_test.v
 headless_stats_test.v
 headless_worktrees_test.v
+intents_test.v
 lsp_manager_test.v
 lsp_protocol_test.v
 mcp_credentials_test.v
@@ -60,6 +62,7 @@ model_credential_binding_test.v
 model_role_router_test.v
 notifications_test.v
 orchestration_worktree_acceptance_test.v
+people_test.v
 platform_validation_test.v
 plugins_components_test.v
 plugins_library_test.v
@@ -93,8 +96,10 @@ session_tree_test.v
 session_turn_failure_test.v
 shadow_checkpoint_test.v
 skills_discovery_test.v
+social_loops_test.v
 store_open_test.v
 structural_search_test.v
+studios_test.v
 subagent_child_shell_test.v
 subagent_http_routing_test.v
 subagent_runtime_test.v

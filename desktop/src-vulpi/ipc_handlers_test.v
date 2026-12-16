@@ -178,4 +178,31 @@ fn test_validate_open_local_path_rejects_null_bytes_and_directories() {
 	assert has_blocked_open_path_extension('C:\\temp\\payload.exe.')
 	assert has_blocked_open_path_extension('C:\\temp\\payload.bat . ')
 	assert !has_blocked_open_path_extension('/tmp/notes.md')
+	for ext in ['.kdenlive', '.blend', '.svg', '.kra', '.xcf', '.rpp', '.aup3'] {
+		assert is_creative_project_extension('/tmp/project${ext}')
+	}
+	assert !is_creative_project_extension('/tmp/art.px.js')
+	assert has_blocked_open_path_extension('/tmp/art.px.js')
+
+	creative_root := os.join_path(tmp, 'creative-proj')
+	outside_root := os.join_path(tmp, 'outside-proj')
+	os.mkdir_all(creative_root) or { panic(err) }
+	os.mkdir_all(outside_root) or { panic(err) }
+	kdenlive_file := os.join_path(creative_root, 'master.kdenlive')
+	outside_kdenlive := os.join_path(outside_root, 'secret.kdenlive')
+	px_js_file := os.join_path(creative_root, 'hero.px.js')
+	os.write_file(kdenlive_file, '<mlt/>') or { panic(err) }
+	os.write_file(outside_kdenlive, '<mlt/>') or { panic(err) }
+	os.write_file(px_js_file, 'export default {}') or { panic(err) }
+
+	resolved_creative := validate_open_local_path_in_roots(kdenlive_file, [creative_root]) or {
+		panic(err)
+	}
+	assert resolved_creative == os.real_path(kdenlive_file)
+	if _ := validate_open_local_path_in_roots(outside_kdenlive, [creative_root]) {
+		assert false, 'expected outside creative file to be rejected'
+	}
+	if _ := validate_open_local_path_in_roots(px_js_file, [creative_root]) {
+		assert false, 'expected .px.js to stay blocked even inside creative root'
+	}
 }

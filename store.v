@@ -6,6 +6,7 @@ import math
 import os
 import strings
 import sync
+import time
 import uuid
 
 const max_session_history_page_size = 100
@@ -45,7 +46,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 50
+const latest_schema_version = 55
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -266,6 +267,14 @@ pub:
 	refinery_status                string @[omitempty]
 	refinery_branch                string @[omitempty]
 	diff_comment_id                string @[omitempty]
+	studio_id                      string @[omitempty]
+	person_id                      string @[omitempty]
+	person_session_id              string @[omitempty]
+	intent_id                      string @[omitempty]
+	creative_project_id            string @[omitempty]
+	render_job_id                  string @[omitempty]
+	campaign_id                    string @[omitempty]
+	loop_id                        string @[omitempty]
 }
 
 pub struct SessionPluginSkill {
@@ -1390,6 +1399,48 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate refinery and verification tables: ${err}')
 		}
 	}
+	if current < 51 {
+		migrate_studio_profiles(mut db) or {
+			db.close() or {}
+			return error('unable to migrate studio profiles tables: ${err}')
+		}
+	}
+	if current < 52 {
+		migrate_person_sessions(mut db) or {
+			db.close() or {}
+			return error('unable to migrate person sessions tables: ${err}')
+		}
+	}
+	if current < 53 {
+		migrate_intents(mut db) or {
+			db.close() or {}
+			return error('unable to migrate intents tables: ${err}')
+		}
+	}
+	if current < 54 {
+		migrate_creative_studio(mut db) or {
+			db.close() or {}
+			return error('unable to migrate creative studio tables: ${err}')
+		}
+	}
+	if current < 55 {
+		migrate_social_and_loops(mut db) or {
+			db.close() or {}
+			return error('unable to migrate social and loops tables: ${err}')
+		}
+	}
+	recover_interrupted_person_sessions(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted person sessions: ${err}')
+	}
+	recover_interrupted_creative_render_jobs(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted creative render jobs: ${err}')
+	}
+	recover_interrupted_continuous_loops(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted continuous loops: ${err}')
+	}
 	recover_interrupted_teamwork_runs(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted teamwork runs: ${err}')
@@ -2119,6 +2170,16 @@ pub fn (mut store Store) unsubscribe_events(id u64) {
 fn (mut store Store) notify_events_published() {
 	if store.event_bus != unsafe { nil } {
 		store.event_bus.notify_wakeup()
+	}
+}
+
+fn (mut store Store) publish_system_event(event_type string, data EventData) {
+	if store.event_bus != unsafe { nil } {
+		store.event_bus.publish(Event{
+			type:       event_type
+			created_at: time.utc().format_rfc3339()
+			data:       data
+		})
 	}
 }
 

@@ -60,7 +60,8 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'sessions.operations.durable_queue', 'sessions.teamwork', 'sessions.teamwork.refinery',
 		'sessions.teamwork.ci_remediation', 'sessions.diff_comments', 'sessions.usage.prompt_cache',
 		'sessions.usage.reasoning', 'session_tree', 'agent.acp.v2', 'agent.a2a.agent_card',
-		'mcp.protocol.2026_07_28', 'editor', 'lsp', 'structural_search', 'extensions.host']
+		'mcp.protocol.2026_07_28', 'editor', 'lsp', 'structural_search', 'extensions.host', 'studios',
+		'people', 'intents', 'creative', 'social', 'loops']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}

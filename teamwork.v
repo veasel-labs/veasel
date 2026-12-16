@@ -75,6 +75,8 @@ pub:
 	owned_paths     []string
 	provider        string @[omitempty]
 	model           string @[omitempty]
+	person_id       string @[omitempty]
+	ephemeral       bool   @[omitempty]
 	result_summary  string @[omitempty]
 	error           string @[omitempty]
 	created_at      string
@@ -825,9 +827,21 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
 				task_summaries)
 			req_id := 'tw-${initial_run.id}-${t.seq}'
-			// Pass resolved provider/model explicitly so both CLI and session preferences propagate cleanly.
+			mut worker_provider := config.provider
+			mut worker_model := config.model
+			snap_for_member := store.get_teamwork_snapshot(session.id, initial_run.id) or {
+				TeamworkRunSnapshot{}
+			}
+			for m in snap_for_member.members {
+				if m.name == t.assigned_member && m.provider.len > 0 && m.model.len > 0 {
+					worker_provider = m.provider
+					worker_model = m.model
+					break
+				}
+			}
+			// Pass resolved provider/model explicitly so Person, CLI, and session preferences propagate cleanly.
 			prepared := app.prepare_subagent_task_with_attribution(session.id, '', req_id, t.role,
-				brief, config.provider, config.model, policy, AgentToolPolicy{}, initial_run.id,
+				brief, worker_provider, worker_model, policy, AgentToolPolicy{}, initial_run.id,
 				t.assigned_member) or {
 				if t.role == 'implementer' {
 					_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
@@ -1245,10 +1259,43 @@ fn (app &App) plan_teamwork_tasks(mut turn_ctx vcontext.Context, session Session
 		}
 	}
 	if draft.tasks.len == 0 {
-		return fallback_teamwork_plan(run.id, run.refined_brief, config.provider, config.model)
+		fb_title, fb_tasks, fb_members := fallback_teamwork_plan(run.id, run.refined_brief,
+			config.provider, config.model)
+		resolved_members := resolve_teamwork_members_with_people(session.directory, fb_members,
+			config.provider, config.model, map[string]string{})!
+		return fb_title, fb_tasks, resolved_members
 	}
 	tasks, members := normalize_teamwork_plan(run.id, draft.tasks, config.provider, config.model)
-	return truncate_utf8_bytes(draft.headline.trim_space(), 200), tasks, members
+	resolved_members := resolve_teamwork_members_with_people(session.directory, members,
+		config.provider, config.model, map[string]string{})!
+	return truncate_utf8_bytes(draft.headline.trim_space(), 200), tasks, resolved_members
+}
+
+fn resolve_teamwork_members_with_people(workspace string, members []TeamworkMember,
+	default_provider string, default_model string, explicit_bindings map[string]string) ![]TeamworkMember {
+	mut resolved := []TeamworkMember{cap: members.len}
+	for m in members {
+		exp_id := explicit_bindings[m.role] or { '' }
+		p := resolve_teamwork_person(workspace, m.role, exp_id)!
+		eff_provider := if p.provider.len > 0 && p.model.len > 0 {
+			p.provider
+		} else {
+			default_provider
+		}
+		eff_model := if p.provider.len > 0 && p.model.len > 0 {
+			p.model
+		} else {
+			default_model
+		}
+		resolved << TeamworkMember{
+			...m
+			person_id: p.person_id
+			ephemeral: p.ephemeral
+			provider:  eff_provider
+			model:     eff_model
+		}
+	}
+	return resolved
 }
 
 fn fallback_teamwork_plan(team_id string, refined_brief string, provider string,

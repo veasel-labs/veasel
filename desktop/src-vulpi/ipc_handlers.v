@@ -136,13 +136,42 @@ const blocked_open_path_extensions = ['.sh', '.bash', '.zsh', '.run', '.exe', '.
 	'.vbs', '.vbe', '.js', '.mjs', '.cjs', '.lnk', '.url', '.appimage', '.desktop', '.command',
 	'.pkg', '.dmg', '.msi', '.scr', '.hta', '.wsf', '.com', '.pif']
 
+const allowed_creative_open_extensions = ['.kdenlive', '.blend', '.svg', '.kra', '.xcf', '.rpp',
+	'.aup3']
+
 pub fn has_blocked_open_path_extension(target_path string) bool {
 	cleaned := target_path.trim_space().trim_right('. ')
 	ext := os.file_ext(cleaned).to_lower()
 	return ext != '' && ext in blocked_open_path_extensions
 }
 
+pub fn is_creative_project_extension(target_path string) bool {
+	cleaned := target_path.trim_space().trim_right('. ')
+	ext := os.file_ext(cleaned).to_lower()
+	return ext != '' && ext in allowed_creative_open_extensions
+}
+
+fn ipc_path_within_root(root string, candidate string) bool {
+	if root.trim_space() == '' || !os.is_abs_path(root) || !os.is_dir(root) {
+		return false
+	}
+	canon_root := os.real_path(root)
+	if canon_root == '' {
+		return false
+	}
+	if candidate == canon_root {
+		return true
+	}
+	sep := os.path_separator
+	prefix := canon_root.trim_right('/\\') + sep
+	return candidate.starts_with(prefix)
+}
+
 pub fn validate_open_local_path(target_path string) !string {
+	return validate_open_local_path_in_roots(target_path, []string{})
+}
+
+pub fn validate_open_local_path_in_roots(target_path string, project_roots []string) !string {
 	trimmed := target_path.trim_space()
 	if trimmed == '' || trimmed.len > 4096 || trimmed.contains('\0') {
 		return error('path must be non-empty and contain no NUL bytes')
@@ -164,6 +193,18 @@ pub fn validate_open_local_path(target_path string) !string {
 	}
 	if has_blocked_open_path_extension(resolved) {
 		return error('executable or launcher file types cannot be opened via desktop.open_path')
+	}
+	if project_roots.len > 0 {
+		mut contained := false
+		for r in project_roots {
+			if ipc_path_within_root(r, resolved) {
+				contained = true
+				break
+			}
+		}
+		if !contained {
+			return error('path must be contained within an authorized project root')
+		}
 	}
 	return resolved
 }
@@ -360,7 +401,30 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 		if !has_target {
 			return '{"ok":false}'
 		}
-		resolved := validate_open_local_path(target) or { return '{"ok":false}' }
+		mut roots := []string{}
+		if roots_any := m['projectRoots'] {
+			if roots_any !is []json2.Any {
+				return '{"ok":false}'
+			}
+			for item in roots_any.as_array() {
+				if item is string {
+					roots << item
+				} else {
+					return '{"ok":false}'
+				}
+			}
+		}
+		if ctx.harness != unsafe { nil } {
+			st := ctx.harness.status()
+			if st.resolution.path != '' && st.resolution.path !in roots {
+				roots << st.resolution.path
+			}
+		}
+		resolved := if is_creative_project_extension(target) || 'projectRoots' in m {
+			validate_open_local_path_in_roots(target, roots) or { return '{"ok":false}' }
+		} else {
+			validate_open_local_path(target) or { return '{"ok":false}' }
+		}
 		ok := if ctx.open_path_fn != unsafe { nil } {
 			ctx.open_path_fn(resolved)
 		} else {

@@ -558,7 +558,11 @@ pub fn parse_cursor_cli_line(line string) ExternalHarnessEvent {
 			return ExternalHarnessEvent{
 				kind:      'tool_use'
 				tool_id:   external_json_string(frame, 'call_id')
-				tool_name: if tool_name.len > 0 { tool_name } else { external_json_string(frame, 'name') }
+				tool_name: if tool_name.len > 0 {
+					tool_name
+				} else {
+					external_json_string(frame, 'name')
+				}
 			}
 		}
 		'result' {
@@ -572,7 +576,11 @@ pub fn parse_cursor_cli_line(line string) ExternalHarnessEvent {
 				kind:       'result'
 				session_id: external_json_string(frame, 'session_id')
 				outcome:    if failed { 'failed' } else { 'completed' }
-				text:       if res_text.len > 0 { res_text } else { external_json_string(frame, 'response') }
+				text:       if res_text.len > 0 {
+					res_text
+				} else {
+					external_json_string(frame, 'response')
+				}
 			}
 		}
 		'error' {

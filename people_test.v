@@ -382,8 +382,8 @@ fn test_people_migration_64_strict_disk_json_and_config_merge() {
 	// Disk JSON must strictly conform to agent-toolkit/person@1 (additionalProperties: false).
 	disk_raw := os.read_file(os.join_path(ws, 'people', 'pixel-smith.json')) or { panic(err) }
 	disk_obj := json2.decode[map[string]json2.Any](disk_raw) or { panic(err) }
-	for forbidden_key in ['harness', 'custom_command', 'cli_flags', 'system_prompt',
-		'permission_mode', 'permissions', 'studio_bindings', 'project_bindings'] {
+	for forbidden_key in ['harness', 'custom_command', 'cli_flags', 'system_prompt', 'permission_mode',
+		'permissions', 'studio_bindings', 'project_bindings'] {
 		assert forbidden_key !in disk_obj
 	}
 	avatar_obj := disk_obj['avatar'] or { panic('missing avatar') }.as_map()
@@ -541,8 +541,8 @@ fn test_people_http_start_sessions_and_custom_runtime_enforcement() {
 	// Send a turn through POST /v1/sessions/:id/messages and verify custom harness executes + returns output.
 	turn_resp := people_http_request(.post, '${base}/v1/sessions/${session_id}/messages',
 		json2.encode({
-		'content': json2.Any('hello from people test')
-	}))
+			'content': json2.Any('hello from people test')
+		}))
 	assert turn_resp.status_code == 200, turn_resp.body
 	assert turn_resp.body.contains('CUSTOM_OUT:--mode-tag fast')
 	assert turn_resp.body.contains('hello from people test')

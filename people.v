@@ -11,8 +11,8 @@ const max_person_system_prompt_bytes = 16 * 1024
 const person_spec_id = 'agent-toolkit/person@1'
 const people_bindings_spec_id = 'agent-toolkit/people-bindings@1'
 const munder_hire_spec_id = 'munder-difflin/hire@1'
-const valid_person_harnesses = ['veasel', 'claude-code', 'codex', 'opencode', 'agy',
-	'copilot-cli', 'cursor-agent', 'muse', 'pi', 'goose', 'aider', 'qwen-code', 'custom']
+const valid_person_harnesses = ['veasel', 'claude-code', 'codex', 'opencode', 'agy', 'copilot-cli',
+	'cursor-agent', 'muse', 'pi', 'goose', 'aider', 'qwen-code', 'custom']
 
 pub struct PersonAvatar {
 pub:
@@ -331,8 +331,8 @@ fn validate_person_json_internal(raw string, allow_extended bool, confirm_bypass
 		'avatar', 'preferred_provider', 'preferred_model', 'capabilities', 'skills', 'mcp_servers',
 		'isolation', 'budget', 'import_source']
 	if allow_extended {
-		allowed_top << ['harness', 'custom_command', 'cli_flags', 'system_prompt',
-			'permission_mode', 'permissions', 'studio_bindings', 'project_bindings']
+		allowed_top << ['harness', 'custom_command', 'cli_flags', 'system_prompt', 'permission_mode',
+			'permissions', 'studio_bindings', 'project_bindings']
 	}
 	for k, _ in fields {
 		if k !in allowed_top {

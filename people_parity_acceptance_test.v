@@ -185,9 +185,9 @@ fn test_people_parity_create_disk_schema_merge_live_update_and_start_session() {
 	assert os.is_file(disk_path)
 	disk_raw := os.read_file(disk_path) or { panic(err) }
 	disk_obj := json2.decode[map[string]json2.Any](disk_raw) or { panic(err) }
-	allowed_disk_keys := ['spec', 'id', 'name', 'role', 'goal', 'notes', 'archived',
-		'definition_id', 'avatar', 'preferred_provider', 'preferred_model', 'capabilities',
-		'skills', 'mcp_servers', 'isolation', 'budget', 'import_source']
+	allowed_disk_keys := ['spec', 'id', 'name', 'role', 'goal', 'notes', 'archived', 'definition_id',
+		'avatar', 'preferred_provider', 'preferred_model', 'capabilities', 'skills', 'mcp_servers',
+		'isolation', 'budget', 'import_source']
 	for k, _ in disk_obj {
 		assert k in allowed_disk_keys, 'unexpected non-schema key in disk person json: ${k}'
 	}
@@ -283,8 +283,8 @@ fn test_people_parity_create_disk_schema_merge_live_update_and_start_session() {
 
 	started_custom := parity_http_request(.post, '${base}/v1/people/agy-architect/start',
 		json2.encode({
-		'workspace': json2.Any(ws)
-	}))
+			'workspace': json2.Any(ws)
+		}))
 	assert started_custom.status_code == 201, started_custom.body
 	start_obj := json2.decode[map[string]json2.Any](started_custom.body) or { panic(err) }
 	vs_map := (start_obj['veasel_session'] or { panic('missing veasel_session') }).as_map()
@@ -312,8 +312,8 @@ fn test_people_parity_create_disk_schema_merge_live_update_and_start_session() {
 	// Execute a turn on the started session and verify live-updated flags + command run.
 	turn_resp := parity_http_request(.post, '${base}/v1/sessions/${custom_sess_id}/messages',
 		json2.encode({
-		'content': json2.Any('ping parity runner')
-	}))
+			'content': json2.Any('ping parity runner')
+		}))
 	assert turn_resp.status_code == 200, turn_resp.body
 	assert turn_resp.body.contains('PARITY_CUSTOM_OUT:--tag live-updated')
 	assert turn_resp.body.contains('ping parity runner')
@@ -343,8 +343,8 @@ fn test_people_parity_create_disk_schema_merge_live_update_and_start_session() {
 
 	started_agy := parity_http_request(.post, '${base}/v1/people/agy-architect/start',
 		json2.encode({
-		'workspace': json2.Any(ws)
-	}))
+			'workspace': json2.Any(ws)
+		}))
 	assert started_agy.status_code == 201, started_agy.body
 	agy_start_obj := json2.decode[map[string]json2.Any](started_agy.body) or { panic(err) }
 	agy_vs_map := (agy_start_obj['veasel_session'] or { panic('missing veasel_session') }).as_map()

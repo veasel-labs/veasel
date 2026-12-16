@@ -319,9 +319,8 @@ pub fn provider_cli_by_id(id string) ?ProviderCliSpec {
 // provider_cli_protocol_wired reports whether a CLI protocol is wired into
 // Veasel's session turn runner (`provider_cli_session.v`).
 pub fn provider_cli_protocol_wired(protocol string) bool {
-	return protocol in ['stream-json', 'app-server', 'acp', 'cursor-stream-json',
-		'agy-stream-json', 'copilot-headless', 'pi-json', 'goose-headless',
-		'aider-headless', 'qwen-stream-json']
+	return protocol in ['stream-json', 'app-server', 'acp', 'cursor-stream-json', 'agy-stream-json',
+		'copilot-headless', 'pi-json', 'goose-headless', 'aider-headless', 'qwen-stream-json']
 }
 
 // validate_provider_cli_launch is the #638 pre-launch gate: unknown
@@ -359,8 +358,8 @@ pub fn validate_custom_command(raw string) !string {
 		if ch <= 32 || ch == 127 {
 			return error('custom_command must be a single executable token without whitespace or control characters')
 		}
-		if ch in [`;`, `|`, `&`, `$`, `\``, `>`, `<`, `(`, `)`, `{`, `}`, `[`, `]`, `*`, `?`,
-			`~`, `!`, `\\`, `'`, `"`] {
+		if ch in [`;`, `|`, `&`, `$`, `\``, `>`, `<`, `(`, `)`, `{`, `}`, `[`, `]`, `*`, `?`, `~`,
+			`!`, `\\`, `'`, `"`] {
 			return error('custom_command must not contain shell metacharacters')
 		}
 	}
@@ -378,9 +377,9 @@ pub fn is_cli_escalation_flag(flag string) bool {
 	name := flag.split('=')[0].trim_space().to_lower()
 	return name in ['--dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox',
 		'--yolo', '--allow-all-tools', '--allow-all-paths', '--allow-all-urls', '--allow-all',
-		'--autopilot', '--approve-mcps', '--trust-all-tools', '--trust', '--yes-always',
-		'--full-auto', '--force', '-f', '--permission-mode', '--permission-prompt-tool',
-		'--approval-mode', '--mode', '-y', '--yes', '--auto-approve']
+		'--autopilot', '--approve-mcps', '--trust-all-tools', '--trust', '--yes-always', '--full-auto',
+		'--force', '-f', '--permission-mode', '--permission-prompt-tool', '--approval-mode', '--mode',
+		'-y', '--yes', '--auto-approve']
 }
 
 pub fn validate_cli_flags(flags []string, permission_mode string, confirm_bypass bool) ![]string {

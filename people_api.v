@@ -634,7 +634,11 @@ pub fn (app &App) start_person_route(mut ctx Context, id string) veb.Result {
 		return json_request_error(mut ctx, err.msg())
 	}
 	eff_harness := if harness.len > 0 { harness } else { person.harness }
-	eff_custom_command := if custom_command.len > 0 { custom_command } else { person.custom_command }
+	eff_custom_command := if custom_command.len > 0 {
+		custom_command
+	} else {
+		person.custom_command
+	}
 	eff_cli_flags := if has_cli_flags { req_cli_flags } else { person.cli_flags }
 	eff_system_prompt := if system_prompt.len > 0 { system_prompt } else { person.system_prompt }
 	eff_permission_mode := if permission_mode.len > 0 {
@@ -703,7 +707,11 @@ pub fn (app &App) start_person_route(mut ctx Context, id string) veb.Result {
 		role:       person.role
 		project_id: project_id
 		cwd:        cwd
-		provider:   if prefs.preferred_provider.len > 0 { prefs.preferred_provider } else { eff_harness }
+		provider:   if prefs.preferred_provider.len > 0 {
+			prefs.preferred_provider
+		} else {
+			eff_harness
+		}
 		model:      prefs.preferred_model
 		session_id: veasel_session.id
 		pty_id:     pty_id

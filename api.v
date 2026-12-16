@@ -110,7 +110,11 @@ fn (app &App) model_config_for_chat_input(session_id string, input ChatMessageIn
 			cmd := validate_custom_command(session.custom_command)!
 			ModelConfig{
 				provider:       'custom'
-				model:          if session.preferred_model.len > 0 { session.preferred_model } else { cmd }
+				model:          if session.preferred_model.len > 0 {
+					session.preferred_model
+				} else {
+					cmd
+				}
 				harness:        'custom'
 				custom_command: cmd
 				cli_flags:      session.cli_flags

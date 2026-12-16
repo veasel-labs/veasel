@@ -231,8 +231,8 @@ fn test_run_custom_cli_turn_argv_only_and_rejects_shell_metachar() {
 	mut rejected := false
 	run_custom_cli_turn_observed_with_env('sh;id', []string{}, os.getwd(), 'ask', 'hi',
 		5_000, ignore_provider_text_delta, fn () ?string {
-		return none
-	}, map[string]string{}) or {
+			return none
+		}, map[string]string{}) or {
 		rejected = true
 	}
 	assert rejected
@@ -240,8 +240,8 @@ fn test_run_custom_cli_turn_argv_only_and_rejects_shell_metachar() {
 	// Valid executable invoked strictly via discrete argv (no /bin/sh -c splitting)
 	turn := run_custom_cli_turn_observed_with_env(script, ['--tag', 'a;b c'], os.getwd(),
 		'ask', 'hello world', 10_000, ignore_provider_text_delta, fn () ?string {
-		return none
-	}, map[string]string{}) or { panic(err) }
+			return none
+		}, map[string]string{}) or { panic(err) }
 	assert turn.content.contains('"--tag"')
 	assert turn.content.contains('"a;b c"')
 	assert turn.content.contains('"hello world"')
@@ -288,11 +288,11 @@ console.log(JSON.stringify({ type: "result", result: "Cursor hello" }));
 	os.setenv('VEASEL_TEST_CURSOR_AUTH', '0', true)
 	mut denied := false
 	complete_cli_provider_turn([ChatMessage{
-		role: 'user'
+		role:    'user'
 		content: 'ping'
 	}], ModelConfig{
 		provider: 'cursor-agent'
-		harness: 'cursor-agent'
+		harness:  'cursor-agent'
 	}, os.getwd(), ignore_provider_text_delta) or {
 		denied = true
 	}
@@ -300,11 +300,11 @@ console.log(JSON.stringify({ type: "result", result: "Cursor hello" }));
 
 	os.setenv('VEASEL_TEST_CURSOR_AUTH', '1', true)
 	turn := complete_cli_provider_turn([ChatMessage{
-		role: 'user'
+		role:    'user'
 		content: 'ping'
 	}], ModelConfig{
 		provider: 'cursor-agent'
-		harness: 'cursor-agent'
+		harness:  'cursor-agent'
 	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
 	assert turn.content.contains('Cursor hello')
 	recorded := os.read_file(args_out) or { panic(err) }
@@ -374,20 +374,20 @@ process.exit(2);
 	}
 
 	agy_turn := complete_cli_provider_turn([ChatMessage{
-		role: 'user'
+		role:    'user'
 		content: 'hello agy'
 	}], ModelConfig{
 		provider: 'agy'
-		harness: 'agy'
+		harness:  'agy'
 	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
 	assert agy_turn.content.contains('Agy ACP ok')
 
 	copilot_turn := complete_cli_provider_turn([ChatMessage{
-		role: 'user'
+		role:    'user'
 		content: 'hello copilot'
 	}], ModelConfig{
 		provider: 'copilot-cli'
-		harness: 'copilot-cli'
+		harness:  'copilot-cli'
 	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
 	assert copilot_turn.content.contains('Copilot headless fallback ok')
 }

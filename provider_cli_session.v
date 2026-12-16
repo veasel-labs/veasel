@@ -524,7 +524,7 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 	}
 	if (spec.id == 'agy' && permission_mode in ['plan', 'accept-edits'])
 		|| spec.protocol in ['cursor-stream-json', 'agy-stream-json', 'copilot-headless', 'pi-json',
-		'goose-headless', 'aider-headless', 'qwen-stream-json'] {
+			'goose-headless', 'aider-headless', 'qwen-stream-json'] {
 		bin_name, bin_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
 			return os.find_abs_path_of_executable(candidate) or { return none }
 		})

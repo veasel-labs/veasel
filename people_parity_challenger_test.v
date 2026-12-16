@@ -360,9 +360,9 @@ fn test_challenger_start_invalid_provider_and_skills_traversal_and_custom_overri
 
 	bad_prov_start := challenger_http_request(.post, '${base}/v1/people/agy-dev/start',
 		json2.encode({
-		'workspace': json2.Any(ws)
-		'provider':  json2.Any('nonexistent-provider-xyz')
-	}))
+			'workspace': json2.Any(ws)
+			'provider':  json2.Any('nonexistent-provider-xyz')
+		}))
 	assert bad_prov_start.status_code == 400, 'expected 400 for invalid provider override on /start, got ${bad_prov_start.status_code}: ${bad_prov_start.body}'
 
 	trav_sess := challenger_http_request(.post, '${base}/v1/sessions', json2.encode({
@@ -433,8 +433,8 @@ fn test_challenger_cli_turn_enforces_session_cost_budget_fail_closed() {
 	budget_sess_decoded := json2.decode[Session](budget_sess.body) or { panic(err) }
 	turn_resp := challenger_http_request(.post, '${base}/v1/sessions/${budget_sess_decoded.id}/messages',
 		json2.encode({
-		'content': json2.Any('run unpriced cli')
-	}))
+			'content': json2.Any('run unpriced cli')
+		}))
 	assert turn_resp.status_code != 200, 'expected unpriced custom CLI turn with budget.max_cost_usd to fail closed, got 200: ${turn_resp.body}'
 }
 

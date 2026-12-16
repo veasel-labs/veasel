@@ -118,8 +118,7 @@ fn test_validate_provider_cli_launch_fails_closed() {
 
 fn test_custom_command_and_cli_flags_validation() {
 	assert (validate_custom_command('/usr/local/bin/my-agent') or { panic(err) }) == '/usr/local/bin/my-agent'
-	for bad_cmd in ['', '   ', 'my-agent --flag', 'sh -c id', 'cmd;rm', 'cmd|cat', 'cmd`id`',
-		'cmd\0x'] {
+	for bad_cmd in ['', '   ', 'my-agent --flag', 'sh -c id', 'cmd;rm', 'cmd|cat', 'cmd`id`', 'cmd\0x'] {
 		if _ := validate_custom_command(bad_cmd) {
 			panic('expected unsafe custom_command to fail: ${bad_cmd}')
 		}
@@ -128,8 +127,8 @@ fn test_custom_command_and_cli_flags_validation() {
 		panic(err)
 	}
 	assert clean_flags == ['--effort', 'high', '--agent=reviewer']
-	for proto_flag in ['-p', '--print', '--prompt', '--acp', '--output-format=json',
-		'--input-format', '--resume', '--conversation'] {
+	for proto_flag in ['-p', '--print', '--prompt', '--acp', '--output-format=json', '--input-format',
+		'--resume', '--conversation'] {
 		if _ := validate_cli_flags([proto_flag], 'bypass', true) {
 			panic('expected protocol-clobbering flag to fail: ${proto_flag}')
 		}

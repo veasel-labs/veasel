@@ -2398,7 +2398,11 @@ fn (mut store Store) create_session(input SessionInput) !Session {
 	cli_flags_json := if input.cli_flags.len > 0 { json2.encode(input.cli_flags) } else { '[]' }
 	permissions_json := if p := input.permissions { json2.encode(p) } else { '{}' }
 	skills_json := if input.skills.len > 0 { json2.encode(input.skills) } else { '[]' }
-	mcp_servers_json := if input.mcp_servers.len > 0 { json2.encode(input.mcp_servers) } else { '[]' }
+	mcp_servers_json := if input.mcp_servers.len > 0 {
+		json2.encode(input.mcp_servers)
+	} else {
+		'[]'
+	}
 	budget_json := if b := input.budget { json2.encode(b) } else { '{}' }
 	store.db.begin()!
 	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -4489,10 +4493,9 @@ fn (mut store Store) upsert_person_config(workspace string, person Person) ! {
 	}
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	_ = store.db.exec_param_many("INSERT INTO person_configs (workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(workspace, person_id) DO UPDATE SET harness = excluded.harness, custom_command = excluded.custom_command, cli_flags_json = excluded.cli_flags_json, system_prompt = excluded.system_prompt, permission_mode = excluded.permission_mode, permissions_json = excluded.permissions_json, studio_bindings_json = excluded.studio_bindings_json, project_bindings_json = excluded.project_bindings_json, avatar_ext_json = excluded.avatar_ext_json, updated_at = CURRENT_TIMESTAMP",
-		[ws, person.id, person.harness, person.custom_command, cli_flags_json,
-			person.system_prompt, person.permission_mode, permissions_json, studio_json,
-			project_json, avatar_ext_json])!
+	_ = store.db.exec_param_many('INSERT INTO person_configs (workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(workspace, person_id) DO UPDATE SET harness = excluded.harness, custom_command = excluded.custom_command, cli_flags_json = excluded.cli_flags_json, system_prompt = excluded.system_prompt, permission_mode = excluded.permission_mode, permissions_json = excluded.permissions_json, studio_bindings_json = excluded.studio_bindings_json, project_bindings_json = excluded.project_bindings_json, avatar_ext_json = excluded.avatar_ext_json, updated_at = CURRENT_TIMESTAMP',
+		[ws, person.id, person.harness, person.custom_command, cli_flags_json, person.system_prompt,
+			person.permission_mode, permissions_json, studio_json, project_json, avatar_ext_json])!
 }
 
 fn (mut store Store) get_person_config(workspace string, person_id string) ?PersonConfigRecord {

@@ -146,14 +146,14 @@ fn test_external_harness_argv_construction_and_fail_closed_modes() {
 		'stream-json', '--model', 'gemini-3-pro', '--resume', 'sess_123']
 	assert '--approval-mode' !in a_ask
 	a_edit := agy_cli_args('Fix', 'accept-edits', 'default', '') or { panic(err) }
-	assert a_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--input-format',
-		'stream-json', '--mode', 'accept-edits']
+	assert a_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--input-format', 'stream-json',
+		'--mode', 'accept-edits']
 	a_plan := agy_cli_args('Plan it', 'plan', '', '') or { panic(err) }
-	assert a_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--input-format',
-		'stream-json', '--mode', 'plan']
+	assert a_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--input-format', 'stream-json',
+		'--mode', 'plan']
 	a_yolo := agy_cli_args('Ship it', 'bypass', '', '') or { panic(err) }
-	assert a_yolo == ['-p', 'Ship it', '--output-format', 'stream-json', '--input-format',
-		'stream-json', '--dangerously-skip-permissions']
+	assert a_yolo == ['-p', 'Ship it', '--output-format', 'stream-json', '--input-format', 'stream-json',
+		'--dangerously-skip-permissions']
 	a_unknown := agy_cli_args('Check', 'totally-unknown', '', '') or { panic(err) }
 	assert a_unknown == ['-p', 'Check', '--output-format', 'stream-json', '--input-format',
 		'stream-json']

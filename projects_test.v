@@ -306,3 +306,59 @@ fn test_reconcile_canonical_schema_project_manifest() {
 		assert false, 'project denied_patterns must reject secret-client path'
 	}
 }
+
+fn test_reconcile_projects_yaml_boolean_and_visibility_compat() {
+	tmp := os.join_path(os.temp_dir(), 'veasel_pyaml_${os.getpid()}_${time.now().unix_micro()}')
+	ws := os.join_path(tmp, 'ws')
+	data_dir := os.join_path(tmp, 'data')
+	pub_dir := os.join_path(tmp, 'repos', 'hornero')
+	priv_dir := os.join_path(tmp, 'repos', 'client-app')
+	os.mkdir_all(ws, mode: 0o755) or { panic(err) }
+	os.mkdir_all(data_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(pub_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(priv_dir, mode: 0o755) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+
+	yaml_content := "projects:
+  - name: hornero
+    group: HorneroOS
+    path: ${pub_dir}
+    source: github.com/HorneroOS/hornero
+    visibility: public
+    public_brand: true
+    social_enabled: true
+    public_visibility: true
+  - name: client-app
+    path: ${priv_dir}
+    visibility: private
+    public_visibility: false
+    social_enabled: false
+"
+	os.write_file(os.join_path(ws, 'projects.yaml'), yaml_content) or { panic(err) }
+
+	mut store := open_store(os.join_path(data_dir, 'veasel.db')) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	defer { store.close() or {} }
+
+	projects := store.reconcile_workspace_projects(ws) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	mut got_hornero := UniversalProject{}
+	mut got_priv := UniversalProject{}
+	for p in projects {
+		if p.id == 'hornero' {
+			got_hornero = p
+		} else if p.id == 'client-app' {
+			got_priv = p
+		}
+	}
+	assert got_hornero.id == 'hornero'
+	assert got_hornero.public_visibility == 'public'
+	assert got_hornero.social_enabled == true
+	assert got_priv.id == 'client-app'
+	assert got_priv.public_visibility == 'private'
+	assert got_priv.social_enabled == false
+}

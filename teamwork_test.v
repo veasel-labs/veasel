@@ -952,4 +952,29 @@ fn test_adaptive_teamwork_topology_and_permission_ceiling() {
 	if _ := save_workspace_person(ws, person, true) {
 		assert false, 'duplicate slug promotion must return collision conflict'
 	}
+
+	// Non-git creative workspace simple prompt selects single_direct and create_teamwork_run leaves
+	// topology unset ('') so run_teamwork_orchestrator never gets overridden by a SQLite 'dynamic_team' default.
+	assert select_teamwork_topology('summarize trailer shots in folder', false, false) == 'single_direct'
+	db_dir := os.join_path(ws, 'db')
+	os.mkdir_all(db_dir, mode: 0o700) or { panic(err) }
+	mut store := open_store(os.join_path(db_dir, 'veasel.db')) or { panic(err) }
+	defer { store.close() or {} }
+	sess := store.create_session(SessionInput{
+		title:     'Non-git creative session'
+		directory: ws
+	}) or { panic(err) }
+	snap, created := store.create_teamwork_run(sess.id, 'req-nongit-direct', 'summarize trailer shots in folder',
+		true, 'ask', '', '') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert created == true
+	assert snap.run.topology == ''
+	resolved_topo := if snap.run.topology.len > 0 && snap.run.topology != 'auto' {
+		snap.run.topology
+	} else {
+		select_teamwork_topology(snap.run.goal, os_is_git_repo(sess.directory), false)
+	}
+	assert resolved_topo == 'single_direct'
 }

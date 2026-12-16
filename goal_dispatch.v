@@ -132,6 +132,13 @@ pub fn (app &App) start_goal_task(mut ctx Context, id string, task_id string) ve
 		}
 		target_dir = worktree.path
 		target_base = worktree.base_sha
+	} else {
+		nongit_ws := store.prepare_goal_task_attempt_nongit_workspace(id, task_id, claim,
+			checkout_path) or {
+			return json_conflict_error(mut ctx, 'Goal task workspace preparation failed: ${err.msg()}')
+		}
+		target_dir = nongit_ws.path
+		target_base = 'nongit'
 	}
 	prefs := app.validate_session_create_preferences(SessionInput{
 		title:              validated_prefs.title

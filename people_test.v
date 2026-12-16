@@ -200,3 +200,38 @@ fn test_people_sessions_lifecycle_and_startup_recovery() {
 		assert false, 'interrupted -> running must be rejected'
 	}
 }
+
+fn test_people_accepts_notes_and_namespaced_skill_refs() {
+	ws := people_test_temp_dir('veasel-people-notes')
+	defer { os.rmdir_all(ws) or {} }
+	people_dir := os.join_path(ws, 'people')
+	os.mkdir_all(people_dir, mode: 0o700) or { panic(err) }
+
+	raw := '{
+  "spec": "agent-toolkit/person@1",
+  "id": "creative-director",
+  "name": "Creative Director",
+  "role": "creative-director",
+  "definition_id": "creative-director",
+  "goal": "Own creative briefs and native editable project quality.",
+  "notes": "Primary Creative Studio collaborator. Hands off to community-manager.",
+  "archived": false,
+  "avatar": {
+    "character": "creative-director",
+    "accent": "#E07A5F"
+  },
+  "capabilities": ["creative:orchestration"],
+  "skills": ["creative/creative-studio"],
+  "mcp_servers": ["kdenlive"],
+  "isolation": "inherited"
+}'
+	os.write_file(os.join_path(people_dir, 'creative-director.json'), raw) or { panic(err) }
+	people := list_workspace_people(ws) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert people.len == 1
+	assert people[0].id == 'creative-director'
+	assert people[0].notes.contains('Primary Creative Studio collaborator')
+	assert people[0].skills == ['creative/creative-studio']
+}

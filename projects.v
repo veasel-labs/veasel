@@ -610,6 +610,17 @@ fn (mut store Store) delete_universal_project(id string) !bool {
 	return deleted
 }
 
+fn normalize_yaml_visibility_token(raw string) string {
+	val := raw.trim_space().trim('\'"').to_lower()
+	return match val {
+		'true', 'public' { 'public' }
+		'false', 'private' { 'private' }
+		'internal' { 'internal' }
+		'unlisted' { 'unlisted' }
+		else { '' }
+	}
+}
+
 fn parse_projects_yaml_entries(ws string) []UniversalProject {
 	pyaml := os.join_path(ws, 'projects.yaml')
 	if os.is_link(pyaml) || !os.is_file(pyaml) {
@@ -628,8 +639,13 @@ fn parse_projects_yaml_entries(ws string) []UniversalProject {
 			return
 		}
 		eff_name := if name.len > 0 { name } else { os.file_name(path) }
-		resolved := if path.len > 0 {
-			if os.is_abs_path(path) { path } else { os.join_path(ws, path) }
+		expanded_path := expand_project_path(path, ws)
+		resolved := if expanded_path.len > 0 {
+			if os.is_abs_path(expanded_path) {
+				expanded_path
+			} else {
+				os.join_path(ws, expanded_path)
+			}
 		} else {
 			os.join_path(ws, 'projects', eff_name)
 		}
@@ -693,8 +709,18 @@ fn parse_projects_yaml_entries(ws string) []UniversalProject {
 			cur_path = val.trim_space().trim('\'"')
 		} else if t.starts_with('kind:') {
 			cur_kind = t['kind:'.len..].trim_space().trim('\'"')
+		} else if t.starts_with('visibility:') {
+			parsed_vis := normalize_yaml_visibility_token(t['visibility:'.len..])
+			if parsed_vis.len > 0 {
+				cur_vis = parsed_vis
+			}
 		} else if t.starts_with('public_visibility:') {
-			cur_vis = t['public_visibility:'.len..].trim_space().trim('\'"')
+			parsed_vis := normalize_yaml_visibility_token(t['public_visibility:'.len..])
+			if parsed_vis.len > 0 && cur_vis != 'private' {
+				if parsed_vis == 'private' || cur_vis.len == 0 {
+					cur_vis = parsed_vis
+				}
+			}
 		} else if t.starts_with('brand_id:') {
 			cur_brand = t['brand_id:'.len..].trim_space().trim('\'"')
 		} else if t.starts_with('social_enabled:') {

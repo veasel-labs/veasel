@@ -149,7 +149,7 @@ fn migrate_refinery_and_verification(mut db sqlite.DB) ! {
 fn migrate_adaptive_teamwork(mut db sqlite.DB) ! {
 	db.begin()!
 	defer { db.rollback() or {} }
-	add_column_if_missing(db, 'teamwork_runs', 'topology', "TEXT NOT NULL DEFAULT 'dynamic_team'")!
+	add_column_if_missing(db, 'teamwork_runs', 'topology', "TEXT NOT NULL DEFAULT ''")!
 	add_column_if_missing(db, 'teamwork_runs', 'parent_permission_ceiling_json', "TEXT NOT NULL DEFAULT '[]'")!
 	add_column_if_missing(db, 'teamwork_members', 'specialty', "TEXT NOT NULL DEFAULT ''")!
 	add_column_if_missing(db, 'teamwork_members', 'skills_json', "TEXT NOT NULL DEFAULT '[]'")!
@@ -244,7 +244,7 @@ fn teamwork_run_from_row(row sqlite.Row) TeamworkRun {
 		quality_review_status:     row.val(26)
 		quality_review_summary:    row.val(27)
 		verification_stage:        row.val(28)
-		topology:                  if row.vals.len > 29 { row.val(29) } else { 'dynamic_team' }
+		topology:                  if row.vals.len > 29 { row.val(29) } else { '' }
 		parent_permission_ceiling: ceiling
 	}
 }
@@ -423,6 +423,13 @@ fn (mut store Store) get_active_teamwork_snapshot(session_id string) !(bool, Tea
 
 fn (mut store Store) create_teamwork_run(session_id string, request_id string, goal string,
 	skip_interview bool, execution_policy string, target_provider string, target_model string) !(TeamworkRunSnapshot, bool) {
+	return store.create_teamwork_run_with_topology(session_id, request_id, goal, skip_interview,
+		execution_policy, target_provider, target_model, '')
+}
+
+fn (mut store Store) create_teamwork_run_with_topology(session_id string, request_id string, goal string,
+	skip_interview bool, execution_policy string, target_provider string, target_model string,
+	requested_topology string) !(TeamworkRunSnapshot, bool) {
 	store.mu.lock()
 	defer { store.mu.unlock() }
 	store.db.exec('BEGIN IMMEDIATE')!
@@ -456,10 +463,10 @@ fn (mut store Store) create_teamwork_run(session_id string, request_id string, g
 	interview_generating := if skip_interview { 0 } else { 1 }
 	interview_ready := if skip_interview { 1 } else { 0 }
 	skip_int := if skip_interview { 1 } else { 0 }
-	_ = store.db.exec_param_many('INSERT INTO teamwork_runs (id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, interview_generating, interview_round, interview_ready_to_launch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, ?, ?, 0, ?)',
+	_ = store.db.exec_param_many('INSERT INTO teamwork_runs (id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, interview_generating, interview_round, interview_ready_to_launch, topology) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, ?, ?, 0, ?, ?)',
 		[team_id, request_id, session_id, goal, goal, status, phase_label, phase_index.str(),
 			skip_int.str(), execution_policy, target_provider, target_model,
-			interview_generating.str(), interview_ready.str()])!
+			interview_generating.str(), interview_ready.str(), requested_topology.trim_space()])!
 	_ = store.db.exec_param_many("INSERT INTO teamwork_board_posts (team_id, seq, author, kind, body, refs_json) VALUES (?, 1, 'coordinator', 'brief', ?, '[]')",
 		[team_id, goal])!
 	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.started', EventData{

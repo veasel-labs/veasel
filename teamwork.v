@@ -197,6 +197,7 @@ pub:
 	prompt           string
 	skip_interview   bool                 @[omitempty]
 	execution_policy string               @[omitempty]
+	topology         string               @[omitempty]
 	target           ?TeamworkTargetInput @[omitempty]
 }
 
@@ -602,12 +603,13 @@ fn select_teamwork_topology(goal string, is_git bool, has_bound_people bool) str
 		&& low.len < 220 {
 		return 'single_direct'
 	}
-	if low.contains('skill') || (low.len < 160 && !is_git && !multi_markers.any(low.contains(it))) {
-		return if simple_direct_markers.any(low.contains(it)) {
-			'single_direct'
-		} else {
-			'single_with_skills'
-		}
+	if low.contains('skill') && !multi_markers.any(low.contains(it)) && low.len < 220 {
+		return 'single_with_skills'
+	}
+	if !is_git && !multi_markers.any(low.contains(it)) && low.len < 220
+		&& !low.contains('pipeline') && !low.contains('stage') && !low.contains('capture')
+		&& !low.contains('render') {
+		return 'single_direct'
 	}
 	if low.contains('pipeline') || low.contains('stage') || low.contains('capture')
 		|| low.contains('render') {
@@ -633,7 +635,7 @@ fn enforce_parent_permission_ceiling(parent_ceiling []string, requested []string
 fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session Session,
 	initial_run TeamworkRun) {
 	mut store := app.store
-	topology := if initial_run.topology.len > 0 {
+	topology := if initial_run.topology.len > 0 && initial_run.topology != 'auto' {
 		initial_run.topology
 	} else {
 		select_teamwork_topology(initial_run.goal, os_is_git_repo(session.directory), false)
@@ -644,7 +646,7 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 		store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '', err.msg()) or {}
 		return
 	}
-	if topology == 'single_direct' {
+	if topology in ['single_direct', 'single_with_skills'] {
 		// Execute simple deterministic / single-step task directly with 1 turn:
 		// zero worktrees, zero subagents, zero mandatory reviewer child task.
 		store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',

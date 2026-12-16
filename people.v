@@ -43,6 +43,7 @@ pub:
 	name               string
 	role               string
 	goal               string
+	notes              string @[omitempty]
 	archived           bool
 	definition_id      string              @[omitempty]
 	avatar             ?PersonAvatar       @[omitempty]
@@ -231,9 +232,9 @@ fn validate_person_json_raw(raw string) !Person {
 		return error('Person must be a JSON object')
 	}
 	fields := root as map[string]json2.Any
-	allowed_top := ['spec', 'id', 'name', 'role', 'goal', 'archived', 'definition_id', 'avatar',
-		'preferred_provider', 'preferred_model', 'capabilities', 'skills', 'mcp_servers', 'isolation',
-		'budget', 'import_source']
+	allowed_top := ['spec', 'id', 'name', 'role', 'goal', 'notes', 'archived', 'definition_id',
+		'avatar', 'preferred_provider', 'preferred_model', 'capabilities', 'skills', 'mcp_servers',
+		'isolation', 'budget', 'import_source']
 	for k, _ in fields {
 		if k !in allowed_top {
 			return error('Person contains unknown property: ${k}')
@@ -322,6 +323,15 @@ fn validate_person_struct(p Person) ! {
 	}
 	if contains_secret_like_token(name) || contains_secret_like_token(goal) {
 		return error('Person fields must not contain API keys or secrets')
+	}
+	if p.notes.len > 0 {
+		notes := p.notes.trim_space()
+		if notes.len == 0 || notes.len > 8192 || has_control_or_nul(notes) {
+			return error('Person notes must be 1 to 8192 printable characters')
+		}
+		if contains_secret_like_token(notes) {
+			return error('Person fields must not contain API keys or secrets')
+		}
 	}
 	if p.definition_id.len > 0 && !is_valid_person_ref(p.definition_id) {
 		return error('Person definition_id is invalid')

@@ -341,8 +341,8 @@ fn (mut store Store) verify_campaign_revision_before_dispatch(workspace string, 
 	if live_hash != cur.approval_revision_hash {
 		now := time.utc().format_rfc3339()
 		store.mu.lock()
-		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'review_pending', approval_invalidated_reason = 'artifact_modified_on_disk', error = 'Approved artifact or metadata changed on disk after approval; re-approval required', updated_at = ? WHERE id = ?",
-			[now, id])!
+		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'review_pending', approval_revision_hash = ?, approval_invalidated_reason = 'artifact_modified_on_disk', error = 'Approved artifact or metadata changed on disk after approval; re-approval required', updated_at = ? WHERE id = ?",
+			[live_hash, now, id])!
 		store.mu.unlock()
 		store.publish_system_event('attention.updated', EventData{
 			campaign_id:  id

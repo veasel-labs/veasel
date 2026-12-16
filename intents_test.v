@@ -118,3 +118,74 @@ fn test_intents_crud_pause_reprioritize_and_fail_closed_invariants() {
 	}
 	assert deleted == true
 }
+
+fn test_intents_workspace_json_reconciliation_is_idempotent() {
+	dir, db_path := intents_test_db_path()
+	defer { os.rmdir_all(dir) or {} }
+	ws := os.join_path(dir, 'ws')
+	intents_dir := os.join_path(ws, 'intents')
+	os.mkdir_all(intents_dir, mode: 0o700) or { panic(err) }
+
+	manifest := '{
+  "spec": "agent-toolkit/intent@1",
+  "id": "hornero-flagship-launch",
+  "title": "Produce HorneroOS flagship trailer",
+  "kind": "creative",
+  "scope": "studio:creative-studio",
+  "priority": 90,
+  "status": "active",
+  "natural_language_spec": "Coordinate Creative Studio production without auto-publishing.",
+  "constraints": {
+    "public_source_allowlist": ["HorneroOS/hornero", "HorneroOS/website"],
+    "auto_reply_enabled": false,
+    "review_required": true,
+    "budget_caps": {
+      "max_cost_usd": 5.0,
+      "max_runs_per_day": 6,
+      "max_posts_per_day": 2
+    },
+    "cadence": "1d",
+    "channel_exclusions": []
+  },
+  "linked_goal_ids": [],
+  "linked_loop_ids": [],
+  "revision_history": [
+    {
+      "revision": 1,
+      "at": "2026-12-16T00:00:00Z",
+      "actor": "ulisesjcf",
+      "source": "cli",
+      "summary": "Initial intent",
+      "diff_approved": true
+    }
+  ]
+}'
+	os.write_file(os.join_path(intents_dir, 'hornero-flagship-launch.json'), manifest) or {
+		panic(err)
+	}
+
+	mut store := open_store(db_path) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	defer { store.close() or {} }
+
+	list1 := store.reconcile_workspace_intents(ws) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert list1.len == 1
+	assert list1[0].id == 'hornero-flagship-launch'
+	assert list1[0].constraints.max_budget_usd == 5.0
+	assert list1[0].constraints.max_daily_posts == 2
+	assert list1[0].revision_history[0].timestamp == '2026-12-16T00:00:00Z'
+
+	// Pause via API; subsequent workspace reconciliation must remain idempotent and not revert status.
+	_ = store.update_intent('hornero-flagship-launch', IntentPatchInput{
+		status:  'paused'
+		summary: 'Paused for review'
+	}, 'ui') or { panic(err) }
+	list2 := store.reconcile_workspace_intents(ws) or { panic(err) }
+	assert list2.len == 1
+	assert list2[0].status == 'paused'
+}

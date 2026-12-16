@@ -74,6 +74,27 @@ fn test_unified_attention_and_toctou_revision_invalidation() {
 	}
 	assert invalidated.status == 'review_pending'
 	assert invalidated.approval_invalidated_reason == 'artifact_modified_on_disk'
+	assert invalidated.approval_revision_hash.len == 64
+	assert invalidated.approval_revision_hash != items[0].revision_hash
+
+	// GET /v1/attention must expose the recomputed updated revision_hash after invalidation.
+	items_after := store.list_attention_items('', 'social_publish', 'pending') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert items_after.len == 1
+	assert items_after[0].revision_hash == invalidated.approval_revision_hash
+
+	// Submitting old pre-tamper hash must fail conflict check; submitting new hash succeeds.
+	if _ := store.approve_social_campaign_with_revision(ws, pending.id, items[0].revision_hash) {
+		assert false, 'stale pre-tamper revision_hash must return revision conflict'
+	}
+	reapproved := store.approve_social_campaign_with_revision(ws, pending.id, items_after[0].revision_hash) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert reapproved.status == 'approved'
+	assert reapproved.approval_revision_hash == items_after[0].revision_hash
 }
 
 fn test_unified_artifacts_fts5_registration_and_search() {

@@ -62,9 +62,15 @@ pub fn (app &App) create_session_teamwork(mut ctx Context, id string) veb.Result
 	}
 	stored_provider := if target_provider.len > 0 { resolved_config.provider } else { '' }
 	stored_model := if target_provider.len > 0 { resolved_config.model } else { '' }
+	raw_topology := input.topology.trim_space()
+	if raw_topology !in ['', 'auto', 'single_direct', 'single_with_skills', 'parallel_specialists',
+		'sequential_pipeline', 'dynamic_team'] {
+		return json_request_error(mut ctx, 'Teamwork topology is invalid')
+	}
+	effective_topology := if raw_topology == 'auto' { '' } else { raw_topology }
 	mut store := app.store
-	snapshot, created_new := store.create_teamwork_run(id, request_id, prompt, input.skip_interview,
-		effective_policy, stored_provider, stored_model) or {
+	snapshot, created_new := store.create_teamwork_run_with_topology(id, request_id, prompt,
+		input.skip_interview, effective_policy, stored_provider, stored_model, effective_topology) or {
 		if err.msg() == 'teamwork_request_id_conflict' {
 			return json_conflict_error(mut ctx, 'Teamwork request_id was reused with different parameters')
 		}

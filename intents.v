@@ -3,6 +3,7 @@ module main
 import db.sqlite
 import json2
 import math
+import os
 import time
 import uuid
 import veb
@@ -166,8 +167,8 @@ fn validate_intent_record(r IntentRecord, previous ?IntentRecord) ! {
 	if r.status !in ['active', 'paused', 'satisfied', 'archived'] {
 		return error('Intent status must be active, paused, satisfied, or archived')
 	}
-	if r.priority < 1 || r.priority > 100 {
-		return error('Intent priority must be between 1 and 100')
+	if r.priority < 0 || r.priority > 1000 {
+		return error('Intent priority must be between 0 and 1000')
 	}
 	if !(r.scope == 'global' || r.scope.starts_with('project:') || r.scope.starts_with('studio:')) {
 		return error('Intent scope must be global, project:<id>, or studio:<id>')
@@ -214,6 +215,225 @@ fn (mut store Store) get_intent(id string) !IntentRecord {
 		return error('intent not found')
 	}
 	return intent_from_row(rows[0])
+}
+
+fn parse_workspace_intent_json(raw string) !IntentRecord {
+	if raw.len > max_intent_request_bytes {
+		return error('Intent JSON exceeds 64 KiB limit')
+	}
+	if contains_secret_like_token(raw) {
+		return error('Intent JSON must not contain secrets')
+	}
+	m := json2.decode[map[string]json2.Any](raw)!
+	id := json_any_string(m, 'id')
+	title := json_any_string(m, 'title')
+	kind := if json_any_string(m, 'kind').len > 0 {
+		json_any_string(m, 'kind')
+	} else {
+		'campaign'
+	}
+	scope := if json_any_string(m, 'scope').len > 0 {
+		json_any_string(m, 'scope')
+	} else {
+		'global'
+	}
+	status := if json_any_string(m, 'status').len > 0 {
+		json_any_string(m, 'status')
+	} else {
+		'active'
+	}
+	mut priority := 50
+	if p_any := m['priority'] {
+		match p_any {
+			int { priority = p_any }
+			i64 { priority = int(p_any) }
+			f64 { priority = int(p_any) }
+			else {}
+		}
+	}
+	nl_spec := json_any_string(m, 'natural_language_spec')
+	mut allowlist := []string{}
+	mut auto_reply := false
+	mut review_req := true
+	mut max_budget := 5.0
+	mut max_daily := 3
+	mut exclusions := []string{}
+	mut cadence := ''
+	if c_any := m['constraints'] {
+		if c_any is map[string]json2.Any {
+			cm := c_any as map[string]json2.Any
+			if al := cm['public_source_allowlist'] {
+				allowlist = json_any_string_list(al)
+			}
+			auto_reply = json_any_bool(cm, 'auto_reply_enabled', false)
+			review_req = json_any_bool(cm, 'review_required', true)
+			if mb := cm['max_budget_usd'] {
+				match mb {
+					f64 { max_budget = mb }
+					int { max_budget = f64(mb) }
+					i64 { max_budget = f64(mb) }
+					else {}
+				}
+			}
+			if md := cm['max_daily_posts'] {
+				match md {
+					int { max_daily = md }
+					i64 { max_daily = int(md) }
+					f64 { max_daily = int(md) }
+					else {}
+				}
+			}
+			if caps_any := cm['budget_caps'] {
+				if caps_any is map[string]json2.Any {
+					caps := caps_any as map[string]json2.Any
+					if mc := caps['max_cost_usd'] {
+						match mc {
+							f64 { max_budget = mc }
+							int { max_budget = f64(mc) }
+							i64 { max_budget = f64(mc) }
+							else {}
+						}
+					}
+					if mp := caps['max_posts_per_day'] {
+						match mp {
+							int { max_daily = mp }
+							i64 { max_daily = int(mp) }
+							f64 { max_daily = int(mp) }
+							else {}
+						}
+					}
+				}
+			}
+			if ex := cm['channel_exclusions'] {
+				exclusions = json_any_string_list(ex)
+			}
+			cadence = json_any_string(cm, 'cadence')
+		}
+	}
+	mut linked_goals := []string{}
+	if g_any := m['linked_goal_ids'] {
+		linked_goals = json_any_string_list(g_any)
+	}
+	mut linked_loops := []string{}
+	if l_any := m['linked_loop_ids'] {
+		linked_loops = json_any_string_list(l_any)
+	}
+	now := time.utc().format_rfc3339()
+	mut revisions := []IntentRevision{}
+	if r_any := m['revision_history'] {
+		if r_any is []json2.Any {
+			for idx, item in r_any as []json2.Any {
+				if item is map[string]json2.Any {
+					rm := item as map[string]json2.Any
+					mut rev_num := idx + 1
+					if rn := rm['revision'] {
+						match rn {
+							int { rev_num = rn }
+							i64 { rev_num = int(rn) }
+							else {}
+						}
+					}
+					ts := if json_any_string(rm, 'timestamp').len > 0 {
+						json_any_string(rm, 'timestamp')
+					} else if json_any_string(rm, 'at').len > 0 {
+						json_any_string(rm, 'at')
+					} else {
+						now
+					}
+					revisions << IntentRevision{
+						revision:  rev_num
+						summary:   json_any_string(rm, 'summary')
+						source:    if json_any_string(rm, 'source').len > 0 {
+							json_any_string(rm, 'source')
+						} else {
+							'cli'
+						}
+						timestamp: ts
+					}
+				}
+			}
+		}
+	}
+	if revisions.len == 0 {
+		revisions << IntentRevision{
+			revision:  1
+			summary:   'Synced from workspace intent file'
+			source:    'cli'
+			timestamp: now
+		}
+	}
+	created_at := if json_any_string(m, 'created_at').len > 0 {
+		json_any_string(m, 'created_at')
+	} else {
+		revisions[0].timestamp
+	}
+	updated_at := if json_any_string(m, 'updated_at').len > 0 {
+		json_any_string(m, 'updated_at')
+	} else {
+		revisions[revisions.len - 1].timestamp
+	}
+	rec := IntentRecord{
+		id:                    id
+		title:                 title
+		kind:                  kind
+		scope:                 scope
+		priority:              priority
+		status:                status
+		natural_language_spec: nl_spec
+		constraints:           IntentConstraints{
+			public_source_allowlist: allowlist
+			auto_reply_enabled:      auto_reply
+			review_required:         review_req
+			max_budget_usd:          max_budget
+			max_daily_posts:         max_daily
+			channel_exclusions:      exclusions
+			cadence:                 cadence
+		}
+		linked_goal_ids:       linked_goals
+		linked_loop_ids:       linked_loops
+		revision_history:      revisions
+		created_at:            created_at
+		updated_at:            updated_at
+	}
+	validate_intent_record(rec, none)!
+	return rec
+}
+
+fn (mut store Store) reconcile_workspace_intents(workspace string) ![]IntentRecord {
+	ws := canonical_workspace_root(workspace)!
+	intents_dir := os.join_path(ws, 'intents')
+	if os.is_dir(intents_dir) && !os.is_link(intents_dir) {
+		mut names := os.ls(intents_dir) or { []string{} }
+		names.sort()
+		for name in names {
+			if !name.ends_with('.json') {
+				continue
+			}
+			full := os.join_path(intents_dir, name)
+			if !os.is_file(full) || os.is_link(full) {
+				continue
+			}
+			raw := os.read_file(full) or { continue }
+			rec := parse_workspace_intent_json(raw) or { continue }
+			store.mu.lock()
+			existing := store.db.exec_param('SELECT id FROM intents WHERE id = ?', rec.id) or {
+				store.mu.unlock()
+				continue
+			}
+			if existing.len == 0 {
+				_ = store.db.exec_param_many('INSERT INTO intents (id, title, kind, scope, priority, status, natural_language_spec, constraints_json, linked_goal_ids_json, linked_loop_ids_json, revision_history_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+					[rec.id, rec.title, rec.kind, rec.scope, rec.priority.str(), rec.status,
+						rec.natural_language_spec, json2.encode(rec.constraints),
+						json2.encode(rec.linked_goal_ids), json2.encode(rec.linked_loop_ids),
+						json2.encode(rec.revision_history), rec.created_at, rec.updated_at]) or {
+					store.mu.unlock()
+					continue
+				}
+			}
+			store.mu.unlock()
+		}
+	}
+	return store.list_intents()
 }
 
 fn (mut store Store) create_intent(input IntentCreateInput) !IntentRecord {
@@ -513,8 +733,15 @@ fn parse_intent_nl_diff(base IntentRecord, nl_text string) IntentDiffPreview {
 @['/v1/intents'; get]
 pub fn (app &App) list_intents_route(mut ctx Context) veb.Result {
 	mut store := app.store
-	intents := store.list_intents() or {
-		return json_server_error(mut ctx, 'Unable to list intents')
+	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }.trim_space()
+	intents := if ws.len > 0 {
+		store.reconcile_workspace_intents(ws) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+	} else {
+		store.list_intents() or {
+			return json_server_error(mut ctx, 'Unable to list intents')
+		}
 	}
 	return ctx.json({
 		'ok':      json2.Any(true)
@@ -584,6 +811,10 @@ pub fn (app &App) parse_intent_diff_route(mut ctx Context) veb.Result {
 @['/v1/intents/:id'; get]
 pub fn (app &App) get_intent_route(mut ctx Context, id string) veb.Result {
 	mut store := app.store
+	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }.trim_space()
+	if ws.len > 0 {
+		_ = store.reconcile_workspace_intents(ws) or { []IntentRecord{} }
+	}
 	intent := store.get_intent(id) or {
 		ctx.res.set_status(.not_found)
 		return ctx.json(APIError{

@@ -2042,6 +2042,15 @@ fn start_agent_tool_budget_provider_fixture(mut fixture AgentToolBudgetProviderF
 }
 
 fn test_agent_tool_call_budget_returns_durable_summary_instead_of_failing_turn() {
+	prior_budget := os.getenv_opt('VEASEL_AGENT_PARENT_TOKEN_BUDGET')
+	os.setenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET', '4000000', true)
+	defer {
+		if value := prior_budget {
+			os.setenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET', value, true)
+		} else {
+			os.unsetenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET')
+		}
+	}
 	root := os.join_path(os.temp_dir(), 'veasel-agent-tool-budget-${uuid.new_v4().str()}')
 	workspace := os.join_path(root, 'workspace')
 	os.mkdir_all(workspace) or { panic(err) }
@@ -2498,6 +2507,15 @@ fn test_agent_acceptance_review_passes_when_applied_diff_covers_request() {
 }
 
 fn test_agent_acceptance_review_keeps_a_bounded_tool_budget_after_normal_turn_limit() {
+	prior_budget := os.getenv_opt('VEASEL_AGENT_PARENT_TOKEN_BUDGET')
+	os.setenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET', '4000000', true)
+	defer {
+		if value := prior_budget {
+			os.setenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET', value, true)
+		} else {
+			os.unsetenv('VEASEL_AGENT_PARENT_TOKEN_BUDGET')
+		}
+	}
 	root := os.join_path(os.temp_dir(), 'veasel-code-acceptance-long-${uuid.new_v4().str()}')
 	workspace := os.join_path(root, 'workspace')
 	os.mkdir_all(workspace) or { panic(err) }

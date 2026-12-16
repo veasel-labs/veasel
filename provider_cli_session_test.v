@@ -211,3 +211,183 @@ fn test_run_claude_cli_turn_with_explicit_approval() {
 	assert turn.approvals_denied == 0
 	assert turn.text.contains('Fixed.')
 }
+
+fn test_run_custom_cli_turn_argv_only_and_rejects_shell_metachar() {
+	if !node_available() {
+		return
+	}
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-custom-cli-test-${os.getpid()}')
+	os.mkdir_all(tmp_dir, mode: 0o700) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+	script := os.join_path(tmp_dir, 'custom-runner.cjs')
+	os.write_file(script, '#!/usr/bin/env node\nconst fs = require("fs");\nconst stdin = fs.readFileSync(0, "utf8").trim();\nconsole.log(JSON.stringify({argv: process.argv.slice(2), stdin}));\n') or {
+		panic(err)
+	}
+	os.chmod(script, 0o755) or { panic(err) }
+
+	// Reject shell metacharacters in custom_command
+	mut rejected := false
+	run_custom_cli_turn_observed_with_env('sh;id', []string{}, os.getwd(), 'ask', 'hi',
+		5_000, ignore_provider_text_delta, fn () ?string {
+		return none
+	}, map[string]string{}) or {
+		rejected = true
+	}
+	assert rejected
+
+	// Valid executable invoked strictly via discrete argv (no /bin/sh -c splitting)
+	turn := run_custom_cli_turn_observed_with_env(script, ['--tag', 'a;b c'], os.getwd(),
+		'ask', 'hello world', 10_000, ignore_provider_text_delta, fn () ?string {
+		return none
+	}, map[string]string{}) or { panic(err) }
+	assert turn.content.contains('"--tag"')
+	assert turn.content.contains('"a;b c"')
+	assert turn.content.contains('"hello world"')
+}
+
+fn test_complete_cli_provider_turn_cursor_agent_auth_gate_and_stream() {
+	if !node_available() {
+		return
+	}
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-cursor-cli-test-${os.getpid()}')
+	os.mkdir_all(tmp_dir, mode: 0o700) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+	fake_cursor := os.join_path(tmp_dir, 'cursor-agent')
+	os.write_file(fake_cursor, '#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+if (args[0] === "status") {
+  const authed = process.env.VEASEL_TEST_CURSOR_AUTH === "1";
+  console.log(JSON.stringify({ isAuthenticated: authed }));
+  process.exit(0);
+}
+if (process.env.VEASEL_TEST_ARGS_OUT) {
+  fs.writeFileSync(process.env.VEASEL_TEST_ARGS_OUT, JSON.stringify(args));
+}
+console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Cursor hello" }] } }));
+console.log(JSON.stringify({ type: "result", result: "Cursor hello" }));
+') or {
+		panic(err)
+	}
+	os.chmod(fake_cursor, 0o755) or { panic(err) }
+
+	old_path := os.getenv('PATH')
+	args_out := os.join_path(tmp_dir, 'args.json')
+	os.setenv('PATH', '${tmp_dir}:${old_path}', true)
+	os.setenv('VEASEL_TEST_ARGS_OUT', args_out, true)
+	defer {
+		os.setenv('PATH', old_path, true)
+		os.unsetenv('VEASEL_TEST_CURSOR_AUTH')
+		os.unsetenv('VEASEL_TEST_ARGS_OUT')
+	}
+
+	os.setenv('VEASEL_TEST_CURSOR_AUTH', '0', true)
+	mut denied := false
+	complete_cli_provider_turn([ChatMessage{
+		role: 'user'
+		content: 'ping'
+	}], ModelConfig{
+		provider: 'cursor-agent'
+		harness: 'cursor-agent'
+	}, os.getwd(), ignore_provider_text_delta) or {
+		denied = true
+	}
+	assert denied
+
+	os.setenv('VEASEL_TEST_CURSOR_AUTH', '1', true)
+	turn := complete_cli_provider_turn([ChatMessage{
+		role: 'user'
+		content: 'ping'
+	}], ModelConfig{
+		provider: 'cursor-agent'
+		harness: 'cursor-agent'
+	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
+	assert turn.content.contains('Cursor hello')
+	recorded := os.read_file(args_out) or { panic(err) }
+	assert recorded.contains('"--output-format","stream-json"')
+	assert recorded.contains('"--stream-partial-output"')
+}
+
+fn test_complete_cli_provider_turn_agy_acp_and_copilot_fallback() {
+	if !node_available() {
+		return
+	}
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-agy-copilot-test-${os.getpid()}')
+	os.mkdir_all(tmp_dir, mode: 0o700) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+	fake_agy := os.join_path(tmp_dir, 'agy')
+	os.write_file(fake_agy, '#!/usr/bin/env node
+const readline = require("readline");
+const args = process.argv.slice(2);
+if (args[0] !== "acp") {
+  console.error("expected acp arg, got " + JSON.stringify(args));
+  process.exit(2);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-sess-1" } }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "agy-sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Agy ACP ok" } } }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+  }
+});
+') or {
+		panic(err)
+	}
+	os.chmod(fake_agy, 0o755) or { panic(err) }
+
+	fake_copilot := os.join_path(tmp_dir, 'copilot')
+	os.write_file(fake_copilot, '#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === "--acp") {
+  process.exit(1);
+}
+if (args[0] === "-p") {
+  console.log("Copilot headless fallback ok");
+  process.exit(0);
+}
+process.exit(2);
+') or {
+		panic(err)
+	}
+	os.chmod(fake_copilot, 0o755) or { panic(err) }
+
+	old_path := os.getenv('PATH')
+	os.setenv('PATH', '${tmp_dir}:${old_path}', true)
+	defer {
+		os.setenv('PATH', old_path, true)
+	}
+
+	agy_turn := complete_cli_provider_turn([ChatMessage{
+		role: 'user'
+		content: 'hello agy'
+	}], ModelConfig{
+		provider: 'agy'
+		harness: 'agy'
+	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
+	assert agy_turn.content.contains('Agy ACP ok')
+
+	copilot_turn := complete_cli_provider_turn([ChatMessage{
+		role: 'user'
+		content: 'hello copilot'
+	}], ModelConfig{
+		provider: 'copilot-cli'
+		harness: 'copilot-cli'
+	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
+	assert copilot_turn.content.contains('Copilot headless fallback ok')
+}

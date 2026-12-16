@@ -63,6 +63,8 @@ model_credential_binding_test.v
 model_role_router_test.v
 notifications_test.v
 orchestration_worktree_acceptance_test.v
+people_parity_acceptance_test.v
+people_parity_challenger_test.v
 people_test.v
 platform_validation_test.v
 plugins_components_test.v

@@ -115,9 +115,23 @@ pub fn run_codex_cli_turn_cancellable_observed_with_env(command string, cwd stri
 	model string, resume_thread_id string, user_text string, timeout_ms int,
 	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn, cancel CliCancelFn,
 	facts &TurnFacts, extra_env map[string]string) !CodexCliTurnResult {
+	return run_codex_cli_turn_cancellable_observed_with_env_and_flags(command, cwd,
+		permission_mode, model, resume_thread_id, user_text, timeout_ms, on_text_delta,
+		decide, cancel, facts, extra_env, []string{})
+}
+
+pub fn run_codex_cli_turn_cancellable_observed_with_env_and_flags(command string, cwd string,
+	permission_mode string, model string, resume_thread_id string, user_text string,
+	timeout_ms int, on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn,
+	cancel CliCancelFn, facts &TurnFacts, extra_env map[string]string,
+	cli_flags []string) !CodexCliTurnResult {
 	mut observed := unsafe { facts }
 	mut process := os.new_process(command)
-	process.set_args(['app-server'])
+	mut args := ['app-server']
+	if cli_flags.len > 0 {
+		args << cli_flags
+	}
+	process.set_args(args)
 	apply_worker_cli_env(mut process, extra_env)
 	if cwd.len > 0 {
 		process.set_work_folder(cwd)

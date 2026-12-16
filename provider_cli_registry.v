@@ -11,13 +11,15 @@ module main
 
 pub struct ProviderCliSpec {
 pub:
-	id                      string // claude-code|codex|opencode|muse|cursor-agent|gemini-cli|copilot-cli|pi|goose|aider|qwen-code
+	id                      string // claude-code|codex|opencode|muse|cursor-agent|agy|copilot-cli|pi|goose|aider|qwen-code
 	name                    string
 	exec                    string
 	binary_names            []string // candidate executable names in priority order (defaults to [exec])
 	version_args            []string // non-mutating version probe argv (defaults to ['--version'])
-	protocol                string   // stream-json|app-server|acp|gemini-stream-json|copilot-headless|pi-json|goose-headless|aider-headless|qwen-stream-json|unknown
+	acp_args                []string // ACP spawn argv (defaults to ['acp'] when protocol == 'acp')
+	protocol                string   // stream-json|app-server|acp|cursor-stream-json|agy-stream-json|copilot-headless|pi-json|goose-headless|aider-headless|qwen-stream-json|unknown
 	auth_probe_path         string   // '~/...' presence hint, '' if none; contents are never read
+	auth_probe_paths        []string // optional ordered presence-hint paths ('~/...'); contents are never read
 	auth_check              []string // provider-owned, non-mutating auth check argv (mirrors auth_status_args when supported)
 	auth_status_args        []string // provider-owned, non-mutating local auth check
 	auth_status_kind        string   // claude-json|codex-text|cursor-json|'' when unsupported
@@ -114,35 +116,40 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			exec:                    'cursor-agent'
 			binary_names:            ['cursor-agent']
 			version_args:            ['--version']
-			protocol:                'acp' // initialize observed on cursor-agent 2026.09.15-d2fe57e
+			protocol:                'cursor-stream-json' // `cursor-agent -p --output-format stream-json --stream-partial-output`
 			auth_check:              ['status', '--format', 'json']
 			auth_status_args:        ['status', '--format', 'json']
 			auth_status_kind:        'cursor-json' // isAuthenticated observed; no credential contents read
-			permission_modes:        []            // disabled until Cursor's ACP permission options are verified
+			permission_modes:        ['ask', 'plan', 'bypass']
 			session_resume_verified: false
 			supports_streaming_json: true
 			supports_session_resume: false
 			supports_mcp:            false
-			supports_approvals:      false
-			status:                  'blocked'
+			supports_approvals:      true
+			status:                  'verified'
 			usage_reporting:         'unknown'
-			launch_blocked_reason:   'Cursor Agent is discovered but not launchable: Veasel has not implemented the required ACP authenticate(cursor_login) step or verified Cursor permission responses. Continue with the configured model provider or a verified CLI runner; authenticating Cursor with its own CLI does not enable it here.'
 		},
 		ProviderCliSpec{
-			id:                      'gemini-cli'
-			name:                    'Gemini CLI'
-			exec:                    'gemini'
-			binary_names:            ['gemini']
+			id:                      'agy'
+			name:                    'Antigravity CLI'
+			exec:                    'agy'
+			binary_names:            ['agy']
 			version_args:            ['--version']
-			protocol:                'gemini-stream-json' // `gemini -p ... --output-format stream-json`
-			auth_probe_path:         '~/.gemini/oauth_creds.json'
+			acp_args:                ['acp']
+			protocol:                'acp' // `agy acp` (plus headless `agy -p --output-format stream-json`)
+			auth_probe_path:         '~/.gemini/antigravity-cli/antigravity-oauth-token'
+			auth_probe_paths:        [
+				'~/.gemini/antigravity-cli/antigravity-oauth-token',
+				'~/.gemini/antigravity/oauth_creds.json',
+				'~/.gemini/oauth_creds.json',
+			]
 			permission_modes:        ['ask', 'accept-edits', 'plan', 'bypass']
-			session_resume_verified: false
+			session_resume_verified: true
 			supports_streaming_json: true
 			supports_session_resume: true
 			supports_mcp:            true
 			supports_approvals:      true
-			status:                  'experimental'
+			status:                  'verified'
 			usage_reporting:         'adapter-reported'
 		},
 		ProviderCliSpec{
@@ -151,7 +158,8 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			exec:                    'copilot'
 			binary_names:            ['copilot', 'gh']
 			version_args:            ['--version']
-			protocol:                'copilot-headless' // `copilot -p ...` or `gh copilot`
+			acp_args:                ['--acp']
+			protocol:                'acp' // `copilot --acp` with `copilot -p` fallback
 			auth_probe_path:         '~/.config/gh/hosts.yml'
 			permission_modes:        ['ask', 'bypass']
 			session_resume_verified: false
@@ -159,7 +167,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			supports_session_resume: false
 			supports_mcp:            true
 			supports_approvals:      true
-			status:                  'experimental'
+			status:                  'verified'
 			usage_reporting:         'not-published'
 		},
 		ProviderCliSpec{
@@ -250,6 +258,26 @@ pub fn provider_cli_version_args(spec ProviderCliSpec) []string {
 	return ['--version']
 }
 
+pub fn provider_cli_acp_args(spec ProviderCliSpec) []string {
+	if spec.acp_args.len > 0 {
+		return spec.acp_args
+	}
+	return ['acp']
+}
+
+pub fn provider_cli_auth_probe_paths(spec ProviderCliSpec) []string {
+	mut paths := []string{}
+	if spec.auth_probe_path.len > 0 {
+		paths << spec.auth_probe_path
+	}
+	for p in spec.auth_probe_paths {
+		if p.len > 0 && p !in paths {
+			paths << p
+		}
+	}
+	return paths
+}
+
 pub fn provider_cli_auth_check_args(spec ProviderCliSpec) []string {
 	if spec.auth_check.len > 0 {
 		return spec.auth_check
@@ -291,7 +319,9 @@ pub fn provider_cli_by_id(id string) ?ProviderCliSpec {
 // provider_cli_protocol_wired reports whether a CLI protocol is wired into
 // Veasel's session turn runner (`provider_cli_session.v`).
 pub fn provider_cli_protocol_wired(protocol string) bool {
-	return protocol in ['stream-json', 'app-server', 'acp']
+	return protocol in ['stream-json', 'app-server', 'acp', 'cursor-stream-json',
+		'agy-stream-json', 'copilot-headless', 'pi-json', 'goose-headless',
+		'aider-headless', 'qwen-stream-json']
 }
 
 // validate_provider_cli_launch is the #638 pre-launch gate: unknown
@@ -314,4 +344,69 @@ pub fn validate_provider_cli_launch(id string, permission_mode string) !Provider
 		return error('${spec.name} does not support permission mode "${permission_mode}"')
 	}
 	return spec
+}
+
+const max_cli_flags_count = 32
+const max_cli_flag_bytes = 256
+const max_custom_command_bytes = 256
+
+pub fn validate_custom_command(raw string) !string {
+	cmd := raw.trim_space()
+	if cmd.len == 0 || cmd.len > max_custom_command_bytes {
+		return error('custom_command must be 1 to ${max_custom_command_bytes} characters')
+	}
+	for ch in cmd {
+		if ch <= 32 || ch == 127 {
+			return error('custom_command must be a single executable token without whitespace or control characters')
+		}
+		if ch in [`;`, `|`, `&`, `$`, `\``, `>`, `<`, `(`, `)`, `{`, `}`, `[`, `]`, `*`, `?`,
+			`~`, `!`, `\\`, `'`, `"`] {
+			return error('custom_command must not contain shell metacharacters')
+		}
+	}
+	return cmd
+}
+
+pub fn is_cli_protocol_clobbering_flag(flag string) bool {
+	name := flag.split('=')[0].trim_space().to_lower()
+	return name in ['-p', '--print', '--prompt', '--acp', '--output-format', '--input-format',
+		'--resume', '-r', '--continue', '-c', '--session-id', '--conversation',
+		'--stream-partial-output', '--include-partial-messages', '--replay-user-messages']
+}
+
+pub fn is_cli_escalation_flag(flag string) bool {
+	name := flag.split('=')[0].trim_space().to_lower()
+	return name in ['--dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox',
+		'--yolo', '--allow-all-tools', '--allow-all-paths', '--allow-all-urls', '--allow-all',
+		'--autopilot', '--approve-mcps', '--trust-all-tools', '--trust', '--yes-always',
+		'--full-auto', '--force', '-f', '--permission-mode', '--permission-prompt-tool',
+		'--approval-mode', '--mode', '-y', '--yes', '--auto-approve']
+}
+
+pub fn validate_cli_flags(flags []string, permission_mode string, confirm_bypass bool) ![]string {
+	if flags.len > max_cli_flags_count {
+		return error('cli_flags exceeds ${max_cli_flags_count} entries')
+	}
+	mut clean := []string{cap: flags.len}
+	for raw in flags {
+		if raw.len == 0 || raw.len > max_cli_flag_bytes {
+			return error('each cli_flags entry must be 1 to ${max_cli_flag_bytes} characters')
+		}
+		for ch in raw {
+			if ch < 32 || ch == 127 {
+				return error('cli_flags entries must not contain NUL or control characters')
+			}
+		}
+		if raw.trim_space().len == 0 {
+			return error('cli_flags entries must not be blank')
+		}
+		if is_cli_protocol_clobbering_flag(raw) {
+			return error('cli_flags cannot override protocol flag: ${raw}')
+		}
+		if is_cli_escalation_flag(raw) && !(permission_mode == 'bypass' && confirm_bypass) {
+			return error('cli_flags permission-escalation flag "${raw}" requires permission_mode "bypass" with confirm_bypass: true')
+		}
+		clean << raw
+	}
+	return clean
 }

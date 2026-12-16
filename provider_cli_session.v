@@ -135,12 +135,25 @@ pub fn run_claude_cli_turn_observed_with_env(command string, cwd string, permiss
 	resume_session_id string, user_text string, timeout_ms int,
 	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn, facts &TurnFacts, cancel CliCancelFn,
 	extra_env map[string]string) !ProviderCliTurnResult {
+	return run_claude_cli_turn_observed_with_env_and_flags(command, cwd, permission_mode,
+		resume_session_id, user_text, timeout_ms, on_text_delta, decide, facts, cancel,
+		extra_env, []string{})
+}
+
+pub fn run_claude_cli_turn_observed_with_env_and_flags(command string, cwd string, permission_mode string,
+	resume_session_id string, user_text string, timeout_ms int,
+	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn, facts &TurnFacts, cancel CliCancelFn,
+	extra_env map[string]string, cli_flags []string) !ProviderCliTurnResult {
 	mut observed := unsafe { facts }
 	if facts != unsafe { nil } {
 		observed.set_effects_observed(true)
 	}
+	mut args := claude_cli_args(permission_mode, resume_session_id)
+	if cli_flags.len > 0 {
+		args << cli_flags
+	}
 	mut process := os.new_process(command)
-	process.set_args(claude_cli_args(permission_mode, resume_session_id))
+	process.set_args(args)
 	apply_worker_cli_env(mut process, extra_env)
 	if cwd.len > 0 {
 		process.set_work_folder(cwd)
@@ -373,10 +386,31 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 	} else {
 		os.getenv_opt('VEASEL_CLI_PERMISSION_MODE') or { 'ask' }
 	}
+	if config.harness == 'custom' || config.provider == 'custom' {
+		mut timeout_ms := 120_000
+		if deadline := config.request_deadline {
+			remaining := int((deadline - time.now()) / time.millisecond)
+			if remaining < 1_000 {
+				return error('custom harness turn cancelled before launch (deadline exceeded)')
+			}
+			if remaining < timeout_ms {
+				timeout_ms = remaining
+			}
+		}
+		prompt := cli_transcript_prompt(messages)
+		if prompt.trim_space().len == 0 {
+			return error('custom harness turn requires a non-empty conversation')
+		}
+		custom_env := worker_cli_child_env(map[string]string{}, config.worker_token)
+		return run_custom_cli_turn_observed_with_env(config.custom_command, config.cli_flags,
+			cwd, permission_mode, prompt, timeout_ms, on_text_delta, config.cli_cancel,
+			custom_env)
+	}
 	spec := validate_provider_cli_launch(config.provider, permission_mode)!
-	if spec.protocol !in ['stream-json', 'app-server', 'acp'] {
+	if !provider_cli_protocol_wired(spec.protocol) {
 		return error('installed-CLI protocol ${spec.protocol} is not yet wired for session turns')
 	}
+	safe_flags := validate_cli_flags(config.cli_flags, permission_mode, permission_mode == 'bypass')!
 	// Resuming sends only the latest user message (the CLI holds the
 	// earlier context); a fresh turn sends the full flattened canonical
 	// transcript. An unsafe stored id is treated as no resume.
@@ -406,7 +440,20 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 	// never forward it as a literal model id (Muse rejects it, Codex
 	// would too).
 	cli_model := if config.model == 'default' { '' } else { config.model }
-	if spec.protocol == 'acp' {
+	if spec.id == 'cursor-agent' && spec.auth_status_args.len > 0 {
+		resolved_cursor := os.find_abs_path_of_executable(spec.exec) or {
+			return error('Cursor Agent CLI executable (${spec.exec}) not found on PATH')
+		}
+		status_res := run_provider_cli_status_command(resolved_cursor, spec.auth_status_args) or {
+			return error('Cursor Agent authentication check failed: ${err.msg()}')
+		}
+		auth_res := provider_cli_auth_result(spec, status_res.code, status_res.stdout)
+		if auth_res.state != 'verified' {
+			return error('Cursor Agent is not authenticated; run `cursor-agent login` and confirm `cursor-agent status --format json` reports isAuthenticated: true')
+		}
+	}
+	if spec.protocol == 'acp'
+		&& !(spec.id == 'agy' && permission_mode in ['plan', 'accept-edits']) {
 		// OpenCode decides for itself whether to ask: without enforced ask
 		// permissions in its own config it applies edits silently, so a
 		// Veasel 'ask' turn must inject them (fail closed on bad config).
@@ -416,7 +463,51 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 			map[string]string{}
 		}
 		acp_env = worker_cli_child_env(acp_env, config.worker_token)
-		acp_turn := run_acp_cli_turn_cancellable_with_env(spec.exec, ['acp'], cwd,
+		mut acp_spawn_args := provider_cli_acp_args(spec).clone()
+		if spec.id == 'agy' && permission_mode == 'bypass' {
+			acp_spawn_args << '--dangerously-skip-permissions'
+		}
+		if safe_flags.len > 0 {
+			acp_spawn_args << safe_flags
+		}
+		if spec.id == 'copilot-cli' {
+			bin_name, bin_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
+				return os.find_abs_path_of_executable(candidate) or { return none }
+			})
+			exec_cmd := if bin_path.len > 0 { bin_path } else { spec.exec }
+			if bin_name != 'gh' {
+				mut acp_streamed := &StreamedFlag{}
+				acp_delta := fn [mut acp_streamed, on_text_delta] (delta string) ! {
+					acp_streamed.value = true
+					on_text_delta(delta)!
+				}
+				if acp_turn := run_acp_cli_turn_cancellable_with_env(exec_cmd, acp_spawn_args,
+					cwd, acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,
+					timeout_ms, acp_delta, decide, config.cli_cancel, acp_env) {
+					if acp_turn.outcome != 'completed' {
+						return error('installed CLI ${spec.name} turn ${acp_turn.outcome}')
+					}
+					return CompletionOutput{
+						provider:          config.provider
+						model:             config.model
+						content:           acp_turn.text
+						usage:             acp_turn.usage
+						cli_session_id:    acp_turn.session_id
+						provider_attempts: 1
+					}
+				} else {
+					if acp_streamed.value {
+						return err
+					}
+					// Fall back to `copilot -p` headless mode when ACP fails before streaming.
+				}
+			}
+			headless_bin := if bin_name.len > 0 { bin_name } else { spec.exec }
+			return run_external_harness_turn_observed_with_env(spec, headless_bin, exec_cmd,
+				prompt, permission_mode, cli_model, safe_resume_id, safe_flags, cwd, timeout_ms,
+				on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
+		}
+		acp_turn := run_acp_cli_turn_cancellable_with_env(spec.exec, acp_spawn_args, cwd,
 			acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,
 			timeout_ms, on_text_delta, decide, config.cli_cancel, acp_env)!
 		if acp_turn.outcome != 'completed' {
@@ -431,11 +522,23 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 			provider_attempts: 1
 		}
 	}
+	if (spec.id == 'agy' && permission_mode in ['plan', 'accept-edits'])
+		|| spec.protocol in ['cursor-stream-json', 'agy-stream-json', 'copilot-headless', 'pi-json',
+		'goose-headless', 'aider-headless', 'qwen-stream-json'] {
+		bin_name, bin_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
+			return os.find_abs_path_of_executable(candidate) or { return none }
+		})
+		headless_bin := if bin_name.len > 0 { bin_name } else { spec.exec }
+		exec_cmd := if bin_path.len > 0 { bin_path } else { spec.exec }
+		return run_external_harness_turn_observed_with_env(spec, headless_bin, exec_cmd,
+			prompt, permission_mode, cli_model, safe_resume_id, safe_flags, cwd, timeout_ms,
+			on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
+	}
 	if spec.protocol == 'app-server' {
 		codex_env := worker_cli_child_env(map[string]string{}, config.worker_token)
-		codex_turn := run_codex_cli_turn_cancellable_observed_with_env(spec.exec, cwd,
-			permission_mode, cli_model, safe_resume_id, prompt, timeout_ms, on_text_delta,
-			decide, config.cli_cancel, config.turn_facts, codex_env)!
+		codex_turn := run_codex_cli_turn_cancellable_observed_with_env_and_flags(spec.exec,
+			cwd, permission_mode, cli_model, safe_resume_id, prompt, timeout_ms, on_text_delta,
+			decide, config.cli_cancel, config.turn_facts, codex_env, safe_flags)!
 		if codex_turn.outcome != 'completed' {
 			return error(codex_cli_turn_error(spec.name, codex_turn.outcome))
 		}
@@ -452,9 +555,9 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		}
 	}
 	claude_env := worker_cli_child_env(map[string]string{}, config.worker_token)
-	turn := run_claude_cli_turn_observed_with_env(spec.exec, cwd, permission_mode, safe_resume_id,
-		prompt, timeout_ms, on_text_delta, decide, config.turn_facts, config.cli_cancel,
-		claude_env)!
+	turn := run_claude_cli_turn_observed_with_env_and_flags(spec.exec, cwd, permission_mode,
+		safe_resume_id, prompt, timeout_ms, on_text_delta, decide, config.turn_facts,
+		config.cli_cancel, claude_env, safe_flags)!
 	if turn.outcome != 'completed' {
 		return error('installed CLI ${spec.name} turn ${turn.outcome}')
 	}
@@ -464,6 +567,241 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		content:           turn.text
 		usage:             turn.usage
 		cli_session_id:    turn.session_id
+		provider_attempts: 1
+	}
+}
+
+pub fn run_external_harness_turn_observed_with_env(spec ProviderCliSpec, binary_name string,
+	executable string, prompt string, permission_mode string, model string,
+	resume_session_id string, cli_flags []string, cwd string, timeout_ms int,
+	on_text_delta ProviderTextDeltaFn, facts &TurnFacts, cancel CliCancelFn,
+	worker_token string) !CompletionOutput {
+	mut observed := unsafe { facts }
+	if facts != unsafe { nil } {
+		observed.set_effects_observed(true)
+	}
+	mut args := external_harness_args(spec.id, binary_name, prompt, permission_mode, model,
+		resume_session_id)!
+	if cli_flags.len > 0 {
+		// Keep positional prompt last for cursor-agent if flags are injected.
+		if spec.id == 'cursor-agent' && args.len > 0 {
+			prompt_arg := args[args.len - 1]
+			mut head := args[..args.len - 1].clone()
+			head << cli_flags
+			head << prompt_arg
+			args = head.clone()
+		} else {
+			args << cli_flags
+		}
+	}
+	mut extra_env := if spec.id == 'goose' {
+		goose_cli_env(permission_mode)
+	} else {
+		map[string]string{}
+	}
+	extra_env = worker_cli_child_env(extra_env, worker_token)
+	mut process := os.new_process(executable)
+	process.set_args(args)
+	apply_worker_cli_env(mut process, extra_env)
+	if cwd.len > 0 {
+		process.set_work_folder(cwd)
+	}
+	process.set_redirect_stdio()
+	process.use_pgroup = true
+	process.run()
+	if process.status != .running {
+		process.close()
+		return error('unable to start installed CLI: ${executable}')
+	}
+	defer {
+		cli_terminate_process(mut process)
+	}
+	if process.stdio_fd.len > 0 {
+		os.fd_close(process.stdio_fd[0])
+	}
+	mut stdout_buf := ''
+	mut stderr_buf := ''
+	mut line_buf := ''
+	mut streamed_delta := false
+	started := time.now()
+	timeout := if timeout_ms > 0 { timeout_ms } else { 120_000 }
+	for {
+		if reason := cli_cancel_reason(cancel) {
+			return error(reason)
+		}
+		if time.since(started).milliseconds() > timeout {
+			return error('installed CLI turn timed out after ${timeout}ms')
+		}
+		if process.is_pending(.stderr) {
+			stderr_buf += process.stderr_read()
+		}
+		if process.is_pending(.stdout) {
+			chunk := process.stdout_read()
+			stdout_buf += chunk
+			line_buf += chunk
+			for {
+				nl := line_buf.index('\n') or { break }
+				line := line_buf[..nl]
+				line_buf = line_buf[nl + 1..]
+				ev := parse_external_harness_line(spec.id, line)
+				if facts != unsafe { nil } {
+					if ev.kind == 'tool_use' {
+						observed.note_tool_use(ev.tool_id, ev.tool_name, '{}')
+					} else if ev.kind == 'tool_result' {
+						observed.note_tool_result(ev.tool_id, ev.outcome == 'failed'
+							|| ev.outcome == 'error')
+					}
+				}
+				if ev.kind == 'text_delta' && ev.text.len > 0 {
+					streamed_delta = true
+					on_text_delta(ev.text) or {}
+				}
+			}
+			continue
+		}
+		if !process.is_alive() {
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	for process.is_pending(.stdout) {
+		chunk := process.stdout_read()
+		stdout_buf += chunk
+		line_buf += chunk
+	}
+	for {
+		nl := line_buf.index('\n') or { break }
+		line := line_buf[..nl]
+		line_buf = line_buf[nl + 1..]
+		ev := parse_external_harness_line(spec.id, line)
+		if ev.kind == 'text_delta' && ev.text.len > 0 {
+			streamed_delta = true
+			on_text_delta(ev.text) or {}
+		}
+	}
+	for process.is_pending(.stderr) {
+		stderr_buf += process.stderr_read()
+	}
+	process.wait()
+	exit_code := process.code
+	reduced := reduce_external_harness_output(spec.id, stdout_buf, stderr_buf, exit_code)
+	if !streamed_delta && reduced.text.len > 0 && reduced.outcome == 'completed' {
+		on_text_delta(reduced.text) or {}
+	}
+	if reduced.outcome != 'completed' {
+		detail := if reduced.text.len > 0 {
+			reduced.text
+		} else {
+			'installed CLI ${spec.name} turn ${reduced.outcome}'
+		}
+		return error(detail)
+	}
+	return CompletionOutput{
+		provider:          spec.id
+		model:             if reduced.model.len > 0 {
+			reduced.model
+		} else if model.len > 0 {
+			model
+		} else {
+			'default'
+		}
+		content:           reduced.text
+		usage:             reduced.usage
+		cli_session_id:    reduced.session_id
+		provider_attempts: 1
+	}
+}
+
+pub fn run_custom_cli_turn_observed_with_env(custom_command string, cli_flags []string,
+	cwd string, permission_mode string, prompt string, timeout_ms int,
+	on_text_delta ProviderTextDeltaFn, cancel CliCancelFn,
+	extra_env map[string]string) !CompletionOutput {
+	cmd := validate_custom_command(custom_command)!
+	flags := validate_cli_flags(cli_flags, permission_mode, permission_mode == 'bypass')!
+	exec_path := if os.is_abs_path(cmd) {
+		cmd
+	} else {
+		os.find_abs_path_of_executable(cmd) or { cmd }
+	}
+	mut process := os.new_process(exec_path)
+	if flags.len > 0 {
+		process.set_args(flags)
+	}
+	apply_worker_cli_env(mut process, extra_env)
+	if cwd.len > 0 {
+		process.set_work_folder(cwd)
+	}
+	process.set_redirect_stdio()
+	process.use_pgroup = true
+	process.run()
+	if process.status != .running {
+		process.close()
+		return error('unable to start custom harness: ${cmd}')
+	}
+	defer {
+		cli_terminate_process(mut process)
+	}
+	if prompt.len > 0 {
+		process.stdin_write(prompt + '\n')
+	}
+	if process.stdio_fd.len > 0 {
+		os.fd_close(process.stdio_fd[0])
+	}
+	mut stdout_buf := ''
+	mut stderr_buf := ''
+	started := time.now()
+	timeout := if timeout_ms > 0 { timeout_ms } else { 120_000 }
+	for {
+		if reason := cli_cancel_reason(cancel) {
+			return error(reason)
+		}
+		if time.since(started).milliseconds() > timeout {
+			return error('custom harness turn timed out after ${timeout}ms')
+		}
+		if process.is_pending(.stderr) {
+			stderr_buf += process.stderr_read()
+		}
+		if process.is_pending(.stdout) {
+			chunk := process.stdout_read()
+			if chunk.len > 0 {
+				stdout_buf += chunk
+				on_text_delta(chunk) or {}
+			}
+			continue
+		}
+		if !process.is_alive() {
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	for process.is_pending(.stdout) {
+		chunk := process.stdout_read()
+		if chunk.len > 0 {
+			stdout_buf += chunk
+			on_text_delta(chunk) or {}
+		}
+	}
+	for process.is_pending(.stderr) {
+		stderr_buf += process.stderr_read()
+	}
+	process.wait()
+	exit_code := process.code
+	clean_stdout := strip_ansi_escapes(stdout_buf).trim_space()
+	clean_stderr := strip_ansi_escapes(stderr_buf).trim_space()
+	if exit_code != 0 {
+		detail := if clean_stderr.len > 0 {
+			clean_stderr
+		} else if clean_stdout.len > 0 {
+			clean_stdout
+		} else {
+			'custom harness "${cmd}" exited with status ${exit_code}'
+		}
+		return error(detail)
+	}
+	return CompletionOutput{
+		provider:          'custom'
+		model:             cmd
+		content:           clean_stdout
 		provider_attempts: 1
 	}
 }

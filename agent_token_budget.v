@@ -3,6 +3,7 @@ module main
 import json2
 import os
 import strconv
+import time
 import uuid
 
 const default_child_agent_token_budget = i64(262144)
@@ -119,6 +120,66 @@ fn agent_token_budget_policy() !AgentTokenBudgetPolicy {
 		parent_cost_usd:     parent_cost
 		allow_unpriced_cost: allow_unpriced
 	}
+}
+
+fn clamp_opt_cost_ceiling(base ?f64, person_limit ?f64) ?f64 {
+	limit := person_limit or { return base }
+	if limit <= 0 {
+		return base
+	}
+	if b := base {
+		return if limit < b { ?f64(limit) } else { ?f64(b) }
+	}
+	return ?f64(limit)
+}
+
+fn clamp_agent_token_budget_policy(base AgentTokenBudgetPolicy, budget ?PersonBudget) AgentTokenBudgetPolicy {
+	b := budget or { return base }
+	mut child_tokens := base.child_tokens
+	mut parent_tokens := base.parent_tokens
+	if mt := b.max_tokens {
+		if mt > 0 {
+			if mt < child_tokens {
+				child_tokens = mt
+			}
+			if mt < parent_tokens {
+				parent_tokens = mt
+			}
+		}
+	}
+	child_cost := clamp_opt_cost_ceiling(base.child_cost_usd, b.max_cost_usd)
+	parent_cost := clamp_opt_cost_ceiling(base.parent_cost_usd, b.max_cost_usd)
+	mut allow_unpriced_cost := base.allow_unpriced_cost
+	if mc := b.max_cost_usd {
+		if mc > 0 {
+			env_unpriced := os.getenv_opt('VEASEL_AGENT_COST_BUDGET_ALLOW_UNPRICED') or { '' }
+			if env_unpriced !in ['1', 'true'] {
+				allow_unpriced_cost = false
+			}
+		}
+	}
+	return AgentTokenBudgetPolicy{
+		child_tokens:        child_tokens
+		parent_tokens:       parent_tokens
+		child_cost_usd:      child_cost
+		parent_cost_usd:     parent_cost
+		allow_unpriced_cost: allow_unpriced_cost
+	}
+}
+
+fn agent_token_budget_policy_for_session(session Session) !AgentTokenBudgetPolicy {
+	base := agent_token_budget_policy()!
+	return clamp_agent_token_budget_policy(base, session.budget)
+}
+
+fn clamp_turn_deadline_with_budget(request_deadline time.Time, budget ?PersonBudget, now time.Time) time.Time {
+	b := budget or { return request_deadline }
+	ms := b.max_seconds or { return request_deadline }
+	if ms <= 0 {
+		return request_deadline
+	}
+	budget_deadline := now.add(i64(ms) * time.second)
+	return if budget_deadline < request_deadline { budget_deadline } else { request_deadline }
 }
 
 const max_configured_agent_cost_budget_usd = 1000000.0

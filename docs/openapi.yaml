@@ -3036,16 +3036,40 @@ paths:
       responses:
         '200':
           description: Durable people in the workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, people]
+                properties:
+                  ok: { type: boolean }
+                  people:
+                    type: array
+                    items: { $ref: '#/components/schemas/Person' }
     post:
       operationId: createPerson
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              properties:
+                workspace: { type: string }
+                directory: { type: string }
+                confirm_bypass: { type: boolean }
+                person: { $ref: '#/components/schemas/Person' }
       responses:
-        '200':
+        '201':
           description: Created person record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, person]
+                properties:
+                  ok: { type: boolean }
+                  person: { $ref: '#/components/schemas/Person' }
   /v1/people/bindings:
     get:
       operationId: getPeopleBindings
@@ -3104,6 +3128,16 @@ paths:
       responses:
         '200':
           description: Truthful local person runtime sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, sessions]
+                properties:
+                  ok: { type: boolean }
+                  sessions:
+                    type: array
+                    items: { $ref: '#/components/schemas/PersonSession' }
     post:
       operationId: createPersonSession
       requestBody:
@@ -3112,8 +3146,16 @@ paths:
           application/json:
             schema: { type: object }
       responses:
-        '200':
+        '201':
           description: Recorded person runtime session.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, session]
+                properties:
+                  ok: { type: boolean }
+                  session: { $ref: '#/components/schemas/PersonSession' }
   /v1/people/sessions/{id}/status:
     post:
       operationId: updatePersonSessionStatus
@@ -3149,19 +3191,48 @@ paths:
         schema: { type: string }
     get:
       operationId: getPerson
+      parameters:
+        - in: query
+          name: workspace
+          schema: { type: string }
+        - in: query
+          name: directory
+          schema: { type: string }
       responses:
         '200':
           description: Single durable person definition.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, person]
+                properties:
+                  ok: { type: boolean }
+                  person: { $ref: '#/components/schemas/Person' }
     put:
       operationId: updatePerson
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              properties:
+                workspace: { type: string }
+                directory: { type: string }
+                confirm_bypass: { type: boolean }
+                person: { $ref: '#/components/schemas/Person' }
       responses:
         '200':
           description: Updated durable person definition.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, person]
+                properties:
+                  ok: { type: boolean }
+                  person: { $ref: '#/components/schemas/Person' }
   /v1/people/{id}/archive:
     post:
       operationId: archivePerson
@@ -3173,6 +3244,14 @@ paths:
       responses:
         '200':
           description: Archived person definition.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, person]
+                properties:
+                  ok: { type: boolean }
+                  person: { $ref: '#/components/schemas/Person' }
   /v1/people/{id}/restore:
     post:
       operationId: restorePerson
@@ -3184,6 +3263,14 @@ paths:
       responses:
         '200':
           description: Restored archived person definition.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, person]
+                properties:
+                  ok: { type: boolean }
+                  person: { $ref: '#/components/schemas/Person' }
   /v1/people/{id}/start:
     post:
       operationId: startPersonSession
@@ -3196,10 +3283,17 @@ paths:
         required: false
         content:
           application/json:
-            schema: { type: object }
+            schema: { $ref: '#/components/schemas/PersonStartRequest' }
       responses:
-        '200':
-          description: Registered live person runtime session bound to an explicit chat or PTY session.
+        '201':
+          description: Registered live person runtime session bound to an explicit canonical Veasel session.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonStartResponse' }
+        '400':
+          description: Invalid person session launch preferences.
+        '409':
+          description: Selected provider or permission mode is unavailable or unsupported.
   /v1/intents:
     get:
       operationId: listIntents
@@ -5711,6 +5805,26 @@ components:
         confirm_bypass:
           type: boolean
           description: Must be true to create a session in bypass mode; the choice is audited.
+        person_id: { type: string, description: 'Optional Person ID bound to this session.' }
+        harness:
+          type: string
+          enum: [veasel, claude-code, codex, opencode, agy, copilot-cli, cursor-agent, muse, pi, goose, aider, qwen-code, custom]
+        custom_command: { type: string, maxLength: 256, description: 'Single executable token when harness is custom.' }
+        cli_flags:
+          type: array
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 256 }
+        system_prompt: { type: string, maxLength: 16384 }
+        permissions: { $ref: '#/components/schemas/PersonPermissions' }
+        skills:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        mcp_servers:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        budget: { $ref: '#/components/schemas/PersonBudget' }
     UpdateSession:
       type: object
       description: At least one of title, preferred_provider/preferred_model, permission_mode.
@@ -5767,17 +5881,41 @@ components:
         last_model:
           type: string
           description: Model of the latest completed turn; empty before the first completed turn.
+        person_id: { type: string }
+        harness: { type: string }
+        custom_command: { type: string }
+        cli_flags:
+          type: array
+          items: { type: string }
+        system_prompt: { type: string }
+        permissions: { $ref: '#/components/schemas/PersonPermissions' }
+        skills:
+          type: array
+          items: { type: string }
+        mcp_servers:
+          type: array
+          items: { type: string }
+        budget: { $ref: '#/components/schemas/PersonBudget' }
     ProviderCliStatus:
       type: object
-      required: [id, name, exec, protocol, installed, version, auth_probe_present, auth_state, auth_method, account_mode, auth_error, permission_modes, session_resume_verified, usage_reporting]
+      required: [id, name, exec, binary_names, version_args, protocol, installed, version, auth_probe_present, auth_check, auth_state, auth_method, account_mode, auth_error, permission_modes, session_resume_verified, supports_streaming_json, supports_session_resume, supports_mcp, supports_approvals, status, usage_reporting, launchable, launch_reason]
       properties:
         id: { type: string }
         name: { type: string }
         exec: { type: string }
+        binary_names:
+          type: array
+          items: { type: string }
+        version_args:
+          type: array
+          items: { type: string }
         protocol: { type: string }
         installed: { type: boolean }
         version: { type: string }
         auth_probe_present: { type: boolean }
+        auth_check:
+          type: array
+          items: { type: string }
         auth_state: { type: string, enum: [verified, signed-out, probe-present, probe-missing, unknown] }
         auth_method: { type: string, description: Safe provider-native login method label; never an account identifier. }
         account_mode: { type: string, description: Allowlisted provider-reported plan or account mode; never includes an email or account ID. }
@@ -5786,7 +5924,14 @@ components:
           type: array
           items: { type: string }
         session_resume_verified: { type: boolean }
+        supports_streaming_json: { type: boolean }
+        supports_session_resume: { type: boolean }
+        supports_mcp: { type: boolean }
+        supports_approvals: { type: boolean }
+        status: { type: string, enum: [verified, experimental, blocked] }
         usage_reporting: { type: string }
+        launchable: { type: boolean }
+        launch_reason: { type: string }
     GlobalUsageSummary:
       type: object
       required: [sessions, completed_turns, reported_turns, input_tokens, output_tokens, usage_reported, cache_read_tokens, cache_creation_tokens, cache_reported, reasoning_tokens, reasoning_reported, allowance_usd, allowance_reported, cost, models]
@@ -6618,33 +6763,150 @@ components:
         steps:
           type: array
           items: { type: object }
+    PersonAvatar:
+      type: object
+      properties:
+        character: { type: string }
+        accent: { type: string }
+        sprite: { type: string }
+        outfit: { type: string }
+        hat: { type: string }
+        accessory: { type: string }
+    PersonPermissions:
+      type: object
+      properties:
+        allow_tools:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        deny_tools:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        allow_auto_edit: { type: boolean }
+        allow_autonomous: { type: boolean }
+    PersonBudget:
+      type: object
+      properties:
+        max_tokens: { type: integer, minimum: 0, maximum: 1000000000 }
+        max_cost_usd: { type: number, minimum: 0, maximum: 1000000 }
+        max_seconds: { type: integer, minimum: 0, maximum: 31536000 }
+    PersonImportSource:
+      type: object
+      required: [spec, review_required, auto_spawn, auto_install, live_sync]
+      properties:
+        spec: { type: string }
+        id: { type: string }
+        review_required: { type: boolean }
+        auto_spawn: { type: boolean }
+        auto_install: { type: boolean }
+        live_sync: { type: boolean }
+        original_character: { type: string }
+        original_accent: { type: string }
     Person:
       type: object
-      required: [schema, id, name]
+      required: [spec, id, name, role, goal, archived]
       properties:
-        schema: { type: string }
+        spec: { type: string }
         id: { type: string }
         name: { type: string }
         role: { type: string }
+        goal: { type: string }
+        notes: { type: string }
         archived: { type: boolean }
+        definition_id: { type: string }
+        avatar: { $ref: '#/components/schemas/PersonAvatar' }
+        harness:
+          type: string
+          enum: [veasel, claude-code, codex, opencode, agy, copilot-cli, cursor-agent, muse, pi, goose, aider, qwen-code, custom]
+        custom_command: { type: string }
+        cli_flags:
+          type: array
+          items: { type: string }
+        system_prompt: { type: string }
+        preferred_provider: { type: string }
+        preferred_model: { type: string }
+        permission_mode:
+          type: string
+          enum: [ask, accept-edits, plan, bypass]
+        permissions: { $ref: '#/components/schemas/PersonPermissions' }
+        capabilities:
+          type: array
+          items: { type: string }
+        skills:
+          type: array
+          items: { type: string }
+        mcp_servers:
+          type: array
+          items: { type: string }
+        studio_bindings:
+          type: array
+          items: { type: string }
+        project_bindings:
+          type: array
+          items: { type: string }
+        isolation:
+          type: string
+          enum: [inherited, worktree, session]
+        budget: { $ref: '#/components/schemas/PersonBudget' }
+        import_source: { $ref: '#/components/schemas/PersonImportSource' }
     PersonBindings:
       type: object
       properties:
-        schema: { type: string }
+        spec: { type: string }
         roles: { type: object }
         studios: { type: object }
     PersonSession:
       type: object
-      required: [id, person_id, workspace, kind, status]
+      required: [id, workspace, person_id, person, role, project_id, cwd, provider, model, status, started_at, ended_at, exit_code]
       properties:
         id: { type: string }
-        person_id: { type: string }
         workspace: { type: string }
-        kind: { type: string }
+        person_id: { type: string }
+        person: { type: string }
+        role: { type: string }
+        project_id: { type: string }
+        cwd: { type: string }
+        provider: { type: string }
+        model: { type: string }
         session_id: { type: string }
         pty_id: { type: string }
-        status: { type: string }
+        status: { type: string, enum: [launching, running, completed, failed, stopped, timed_out, interrupted] }
         started_at: { type: string }
+        ended_at: { type: string }
+        exit_code: { type: integer }
+    PersonStartRequest:
+      type: object
+      properties:
+        workspace: { type: string }
+        directory: { type: string }
+        project_id: { type: string }
+        provider: { type: string }
+        model: { type: string }
+        harness: { type: string }
+        custom_command: { type: string }
+        cli_flags:
+          type: array
+          items: { type: string }
+        system_prompt: { type: string }
+        permission_mode: { type: string, enum: [ask, accept-edits, plan, bypass] }
+        permissions: { $ref: '#/components/schemas/PersonPermissions' }
+        skills:
+          type: array
+          items: { type: string }
+        mcp_servers:
+          type: array
+          items: { type: string }
+        budget: { $ref: '#/components/schemas/PersonBudget' }
+        confirm_bypass: { type: boolean }
+        pty_id: { type: string }
+    PersonStartResponse:
+      type: object
+      required: [ok, session, veasel_session]
+      properties:
+        ok: { type: boolean }
+        session: { $ref: '#/components/schemas/PersonSession' }
+        veasel_session: { $ref: '#/components/schemas/Session' }
     PersistentIntent:
       type: object
       required: [id, workspace, title, priority, status]

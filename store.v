@@ -39,14 +39,24 @@ pub:
 	parent_turn_index int    @[omitempty]
 	branch_label      string @[omitempty]
 	checkpoint_id     string @[omitempty]
+	// Durable Person / harness runtime binding (migration 64).
+	person_id      string             @[omitempty]
+	harness        string             @[omitempty]
+	custom_command string             @[omitempty]
+	cli_flags      []string           @[omitempty]
+	system_prompt  string             @[omitempty]
+	permissions    ?PersonPermissions @[omitempty]
+	skills         []string           @[omitempty]
+	mcp_servers    []string           @[omitempty]
+	budget         ?PersonBudget      @[omitempty]
 }
 
-const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id"
+const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json"
 
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 63
+const latest_schema_version = 64
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -124,6 +134,39 @@ fn append_like_token_filters(tokens []string, columns []string, mut filters []st
 
 const valid_session_permission_modes = ['ask', 'accept-edits', 'plan', 'bypass']
 
+fn decode_session_string_array_json(raw string) []string {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed == '[]' {
+		return []string{}
+	}
+	return json2.decode[[]string](trimmed) or { []string{} }
+}
+
+fn decode_session_permissions_json(raw string) ?PersonPermissions {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed == '{}' {
+		return none
+	}
+	parsed := json2.decode[PersonPermissions](trimmed) or { return none }
+	if parsed.allow_tools.len == 0 && parsed.deny_tools.len == 0 && parsed.allow_auto_edit == none
+		&& parsed.allow_autonomous == none {
+		return none
+	}
+	return parsed
+}
+
+fn decode_session_budget_json(raw string) ?PersonBudget {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed == '{}' {
+		return none
+	}
+	parsed := json2.decode[PersonBudget](trimmed) or { return none }
+	if parsed.max_tokens == none && parsed.max_cost_usd == none && parsed.max_seconds == none {
+		return none
+	}
+	return parsed
+}
+
 fn session_from_row(row sqlite.Row) Session {
 	return Session{
 		id:                 row.val(0)
@@ -140,6 +183,15 @@ fn session_from_row(row sqlite.Row) Session {
 		parent_turn_index:  row.val(11).int()
 		branch_label:       row.val(12)
 		checkpoint_id:      row.val(13)
+		person_id:          row.val(14)
+		harness:            row.val(15)
+		custom_command:     row.val(16)
+		cli_flags:          decode_session_string_array_json(row.val(17))
+		system_prompt:      row.val(18)
+		permissions:        decode_session_permissions_json(row.val(19))
+		skills:             decode_session_string_array_json(row.val(20))
+		mcp_servers:        decode_session_string_array_json(row.val(21))
+		budget:             decode_session_budget_json(row.val(22))
 	}
 }
 
@@ -266,6 +318,15 @@ pub:
 	preferred_model    string
 	permission_mode    string
 	confirm_bypass     bool
+	person_id          string             @[omitempty]
+	harness            string             @[omitempty]
+	custom_command     string             @[omitempty]
+	cli_flags          []string           @[omitempty]
+	system_prompt      string             @[omitempty]
+	permissions        ?PersonPermissions @[omitempty]
+	skills             []string           @[omitempty]
+	mcp_servers        []string           @[omitempty]
+	budget             ?PersonBudget      @[omitempty]
 }
 
 struct Event {
@@ -1543,6 +1604,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate creative QA columns: ${err}')
 		}
 	}
+	if current < 64 {
+		migrate_person_configs_and_sessions(mut db) or {
+			db.close() or {}
+			return error('unable to migrate person configs and session columns: ${err}')
+		}
+	}
 	recover_interrupted_person_sessions(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted person sessions: ${err}')
@@ -2328,10 +2395,16 @@ fn (mut store Store) create_session(input SessionInput) !Session {
 	if permission_mode == 'bypass' && !input.confirm_bypass {
 		return error('bypass_confirmation_required')
 	}
+	cli_flags_json := if input.cli_flags.len > 0 { json2.encode(input.cli_flags) } else { '[]' }
+	permissions_json := if p := input.permissions { json2.encode(p) } else { '{}' }
+	skills_json := if input.skills.len > 0 { json2.encode(input.skills) } else { '[]' }
+	mcp_servers_json := if input.mcp_servers.len > 0 { json2.encode(input.mcp_servers) } else { '[]' }
+	budget_json := if b := input.budget { json2.encode(b) } else { '{}' }
 	store.db.begin()!
-	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode) VALUES (?, ?, ?, ?, ?, ?)',
+	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 		[id, input.title, input.directory, input.preferred_provider, input.preferred_model,
-			permission_mode]) or {
+			permission_mode, input.person_id, input.harness, input.custom_command, cli_flags_json,
+			input.system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json]) or {
 		store.db.rollback() or {}
 		return error('unable to write session')
 	}
@@ -4307,4 +4380,143 @@ fn plugin_mcp_tool_call_from_row(row sqlite.Row) PluginMCPToolCallApproval {
 		updated_at:     row.val(9)
 		stdio_sandbox:  mcp_stdio_review_sandbox_preview()
 	}
+}
+
+struct PersonAvatarExt {
+	sprite    string @[omitempty]
+	outfit    string @[omitempty]
+	hat       string @[omitempty]
+	accessory string @[omitempty]
+}
+
+struct PersonConfigRecord {
+	workspace        string
+	person_id        string
+	harness          string
+	custom_command   string
+	cli_flags        []string
+	system_prompt    string
+	permission_mode  string
+	permissions      ?PersonPermissions
+	studio_bindings  []string
+	project_bindings []string
+	avatar_ext       PersonAvatarExt
+	updated_at       string
+}
+
+fn migrate_person_configs_and_sessions(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	db.exec("CREATE TABLE IF NOT EXISTS person_configs (
+		workspace TEXT NOT NULL,
+		person_id TEXT NOT NULL,
+		harness TEXT NOT NULL DEFAULT '',
+		custom_command TEXT NOT NULL DEFAULT '',
+		cli_flags_json TEXT NOT NULL DEFAULT '[]',
+		system_prompt TEXT NOT NULL DEFAULT '',
+		permission_mode TEXT NOT NULL DEFAULT '',
+		permissions_json TEXT NOT NULL DEFAULT '{}',
+		studio_bindings_json TEXT NOT NULL DEFAULT '[]',
+		project_bindings_json TEXT NOT NULL DEFAULT '[]',
+		avatar_ext_json TEXT NOT NULL DEFAULT '{}',
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (workspace, person_id)
+	)")!
+	for column in [
+		['person_id', "TEXT NOT NULL DEFAULT ''"],
+		['harness', "TEXT NOT NULL DEFAULT ''"],
+		['custom_command', "TEXT NOT NULL DEFAULT ''"],
+		['cli_flags_json', "TEXT NOT NULL DEFAULT '[]'"],
+		['system_prompt', "TEXT NOT NULL DEFAULT ''"],
+		['permissions_json', "TEXT NOT NULL DEFAULT '{}'"],
+		['skills_json', "TEXT NOT NULL DEFAULT '[]'"],
+		['mcp_servers_json', "TEXT NOT NULL DEFAULT '[]'"],
+		['budget_json', "TEXT NOT NULL DEFAULT '{}'"],
+	] {
+		add_column_if_missing(db, 'sessions', column[0], column[1])!
+	}
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (64)')!
+	db.commit()!
+}
+
+fn person_config_from_row(row sqlite.Row) PersonConfigRecord {
+	avatar_ext := json2.decode[PersonAvatarExt](row.val(10)) or { PersonAvatarExt{} }
+	return PersonConfigRecord{
+		workspace:        row.val(0)
+		person_id:        row.val(1)
+		harness:          row.val(2)
+		custom_command:   row.val(3)
+		cli_flags:        decode_session_string_array_json(row.val(4))
+		system_prompt:    row.val(5)
+		permission_mode:  row.val(6)
+		permissions:      decode_session_permissions_json(row.val(7))
+		studio_bindings:  decode_session_string_array_json(row.val(8))
+		project_bindings: decode_session_string_array_json(row.val(9))
+		avatar_ext:       avatar_ext
+		updated_at:       row.val(11)
+	}
+}
+
+fn (mut store Store) upsert_person_config(workspace string, person Person) ! {
+	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
+	cli_flags_json := if person.cli_flags.len > 0 { json2.encode(person.cli_flags) } else { '[]' }
+	permissions_json := if perm := person.permissions { json2.encode(perm) } else { '{}' }
+	studio_json := if person.studio_bindings.len > 0 {
+		json2.encode(person.studio_bindings)
+	} else {
+		'[]'
+	}
+	project_json := if person.project_bindings.len > 0 {
+		json2.encode(person.project_bindings)
+	} else {
+		'[]'
+	}
+	avatar_ext := if av := person.avatar {
+		PersonAvatarExt{
+			sprite:    av.sprite
+			outfit:    av.outfit
+			hat:       av.hat
+			accessory: av.accessory
+		}
+	} else {
+		PersonAvatarExt{}
+	}
+	avatar_ext_json := if avatar_ext.sprite.len > 0 || avatar_ext.outfit.len > 0
+		|| avatar_ext.hat.len > 0 || avatar_ext.accessory.len > 0 {
+		json2.encode(avatar_ext)
+	} else {
+		'{}'
+	}
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	_ = store.db.exec_param_many("INSERT INTO person_configs (workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(workspace, person_id) DO UPDATE SET harness = excluded.harness, custom_command = excluded.custom_command, cli_flags_json = excluded.cli_flags_json, system_prompt = excluded.system_prompt, permission_mode = excluded.permission_mode, permissions_json = excluded.permissions_json, studio_bindings_json = excluded.studio_bindings_json, project_bindings_json = excluded.project_bindings_json, avatar_ext_json = excluded.avatar_ext_json, updated_at = CURRENT_TIMESTAMP",
+		[ws, person.id, person.harness, person.custom_command, cli_flags_json,
+			person.system_prompt, person.permission_mode, permissions_json, studio_json,
+			project_json, avatar_ext_json])!
+}
+
+fn (mut store Store) get_person_config(workspace string, person_id string) ?PersonConfigRecord {
+	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param_many('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at FROM person_configs WHERE workspace = ? AND person_id = ?',
+		[ws, person_id]) or { return none }
+	if rows.len != 1 {
+		return none
+	}
+	return person_config_from_row(rows[0])
+}
+
+fn (mut store Store) list_person_configs(workspace string) map[string]PersonConfigRecord {
+	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at FROM person_configs WHERE workspace = ?',
+		ws) or { return map[string]PersonConfigRecord{} }
+	mut out := map[string]PersonConfigRecord{}
+	for row in rows {
+		rec := person_config_from_row(row)
+		out[rec.person_id] = rec
+	}
+	return out
 }

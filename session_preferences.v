@@ -37,32 +37,47 @@ struct ResolvedTurnPreferences {
 	model             string
 }
 
+fn normalize_cli_provider_target(provider string) string {
+	trimmed := provider.trim_space()
+	if trimmed == 'claude' {
+		return 'claude-code'
+	}
+	return trimmed
+}
+
 // resolve_explicit_target validates and resolves a provider/model pair with
 // the same rules as a per-turn target: provider and model together, or an
 // installed-CLI provider alone. A model alone is rejected.
 fn (app &App) resolve_explicit_target(provider string, model string) !ModelConfig {
-	if provider.len > 0 && model.len == 0 && provider_cli_by_id(provider) != none {
+	norm_provider := normalize_cli_provider_target(provider)
+	if norm_provider == 'custom' {
+		return ModelConfig{
+			provider: 'custom'
+			model:    if model.len > 0 { model } else { 'custom' }
+			harness:  'custom'
+		}
+	}
+	if norm_provider.len > 0 && model.len == 0 && provider_cli_by_id(norm_provider) != none {
 		// Installed-CLI providers own their model choice: a provider-only
 		// target runs THAT provider with its configured/default model rather
 		// than silently inheriting the global provider.
-		return app.provider_model_config(provider, '')
+		return app.provider_model_config(norm_provider, '')
 	}
-	if provider.len == 0 || model.len == 0 {
+	if norm_provider.len == 0 || model.len == 0 {
 		return error('provider and model must be supplied together')
 	}
-	return app.provider_model_config_for_target(provider, model)
+	return app.provider_model_config_for_target(norm_provider, model)
 }
 
 // check_permission_mode_for_provider fails closed when the resolved provider
 // cannot honor the mode, instead of letting the turn run with another one.
 fn check_permission_mode_for_provider(provider string, permission_mode string) ! {
-	if provider.len == 0 || permission_mode.len == 0 {
+	norm_provider := normalize_cli_provider_target(provider)
+	if norm_provider.len == 0 || permission_mode.len == 0 || norm_provider == 'custom' {
 		return
 	}
-	spec := provider_cli_by_id(provider) or { return }
-	if permission_mode !in spec.permission_modes {
-		return error('${spec.name} does not support permission mode "${permission_mode}"')
-	}
+	_ := provider_cli_by_id(norm_provider) or { return }
+	_ = validate_provider_cli_launch(norm_provider, permission_mode)!
 }
 
 // session_has_active_turn reports whether an in-flight turn is registered for
@@ -89,12 +104,26 @@ fn (app &App) session_has_active_turn(session_id string) bool {
 // a turn that was already admitted.
 fn (app &App) resolve_turn_preferences(session Session, input ChatMessageInput) !ResolvedTurnPreferences {
 	turn_target := input.provider.len > 0 || input.model.len > 0
-	mut provider := input.provider
+	mut provider := normalize_cli_provider_target(input.provider)
 	mut model := input.model
 	mut target_source := 'turn'
 	if !turn_target {
-		if session.preferred_provider.len > 0 {
-			provider = session.preferred_provider
+		if session.harness == 'custom' {
+			cmd := validate_custom_command(session.custom_command) or {
+				return error('session_provider_unavailable')
+			}
+			provider = 'custom'
+			model = if session.preferred_model.len > 0 { session.preferred_model } else { cmd }
+			target_source = 'session'
+		} else if session.harness.len > 0 && session.harness != 'veasel' {
+			provider = session.harness
+			model = session.preferred_model
+			target_source = 'session'
+			app.resolve_explicit_target(provider, model) or {
+				return error('session_provider_unavailable')
+			}
+		} else if session.preferred_provider.len > 0 {
+			provider = normalize_cli_provider_target(session.preferred_provider)
 			model = session.preferred_model
 			target_source = 'session'
 			app.resolve_explicit_target(provider, model) or {
@@ -123,6 +152,11 @@ fn (app &App) resolve_turn_preferences(session Session, input ChatMessageInput) 
 	}
 	check_permission_mode_for_provider(effective_provider, permission_mode) or {
 		return error('session_permission_unsupported:${err.msg()}')
+	}
+	if session.cli_flags.len > 0 && (effective_provider == 'custom' || provider_cli_by_id(effective_provider) != none) {
+		_ = validate_cli_flags(session.cli_flags, permission_mode, permission_mode == 'bypass') or {
+			return error('session_permission_unsupported:${err.msg()}')
+		}
 	}
 	return ResolvedTurnPreferences{
 		input:             ChatMessageInput{
@@ -170,8 +204,12 @@ fn session_preference_error_response(mut ctx Context, err IError) veb.Result {
 // validate_session_create_preferences checks the optional preferences on a
 // session-create request. It returns the normalized input.
 fn (app &App) validate_session_create_preferences(input SessionInput) !SessionInput {
-	provider := input.preferred_provider.trim_space()
-	model := input.preferred_model.trim_space()
+	mut provider := normalize_cli_provider_target(input.preferred_provider)
+	mut model := input.preferred_model.trim_space()
+	harness := input.harness.trim_space()
+	if harness.len > 0 && harness !in valid_person_harnesses {
+		return error('harness "${harness}" is not supported')
+	}
 	mode := if input.permission_mode.trim_space().len == 0 {
 		'ask'
 	} else {
@@ -183,9 +221,103 @@ fn (app &App) validate_session_create_preferences(input SessionInput) !SessionIn
 	if mode == 'bypass' && !input.confirm_bypass {
 		return error('permission_mode "bypass" requires confirm_bypass: true')
 	}
-	if provider.len > 0 || model.len > 0 {
-		app.resolve_explicit_target(provider, model)!
-		check_permission_mode_for_provider(provider, mode)!
+	person_id := input.person_id.trim_space()
+	if person_id.len > 0 && !is_valid_person_slug(person_id) {
+		return error('person_id is invalid')
+	}
+	mut custom_command := input.custom_command.trim_space()
+	if harness == 'custom' || custom_command.len > 0 {
+		custom_command = validate_custom_command(custom_command)!
+	}
+	clean_flags := validate_cli_flags(input.cli_flags, mode, input.confirm_bypass)!
+	if input.system_prompt.len > 0 {
+		if input.system_prompt.trim_space().len == 0
+			|| input.system_prompt.len > max_person_system_prompt_bytes
+			|| has_control_or_nul(input.system_prompt) {
+			return error('system_prompt must be 1 to ${max_person_system_prompt_bytes} printable characters')
+		}
+		if contains_secret_like_token(input.system_prompt) {
+			return error('system_prompt must not contain API keys or secrets')
+		}
+	}
+	if perm := input.permissions {
+		if perm.allow_tools.len > 32 {
+			return error('permissions.allow_tools exceeds 32 entries')
+		}
+		if perm.deny_tools.len > 32 {
+			return error('permissions.deny_tools exceeds 32 entries')
+		}
+		for rule in perm.allow_tools {
+			_ = parse_execution_tool_rule('allow', rule)!
+		}
+		for rule in perm.deny_tools {
+			_ = parse_execution_tool_rule('deny', rule)!
+		}
+	}
+	for label, list in {
+		'skills':      input.skills
+		'mcp_servers': input.mcp_servers
+	} {
+		if list.len > 32 {
+			return error('${label} exceeds 32 entries')
+		}
+		for item in list {
+			if !is_valid_person_ref(item) || item.contains('..') {
+				return error('${label} contains invalid entry: ${item}')
+			}
+		}
+	}
+	if b := input.budget {
+		if mt := b.max_tokens {
+			if mt < 0 || mt > 1_000_000_000 {
+				return error('budget.max_tokens out of range')
+			}
+		}
+		if mc := b.max_cost_usd {
+			if mc < 0 || mc > 1_000_000 {
+				return error('budget.max_cost_usd out of range')
+			}
+		}
+		if ms := b.max_seconds {
+			if ms < 0 || ms > 31_536_000 {
+				return error('budget.max_seconds out of range')
+			}
+		}
+	}
+	if harness == 'custom' {
+		if provider.len == 0 {
+			provider = 'custom'
+		}
+		if model.len == 0 {
+			model = custom_command
+		}
+	} else if harness.len > 0 && harness != 'veasel' {
+		check_permission_mode_for_provider(harness, mode)!
+		if provider.len > 0 {
+			norm_prov := normalize_cli_provider_target(provider)
+			if norm_prov == 'custom' {
+				_ = validate_custom_command(custom_command)!
+			} else if provider_cli_by_id(norm_prov) != none {
+				check_permission_mode_for_provider(norm_prov, mode)!
+			} else if model_provider_info(norm_prov) == none {
+				return error('provider "${provider}" is unknown')
+			} else if model.len > 0 {
+				app.resolve_explicit_target(provider, model)!
+			}
+		}
+		if provider.len == 0 {
+			provider = harness
+		}
+		if model.len == 0 {
+			model = 'default'
+		}
+	} else if provider.len > 0 || model.len > 0 {
+		if normalize_cli_provider_target(provider) == 'custom' {
+			_ = validate_custom_command(custom_command)!
+		} else {
+			app.resolve_explicit_target(provider, model)!
+			check_permission_mode_for_provider(provider, mode)!
+		}
 	}
 	return SessionInput{
 		title:              input.title
@@ -194,6 +326,15 @@ fn (app &App) validate_session_create_preferences(input SessionInput) !SessionIn
 		preferred_model:    model
 		permission_mode:    mode
 		confirm_bypass:     input.confirm_bypass
+		person_id:          person_id
+		harness:            harness
+		custom_command:     custom_command
+		cli_flags:          clean_flags
+		system_prompt:      input.system_prompt
+		permissions:        input.permissions
+		skills:             input.skills
+		mcp_servers:        input.mcp_servers
+		budget:             input.budget
 	}
 }
 

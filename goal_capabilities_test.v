@@ -61,9 +61,9 @@ fn test_goal_dispatch_rejects_unknown_verifier_before_claim() {
 }
 
 fn test_goal_dispatch_rejects_runner_with_unverified_permission_contract() {
-	resolve_goal_task_dispatch_capabilities(goal_capability_test_task('cursor-agent', 'review', '', ''), 'ask') or {
+	resolve_goal_task_dispatch_capabilities(goal_capability_test_task('pi', 'review', '', ''), 'ask') or {
 		assert err.msg().contains('goal runner capability is unavailable')
-		assert err.msg().contains('not launchable')
+		assert err.msg().contains('does not support permission mode "ask"')
 		return
 	}
 	assert false, 'blocked runner was accepted'

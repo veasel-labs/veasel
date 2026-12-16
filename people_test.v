@@ -1,7 +1,12 @@
 module main
 
+import json2
+import net
+import net.http
 import os
+import time
 import uuid
+import veb
 
 fn people_test_temp_dir(prefix string) string {
 	dir := os.join_path(os.temp_dir(), '${prefix}-${uuid.new_v4().str()}')
@@ -234,4 +239,486 @@ fn test_people_accepts_notes_and_namespaced_skill_refs() {
 	assert people[0].id == 'creative-director'
 	assert people[0].notes.contains('Primary Creative Studio collaborator')
 	assert people[0].skills == ['creative/creative-studio']
+}
+
+struct PeopleHTTPServer {
+	app          &App
+	server_ready chan &veb.Server
+}
+
+pub fn (mut app PeopleHTTPServer) init_server(server &veb.Server) {
+	app.server_ready <- server
+}
+
+@['/v1/people'; get]
+pub fn (mut app PeopleHTTPServer) list_people_ep(mut ctx Context) veb.Result {
+	return app.app.list_people(mut ctx)
+}
+
+@['/v1/people'; post]
+pub fn (mut app PeopleHTTPServer) create_person_ep(mut ctx Context) veb.Result {
+	return app.app.create_person(mut ctx)
+}
+
+@['/v1/people/:id'; get]
+pub fn (mut app PeopleHTTPServer) get_person_ep(mut ctx Context, id string) veb.Result {
+	return app.app.get_person_route(mut ctx, id)
+}
+
+@['/v1/people/:id'; put]
+pub fn (mut app PeopleHTTPServer) update_person_ep(mut ctx Context, id string) veb.Result {
+	return app.app.update_person_route(mut ctx, id)
+}
+
+@['/v1/people/:id/start'; post]
+pub fn (mut app PeopleHTTPServer) start_person_ep(mut ctx Context, id string) veb.Result {
+	return app.app.start_person_route(mut ctx, id)
+}
+
+@['/v1/sessions'; post]
+pub fn (mut app PeopleHTTPServer) create_session_ep(mut ctx Context) veb.Result {
+	return app.app.create_session(mut ctx)
+}
+
+@['/v1/sessions/:id'; get]
+pub fn (mut app PeopleHTTPServer) get_session_ep(mut ctx Context, id string) veb.Result {
+	return app.app.get_session(mut ctx, id)
+}
+
+@['/v1/sessions/:id/messages'; post]
+pub fn (mut app PeopleHTTPServer) send_message_ep(mut ctx Context, id string) veb.Result {
+	return app.app.send_session_message(mut ctx, id)
+}
+
+fn people_run_http_server(mut app PeopleHTTPServer, port int) {
+	api_auth_state().configure('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', true)
+	veb.run_at[PeopleHTTPServer, Context](mut app, host: '127.0.0.1', family: .ip, port: port) or {
+		panic(err)
+	}
+}
+
+fn people_start_http(app &App) (&veb.Server, thread, int) {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	port := listener.addr() or { panic(err) }.port() or { panic(err) }
+	listener.close() or { panic(err) }
+	mut server_app := &PeopleHTTPServer{
+		app:          unsafe { app }
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	server_thread := spawn people_run_http_server(mut server_app, port)
+	server := <-server_app.server_ready
+	server.wait_till_running() or { panic(err) }
+	return server, server_thread, port
+}
+
+fn people_http_request(method http.Method, url string, body string) http.Response {
+	return http.fetch(
+		url:           url
+		method:        method
+		data:          body
+		header:        http.new_header_from_map({
+			http.CommonHeader.content_type:  'application/json'
+			http.CommonHeader.authorization: 'Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+		})
+		read_timeout:  15 * time.second
+		write_timeout: 15 * time.second
+	) or { panic(err) }
+}
+
+fn test_people_migration_64_strict_disk_json_and_config_merge() {
+	root := people_test_temp_dir('veasel-people-m64')
+	defer { os.rmdir_all(root) or {} }
+	ws := os.join_path(root, 'ws')
+	os.mkdir_all(ws, mode: 0o700) or { panic(err) }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	assert latest_schema_version == 64
+
+	person := Person{
+		spec:             person_spec_id
+		id:               'pixel-smith'
+		name:             'Pixel Smith'
+		role:             'frontend'
+		goal:             'Craft crisp UI.'
+		notes:            'Loves clean shaders.'
+		avatar:           PersonAvatar{
+			character: 'pixel'
+			accent:    '#62D0C5'
+			sprite:    'spr_pixel'
+			outfit:    'jacket'
+			hat:       'cap'
+			accessory: 'glasses'
+		}
+		harness:          'custom'
+		custom_command:   '/usr/bin/env'
+		cli_flags:        ['--profile', 'ui']
+		system_prompt:    'Always double check layout.'
+		permission_mode:  'accept-edits'
+		permissions:      PersonPermissions{
+			allow_tools: ['read', 'edit']
+			deny_tools:  ['bash']
+		}
+		studio_bindings:  ['engineering']
+		project_bindings: ['veasel']
+		skills:           ['frontend-design']
+		mcp_servers:      ['playwright']
+		budget:           PersonBudget{
+			max_tokens:   1200
+			max_cost_usd: 1.5
+			max_seconds:  90
+		}
+	}
+	saved := save_workspace_person_with_store(mut store, ws, person, true, false) or {
+		panic(err)
+	}
+	assert saved.harness == 'custom'
+	if saved_av := saved.avatar {
+		assert saved_av.sprite == 'spr_pixel'
+	} else {
+		assert false, 'expected saved.avatar'
+	}
+
+	// Disk JSON must strictly conform to agent-toolkit/person@1 (additionalProperties: false).
+	disk_raw := os.read_file(os.join_path(ws, 'people', 'pixel-smith.json')) or { panic(err) }
+	disk_obj := json2.decode[map[string]json2.Any](disk_raw) or { panic(err) }
+	for forbidden_key in ['harness', 'custom_command', 'cli_flags', 'system_prompt',
+		'permission_mode', 'permissions', 'studio_bindings', 'project_bindings'] {
+		assert forbidden_key !in disk_obj
+	}
+	avatar_obj := disk_obj['avatar'] or { panic('missing avatar') }.as_map()
+	assert (avatar_obj['character'] or { json2.Any('') }).str() == 'pixel'
+	assert 'sprite' !in avatar_obj
+	assert 'outfit' !in avatar_obj
+	assert 'hat' !in avatar_obj
+	assert 'accessory' !in avatar_obj
+
+	// Unified read merges SQLite person_configs seamlessly back into Person DTO.
+	fetched := get_workspace_person_with_store(mut store, ws, 'pixel-smith') or { panic(err) }
+	assert fetched.harness == 'custom'
+	assert fetched.custom_command == '/usr/bin/env'
+	assert fetched.cli_flags == ['--profile', 'ui']
+	assert fetched.system_prompt == 'Always double check layout.'
+	assert fetched.permission_mode == 'accept-edits'
+	if fetched_perms := fetched.permissions {
+		assert fetched_perms.allow_tools == ['read', 'edit']
+		assert fetched_perms.deny_tools == ['bash']
+	} else {
+		assert false, 'expected fetched.permissions'
+	}
+	assert fetched.studio_bindings == ['engineering']
+	assert fetched.project_bindings == ['veasel']
+	if fetched_av := fetched.avatar {
+		assert fetched_av.sprite == 'spr_pixel'
+		assert fetched_av.outfit == 'jacket'
+		assert fetched_av.hat == 'cap'
+		assert fetched_av.accessory == 'glasses'
+	} else {
+		assert false, 'expected fetched.avatar'
+	}
+
+	listed := list_workspace_people_with_store(mut store, ws) or { panic(err) }
+	assert listed.len == 1
+	assert listed[0].system_prompt == 'Always double check layout.'
+}
+
+fn test_people_validation_rejects_unsafe_commands_flags_and_secrets() {
+	for bad_cmd in ['sh;id', 'cmd && whoami', 'bin | cat', 'bin arg', 'foo\$bar'] {
+		mut rejected := false
+		validate_custom_command(bad_cmd) or { rejected = true }
+		assert rejected, 'expected custom_command rejection for ${bad_cmd}'
+	}
+	validate_custom_command('/usr/local/bin/my-agent') or { panic(err) }
+
+	for clobber in ['-p', '--acp', '--output-format', '--resume'] {
+		mut rejected := false
+		validate_cli_flags([clobber], 'ask', false) or { rejected = true }
+		assert rejected, 'expected protocol-clobbering rejection for ${clobber}'
+	}
+	mut esc_rejected := false
+	validate_cli_flags(['--dangerously-skip-permissions'], 'ask', false) or { esc_rejected = true }
+	assert esc_rejected
+	validate_cli_flags(['--dangerously-skip-permissions'], 'bypass', true) or { panic(err) }
+
+	mut secret_rejected := false
+	validate_person_dto_json_raw('{"spec":"agent-toolkit/person@1","id":"sec-bot","name":"Sec","role":"reviewer","goal":"Audit safely.","system_prompt":"use sk-ant-api03-1234567890abcdef1234567890abcdef"}',
+		false) or { secret_rejected = true }
+	assert secret_rejected
+}
+
+fn test_people_http_start_sessions_and_custom_runtime_enforcement() {
+	root := people_test_temp_dir('veasel-people-http')
+	defer { os.rmdir_all(root) or {} }
+	ws := os.join_path(root, 'ws')
+	os.mkdir_all(ws, mode: 0o700) or { panic(err) }
+	script := os.join_path(root, 'echo-runner.sh')
+	os.write_file(script, '#!/bin/sh\necho "CUSTOM_OUT:$*"\n') or { panic(err) }
+	os.chmod(script, 0o755) or { panic(err) }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir, mode: 0o700) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	server, server_thread, port := people_start_http(app)
+	defer {
+		server.shutdown(timeout: 5 * time.second) or {}
+		server_thread.wait()
+		app.close()
+		store.close() or {}
+	}
+	base := 'http://127.0.0.1:${port}'
+
+	create_body := json2.encode({
+		'workspace':      json2.Any(ws)
+		'spec':           json2.Any(person_spec_id)
+		'id':             json2.Any('custom-helper')
+		'name':           json2.Any('Custom Helper')
+		'role':           json2.Any('builder')
+		'goal':           json2.Any('Run custom CLI tasks safely.')
+		'harness':        json2.Any('custom')
+		'custom_command': json2.Any(script)
+		'cli_flags':      json2.Any([json2.Any('--mode-tag'), json2.Any('fast')])
+		'system_prompt':  json2.Any('PREFIX_SYS_PROMPT')
+		'skills':         json2.Any([json2.Any('assistant')])
+		'mcp_servers':    json2.Any([json2.Any('github')])
+		'permissions':    json2.Any({
+			'allow_tools': json2.Any([json2.Any('read')])
+			'deny_tools':  json2.Any([json2.Any('bash')])
+		})
+		'budget':         json2.Any({
+			'max_tokens':  json2.Any(800)
+			'max_seconds': json2.Any(60)
+		})
+	})
+	created := people_http_request(.post, '${base}/v1/people', create_body)
+	assert created.status_code == 201, created.body
+
+	// Invalid override on /start must return HTTP 400 loudly, not silently drop preferences.
+	bad_start := people_http_request(.post, '${base}/v1/people/custom-helper/start', json2.encode({
+		'workspace':       json2.Any(ws)
+		'permission_mode': json2.Any('bypass')
+		'confirm_bypass':  json2.Any(false)
+	}))
+	assert bad_start.status_code == 400, bad_start.body
+
+	started := people_http_request(.post, '${base}/v1/people/custom-helper/start', json2.encode({
+		'workspace': json2.Any(ws)
+	}))
+	assert started.status_code == 201, started.body
+	started_obj := json2.decode[map[string]json2.Any](started.body) or { panic(err) }
+	vs_map := started_obj['veasel_session'] or { panic('missing veasel_session') }.as_map()
+	session_id := (vs_map['id'] or { json2.Any('') }).str()
+	assert (vs_map['person_id'] or { json2.Any('') }).str() == 'custom-helper'
+	assert (vs_map['harness'] or { json2.Any('') }).str() == 'custom'
+	assert (vs_map['custom_command'] or { json2.Any('') }).str() == script
+	assert (vs_map['system_prompt'] or { json2.Any('') }).str() == 'PREFIX_SYS_PROMPT'
+
+	fetched_sess := people_http_request(.get, '${base}/v1/sessions/${session_id}', '')
+	assert fetched_sess.status_code == 200
+	sess := json2.decode[Session](fetched_sess.body) or { panic(err) }
+	assert sess.person_id == 'custom-helper'
+	assert sess.harness == 'custom'
+	assert sess.custom_command == script
+	assert sess.cli_flags == ['--mode-tag', 'fast']
+	assert sess.system_prompt == 'PREFIX_SYS_PROMPT'
+	assert sess.skills == ['assistant']
+	assert sess.mcp_servers == ['github']
+	if sess_perms := sess.permissions {
+		assert sess_perms.deny_tools == ['bash']
+	} else {
+		assert false, 'expected session permissions'
+	}
+	if budget := sess.budget {
+		if mt := budget.max_tokens {
+			assert mt == 800
+		} else {
+			assert false, 'expected budget.max_tokens'
+		}
+	} else {
+		assert false, 'expected session budget'
+	}
+
+	// Send a turn through POST /v1/sessions/:id/messages and verify custom harness executes + returns output.
+	turn_resp := people_http_request(.post, '${base}/v1/sessions/${session_id}/messages',
+		json2.encode({
+		'content': json2.Any('hello from people test')
+	}))
+	assert turn_resp.status_code == 200, turn_resp.body
+	assert turn_resp.body.contains('CUSTOM_OUT:--mode-tag fast')
+	assert turn_resp.body.contains('hello from people test')
+
+	// Verify POST /v1/sessions persists extended bindings and rejects invalid harness.
+	bad_sess := people_http_request(.post, '${base}/v1/sessions', json2.encode({
+		'title':     'Bad session'
+		'directory': ws
+		'harness':   'nonexistent-harness-xyz'
+	}))
+	assert bad_sess.status_code == 400, bad_sess.body
+
+	good_sess := people_http_request(.post, '${base}/v1/sessions', json2.encode({
+		'title':         'Agy session'
+		'directory':     ws
+		'person_id':     'custom-helper'
+		'harness':       'agy'
+		'system_prompt': 'Direct session sys prompt'
+	}))
+	assert good_sess.status_code == 201, good_sess.body
+	good_decoded := json2.decode[Session](good_sess.body) or { panic(err) }
+	assert good_decoded.harness == 'agy'
+	assert good_decoded.preferred_provider == 'agy'
+	assert good_decoded.system_prompt == 'Direct session sys prompt'
+}
+
+fn test_session_runtime_enforcement_budget_mcp_and_execution_policy() {
+	base := AgentTokenBudgetPolicy{
+		child_tokens:    2500
+		parent_tokens:   5000
+		child_cost_usd:  2.5
+		parent_cost_usd: 5.0
+	}
+	clamped := clamp_agent_token_budget_policy(base, PersonBudget{
+		max_tokens:   1000
+		max_cost_usd: 1.25
+		max_seconds:  30
+	})
+	assert clamped.child_tokens == 1000
+	assert clamped.parent_tokens == 1000
+	if cc := clamped.child_cost_usd {
+		assert cc == 1.25
+	} else {
+		assert false, 'expected child_cost_usd'
+	}
+	if pc := clamped.parent_cost_usd {
+		assert pc == 1.25
+	} else {
+		assert false, 'expected parent_cost_usd'
+	}
+
+	// Session budget cannot raise policy ceilings above base.
+	not_raised := clamp_agent_token_budget_policy(base, PersonBudget{
+		max_tokens:   99999
+		max_cost_usd: 999.0
+	})
+	assert not_raised.child_tokens == 2500
+	assert not_raised.parent_tokens == 5000
+	if cc := not_raised.child_cost_usd {
+		assert cc == 2.5
+	} else {
+		assert false, 'expected child_cost_usd'
+	}
+	if pc := not_raised.parent_cost_usd {
+		assert pc == 5.0
+	} else {
+		assert false, 'expected parent_cost_usd'
+	}
+
+	now := time.now()
+	far_deadline := now.add(300 * time.second)
+	clamped_deadline := clamp_turn_deadline_with_budget(far_deadline, PersonBudget{
+		max_seconds: 15
+	}, now)
+	assert clamped_deadline <= now.add(16 * time.second)
+
+	assert session_mcp_server_matches([]string{}, 'plug', 'srv') == true
+	assert session_mcp_server_matches(['srv'], 'plug', 'srv') == true
+	assert session_mcp_server_matches(['plug:srv'], 'plug', 'srv') == true
+	assert session_mcp_server_matches(['other'], 'plug', 'srv') == false
+
+	ep := execution_policy_turn_for_session(Session{
+		permission_mode: 'accept-edits'
+		permissions:     PersonPermissions{
+			allow_tools:     ['read', 'grep']
+			deny_tools:      ['bash']
+			allow_auto_edit: true
+		}
+	}, ChatMessageInput{})
+	assert ep.mode == .auto_edit
+	assert ep.allow_rules == ['read', 'grep']
+	assert ep.deny_rules == ['bash']
+}
+
+fn test_person_permissions_explicit_false_persists_and_clamps_execution_policy() {
+	root := people_test_temp_dir('veasel-people-perms-false')
+	defer { os.rmdir_all(root) or {} }
+	ws := os.join_path(root, 'ws')
+	os.mkdir_all(ws, mode: 0o700) or { panic(err) }
+
+	// 1. JSON serialization must keep some(false) and omit none.
+	both_false := PersonPermissions{
+		allow_auto_edit:  false
+		allow_autonomous: false
+	}
+	encoded_false := json2.encode(both_false)
+	assert encoded_false.contains('"allow_auto_edit":false'), encoded_false
+	assert encoded_false.contains('"allow_autonomous":false'), encoded_false
+
+	partial := PersonPermissions{
+		allow_autonomous: true
+	}
+	encoded_partial := json2.encode(partial)
+	assert !encoded_partial.contains('allow_auto_edit'), encoded_partial
+	assert encoded_partial.contains('"allow_autonomous":true'), encoded_partial
+
+	// 2. Round-trip through SQLite person_configs and sessions keeps explicit false.
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	person := Person{
+		spec:        person_spec_id
+		id:          'clamped-reviewer'
+		name:        'Clamped Reviewer'
+		role:        'reviewer'
+		goal:        'Verify read-only clamping.'
+		permissions: both_false
+	}
+	save_workspace_person_with_store(mut store, ws, person, true, false) or { panic(err) }
+	loaded_person := get_workspace_person_with_store(mut store, ws, 'clamped-reviewer') or {
+		panic(err)
+	}
+	if lp := loaded_person.permissions {
+		if aae := lp.allow_auto_edit {
+			assert aae == false
+		} else {
+			assert false, 'allow_auto_edit=false was dropped by person_configs'
+		}
+		if aa := lp.allow_autonomous {
+			assert aa == false
+		} else {
+			assert false, 'allow_autonomous=false was dropped by person_configs'
+		}
+	} else {
+		assert false, 'expected loaded_person.permissions'
+	}
+
+	sess := store.create_session(SessionInput{
+		title:       'clamped session'
+		directory:   ws
+		person_id:   'clamped-reviewer'
+		permissions: loaded_person.permissions
+	}) or { panic(err) }
+	fetched_sess := store.get_session(sess.id) or { panic(err) }
+	if sp := fetched_sess.permissions {
+		if aae := sp.allow_auto_edit {
+			assert aae == false
+		} else {
+			assert false, 'allow_auto_edit=false was dropped by sessions'
+		}
+		if aa := sp.allow_autonomous {
+			assert aa == false
+		} else {
+			assert false, 'allow_autonomous=false was dropped by sessions'
+		}
+	} else {
+		assert false, 'expected fetched_sess.permissions'
+	}
+
+	// 3. execution_policy_turn_for_session clamps autonomous and auto-edit turns below global flags.
+	clamped_autonomous := execution_policy_turn_for_session(fetched_sess, ChatMessageInput{
+		autonomous: true
+	})
+	assert clamped_autonomous.mode == .ask
+
+	clamped_auto_edit := execution_policy_turn_for_session(fetched_sess, ChatMessageInput{
+		execution_policy: 'auto-edit'
+	})
+	assert clamped_auto_edit.mode == .ask
 }

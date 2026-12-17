@@ -4053,3 +4053,132 @@ pub fn (app &App) create_board_issue_comment(mut ctx Context, id string) veb.Res
 pub fn (app &App) schedule_board_issue_wakeup(mut ctx Context, id string) veb.Result {
 	return app.handle_schedule_board_issue_wakeup(mut ctx, id)
 }
+
+@['/v1/governance/budgets'; get]
+pub fn (app &App) governance_list_budgets(mut ctx Context) veb.Result {
+	scope_kind := ctx.query['scope_kind'] or { '' }
+	scope_id := ctx.query['scope_id'] or { '' }
+	mut store := app.store
+	policies := store.list_budget_policies(scope_kind, scope_id) or {
+		if err.msg().contains('scope_kind must be') {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(GovernanceBudgetsResponse{
+		ok:       true
+		policies: policies
+	})
+}
+
+@['/v1/governance/budgets'; post]
+pub fn (app &App) governance_create_budget(mut ctx Context) veb.Result {
+	input := decode_budget_policy_input(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut store := app.store
+	policy := store.create_budget_policy(input) or {
+		if err.msg().contains('already exists') {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		if err.msg().contains('must be') || err.msg().contains('is required')
+			|| err.msg().contains('cannot exceed') {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(GovernanceBudgetResponse{
+		ok:     true
+		policy: policy
+	})
+}
+
+@['/v1/governance/budgets'; put]
+pub fn (app &App) governance_update_budget(mut ctx Context) veb.Result {
+	input := decode_budget_policy_input(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut store := app.store
+	policy := store.update_budget_policy(input) or {
+		if err.msg() == 'budget policy not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		if err.msg().contains('must be') || err.msg().contains('is required')
+			|| err.msg().contains('cannot exceed') {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(GovernanceBudgetResponse{
+		ok:     true
+		policy: policy
+	})
+}
+
+@['/v1/governance/budgets'; delete]
+pub fn (app &App) governance_delete_budget(mut ctx Context) veb.Result {
+	mut id := ctx.query['id'] or { '' }.trim_space()
+	if id.len == 0 && ctx.req.data.len > 0 && ctx.req.data.len <= 4_096 {
+		if input := json2.decode[BudgetPolicyDeleteInput](ctx.req.data) {
+			id = input.id.trim_space()
+		}
+	}
+	if id.len == 0 {
+		return json_request_error(mut ctx, 'budget policy id is required')
+	}
+	mut store := app.store
+	deleted := store.delete_budget_policy(id) or {
+		return json_server_error(mut ctx, err.msg())
+	}
+	if !deleted {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'budget policy not found'
+		})
+	}
+	return ctx.json(GovernanceBudgetDeleteResponse{
+		ok:      true
+		deleted: true
+		id:      id
+	})
+}
+
+@['/v1/governance/breakers'; get]
+pub fn (app &App) governance_list_breakers(mut ctx Context) veb.Result {
+	session_id := ctx.query['session_id'] or { '' }
+	include_raw := (ctx.query['include_resolved'] or { '' }).trim_space().to_lower()
+	include_resolved := include_raw in ['1', 'true', 'yes']
+	mut store := app.store
+	events := store.list_circuit_breaker_events(session_id, include_resolved) or {
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(GovernanceBreakersResponse{
+		ok:     true
+		events: events
+	})
+}
+
+@['/v1/governance/breakers/:id/resolve'; post]
+pub fn (app &App) governance_resolve_breaker(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	event := store.resolve_circuit_breaker_event(id) or {
+		if err.msg() == 'circuit breaker event not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		if err.msg().contains('is required') {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(GovernanceBreakerEventResponse{
+		ok:    true
+		event: event
+	})
+}

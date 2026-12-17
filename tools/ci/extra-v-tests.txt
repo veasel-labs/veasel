@@ -40,6 +40,7 @@ goal_task_verification_receipt_test.v
 goal_tasks_test.v
 goal_toolkit_compatibility_test.v
 goals_test.v
+governance_breaker_test.v
 hashline_test.v
 headless_mcp_test.v
 headless_review_test.v

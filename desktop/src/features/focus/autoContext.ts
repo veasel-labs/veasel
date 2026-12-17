@@ -27,11 +27,7 @@ export interface StartProject {
 }
 
 export type AutoContextMode =
-  | 'auto-matched-repo'
-  | 'auto-matched-project'
-  | 'auto-project-scope'
-  | 'auto-workspace'
-  | 'none';
+  'auto-matched-repo' | 'auto-matched-project' | 'auto-project-scope' | 'auto-workspace' | 'none';
 
 export interface AutoContextResolution {
   mode: AutoContextMode;
@@ -156,7 +152,11 @@ export function resolveAutoContext({
       }
     }
     const repoNote =
-      repos.length > 1 ? ` (${repos.length} repos)` : repos.length === 0 && scopedProject.kind ? ` · ${scopedProject.kind}` : '';
+      repos.length > 1
+        ? ` (${repos.length} repos)`
+        : repos.length === 0 && scopedProject.kind
+          ? ` · ${scopedProject.kind}`
+          : '';
     return {
       mode: 'auto-project-scope',
       targetProject: scopedProject,
@@ -170,7 +170,11 @@ export function resolveAutoContext({
 
   // 2. Global Auto mode: match a specific repo or project mentioned in the task.
   if (tokens.size > 0) {
-    let bestCandidate: { project: StartProject; mode: 'auto-matched-repo' | 'auto-matched-project'; score: number } | null = null;
+    let bestCandidate: {
+      project: StartProject;
+      mode: 'auto-matched-repo' | 'auto-matched-project';
+      score: number;
+    } | null = null;
     for (const entry of usable) {
       if (entry.isWorkspaceFallback) continue;
       for (const repo of entry.repositories ?? []) {

@@ -2,12 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
 import { Button, PixelIcon } from '../../ui';
-import {
-  AUTO_CONTEXT_VALUE,
-  matchesStartProject,
-  resolveAutoContext,
-  type StartProject,
-} from './autoContext';
+import { AUTO_CONTEXT_VALUE, matchesStartProject, resolveAutoContext, type StartProject } from './autoContext';
 import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import styles from './focus.module.css';
@@ -198,15 +193,8 @@ export function NewSession({
             : null;
   const canStart = startBlocker === null;
 
-  const selectableProjects = useMemo(
-    () => usable.filter((entry) => !entry.isWorkspaceFallback),
-    [usable],
-  );
-  const selectValue = isAutoMode
-    ? AUTO_CONTEXT_VALUE
-    : pinnedProject
-      ? pinnedProject.name
-      : '';
+  const selectableProjects = useMemo(() => usable.filter((entry) => !entry.isWorkspaceFallback), [usable]);
+  const selectValue = isAutoMode ? AUTO_CONTEXT_VALUE : pinnedProject ? pinnedProject.name : '';
 
   return (
     <form className={styles.start} onSubmit={(event) => void submit(event)} aria-labelledby="focus-start-title">
@@ -234,8 +222,19 @@ export function NewSession({
         <div className={styles.startField}>
           <div className={styles.contextHeader}>
             <label htmlFor="focus-start-project">Project</label>
-            <span className={styles.contextModePill} data-matched={autoResolution.mode === 'auto-matched-repo' || autoResolution.mode === 'auto-matched-project' || undefined}>
-              {isAutoMode ? '✦ Auto' : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? '✦ Project Auto' : 'Pinned'}
+            <span
+              className={styles.contextModePill}
+              data-matched={
+                autoResolution.mode === 'auto-matched-repo' ||
+                autoResolution.mode === 'auto-matched-project' ||
+                undefined
+              }
+            >
+              {isAutoMode
+                ? '✦ Auto'
+                : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1
+                  ? '✦ Project Auto'
+                  : 'Pinned'}
             </span>
           </div>
           <div className={styles.contextControls}>
@@ -268,12 +267,7 @@ export function NewSession({
               <p className={styles.startError}>
                 The selected repository is unavailable. Choose an available project before starting.
               </p>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setProject(AUTO_CONTEXT_VALUE)}
-              >
+              <Button type="button" variant="secondary" size="sm" onClick={() => setProject(AUTO_CONTEXT_VALUE)}>
                 Let Veasel decide (Auto)
               </Button>
             </div>

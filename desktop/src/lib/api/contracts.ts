@@ -488,6 +488,9 @@ export interface ProjectListEntry {
   public_visibility?: 'private' | 'public' | 'internal' | string;
   social_enabled?: boolean;
   permission_scope?: string[];
+  group_id?: string;
+  memory_enabled?: boolean;
+  memory_file_sync?: boolean;
   updated_at?: string;
 }
 
@@ -1587,4 +1590,232 @@ export interface MobilePairCreateResponse {
 export interface MobileDeviceRevokeResponse {
   id: string;
   revoked: boolean;
+}
+
+// --- Clean-Slate SQLite Core Contracts (Presets, Project Memories, Automations, Manifest, Artifact GC) ---
+
+export interface Preset {
+  id: string;
+  name: string;
+  role: string;
+  goal: string;
+  system_prompt: string;
+  harness: string;
+  preferred_provider: string;
+  preferred_model: string;
+  cli_flags: string[];
+  skills: string[];
+  mcp_servers: string[];
+  execution_policy: string;
+  avatar_sprite: string;
+  avatar_accent: string;
+  archived: boolean;
+  updated_at: number;
+}
+
+export interface PresetInput {
+  id?: string;
+  name: string;
+  role?: string;
+  goal?: string;
+  system_prompt?: string;
+  harness?: string;
+  preferred_provider?: string;
+  preferred_model?: string;
+  cli_flags?: string[];
+  skills?: string[];
+  mcp_servers?: string[];
+  execution_policy?: string;
+  avatar_sprite?: string;
+  avatar_accent?: string;
+  archived?: boolean;
+}
+
+export interface PresetListResponse {
+  ok: boolean;
+  presets: Preset[];
+}
+
+export interface PresetResponse {
+  ok: boolean;
+  preset: Preset;
+}
+
+export interface PresetSeedResponse {
+  ok: boolean;
+  seeded: number;
+  presets: Preset[];
+}
+
+export interface ProjectMemory {
+  id: string;
+  project_id: string;
+  kind: string;
+  title: string;
+  body_md: string;
+  pinned: boolean;
+  updated_at: number;
+}
+
+export interface ProjectMemoryInput {
+  id?: string;
+  kind?: string;
+  title: string;
+  body_md: string;
+  pinned?: boolean;
+}
+
+export interface ProjectMemoryListResponse {
+  ok: boolean;
+  project_id: string;
+  memories: ProjectMemory[];
+}
+
+export interface ProjectMemoryResponse {
+  ok: boolean;
+  memory: ProjectMemory;
+}
+
+export interface ProjectMemorySettingsInput {
+  memory_enabled?: boolean;
+  memory_file_sync?: boolean;
+}
+
+export interface ProjectMemorySettingsResponse {
+  ok: boolean;
+  project_id: string;
+  memory_enabled: boolean;
+  memory_file_sync: boolean;
+  synced_path?: string;
+}
+
+export interface Automation {
+  id: string;
+  project_id: string;
+  name: string;
+  schedule: string;
+  trigger_kind: string;
+  prompt: string;
+  preset_id: string;
+  enabled: boolean;
+  last_run_at: number;
+  updated_at: number;
+}
+
+export interface AutomationInput {
+  id?: string;
+  project_id?: string;
+  name: string;
+  schedule?: string;
+  trigger_kind?: string;
+  prompt?: string;
+  preset_id?: string;
+  enabled?: boolean;
+}
+
+export interface AutomationRun {
+  id: string;
+  automation_id: string;
+  project_id: string;
+  status: string;
+  summary: string;
+  artifact_path: string;
+  started_at: number;
+  finished_at: number;
+}
+
+export interface AutomationListResponse {
+  ok: boolean;
+  automations: Automation[];
+}
+
+export interface AutomationResponse {
+  ok: boolean;
+  automation: Automation;
+}
+
+export interface AutomationRunResponse {
+  ok: boolean;
+  automation: Automation;
+  run: AutomationRun;
+}
+
+export interface AutomationRunsResponse {
+  ok: boolean;
+  runs: AutomationRun[];
+}
+
+export interface ManifestProjectGroup {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface ManifestProject {
+  id: string;
+  name: string;
+  target: string;
+  kind: string;
+  group_id?: string;
+  public_visibility: string;
+  memory_enabled: boolean;
+  memory_file_sync: boolean;
+  repositories: ProjectRepositorySpec[];
+  directories: string[];
+}
+
+export interface ManifestPreset {
+  id: string;
+  name: string;
+  role?: string;
+  goal?: string;
+  system_prompt?: string;
+  harness?: string;
+  preferred_provider?: string;
+  preferred_model?: string;
+  cli_flags: string[];
+  skills: string[];
+  mcp_servers: string[];
+  execution_policy: string;
+  avatar_sprite?: string;
+  avatar_accent?: string;
+}
+
+export interface ManifestAutomation {
+  id: string;
+  project_id?: string;
+  name: string;
+  schedule?: string;
+  trigger_kind: string;
+  prompt?: string;
+  preset_id?: string;
+  enabled: boolean;
+}
+
+export interface CleanSlateManifest {
+  schema_version: number;
+  project_groups: ManifestProjectGroup[];
+  projects: ManifestProject[];
+  presets: ManifestPreset[];
+  automations: ManifestAutomation[];
+}
+
+export interface ManifestApplyResult {
+  ok: boolean;
+  project_groups: number;
+  projects: number;
+  presets: number;
+  automations: number;
+}
+
+export interface ArtifactGCInput {
+  days?: number;
+}
+
+export interface ArtifactGCResult {
+  ok: boolean;
+  days: number;
+  cache_dir: string;
+  deleted_files: number;
+  reclaimed_bytes: number;
 }

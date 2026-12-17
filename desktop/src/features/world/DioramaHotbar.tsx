@@ -42,7 +42,10 @@ export function DioramaHotbar({
       if (isEditableTarget(event.target)) return;
 
       const key = event.key.toLowerCase();
-      if (key === '1') {
+      if (key === '0') {
+        event.preventDefault();
+        onSelectScene('open-world');
+      } else if (key === '1') {
         event.preventDefault();
         onSelectScene('village');
       } else if (key === '2') {

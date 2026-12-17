@@ -87,6 +87,24 @@ import type {
   StudioSetupInput,
   StudioSetupResult,
   StudioUninstallResult,
+  ArtifactGCInput,
+  ArtifactGCResult,
+  AutomationInput,
+  AutomationListResponse,
+  AutomationResponse,
+  AutomationRunResponse,
+  AutomationRunsResponse,
+  CleanSlateManifest,
+  ManifestApplyResult,
+  PresetInput,
+  PresetListResponse,
+  PresetResponse,
+  PresetSeedResponse,
+  ProjectMemoryInput,
+  ProjectMemoryListResponse,
+  ProjectMemoryResponse,
+  ProjectMemorySettingsInput,
+  ProjectMemorySettingsResponse,
   SwarmActionResponse,
   SwarmListResponse,
   SwarmRecipesResponse,
@@ -1406,5 +1424,120 @@ export class ApiClient {
 
   stopSwarm(id: string): Promise<SwarmActionResponse> {
     return this.json('POST', fillPath('/api/v1/swarms/runs/{id}/stop', { id }));
+  }
+
+  // --- Clean-Slate SQLite Core: Presets (/api/v1/presets*) ---
+
+  listPresets(): Promise<PresetListResponse> {
+    return this.json('GET', '/api/v1/presets');
+  }
+
+  getPreset(id: string): Promise<PresetResponse> {
+    return this.json('GET', fillPath('/api/v1/presets/{id}', { id }));
+  }
+
+  createPreset(input: PresetInput): Promise<PresetResponse> {
+    return this.json('POST', '/api/v1/presets', { body: input });
+  }
+
+  updatePreset(id: string, input: PresetInput): Promise<PresetResponse> {
+    return this.json('PUT', fillPath('/api/v1/presets/{id}', { id }), { body: input });
+  }
+
+  deletePreset(id: string): Promise<{ ok: boolean; deleted?: string }> {
+    return this.json('DELETE', fillPath('/api/v1/presets/{id}', { id }));
+  }
+
+  seedDefaultPresets(): Promise<PresetSeedResponse> {
+    return this.json('POST', '/api/v1/presets/seed-defaults');
+  }
+
+  // --- Clean-Slate SQLite Core: Opt-In Project Memories (/api/v1/projects/:id/memories*) ---
+
+  listProjectMemories(projectId: string): Promise<ProjectMemoryListResponse> {
+    return this.json('GET', fillPath('/api/v1/projects/{id}/memories', { id: projectId }));
+  }
+
+  searchProjectMemories(projectId: string, q: string, limit?: number): Promise<ProjectMemoryListResponse> {
+    const query: Record<string, string> = { q };
+    if (limit !== undefined) query.limit = String(limit);
+    return this.json('GET', fillPath('/api/v1/projects/{id}/memories/search', { id: projectId }), { query });
+  }
+
+  createProjectMemory(projectId: string, input: ProjectMemoryInput): Promise<ProjectMemoryResponse> {
+    return this.json('POST', fillPath('/api/v1/projects/{id}/memories', { id: projectId }), { body: input });
+  }
+
+  updateProjectMemory(projectId: string, memoryId: string, input: ProjectMemoryInput): Promise<ProjectMemoryResponse> {
+    return this.json(
+      'PUT',
+      fillPath('/api/v1/projects/{id}/memories/{memory_id}', { id: projectId, memory_id: memoryId }),
+      {
+        body: input,
+      },
+    );
+  }
+
+  deleteProjectMemory(projectId: string, memoryId: string): Promise<{ ok: boolean; deleted?: string }> {
+    return this.json(
+      'DELETE',
+      fillPath('/api/v1/projects/{id}/memories/{memory_id}', { id: projectId, memory_id: memoryId }),
+    );
+  }
+
+  updateProjectMemorySettings(
+    projectId: string,
+    input: ProjectMemorySettingsInput,
+  ): Promise<ProjectMemorySettingsResponse> {
+    return this.json('PATCH', fillPath('/api/v1/projects/{id}/memory-settings', { id: projectId }), { body: input });
+  }
+
+  // --- Clean-Slate SQLite Core: Automations (/api/v1/automations*) ---
+
+  listAutomations(): Promise<AutomationListResponse> {
+    return this.json('GET', '/api/v1/automations');
+  }
+
+  getAutomation(id: string): Promise<AutomationResponse> {
+    return this.json('GET', fillPath('/api/v1/automations/{id}', { id }));
+  }
+
+  createAutomation(input: AutomationInput): Promise<AutomationResponse> {
+    return this.json('POST', '/api/v1/automations', { body: input });
+  }
+
+  updateAutomation(id: string, input: AutomationInput): Promise<AutomationResponse> {
+    return this.json('PUT', fillPath('/api/v1/automations/{id}', { id }), { body: input });
+  }
+
+  deleteAutomation(id: string): Promise<{ ok: boolean; deleted?: string }> {
+    return this.json('DELETE', fillPath('/api/v1/automations/{id}', { id }));
+  }
+
+  runAutomation(id: string): Promise<AutomationRunResponse> {
+    return this.json('POST', fillPath('/api/v1/automations/{id}/run', { id }));
+  }
+
+  listAutomationRuns(id: string): Promise<AutomationRunsResponse> {
+    return this.json('GET', fillPath('/api/v1/automations/{id}/runs', { id }));
+  }
+
+  // --- Clean-Slate SQLite Core: Manifest & Artifact GC (/api/v1/manifest/*, /api/v1/gc) ---
+
+  exportManifest(): Promise<CleanSlateManifest> {
+    return this.json('GET', '/api/v1/manifest/export');
+  }
+
+  async exportManifestYaml(): Promise<string> {
+    const response = await this.send('GET', '/api/v1/manifest/export', { query: { format: 'yaml' } });
+    return response.text();
+  }
+
+  applyManifest(manifest: CleanSlateManifest): Promise<ManifestApplyResult> {
+    return this.json('POST', '/api/v1/manifest/apply', { body: manifest });
+  }
+
+  runArtifactGc(input: ArtifactGCInput = {}): Promise<ArtifactGCResult> {
+    return this.json('POST', '/api/v1/gc', { body: input });
   }
 }

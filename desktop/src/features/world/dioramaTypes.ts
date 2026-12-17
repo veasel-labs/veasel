@@ -17,8 +17,11 @@ import type {
   ForgeStation,
   HeroArchetype,
   HeroArchetypeId,
+  OpenWorldDistrict,
   VillageHotspot,
 } from './dioramaConfig';
+
+export type CozyAmbienceMode = 'twilight' | 'golden-hour' | 'midnight';
 
 export interface LiveAgentSeat {
   readonly id: string;
@@ -86,6 +89,7 @@ export type DioramaSelection =
   | { readonly kind: 'agent'; readonly sessionId: string }
   | { readonly kind: 'archetype'; readonly archetypeId: HeroArchetype['id'] }
   | { readonly kind: 'building'; readonly buildingId: VillageHotspot['id'] }
+  | { readonly kind: 'open-world-district'; readonly districtId: OpenWorldDistrict['id'] }
   | { readonly kind: 'forge-station'; readonly stationId: ForgeStation['id'] }
   | { readonly kind: 'creative-seat'; readonly seatId: string }
   | { readonly kind: 'creative-workstation'; readonly workstationId: CreativeWorkstation['id'] }

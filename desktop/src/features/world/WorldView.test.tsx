@@ -181,6 +181,14 @@ describe('WorldView HD-2D Isometric Diorama', () => {
 
     renderWorld();
 
+    expect(screen.getByTestId('diorama-scene-open-world')).toBeInTheDocument();
+    expect(screen.getByTestId('open-world-district-citadel-observatory')).toBeInTheDocument();
+    expect(screen.getByTestId('open-world-district-guild-town-square')).toBeInTheDocument();
+    expect(screen.getByTestId('open-world-district-refinery-forge')).toBeInTheDocument();
+    expect(screen.getByTestId('open-world-district-creative-atelier')).toBeInTheDocument();
+
+    // Switch to Engineering Village via keyboard shortcut '1'
+    await user.keyboard('1');
     expect(screen.getByTestId('diorama-scene-village')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Guild Studio — Active Project & Agents/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Refinery Forge — CI, Merge Queue & Builds/i })).toBeInTheDocument();
@@ -197,10 +205,13 @@ describe('WorldView HD-2D Isometric Diorama', () => {
     expect(inspector).toHaveTextContent('/repo/veasel');
     expect(inspector).toHaveTextContent('Codex CLI');
 
-    // Switch to Refinery Forge via keyboard shortcut '3'
+    // Switch to Refinery Forge via keyboard shortcut '3', then back to Open World via '0'
     await user.keyboard('3');
     expect(screen.getByTestId('diorama-scene-forge')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Merge Anvil/i })).toBeInTheDocument();
+
+    await user.keyboard('0');
+    expect(screen.getByTestId('diorama-scene-open-world')).toBeInTheDocument();
   });
 
   it('wires real Approve and Deny actions inside the floating inspector', async () => {
@@ -851,5 +862,44 @@ describe('WorldView HD-2D Isometric Diorama', () => {
 
     expect(await screen.findByTestId('creative-seat-tw:thread-social:m-social')).toBeInTheDocument();
     expect(screen.queryByTestId('standby-npc-dana')).not.toBeInTheDocument();
+  });
+
+  it('supports Cozy MMO Camera zoom, Follow-Agent toggle, Ambience Switcher, and Interactive Minimap in Open World', async () => {
+    const user = userEvent.setup();
+    live.focus.threads = [thread('running')];
+
+    renderWorld();
+
+    expect(screen.getByTestId('diorama-scene-open-world')).toBeInTheDocument();
+    expect(screen.getByTestId('world-zoom-readout')).toHaveTextContent('100%');
+    expect(screen.getByTestId('world-minimap')).toBeInTheDocument();
+    expect(screen.getByTestId('minimap-dot-agent:thread-1')).toBeInTheDocument();
+
+    // Zoom in and reset
+    await user.click(screen.getByTestId('world-zoom-in'));
+    expect(screen.getByTestId('world-zoom-readout')).toHaveTextContent('125%');
+    await user.click(screen.getByTestId('world-zoom-reset'));
+    expect(screen.getByTestId('world-zoom-readout')).toHaveTextContent('100%');
+
+    // Cozy Ambience Switcher
+    const floor = screen.getByTestId('diorama-walkable-floor');
+    expect(floor).toHaveAttribute('data-ambience', 'twilight');
+    await user.click(screen.getByRole('button', { name: 'Golden Hour' }));
+    expect(floor).toHaveAttribute('data-ambience', 'golden-hour');
+    await user.click(screen.getByRole('button', { name: 'Midnight' }));
+    expect(floor).toHaveAttribute('data-ambience', 'midnight');
+
+    // Select NPC then toggle Follow-Agent camera
+    const followBtn = screen.getByTestId('world-follow-toggle');
+    expect(followBtn).toBeDisabled();
+    await user.click(screen.getByTestId('open-world-agent-thread-1'));
+    expect(followBtn).toBeEnabled();
+    await user.click(followBtn);
+    expect(followBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('world-zoom-readout')).toHaveTextContent('150%');
+
+    // Interactive minimap click pans and releases follow lock
+    await user.click(screen.getByTestId('world-minimap-canvas'));
+    expect(followBtn).toHaveAttribute('aria-pressed', 'false');
   });
 });

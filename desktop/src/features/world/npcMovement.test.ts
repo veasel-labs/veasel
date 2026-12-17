@@ -10,7 +10,7 @@ import {
   type NpcActorDescriptor,
 } from './npcMovement';
 
-const ALL_SCENES: readonly DioramaSceneId[] = ['village', 'studio', 'forge', 'creative-studio'];
+const ALL_SCENES: readonly DioramaSceneId[] = ['open-world', 'village', 'studio', 'forge', 'creative-studio'];
 
 describe('npcMovement bounded waypoint state machine', () => {
   it('defines walkable bounds and connected waypoints inside bounds for all 4 rooms', () => {

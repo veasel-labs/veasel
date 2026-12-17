@@ -126,6 +126,14 @@ export const PHYSICS_CONSTANTS = {
  * footprints in percentage coordinates (0..100). Waypoints sit outside these AABBs.
  */
 export const ROOM_OBSTACLES: Record<DioramaSceneId, readonly ObstacleAABB[]> = {
+  'open-world': [
+    // Citadel Keep inner bastion wall
+    { id: 'citadel-bastion', minX: 20, maxX: 25, minY: 20, maxY: 24 },
+    // Waterwheel millpond
+    { id: 'forge-millpond', minX: 17, maxX: 23, minY: 71, maxY: 77 },
+    // Broadcast garden pergola
+    { id: 'garden-pergola', minX: 77, maxX: 83, minY: 71, maxY: 76 },
+  ],
   village: [
     // Observatory stone plinth
     { id: 'observatory-plinth', minX: 41, maxX: 48, minY: 35, maxY: 39 },
@@ -157,6 +165,12 @@ export const ROOM_OBSTACLES: Record<DioramaSceneId, readonly ObstacleAABB[]> = {
 };
 
 const ROOM_BANTER_LINES: Record<DioramaSceneId, readonly string[]> = {
+  'open-world': [
+    'Meet me at Compass Mosaic Plaza!',
+    'Waterwheel sparks look bright over the Forge.',
+    'Clear skies above Citadel Observatory.',
+    'Fresh storyboard up at Creative Atelier!',
+  ],
   village: [
     'Lanterns look steady tonight.',
     'Heading to the Guild Studio?',

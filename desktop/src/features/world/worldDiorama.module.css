@@ -1850,6 +1850,217 @@
 :global([data-motion='reduced']) .agentTokenFrame,
 :global([data-motion='reduced']) .npcCharacterPin,
 :global([data-motion='reduced']) .workstationMarker,
-:global([data-motion='reduced']) .hotbarSlot {
+:global([data-motion='reduced']) .hotbarSlot,
+:global([data-motion='reduced']) .stageCameraLayer {
   transition: none;
+}
+
+/* ---------- Cozy MMO Camera, Ambience & Minimap HUD ---------- */
+
+.stageCanvasFrame[data-zoomed='true'] {
+  cursor: grab;
+}
+
+.stageCanvasFrame[data-panning='true'] {
+  cursor: grabbing;
+}
+
+.stageCameraLayer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.stageCanvasFrame[data-panning='true'] .stageCameraLayer {
+  transition: none;
+}
+
+.stageAmbienceWash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  transition: background 240ms ease, opacity 240ms ease;
+}
+
+.stageAmbienceWash[data-ambience='twilight'] {
+  background: transparent;
+}
+
+.stageAmbienceWash[data-ambience='golden-hour'] {
+  background: radial-gradient(
+    ellipse at 72% 24%,
+    rgba(255, 186, 82, 0.24) 0%,
+    rgba(245, 130, 52, 0.14) 55%,
+    rgba(92, 42, 18, 0.2) 100%
+  );
+  mix-blend-mode: soft-light;
+}
+
+.stageAmbienceWash[data-ambience='midnight'] {
+  background: radial-gradient(
+    ellipse at 50% 30%,
+    rgba(56, 94, 178, 0.22) 0%,
+    rgba(18, 28, 64, 0.42) 70%,
+    rgba(8, 12, 30, 0.56) 100%
+  );
+  mix-blend-mode: multiply;
+}
+
+.mmoHudBar {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 26;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.mmoHudGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid rgba(229, 169, 76, 0.36);
+  background: rgba(13, 17, 26, 0.86);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.mmoHudBtn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--diorama-ink-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.2;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.mmoHudBtn:hover:not(:disabled) {
+  color: var(--diorama-ink);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.mmoHudBtn[data-active='true'] {
+  color: #fde68a;
+  border-color: rgba(246, 202, 120, 0.52);
+  background: rgba(229, 169, 76, 0.2);
+}
+
+.mmoHudBtn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.mmoHudBtn:focus-visible {
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 1px;
+}
+
+.mmoHudReadout {
+  min-width: 40px;
+  text-align: center;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.7rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--diorama-gold-bright);
+}
+
+.mmoMinimap {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 26;
+  width: 176px;
+  border-radius: 10px;
+  border: 1px solid rgba(229, 169, 76, 0.45);
+  background: rgba(12, 16, 24, 0.88);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.mmoMinimapHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-size: 0.66rem;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--diorama-gold-bright);
+  border-bottom: 1px solid rgba(229, 169, 76, 0.22);
+}
+
+.mmoMinimapCanvas {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 0;
+  background: #0b0e14;
+  cursor: crosshair;
+  overflow: hidden;
+}
+
+.mmoMinimapImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.82;
+  pointer-events: none;
+}
+
+.mmoMinimapViewport {
+  position: absolute;
+  border: 1.5px solid rgba(253, 230, 138, 0.9);
+  background: rgba(253, 230, 138, 0.12);
+  pointer-events: none;
+  box-shadow: 0 0 8px rgba(253, 230, 138, 0.35);
+}
+
+.mmoMinimapDot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(10, 13, 20, 0.9);
+  box-shadow: 0 0 6px currentColor;
+  pointer-events: none;
+}
+
+.mmoMinimapDot[data-selected='true'] {
+  width: 9px;
+  height: 9px;
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(253, 230, 138, 0.8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stageCameraLayer,
+  .stageAmbienceWash {
+    transition: none;
+  }
 }

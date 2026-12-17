@@ -206,6 +206,7 @@ import {
 const historyPageSize = 100
 import {
   type SolidOpenProject,
+  fetchOpenProjects,
   groupWorktreesByProject,
   openOpenDialog,
 } from "./component/open-dialog"
@@ -3426,13 +3427,21 @@ function LiveAppShell(props: LiveAppProps) {
       const listed = await props.api.listSessions()
       rememberSessionDetails(listed)
       setSessions(listed.map(sessionEntry))
-      let projects: SolidOpenProject[] = []
+      let projects: SolidOpenProject[] = await fetchOpenProjects(props.api)
       let worktreesByProject = groupWorktreesByProject([])
       if (sessionId) {
-        const catalog = await props.api.listGitWorktrees(sessionId)
-        const mapped = mapApiWorktreesToOpenCatalog(catalog.worktrees)
-        projects = mapped.projects
-        worktreesByProject = groupWorktreesByProject(mapped.worktrees)
+        try {
+          const catalog = await props.api.listGitWorktrees(sessionId)
+          const mapped = mapApiWorktreesToOpenCatalog(catalog.worktrees)
+          const byId = new Map(projects.map((p) => [p.id, p]))
+          for (const proj of mapped.projects) {
+            if (!byId.has(proj.id)) byId.set(proj.id, proj)
+          }
+          projects = [...byId.values()]
+          worktreesByProject = groupWorktreesByProject(mapped.worktrees)
+        } catch {
+          // Keep dynamic /v1/projects list if worktrees endpoint is unavailable.
+        }
       }
       openOpenDialog(dialog, {
         currentDirectory: directory(),

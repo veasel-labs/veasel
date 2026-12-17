@@ -105,6 +105,38 @@ function spawnParticle(scene: DioramaSceneId, width: number, height: number): Pa
     };
   }
 
+  if (scene === 'open-world') {
+    const roll = Math.random();
+    if (roll < 0.25) {
+      // Forge waterwheel embers in SW quadrant
+      return {
+        x: 0.27 * width + (Math.random() - 0.5) * width * 0.06,
+        y: 0.67 * height + (Math.random() - 0.5) * height * 0.04,
+        vx: (Math.random() - 0.5) * 0.22,
+        vy: -(0.2 + Math.random() * 0.35),
+        radius: 1.0 + Math.random() * 1.4,
+        alpha: 0.7 + Math.random() * 0.25,
+        life: 0,
+        maxLife: 70 + Math.random() * 80,
+        kind: 'ember',
+        phase: Math.random() * Math.PI * 2,
+      };
+    }
+    // Floating island fireflies & lantern motes across all 4 districts
+    return {
+      x: (0.12 + Math.random() * 0.76) * width,
+      y: (0.18 + Math.random() * 0.66) * height,
+      vx: (Math.random() - 0.5) * 0.2,
+      vy: (Math.random() - 0.5) * 0.14,
+      radius: 1.2 + Math.random() * 1.5,
+      alpha: 0.55 + Math.random() * 0.35,
+      life: 0,
+      maxLife: 160 + Math.random() * 160,
+      kind: 'firefly',
+      phase: Math.random() * Math.PI * 2,
+    };
+  }
+
   // Village scene: chimney smoke + forge embers + drifting valley fireflies
   const roll = Math.random();
   if (roll < 0.32) {

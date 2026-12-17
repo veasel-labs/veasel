@@ -110,6 +110,76 @@ export default function ProjectWorkbench() {
     retry: false,
   });
 
+  // --- Clean-Slate Opt-In Project Memory ---
+  const [projectMemorySearch, setProjectMemorySearch] = useState('');
+  const [newMemTitle, setNewMemTitle] = useState('');
+  const [newMemKind, setNewMemKind] = useState('note');
+  const [newMemBody, setNewMemBody] = useState('');
+  const [newMemPinned, setNewMemPinned] = useState(false);
+  const [memorySettingsOverride, setMemorySettingsOverride] = useState<{
+    memory_enabled?: boolean;
+    memory_file_sync?: boolean;
+    synced_path?: string;
+  }>({});
+
+  const effectiveMemoryEnabled = memorySettingsOverride.memory_enabled ?? Boolean(project?.memory_enabled);
+  const effectiveMemoryFileSync = memorySettingsOverride.memory_file_sync ?? Boolean(project?.memory_file_sync);
+
+  const projectMemoriesQuery = useQuery({
+    queryKey: ['veasel', 'project-memories', projectId, projectMemorySearch.trim()],
+    queryFn: () => {
+      const api = requireClient(client);
+      const q = projectMemorySearch.trim();
+      return q ? api.searchProjectMemories(projectId, q) : api.listProjectMemories(projectId);
+    },
+    enabled: client !== null && tab === 'research',
+    retry: false,
+  });
+
+  const updateMemorySettingsMutation = useMutation({
+    mutationFn: (input: { memory_enabled?: boolean; memory_file_sync?: boolean }) =>
+      requireClient(client).updateProjectMemorySettings(projectId, input),
+    onSuccess: async (res) => {
+      setMemorySettingsOverride({
+        memory_enabled: res.memory_enabled,
+        memory_file_sync: res.memory_file_sync,
+        synced_path: res.synced_path,
+      });
+      await queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
+      pushReceipt({
+        tone: 'ok',
+        title: res.memory_file_sync
+          ? `Project memory updated (synced to ${res.synced_path || '.veasel/memory.md'})`
+          : 'Project memory settings updated',
+      });
+    },
+  });
+
+  const createProjectMemoryMutation = useMutation({
+    mutationFn: () =>
+      requireClient(client).createProjectMemory(projectId, {
+        title: newMemTitle.trim(),
+        kind: newMemKind,
+        body_md: newMemBody.trim(),
+        pinned: newMemPinned,
+      }),
+    onSuccess: async () => {
+      setNewMemTitle('');
+      setNewMemBody('');
+      setNewMemPinned(false);
+      await queryClient.invalidateQueries({ queryKey: ['veasel', 'project-memories', projectId] });
+      pushReceipt({ tone: 'ok', title: 'Saved curated project memory' });
+    },
+  });
+
+  const deleteProjectMemoryMutation = useMutation({
+    mutationFn: (memoryId: string) => requireClient(client).deleteProjectMemory(projectId, memoryId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['veasel', 'project-memories', projectId] });
+      pushReceipt({ tone: 'ok', title: 'Deleted project memory' });
+    },
+  });
+
   // --- Artifacts tab ---
   const [artifactKindFilter, setArtifactKindFilter] = useState('');
   const [artifactSearch, setArtifactSearch] = useState('');
@@ -505,56 +575,206 @@ export default function ProjectWorkbench() {
       ) : null}
 
       {tab === 'research' ? (
-        <div className={styles.columns}>
-          <Panel title="Knowledge Paths & Memory" meta={(project.knowledge_paths ?? []).length + ' paths'}>
-            <div className={styles.list}>
-              <Field label="Filter workspace memory">
-                {(control) => (
-                  <TextInput
-                    {...control}
-                    value={memorySearch}
-                    placeholder="Filter findings, notes, sources..."
-                    onChange={(event) => setMemorySearch(event.target.value)}
-                  />
-                )}
-              </Field>
-              {(memoryQuery.data?.entries ?? [])
-                .filter(
-                  (e) =>
-                    !memorySearch.trim() ||
-                    e.title.toLowerCase().includes(memorySearch.toLowerCase()) ||
-                    e.body.toLowerCase().includes(memorySearch.toLowerCase()),
-                )
-                .slice(0, 12)
-                .map((entry) => (
-                  <div key={entry.id} className={styles.card}>
-                    <div className={styles.cardHeader}>
-                      <strong>{entry.title}</strong>
-                      <StatusBadge tone="info" label={entry.kind} />
-                    </div>
-                    <p className={styles.notice}>{entry.snippet}</p>
-                    <span className={styles.meta}>{entry.provenance.file}</span>
+        <Stack>
+          <Panel
+            title="Opt-In Project Memory"
+            meta={effectiveMemoryEnabled ? 'Enabled (SQLite FTS)' : 'Opt-in disabled'}
+          >
+            <div className={styles.list} data-testid="project-memory-section">
+              <ButtonRow>
+                <Button
+                  size="sm"
+                  role="switch"
+                  aria-checked={effectiveMemoryEnabled}
+                  variant={effectiveMemoryEnabled ? 'primary' : 'secondary'}
+                  disabled={updateMemorySettingsMutation.isPending}
+                  onClick={() =>
+                    updateMemorySettingsMutation.mutate({
+                      memory_enabled: !effectiveMemoryEnabled,
+                    })
+                  }
+                >
+                  {effectiveMemoryEnabled ? 'Memory Enabled' : 'Enable Project Memory'}
+                </Button>
+                <Button
+                  size="sm"
+                  role="switch"
+                  aria-checked={effectiveMemoryFileSync}
+                  variant={effectiveMemoryFileSync ? 'primary' : 'secondary'}
+                  disabled={updateMemorySettingsMutation.isPending}
+                  onClick={() =>
+                    updateMemorySettingsMutation.mutate({
+                      memory_file_sync: !effectiveMemoryFileSync,
+                    })
+                  }
+                >
+                  {effectiveMemoryFileSync ? 'Syncing to .veasel/memory.md' : 'Sync to .veasel/memory.md'}
+                </Button>
+                {memorySettingsOverride.synced_path ? (
+                  <StatusBadge tone="ok" label={memorySettingsOverride.synced_path} />
+                ) : null}
+              </ButtonRow>
+
+              <div className={styles.columns}>
+                <div className={styles.list}>
+                  <Field label="Search curated project memories">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        value={projectMemorySearch}
+                        placeholder="Live FTS search across titles and notes..."
+                        onChange={(event) => setProjectMemorySearch(event.target.value)}
+                      />
+                    )}
+                  </Field>
+
+                  {projectMemoriesQuery.isPending ? (
+                    <LoadingState label="Loading project memories" />
+                  ) : (projectMemoriesQuery.data?.memories ?? []).length === 0 ? (
+                    <EmptyState
+                      title={
+                        projectMemorySearch.trim()
+                          ? 'No project memories match that search.'
+                          : 'No curated project memories saved yet.'
+                      }
+                    />
+                  ) : (
+                    <ul className={styles.list}>
+                      {(projectMemoriesQuery.data?.memories ?? []).map((mem) => (
+                        <li key={mem.id} className={styles.card}>
+                          <div className={styles.cardHeader}>
+                            <strong>{mem.title}</strong>
+                            <ButtonRow>
+                              <StatusBadge
+                                tone={mem.pinned ? 'warn' : 'info'}
+                                label={mem.pinned ? `${mem.kind} · pinned` : mem.kind}
+                              />
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={deleteProjectMemoryMutation.isPending}
+                                onClick={() => deleteProjectMemoryMutation.mutate(mem.id)}
+                              >
+                                Delete
+                              </Button>
+                            </ButtonRow>
+                          </div>
+                          <p className={styles.notice}>{mem.body_md}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className={styles.list}>
+                  <div className={styles.formGrid}>
+                    <Field label="Memory title">
+                      {(control) => (
+                        <TextInput
+                          {...control}
+                          value={newMemTitle}
+                          placeholder="Architecture convention or decision"
+                          onChange={(event) => setNewMemTitle(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <Field label="Kind">
+                      {(control) => (
+                        <Select {...control} value={newMemKind} onChange={(event) => setNewMemKind(event.target.value)}>
+                          <option value="note">Note</option>
+                          <option value="decision">Decision</option>
+                          <option value="convention">Convention</option>
+                          <option value="runbook">Runbook</option>
+                        </Select>
+                      )}
+                    </Field>
                   </div>
-                ))}
+                  <Field label="Curated text (Markdown)">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        value={newMemBody}
+                        placeholder="Short, curated fact or constraint agents should remember..."
+                        onChange={(event) => setNewMemBody(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                  <ButtonRow>
+                    <Button
+                      size="sm"
+                      role="switch"
+                      aria-checked={newMemPinned}
+                      variant={newMemPinned ? 'secondary' : 'ghost'}
+                      onClick={() => setNewMemPinned((prev) => !prev)}
+                    >
+                      {newMemPinned ? 'Pinned' : 'Pin memory'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={!newMemTitle.trim() || !newMemBody.trim() || createProjectMemoryMutation.isPending}
+                      busy={createProjectMemoryMutation.isPending}
+                      onClick={() => createProjectMemoryMutation.mutate()}
+                    >
+                      Add Memory
+                    </Button>
+                  </ButtonRow>
+                </div>
+              </div>
             </div>
           </Panel>
 
-          <Panel title="Research Reports & Documents" meta="Project artifacts">
-            <ul className={styles.list}>
-              {artifacts
-                .filter((a) => a.kind === 'research_report' || a.kind === 'document' || a.kind === 'benchmark')
-                .map((art) => (
-                  <li key={art.id} className={styles.card}>
-                    <div className={styles.cardHeader}>
-                      <strong>{art.title}</strong>
-                      <StatusBadge tone="info" label={art.kind} />
+          <div className={styles.columns}>
+            <Panel title="Knowledge Paths & Memory" meta={(project.knowledge_paths ?? []).length + ' paths'}>
+              <div className={styles.list}>
+                <Field label="Filter workspace memory">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      value={memorySearch}
+                      placeholder="Filter findings, notes, sources..."
+                      onChange={(event) => setMemorySearch(event.target.value)}
+                    />
+                  )}
+                </Field>
+                {(memoryQuery.data?.entries ?? [])
+                  .filter(
+                    (e) =>
+                      !memorySearch.trim() ||
+                      e.title.toLowerCase().includes(memorySearch.toLowerCase()) ||
+                      e.body.toLowerCase().includes(memorySearch.toLowerCase()),
+                  )
+                  .slice(0, 12)
+                  .map((entry) => (
+                    <div key={entry.id} className={styles.card}>
+                      <div className={styles.cardHeader}>
+                        <strong>{entry.title}</strong>
+                        <StatusBadge tone="info" label={entry.kind} />
+                      </div>
+                      <p className={styles.notice}>{entry.snippet}</p>
+                      <span className={styles.meta}>{entry.provenance.file}</span>
                     </div>
-                    <span className={styles.meta}>{art.rel_path}</span>
-                  </li>
-                ))}
-            </ul>
-          </Panel>
-        </div>
+                  ))}
+              </div>
+            </Panel>
+
+            <Panel title="Research Reports & Documents" meta="Project artifacts">
+              <ul className={styles.list}>
+                {artifacts
+                  .filter((a) => a.kind === 'research_report' || a.kind === 'document' || a.kind === 'benchmark')
+                  .map((art) => (
+                    <li key={art.id} className={styles.card}>
+                      <div className={styles.cardHeader}>
+                        <strong>{art.title}</strong>
+                        <StatusBadge tone="info" label={art.kind} />
+                      </div>
+                      <span className={styles.meta}>{art.rel_path}</span>
+                    </li>
+                  ))}
+              </ul>
+            </Panel>
+          </div>
+        </Stack>
       ) : null}
 
       {tab === 'creative' ? <CreativeView embedded projectId={projectId} /> : null}

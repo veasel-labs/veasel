@@ -49,6 +49,7 @@ export interface NpcMotionState {
 }
 
 export const ROOM_BOUNDS: Record<DioramaSceneId, RoomBounds> = {
+  'open-world': { minX: 14, maxX: 86, minY: 20, maxY: 82 },
   village: { minX: 16, maxX: 84, minY: 34, maxY: 82 },
   studio: { minX: 24, maxX: 76, minY: 40, maxY: 78 },
   forge: { minX: 28, maxX: 72, minY: 37, maxY: 68 },
@@ -56,6 +57,47 @@ export const ROOM_BOUNDS: Record<DioramaSceneId, RoomBounds> = {
 };
 
 export const ROOM_WAYPOINTS: Record<DioramaSceneId, readonly RoomWaypoint[]> = {
+  'open-world': [
+    {
+      id: 'compass-plaza',
+      label: 'Compass Mosaic Plaza',
+      x: 50,
+      y: 49,
+      adjacent: ['citadel-observatory', 'guild-town-square', 'refinery-forge', 'creative-atelier'],
+    },
+    {
+      id: 'citadel-observatory',
+      label: 'Citadel Keep & Observatory',
+      x: 29,
+      y: 26,
+      stationId: 'citadel-observatory',
+      adjacent: ['compass-plaza', 'guild-town-square', 'refinery-forge'],
+    },
+    {
+      id: 'guild-town-square',
+      label: 'Guild Town Square',
+      x: 68,
+      y: 31,
+      stationId: 'guild-town-square',
+      adjacent: ['compass-plaza', 'citadel-observatory', 'creative-atelier'],
+    },
+    {
+      id: 'refinery-forge',
+      label: 'Refinery Forge & Waterwheel',
+      x: 27,
+      y: 67,
+      stationId: 'refinery-forge',
+      adjacent: ['compass-plaza', 'citadel-observatory', 'creative-atelier'],
+    },
+    {
+      id: 'creative-atelier',
+      label: 'Creative Atelier & Garden',
+      x: 73,
+      y: 66,
+      stationId: 'creative-atelier',
+      adjacent: ['compass-plaza', 'guild-town-square', 'refinery-forge'],
+    },
+  ],
   village: [
     {
       id: 'observatory',

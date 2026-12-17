@@ -1,4 +1,4 @@
-export type DioramaSceneId = 'village' | 'studio' | 'forge' | 'creative-studio';
+export type DioramaSceneId = 'open-world' | 'village' | 'studio' | 'forge' | 'creative-studio';
 
 export type HeroArchetypeId = 'architect' | 'implementer' | 'reviewer' | 'security';
 
@@ -10,6 +10,19 @@ export interface HeroArchetype {
   readonly accent: string;
   readonly workstationId: string;
   readonly description: string;
+}
+
+export interface OpenWorldDistrict {
+  readonly id: 'citadel-observatory' | 'guild-town-square' | 'refinery-forge' | 'creative-atelier';
+  readonly label: string;
+  readonly subtitle: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly targetScene: DioramaSceneId;
+  readonly routePath?: '/mission-control' | '/library' | '/providers' | '/focus' | '/creative' | '/social';
+  readonly accent: string;
 }
 
 export interface VillageHotspot {
@@ -71,6 +84,15 @@ export function worldArtUrl(file: string): string {
 }
 
 export const DIORAMA_SCENES: readonly DioramaSceneMeta[] = [
+  {
+    id: 'open-world',
+    label: 'Floating Island Open World',
+    shortLabel: 'Open World',
+    subtitle: 'Cozy HD-2D island connecting Citadel Keep, Guild Square, Forge & Creative Atelier',
+    shortcut: '0',
+    artUrl: worldArtUrl('open-world-mmo.webp'),
+    alt: 'HD-2D floating island open world connecting NW Citadel Keep & Observatory, NE Guild Town Square, SW Refinery Forge & Waterwheel, and SE Creative Atelier & Broadcast Garden via the central Compass Mosaic Plaza',
+  },
   {
     id: 'village',
     label: 'Engineering Village',
@@ -174,6 +196,54 @@ export function resolveSessionArchetype(
   const order: readonly HeroArchetypeId[] = ['implementer', 'architect', 'reviewer', 'security'];
   return getHeroArchetype(order[index % order.length]!);
 }
+
+export const OPEN_WORLD_DISTRICTS: readonly OpenWorldDistrict[] = [
+  {
+    id: 'citadel-observatory',
+    label: 'Citadel Keep & Observatory',
+    subtitle: 'Mission Control, Approvals & Village Grounds',
+    x: 29,
+    y: 26,
+    width: 22,
+    height: 25,
+    targetScene: 'village',
+    routePath: '/mission-control',
+    accent: '#76C7F0',
+  },
+  {
+    id: 'guild-town-square',
+    label: 'Guild Town Square',
+    subtitle: 'Active Project Studio & Live Agent Sessions',
+    x: 68,
+    y: 31,
+    width: 22,
+    height: 25,
+    targetScene: 'studio',
+    accent: '#F0C060',
+  },
+  {
+    id: 'refinery-forge',
+    label: 'Refinery Forge & Waterwheel',
+    subtitle: 'CI Furnace, Merge Anvil & Worktrees',
+    x: 27,
+    y: 67,
+    width: 22,
+    height: 25,
+    targetScene: 'forge',
+    accent: '#F59E42',
+  },
+  {
+    id: 'creative-atelier',
+    label: 'Creative Atelier & Garden',
+    subtitle: 'Film, Sound, Design & Social Broadcast',
+    x: 73,
+    y: 66,
+    width: 22,
+    height: 25,
+    targetScene: 'creative-studio',
+    accent: '#F472B6',
+  },
+] as const;
 
 export const VILLAGE_HOTSPOTS: readonly VillageHotspot[] = [
   {
@@ -298,20 +368,31 @@ export function resolvePersonStudioScenes(
   studioBindings?: readonly string[] | null,
   role?: string | null,
 ): DioramaSceneId[] {
-  const scenes = new Set<DioramaSceneId>();
+  const scenes = new Set<DioramaSceneId>(['open-world']);
+  let explicitCount = 0;
   for (const raw of studioBindings ?? []) {
     const token = raw.trim().toLowerCase();
     if (!token) continue;
-    if (token === 'village' || token === 'engineering-village') scenes.add('village');
-    else if (token === 'studio' || token === 'guild-studio' || token === 'engineering') scenes.add('studio');
-    else if (token === 'forge' || token === 'refinery-forge') scenes.add('forge');
-    else if (token === 'creative-studio' || token === 'social-studio' || token === 'creative' || token === 'social') {
+    if (token === 'open-world' || token === 'island') {
+      scenes.add('open-world');
+      explicitCount += 1;
+    } else if (token === 'village' || token === 'engineering-village') {
+      scenes.add('village');
+      explicitCount += 1;
+    } else if (token === 'studio' || token === 'guild-studio' || token === 'engineering') {
+      scenes.add('studio');
+      explicitCount += 1;
+    } else if (token === 'forge' || token === 'refinery-forge') {
+      scenes.add('forge');
+      explicitCount += 1;
+    } else if (token === 'creative-studio' || token === 'social-studio' || token === 'creative' || token === 'social') {
       scenes.add('creative-studio');
+      explicitCount += 1;
     }
   }
-  if (scenes.size > 0) return [...scenes];
+  if (explicitCount > 0) return [...scenes];
 
-  // Fallback by role when explicit studio_bindings are unset: always visible on village grounds + role room
+  // Fallback by role when explicit studio_bindings are unset: visible on open-world, village grounds + role room
   scenes.add('village');
   const lower = (role ?? '').toLowerCase();
   if (/creative|director|social|media|video|audio|brand|community|edit|motion/.test(lower)) {

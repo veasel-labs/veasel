@@ -1,0 +1,368 @@
+module main
+
+import db.sqlite
+import json2
+import time
+import veb
+
+const max_automation_body_bytes = 64 * 1024
+
+pub struct Automation {
+pub:
+	id           string
+	project_id   string @[json: 'project_id']
+	name         string
+	schedule     string
+	trigger_kind string @[json: 'trigger_kind']
+	prompt       string
+	preset_id    string @[json: 'preset_id']
+	enabled      bool
+	last_run_at  i64 @[json: 'last_run_at']
+	updated_at   i64 @[json: 'updated_at']
+}
+
+pub struct AutomationInput {
+pub:
+	id           string @[omitempty]
+	project_id   string @[json: 'project_id'; omitempty]
+	name         string
+	schedule     string @[omitempty]
+	trigger_kind string @[json: 'trigger_kind'; omitempty]
+	prompt       string @[omitempty]
+	preset_id    string @[json: 'preset_id'; omitempty]
+	enabled      ?bool  @[omitempty]
+}
+
+pub struct AutomationRun {
+pub:
+	id            string
+	automation_id string @[json: 'automation_id']
+	project_id    string @[json: 'project_id']
+	status        string
+	summary       string
+	artifact_path string @[json: 'artifact_path']
+	started_at    i64    @[json: 'started_at']
+	finished_at   i64    @[json: 'finished_at']
+}
+
+pub struct AutomationListResponse {
+pub:
+	ok          bool
+	automations []Automation
+}
+
+pub struct AutomationResponse {
+pub:
+	ok         bool
+	automation Automation
+}
+
+pub struct AutomationRunResponse {
+pub:
+	ok         bool
+	automation Automation
+	run        AutomationRun
+}
+
+pub struct AutomationRunsResponse {
+pub:
+	ok   bool
+	runs []AutomationRun
+}
+
+fn automation_from_row(row sqlite.Row) Automation {
+	return Automation{
+		id:           row.val(0)
+		project_id:   row.val(1)
+		name:         row.val(2)
+		schedule:     row.val(3)
+		trigger_kind: row.val(4)
+		prompt:       row.val(5)
+		preset_id:    row.val(6)
+		enabled:      row.val(7) == '1'
+		last_run_at:  row.val(8).i64()
+		updated_at:   row.val(9).i64()
+	}
+}
+
+fn automation_run_from_row(row sqlite.Row) AutomationRun {
+	return AutomationRun{
+		id:            row.val(0)
+		automation_id: row.val(1)
+		project_id:    row.val(2)
+		status:        row.val(3)
+		summary:       row.val(4)
+		artifact_path: row.val(5)
+		started_at:    row.val(6).i64()
+		finished_at:   row.val(7).i64()
+	}
+}
+
+fn (mut store Store) list_automations(project_id string) ![]Automation {
+	norm_pid := project_id.trim_space().to_lower()
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := if norm_pid.len > 0 {
+		store.db.exec_param('SELECT id, project_id, name, schedule, trigger_kind, prompt, preset_id, enabled, last_run_at, updated_at FROM automations WHERE project_id = ? ORDER BY name ASC, id ASC',
+			norm_pid)!
+	} else {
+		store.db.exec('SELECT id, project_id, name, schedule, trigger_kind, prompt, preset_id, enabled, last_run_at, updated_at FROM automations ORDER BY name ASC, id ASC')!
+	}
+	mut out := []Automation{cap: rows.len}
+	for row in rows {
+		out << automation_from_row(row)
+	}
+	return out
+}
+
+fn (mut store Store) get_automation(id string) !Automation {
+	norm := normalize_clean_slate_slug(id)
+	if norm.len == 0 {
+		return error('automation id is required')
+	}
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param('SELECT id, project_id, name, schedule, trigger_kind, prompt, preset_id, enabled, last_run_at, updated_at FROM automations WHERE id = ?',
+		norm)!
+	if rows.len != 1 {
+		return error('automation not found')
+	}
+	return automation_from_row(rows[0])
+}
+
+fn (mut store Store) upsert_automation(input AutomationInput, force_id string) !Automation {
+	name := input.name.trim_space()
+	if name.len == 0 {
+		return error('automation name is required')
+	}
+	raw_id := if force_id.trim_space().len > 0 {
+		force_id
+	} else if input.id.trim_space().len > 0 {
+		input.id
+	} else {
+		name
+	}
+	id := normalize_clean_slate_slug(raw_id)
+	if id.len == 0 {
+		return error('automation id must contain alphanumeric characters')
+	}
+	trigger_kind := if input.trigger_kind.trim_space().len > 0 {
+		input.trigger_kind.trim_space().to_lower()
+	} else if input.schedule.trim_space().len > 0 {
+		'cron'
+	} else {
+		'manual'
+	}
+	if trigger_kind !in ['manual', 'cron', 'git', 'ci', 'pr', 'webhook'] {
+		return error('invalid trigger_kind "${trigger_kind}"')
+	}
+	enabled := input.enabled or { true }
+	enabled_int := if enabled { '1' } else { '0' }
+	project_id := input.project_id.trim_space().to_lower()
+	preset_id := normalize_clean_slate_slug(input.preset_id)
+	schedule := input.schedule.trim_space()
+	prompt := input.prompt.trim_space()
+	now_unix := time.utc().unix()
+	mut prev_last_run := i64(0)
+	if existing := store.get_automation(id) {
+		prev_last_run = existing.last_run_at
+	}
+	store.mu.lock()
+	_ = store.db.exec_param_many('INSERT INTO automations (id, project_id, name, schedule, trigger_kind, prompt, preset_id, enabled, last_run_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			project_id = excluded.project_id,
+			name = excluded.name,
+			schedule = excluded.schedule,
+			trigger_kind = excluded.trigger_kind,
+			prompt = excluded.prompt,
+			preset_id = excluded.preset_id,
+			enabled = excluded.enabled,
+			updated_at = excluded.updated_at',
+		[id, project_id, name, schedule, trigger_kind, prompt, preset_id, enabled_int,
+			prev_last_run.str(), now_unix.str()])!
+	store.mu.unlock()
+	return Automation{
+		id:           id
+		project_id:   project_id
+		name:         name
+		schedule:     schedule
+		trigger_kind: trigger_kind
+		prompt:       prompt
+		preset_id:    preset_id
+		enabled:      enabled
+		last_run_at:  prev_last_run
+		updated_at:   now_unix
+	}
+}
+
+fn (mut store Store) delete_automation(id string) !bool {
+	norm := normalize_clean_slate_slug(id)
+	if norm.len == 0 {
+		return error('automation id is required')
+	}
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	_ = store.db.exec_param('DELETE FROM automations WHERE id = ?', norm)!
+	return store.db.get_affected_rows_count() > 0
+}
+
+fn (mut store Store) trigger_automation_run(id string) !(Automation, AutomationRun) {
+	auto := store.get_automation(id)!
+	now_unix := time.utc().unix()
+	run_id := 'run-${auto.id}-${now_unix}-${time.ticks()}'
+	summary := 'Triggered automation "${auto.name}" (${auto.trigger_kind})'
+	store.mu.lock()
+	_ = store.db.exec_param_many('INSERT INTO automation_runs (id, automation_id, project_id, status, summary, artifact_path, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+		[run_id, auto.id, auto.project_id, 'queued', summary, '', now_unix.str(), '0'])!
+	_ = store.db.exec_param_many('UPDATE automations SET last_run_at = ?, updated_at = ? WHERE id = ?',
+		[now_unix.str(), now_unix.str(), auto.id])!
+	store.mu.unlock()
+	updated_auto := Automation{
+		...auto
+		last_run_at: now_unix
+		updated_at:  now_unix
+	}
+	run := AutomationRun{
+		id:            run_id
+		automation_id: auto.id
+		project_id:    auto.project_id
+		status:        'queued'
+		summary:       summary
+		artifact_path: ''
+		started_at:    now_unix
+		finished_at:   0
+	}
+	return updated_auto, run
+}
+
+fn (mut store Store) list_automation_runs(automation_id string, limit int) ![]AutomationRun {
+	norm := normalize_clean_slate_slug(automation_id)
+	if norm.len == 0 {
+		return error('automation id is required')
+	}
+	cap_limit := if limit > 0 && limit <= 100 { limit } else { 20 }
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param_many('SELECT id, automation_id, project_id, status, summary, artifact_path, started_at, finished_at FROM automation_runs WHERE automation_id = ? ORDER BY started_at DESC, id DESC LIMIT ?',
+		[norm, cap_limit.str()])!
+	mut out := []AutomationRun{cap: rows.len}
+	for row in rows {
+		out << automation_run_from_row(row)
+	}
+	return out
+}
+
+// --- Automations HTTP Routes ---
+
+@['/v1/automations'; get]
+pub fn (app &App) list_automations_route(mut ctx Context) veb.Result {
+	project_id := ctx.query['project_id'] or { '' }
+	mut store := app.store
+	items := store.list_automations(project_id) or {
+		return json_server_error(mut ctx, 'Unable to list automations')
+	}
+	return ctx.json(AutomationListResponse{
+		ok:          true
+		automations: items
+	})
+}
+
+@['/v1/automations'; post]
+pub fn (app &App) create_automation_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_automation_body_bytes {
+		return json_request_error(mut ctx, 'Automation payload exceeds 64 KiB limit')
+	}
+	input := json2.decode[AutomationInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected automation JSON')
+	}
+	mut store := app.store
+	saved := store.upsert_automation(input, '') or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(AutomationResponse{
+		ok:         true
+		automation: saved
+	})
+}
+
+@['/v1/automations/:id'; get]
+pub fn (app &App) get_automation_route(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	item := store.get_automation(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'automation not found'
+		})
+	}
+	return ctx.json(AutomationResponse{
+		ok:         true
+		automation: item
+	})
+}
+
+@['/v1/automations/:id'; put]
+pub fn (app &App) update_automation_route(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > max_automation_body_bytes {
+		return json_request_error(mut ctx, 'Automation payload exceeds 64 KiB limit')
+	}
+	input := json2.decode[AutomationInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected automation JSON')
+	}
+	mut store := app.store
+	saved := store.upsert_automation(input, id) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(AutomationResponse{
+		ok:         true
+		automation: saved
+	})
+}
+
+@['/v1/automations/:id'; delete]
+pub fn (app &App) delete_automation_route(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	deleted := store.delete_automation(id) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	if !deleted {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'automation not found'
+		})
+	}
+	return ctx.json({
+		'ok':      'true'
+		'deleted': normalize_clean_slate_slug(id)
+	})
+}
+
+@['/v1/automations/:id/run'; post]
+pub fn (app &App) run_automation_route(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	auto, run := store.trigger_automation_run(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: err.msg()
+		})
+	}
+	return ctx.json(AutomationRunResponse{
+		ok:         true
+		automation: auto
+		run:        run
+	})
+}
+
+@['/v1/automations/:id/runs'; get]
+pub fn (app &App) list_automation_runs_route(mut ctx Context, id string) veb.Result {
+	limit := (ctx.query['limit'] or { '20' }).int()
+	mut store := app.store
+	runs := store.list_automation_runs(id, limit) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(AutomationRunsResponse{
+		ok:   true
+		runs: runs
+	})
+}

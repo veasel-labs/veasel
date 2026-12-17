@@ -100,9 +100,10 @@ function workspaceLabelOf(workspacePath: string): string {
 
 function parseSceneParam(raw: string | null, focusProject: string | null): DioramaSceneId {
   if (raw === 'creative') return 'creative-studio';
+  if (raw === 'island' || raw === 'open-world') return 'open-world';
   if (raw === 'studio' || raw === 'forge' || raw === 'village' || raw === 'creative-studio') return raw;
   if (focusProject) return 'studio';
-  return 'village';
+  return 'open-world';
 }
 
 function WorldStudiosSync({
@@ -178,6 +179,8 @@ export default function WorldView() {
   useEffect(() => {
     if (sceneParam === 'creative') {
       setScene('creative-studio');
+    } else if (sceneParam === 'island' || sceneParam === 'open-world') {
+      setScene('open-world');
     } else if (
       sceneParam === 'village' ||
       sceneParam === 'studio' ||
@@ -516,12 +519,12 @@ export default function WorldView() {
       setTableViewOpen(false);
       return;
     }
-    if (scene !== 'village') {
-      setScene('village');
+    if (scene !== 'open-world') {
+      setScene('open-world');
     }
   }, [detailOpen, goBackFromDetail, selection, tableViewOpen, scene]);
 
-  useWorldDetailEscape(handleEscape, detailOpen || Boolean(selection) || tableViewOpen || scene !== 'village');
+  useWorldDetailEscape(handleEscape, detailOpen || Boolean(selection) || tableViewOpen || scene !== 'open-world');
 
   const handleSelectScene = useCallback((next: DioramaSceneId) => {
     setScene(next);

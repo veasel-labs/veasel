@@ -505,4 +505,38 @@ describe('ApiClient', () => {
       'GET /api/v1/loops',
     ]);
   });
+
+  it('calls Clean-Slate SQLite Presets, Project Memories, Automations, Manifest, and GC routes', async () => {
+    const api = client({ ok: true, presets: [], memories: [], automations: [], runs: [] });
+    await api.listPresets();
+    await api.seedDefaultPresets();
+    await api.listProjectMemories('veasel');
+    await api.searchProjectMemories('veasel', 'sqlite', 10);
+    await api.createProjectMemory('veasel', { title: 'Rule', body_md: 'Use SQLite', kind: 'decision' });
+    await api.updateProjectMemorySettings('veasel', { memory_enabled: true, memory_file_sync: true });
+    await api.listAutomations();
+    await api.runAutomation('auto-1');
+    await api.exportManifest();
+    await api.applyManifest({
+      schema_version: 1,
+      project_groups: [],
+      projects: [],
+      presets: [],
+      automations: [],
+    });
+    await api.runArtifactGc({ days: 7 });
+    expect(calls.map((call) => `${call.init?.method} ${new URL(call.url).pathname}`)).toEqual([
+      'GET /api/v1/presets',
+      'POST /api/v1/presets/seed-defaults',
+      'GET /api/v1/projects/veasel/memories',
+      'GET /api/v1/projects/veasel/memories/search',
+      'POST /api/v1/projects/veasel/memories',
+      'PATCH /api/v1/projects/veasel/memory-settings',
+      'GET /api/v1/automations',
+      'POST /api/v1/automations/auto-1/run',
+      'GET /api/v1/manifest/export',
+      'POST /api/v1/manifest/apply',
+      'POST /api/v1/gc',
+    ]);
+  });
 });

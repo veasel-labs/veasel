@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Button,
+  ButtonRow,
   ConfirmAction,
   EmptyState,
   ErrorState,
@@ -15,7 +17,10 @@ import {
   Stack,
   StatusBadge,
   Table,
+  TextInput,
 } from '../../ui';
+import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
+import type { ArtifactGCResult, ManifestApplyResult } from '../../lib/api/contracts';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
   authStatusLabel,
@@ -71,6 +76,84 @@ export default function ProvidersView() {
     queryKey: ['veasel', 'mcp-servers', context.workspace],
     queryFn: () => veaselGet<McpCatalog>(mcpPath(context.workspace)),
     retry: false,
+  });
+
+  // --- Workspace Manifest & Cache GC ---
+  const [manifestYaml, setManifestYaml] = useState<string>('');
+  const [manifestJsonInput, setManifestJsonInput] = useState<string>('');
+  const [manifestNotice, setManifestNotice] = useState<string | null>(null);
+  const [gcResult, setGcResult] = useState<ArtifactGCResult | null>(null);
+
+  const exportManifestMutation = useMutation({
+    mutationFn: async () => {
+      const base = resolveVeaselBackendUrl();
+      const res = await fetch(`${base}/v1/manifest/export?format=yaml`);
+      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      return res.text();
+    },
+    onSuccess: (yaml) => {
+      setManifestYaml(yaml);
+      setManifestNotice('Exported veasel.manifest.yaml from local SQLite store.');
+      if (typeof window !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          const blob = new Blob([yaml], { type: 'text/yaml;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'veasel.manifest.yaml';
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch {
+          // Download helper is best-effort in headless test environments.
+        }
+      }
+    },
+    onError: (err) => {
+      setManifestNotice(err instanceof Error ? err.message : 'Unable to export manifest.');
+    },
+  });
+
+  const applyManifestMutation = useMutation({
+    mutationFn: async () => {
+      const base = resolveVeaselBackendUrl();
+      let payloadText = manifestJsonInput.trim();
+      if (!payloadText) {
+        const exportRes = await fetch(`${base}/v1/manifest/export`);
+        if (!exportRes.ok) throw new Error(`Unable to read current manifest (HTTP ${exportRes.status})`);
+        payloadText = await exportRes.text();
+      }
+      const res = await fetch(`${base}/v1/manifest/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payloadText,
+      });
+      if (!res.ok) throw new Error(`Apply failed (HTTP ${res.status})`);
+      return (await res.json()) as ManifestApplyResult;
+    },
+    onSuccess: (result) => {
+      setManifestNotice(
+        `Applied manifest: ${result.projects} projects, ${result.presets} presets, ${result.automations} automations, ${result.project_groups} groups.`,
+      );
+    },
+    onError: (err) => {
+      setManifestNotice(err instanceof Error ? err.message : 'Unable to apply manifest.');
+    },
+  });
+
+  const runGcMutation = useMutation({
+    mutationFn: async () => {
+      const base = resolveVeaselBackendUrl();
+      const res = await fetch(`${base}/v1/gc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) throw new Error(`Artifact GC failed (HTTP ${res.status})`);
+      return (await res.json()) as ArtifactGCResult;
+    },
+    onSuccess: (result) => {
+      setGcResult(result);
+    },
   });
   const refresh = () => {
     void executionPolicy.refetch();
@@ -538,6 +621,79 @@ export default function ProvidersView() {
             {toggleMcp.error.message}
           </p>
         ) : null}
+
+        <Panel
+          title="Workspace Manifest & Cache GC"
+          meta="Portable clean-slate SQLite state (veasel.manifest.yaml) & local artifact cache cleanup"
+        >
+          <div className={styles.policyLayout} data-testid="workspace-manifest-gc-card">
+            <ButtonRow>
+              <Button
+                size="sm"
+                variant="primary"
+                busy={exportManifestMutation.isPending}
+                onClick={() => exportManifestMutation.mutate()}
+              >
+                Export Manifest (veasel.manifest.yaml)
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                busy={applyManifestMutation.isPending}
+                onClick={() => applyManifestMutation.mutate()}
+              >
+                Apply Manifest
+              </Button>
+              <Button size="sm" variant="ghost" busy={runGcMutation.isPending} onClick={() => runGcMutation.mutate()}>
+                Run Artifact GC (veasel gc)
+              </Button>
+            </ButtonRow>
+
+            <Field
+              label="Optional manifest JSON payload to apply"
+              hint="Leave blank to re-apply the current exported manifest JSON, or paste a CleanSlateManifest JSON object."
+            >
+              {(control) => (
+                <TextInput
+                  {...control}
+                  mono
+                  value={manifestJsonInput}
+                  placeholder='{"schema_version":1,"project_groups":[],"projects":[],"presets":[],"automations":[]}'
+                  onChange={(event) => setManifestJsonInput(event.target.value)}
+                />
+              )}
+            </Field>
+
+            {manifestNotice ? (
+              <p className={styles.summary} role="status">
+                {manifestNotice}
+              </p>
+            ) : null}
+
+            {manifestYaml ? (
+              <pre className={styles.summary} style={{ whiteSpace: 'pre-wrap', maxHeight: 200, overflow: 'auto' }}>
+                {manifestYaml}
+              </pre>
+            ) : null}
+
+            {runGcMutation.isError ? (
+              <p className={styles.notice} role="alert">
+                {runGcMutation.error instanceof Error ? runGcMutation.error.message : 'Artifact GC failed.'}
+              </p>
+            ) : null}
+
+            {gcResult ? (
+              <KeyValue
+                items={[
+                  { label: 'Deleted files', value: String(gcResult.deleted_files) },
+                  { label: 'Reclaimed bytes', value: `${gcResult.reclaimed_bytes} B` },
+                  { label: 'TTL window', value: `${gcResult.days} days` },
+                  { label: 'Cache dir', value: <Mono>{gcResult.cache_dir}</Mono> },
+                ]}
+              />
+            ) : null}
+          </div>
+        </Panel>
         <p className={styles.footnote}>
           An enabled MCP configuration is available to new sessions; it does not mean the server is running or trusted
           by an active session. Imported project files remain read-only.

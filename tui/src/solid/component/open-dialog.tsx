@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import type { ApiProjectSummary } from "../../api-client"
 import type { useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import type { SolidSessionEntry } from "./session-list-dialog"
@@ -32,6 +33,37 @@ export function demoOpenProjects(): SolidOpenProject[] {
     { id: "veasel", name: "veasel", path: "~/veasel" },
     { id: "workspace", name: "ai-workspace", path: "~/.ai-workspace" },
   ]
+}
+
+export function mapApiProjectsToOpenProjects(items: readonly ApiProjectSummary[]): SolidOpenProject[] {
+  const out: SolidOpenProject[] = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    const id = (item.id || item.name || "").trim()
+    const name = (item.name || item.id || "").trim()
+    const path = (item.target || item.directories?.[0] || name).trim()
+    if (!id || !name || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name, path })
+  }
+  return out
+}
+
+/**
+ * Query `/v1/projects` via the TUI API client with graceful offline fallback.
+ */
+export async function fetchOpenProjects(
+  api?: { listProjects?: () => Promise<ApiProjectSummary[]> } | null,
+  fallback: SolidOpenProject[] = [],
+): Promise<SolidOpenProject[]> {
+  if (!api?.listProjects) return fallback
+  try {
+    const listed = await api.listProjects()
+    const mapped = mapApiProjectsToOpenProjects(listed)
+    return mapped.length > 0 ? mapped : fallback
+  } catch {
+    return fallback
+  }
 }
 
 export function demoOpenWorktrees(): SolidOpenWorktree[] {
@@ -157,6 +189,16 @@ export function openOpenDialog(
             const project = props.projects.find((item) => item.id === projectId)
             const worktrees = props.worktreesByProject[projectId] ?? []
             if (!project) return
+            if (worktrees.length === 0) {
+              dialog.clear()
+              props.onOpenWorktree({
+                id: project.id,
+                name: project.name,
+                path: project.path,
+                projectId: project.id,
+              })
+              return
+            }
             dialog.push(() => (
               <OpenWorktreesPane
                 project={project}

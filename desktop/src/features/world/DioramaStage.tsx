@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent,
+  type RefObject,
+} from 'react';
 import { Link } from 'react-router';
 import {
   CREATIVE_STUDIO_WORKSTATIONS,
@@ -25,12 +34,17 @@ import {
   type WorldDioramaSnapshot,
 } from './dioramaTypes';
 import {
-  createInitialNpcMotionState,
-  effectiveNpcVisualState,
-  stepNpcMotionState,
-  type NpcActorDescriptor,
-  type NpcMotionState,
-} from './npcMovement';
+  commandNpcWalkTo,
+  computeGroundShadowScale,
+  createWorldPhysicsState,
+  physicsToVisualState,
+  stepWorldPhysics,
+  syncWorldPhysicsActors,
+  triggerNpcHop,
+  type NpcPhysicsState,
+  type PhysicsActorInput,
+  type WorldPhysicsState,
+} from './worldPhysicsEngine';
 import { WorldNpcCharacter } from './WorldNpcCharacter';
 import styles from './worldDiorama.module.css';
 
@@ -55,53 +69,214 @@ export interface DioramaStageProps {
   onSelectStandbyNpc?: (personId: string, scene: DioramaSceneId) => void;
 }
 
-function useNpcPatrol(scene: DioramaSceneId, actors: readonly NpcActorDescriptor[]): Record<string, NpcMotionState> {
-  const actorKey = actors.map((a) => `${a.id}:${a.scene}:${a.homeWaypointId ?? ''}:${a.baseState}`).join('|');
+function renderPhysicsCanvas(canvas: HTMLCanvasElement | null, world: WorldPhysicsState) {
+  if (!canvas) return;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext('2d');
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) return;
 
-  const [motionById, setMotionById] = useState<Record<string, NpcMotionState>>(() => {
-    const initial: Record<string, NpcMotionState> = {};
-    for (const actor of actors) {
-      initial[actor.id] = createInitialNpcMotionState(actor);
+  const width = canvas.clientWidth || 960;
+  const height = canvas.clientHeight || 540;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const targetW = Math.max(1, Math.floor(width * dpr));
+  const targetH = Math.max(1, Math.floor(height * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  // 1. Glowing isometric ground click ripples
+  for (const ripple of world.ripples) {
+    const t = Math.min(1, ripple.age / ripple.maxAge);
+    const alpha = Math.max(0, 1 - t);
+    const cx = (ripple.x / 100) * width;
+    const cy = (ripple.y / 100) * height;
+    const rx = 8 + t * 28;
+    const ry = rx * 0.46;
+
+    ctx.save();
+    ctx.strokeStyle = ripple.color;
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.lineWidth = Math.max(1, 2.4 * (1 - t * 0.5));
+    ctx.shadowColor = ripple.color;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner accent ring
+    if (t < 0.65) {
+      ctx.globalAlpha = (1 - t / 0.65) * 0.55;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.52, ry * 0.52, 0, 0, Math.PI * 2);
+      ctx.stroke();
     }
-    return initial;
-  });
+    ctx.restore();
+  }
 
-  useEffect(() => {
-    setMotionById((prev) => {
-      const next: Record<string, NpcMotionState> = {};
-      for (const actor of actors) {
-        const existing = prev[actor.id];
-        if (existing && existing.scene === actor.scene) {
-          next[actor.id] = existing;
-        } else {
-          next[actor.id] = createInitialNpcMotionState(actor);
-        }
+  // 2. Gravity-driven physics particles
+  for (const p of world.particles) {
+    const progress = p.life / p.maxLife;
+    const fade = progress < 0.15 ? progress / 0.15 : Math.max(0, 1 - (progress - 0.15) / 0.85);
+    const px = (p.x / 100) * width;
+    const py = (p.y / 100) * height - p.z * 0.9;
+
+    ctx.save();
+    ctx.globalAlpha = fade * (p.kind === 'dust' ? 0.55 : 0.9);
+
+    if (p.kind === 'music-note') {
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 6;
+      ctx.font = `bold ${Math.round(p.size * 3.4)}px sans-serif`;
+      ctx.fillText('♪', px, py);
+    } else if (p.kind === 'creative-sparkle' || p.kind === 'star-mote') {
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 7;
+      const r = p.size;
+      ctx.beginPath();
+      ctx.moveTo(px, py - r * 1.4);
+      ctx.lineTo(px + r * 0.5, py - r * 0.5);
+      ctx.lineTo(px + r * 1.4, py);
+      ctx.lineTo(px + r * 0.5, py + r * 0.5);
+      ctx.lineTo(px, py + r * 1.4);
+      ctx.lineTo(px - r * 0.5, py + r * 0.5);
+      ctx.lineTo(px - r * 1.4, py);
+      ctx.lineTo(px - r * 0.5, py - r * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    } else if (p.kind === 'code-mote') {
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 5;
+      ctx.fillRect(px - p.size * 0.6, py - p.size * 0.6, p.size * 1.2, p.size * 1.2);
+    } else {
+      ctx.fillStyle = p.color;
+      if (p.kind === 'forge-spark') {
+        ctx.shadowColor = '#f97316';
+        ctx.shadowBlur = 7;
       }
-      return next;
-    });
+      ctx.beginPath();
+      ctx.arc(px, py, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function useWorldPhysics(
+  scene: DioramaSceneId,
+  actors: readonly PhysicsActorInput[],
+  canvasRef: RefObject<HTMLCanvasElement | null>,
+) {
+  const actorKey = actors.map((a) => `${a.id}:${a.scene}:${a.homeWaypointId ?? ''}:${a.baseState}`).join('|');
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => isReducedMotionActive());
+
+  const worldRef = useRef<WorldPhysicsState>(createWorldPhysicsState(scene, actors));
+  const [npcsById, setNpcsById] = useState<Record<string, NpcPhysicsState>>(() => worldRef.current.npcs);
+
+  useEffect(() => {
+    const sync = () => setReducedMotion(isReducedMotionActive());
+    sync();
+
+    const mql = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    mql?.addEventListener?.('change', sync);
+
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(sync) : null;
+    if (observer && document.documentElement) {
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-motion'] });
+    }
+    if (observer && document.body) {
+      observer.observe(document.body, { attributes: true, attributeFilter: ['data-motion'] });
+    }
+
+    return () => {
+      mql?.removeEventListener?.('change', sync);
+      observer?.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    worldRef.current = syncWorldPhysicsActors(worldRef.current, scene, actors);
+    setNpcsById(worldRef.current.npcs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, actorKey]);
 
   useEffect(() => {
-    if (actors.length === 0 || isReducedMotionActive()) return;
-    const tickMs = 120;
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (isReducedMotionActive()) return;
-      setMotionById((prev) => {
-        const next: Record<string, NpcMotionState> = {};
-        for (const actor of actors) {
-          const current = prev[actor.id] ?? createInitialNpcMotionState(actor);
-          next[actor.id] = stepNpcMotionState(current, actor, tickMs);
-        }
-        return next;
-      });
-    }, tickMs);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scene, actorKey]);
+    if (reducedMotion || actors.length === 0) return;
 
-  return motionById;
+    let rafId = 0;
+    let lastTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let lastFlush = lastTime;
+
+    const tick = (now: number) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        lastTime = now;
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      if (isReducedMotionActive()) {
+        return;
+      }
+
+      const dtSec = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+
+      worldRef.current = stepWorldPhysics(worldRef.current, actors, dtSec, { reducedMotion: false });
+      renderPhysicsCanvas(canvasRef.current, worldRef.current);
+
+      if (now - lastFlush >= 33) {
+        lastFlush = now;
+        setNpcsById(worldRef.current.npcs);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reducedMotion, scene, actorKey]);
+
+  const triggerHop = useCallback(
+    (npcId: string) => {
+      if (isReducedMotionActive()) return;
+      worldRef.current = triggerNpcHop(worldRef.current, npcId, 'wave');
+      setNpcsById(worldRef.current.npcs);
+      renderPhysicsCanvas(canvasRef.current, worldRef.current);
+    },
+    [canvasRef],
+  );
+
+  const commandWalkTo = useCallback(
+    (xPct: number, yPct: number, preferredNpcId?: string | null) => {
+      const rippleColor =
+        scene === 'forge'
+          ? '#f97316'
+          : scene === 'creative-studio'
+            ? '#f472b6'
+            : scene === 'studio'
+              ? '#38bdf8'
+              : '#f2c16b';
+      const result = commandNpcWalkTo(worldRef.current, xPct, yPct, preferredNpcId, rippleColor);
+      worldRef.current = result.world;
+      setNpcsById(worldRef.current.npcs);
+      if (!isReducedMotionActive()) {
+        renderPhysicsCanvas(canvasRef.current, worldRef.current);
+      }
+      return result.commandedNpcId;
+    },
+    [canvasRef, scene],
+  );
+
+  return { npcsById, reducedMotion, triggerHop, commandWalkTo };
 }
 
 function villageHomeForAgent(agent: LiveAgentSeat): VillageHotspot['id'] | 'village-square' {
@@ -255,8 +430,8 @@ export function DioramaStage({
   const sceneStandbyNpcs = useMemo(() => standbyNpcs.filter((npc) => npc.scenes.includes(scene)), [standbyNpcs, scene]);
 
   // Build deterministic actor descriptors for the currently active room
-  const sceneActors = useMemo<NpcActorDescriptor[]>(() => {
-    const list: NpcActorDescriptor[] = [];
+  const sceneActors = useMemo<PhysicsActorInput[]>(() => {
+    const list: PhysicsActorInput[] = [];
 
     if (scene === 'village') {
       agents.forEach((agent, idx) => {
@@ -343,12 +518,46 @@ export function DioramaStage({
     return list;
   }, [scene, agents, seatedBySlot, slotByAgentId, forgeAgents, creativeSeatedByDesk, sceneStandbyNpcs]);
 
-  const motionById = useNpcPatrol(scene, sceneActors);
+  const stageFrameRef = useRef<HTMLDivElement | null>(null);
+  const physicsCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const {
+    npcsById: motionById,
+    reducedMotion,
+    triggerHop,
+    commandWalkTo,
+  } = useWorldPhysics(scene, sceneActors, physicsCanvasRef);
+
+  const selectedNpcActorId = useMemo(() => {
+    if (!selection) return null;
+    if (selection.kind === 'agent') return `agent:${selection.sessionId}`;
+    if (selection.kind === 'creative-seat') return `creative:${selection.seatId}`;
+    if (selection.kind === 'standby-npc') return `standby:${selection.personId}`;
+    return null;
+  }, [selection]);
+
+  const handleFloorPointerDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('button, a, input, textarea, select, [role="button"]')) {
+        return;
+      }
+      const frame = stageFrameRef.current;
+      if (!frame) return;
+      const rect = frame.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const xPct = ((event.clientX - rect.left) / rect.width) * 100;
+      const yPct = ((event.clientY - rect.top) / rect.height) * 100;
+      commandWalkTo(xPct, yPct, selectedNpcActorId);
+    },
+    [commandWalkTo, selectedNpcActorId],
+  );
 
   const renderStandbyNpc = (npc: StandbyNpcSeat, idx: number) => {
-    const actor = sceneActors.find((a) => a.id === `standby:${npc.id}`);
-    const motion = motionById[`standby:${npc.id}`];
-    const visualState = motion && actor ? effectiveNpcVisualState(motion, actor.baseState) : 'idle';
+    const actorId = `standby:${npc.id}`;
+    const actor = sceneActors.find((a) => a.id === actorId);
+    const motion = motionById[actorId];
+    const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
     const selected = selection?.kind === 'standby-npc' && selection.personId === npc.id;
     const x = motion?.x ?? (scene === 'village' ? 24 + (idx % 4) * 14 : 34 + (idx % 3) * 14);
     const y = motion?.y ?? (scene === 'village' ? 62 : 58);
@@ -369,10 +578,19 @@ export function DioramaStage({
             '--hero-accent': npc.appearance.accent,
           } as CSSProperties
         }
-        onClick={() => onSelectStandbyNpc?.(npc.id, scene)}
+        onClick={(e) => {
+          e.stopPropagation();
+          triggerHop(actorId);
+          onSelectStandbyNpc?.(npc.id, scene);
+        }}
         aria-pressed={selected}
         aria-label={`${npc.name} (${npc.role}, Standby · Idle)`}
       >
+        {motion?.banterText ? (
+          <span className={styles.banterBubble} data-testid={`banter-${npc.id}`}>
+            {motion.banterText}
+          </span>
+        ) : null}
         <span className={styles.speechBubble} data-tone="idle">
           <span className={styles.speechDot} data-tone="idle" aria-hidden="true" />
           <span className={styles.speechText}>Standby · Idle</span>
@@ -384,6 +602,9 @@ export function DioramaStage({
           appearance={npc.appearance}
           state={visualState}
           facing={motion?.facing ?? 'right'}
+          jumpZ={motion?.jumpZ ?? 0}
+          shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
+          emote={motion?.emote ?? null}
           standby
           size="map"
         />
@@ -394,7 +615,12 @@ export function DioramaStage({
 
   return (
     <div className={styles.stageViewport} data-scene={scene} data-testid={`diorama-scene-${scene}`}>
-      <div className={styles.stageCanvasFrame}>
+      <div
+        ref={stageFrameRef}
+        className={styles.stageCanvasFrame}
+        data-testid="diorama-walkable-floor"
+        onPointerDown={handleFloorPointerDown}
+      >
         <img
           src={sceneMeta.artUrl}
           alt={sceneMeta.alt}
@@ -404,6 +630,15 @@ export function DioramaStage({
         />
 
         <DioramaParticles scene={scene} />
+
+        {!reducedMotion ? (
+          <canvas
+            ref={physicsCanvasRef}
+            className={styles.physicsCanvas}
+            aria-hidden="true"
+            data-testid="world-physics-particles"
+          />
+        ) : null}
 
         {/* Subtle warm lantern vignette for depth */}
         <div className={styles.stageVignette} aria-hidden="true" />
@@ -460,9 +695,10 @@ export function DioramaStage({
               const tone = toneForAgentStatus(agent.status, agent.attention.state);
               const statusText = statusLabelForAgent(agent.status, agent.attention.state);
               const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-              const actor = sceneActors.find((a) => a.id === `agent:${agent.id}`);
-              const motion = motionById[`agent:${agent.id}`];
-              const visualState = motion && actor ? effectiveNpcVisualState(motion, actor.baseState) : 'idle';
+              const actorId = `agent:${agent.id}`;
+              const actor = sceneActors.find((a) => a.id === actorId);
+              const motion = motionById[actorId];
+              const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
               const appearance =
                 agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
               const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel);
@@ -482,10 +718,15 @@ export function DioramaStage({
                       '--hero-accent': appearance.accent,
                     } as CSSProperties
                   }
-                  onClick={() => onSelectAgent(agent.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHop(actorId);
+                    onSelectAgent(agent.id);
+                  }}
                   aria-pressed={selected}
                   aria-label={`${agent.title} in Engineering Village (${phrase})`}
                 >
+                  {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
                   <span className={styles.speechBubble} data-tone={tone}>
                     <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
                     <span className={styles.speechText}>{phrase}</span>
@@ -497,6 +738,9 @@ export function DioramaStage({
                     appearance={appearance}
                     state={visualState}
                     facing={motion?.facing ?? 'right'}
+                    jumpZ={motion?.jumpZ ?? 0}
+                    shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
+                    emote={motion?.emote ?? null}
                     size="map"
                   />
                   <span className={styles.agentTokenName}>{agent.title}</span>
@@ -516,9 +760,10 @@ export function DioramaStage({
                 const tone = toneForAgentStatus(agent.status, agent.attention.state);
                 const statusText = statusLabelForAgent(agent.status, agent.attention.state);
                 const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-                const actor = sceneActors.find((a) => a.id === `agent:${agent.id}`);
-                const motion = motionById[`agent:${agent.id}`];
-                const visualState = motion && actor ? effectiveNpcVisualState(motion, actor.baseState) : 'idle';
+                const actorId = `agent:${agent.id}`;
+                const actor = sceneActors.find((a) => a.id === actorId);
+                const motion = motionById[actorId];
+                const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
                 const appearance =
                   agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
                 const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel ?? ws.label);
@@ -538,10 +783,15 @@ export function DioramaStage({
                         '--hero-accent': appearance.accent,
                       } as CSSProperties
                     }
-                    onClick={() => onSelectAgent(agent.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerHop(actorId);
+                      onSelectAgent(agent.id);
+                    }}
                     aria-pressed={selected}
                     aria-label={`${agent.title} at ${ws.label} (${statusText})`}
                   >
+                    {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
                     <span className={styles.speechBubble} data-tone={tone}>
                       <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
                       <span className={styles.speechText}>{phrase}</span>
@@ -553,6 +803,9 @@ export function DioramaStage({
                       appearance={appearance}
                       state={visualState}
                       facing={motion?.facing ?? 'right'}
+                      jumpZ={motion?.jumpZ ?? 0}
+                      shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
+                      emote={motion?.emote ?? null}
                       size="map"
                     />
                     <span className={styles.agentTokenName}>{agent.title}</span>
@@ -586,9 +839,10 @@ export function DioramaStage({
                 const tone = toneForAgentStatus(agent.status, agent.attention.state);
                 const statusText = statusLabelForAgent(agent.status, agent.attention.state);
                 const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-                const actor = sceneActors.find((a) => a.id === `agent:${agent.id}`);
-                const motion = motionById[`agent:${agent.id}`];
-                const visualState = motion && actor ? effectiveNpcVisualState(motion, actor.baseState) : 'idle';
+                const actorId = `agent:${agent.id}`;
+                const actor = sceneActors.find((a) => a.id === actorId);
+                const motion = motionById[actorId];
+                const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
                 const appearance =
                   agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
                 const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel ?? 'Guild Hall Aisle');
@@ -608,10 +862,15 @@ export function DioramaStage({
                         '--hero-accent': appearance.accent,
                       } as CSSProperties
                     }
-                    onClick={() => onSelectAgent(agent.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerHop(actorId);
+                      onSelectAgent(agent.id);
+                    }}
                     aria-pressed={selected}
                     aria-label={`${agent.title} in Guild Studio (${statusText})`}
                   >
+                    {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
                     <span className={styles.speechBubble} data-tone={tone}>
                       <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
                       <span className={styles.speechText}>{phrase}</span>
@@ -623,6 +882,9 @@ export function DioramaStage({
                       appearance={appearance}
                       state={visualState}
                       facing={motion?.facing ?? 'right'}
+                      jumpZ={motion?.jumpZ ?? 0}
+                      shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
+                      emote={motion?.emote ?? null}
                       size="map"
                     />
                     <span className={styles.agentTokenName}>{agent.title}</span>
@@ -702,9 +964,10 @@ export function DioramaStage({
               const tone = toneForAgentStatus(agent.status, agent.attention.state);
               const statusText = statusLabelForAgent(agent.status, agent.attention.state);
               const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-              const actor = sceneActors.find((a) => a.id === `agent:${agent.id}`);
-              const motion = motionById[`agent:${agent.id}`];
-              const visualState = motion && actor ? effectiveNpcVisualState(motion, actor.baseState) : 'idle';
+              const actorId = `agent:${agent.id}`;
+              const actor = sceneActors.find((a) => a.id === actorId);
+              const motion = motionById[actorId];
+              const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
               const appearance =
                 agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
               const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel);
@@ -724,10 +987,15 @@ export function DioramaStage({
                       '--hero-accent': appearance.accent,
                     } as CSSProperties
                   }
-                  onClick={() => onSelectAgent(agent.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHop(actorId);
+                    onSelectAgent(agent.id);
+                  }}
                   aria-pressed={selected}
                   aria-label={`${agent.title} in Refinery Forge (${phrase})`}
                 >
+                  {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
                   <span className={styles.speechBubble} data-tone={tone}>
                     <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
                     <span className={styles.speechText}>{phrase}</span>
@@ -739,6 +1007,9 @@ export function DioramaStage({
                     appearance={appearance}
                     state={visualState}
                     facing={motion?.facing ?? 'right'}
+                    jumpZ={motion?.jumpZ ?? 0}
+                    shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
+                    emote={motion?.emote ?? null}
                     size="map"
                   />
                   <span className={styles.agentTokenName}>{agent.title}</span>
@@ -751,14 +1022,15 @@ export function DioramaStage({
         ) : null}
 
         {scene === 'creative-studio' ? (
-          <div className={styles.hotspotLayer} role="group" aria-label="Creative and Social Studio workstations">
+          <div className={styles.hotspotLayer} role="group" aria-label="Creative Atelier workstations">
             {CREATIVE_STUDIO_WORKSTATIONS.map((ws) => {
               const seat = creativeSeatedByDesk.get(ws.id);
               if (seat) {
                 const selected = selection?.kind === 'creative-seat' && selection.seatId === seat.id;
-                const actor = sceneActors.find((a) => a.id === `creative:${seat.id}`);
-                const motion = motionById[`creative:${seat.id}`];
-                const visualState = motion && actor ? effectiveNpcVisualState(motion, actor.baseState) : 'working';
+                const actorId = `creative:${seat.id}`;
+                const actor = sceneActors.find((a) => a.id === actorId);
+                const motion = motionById[actorId];
+                const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'working';
                 const appearance = seat.appearance ?? appearanceFromArchetype(ws.archetype, seat.accent);
 
                 return (
@@ -777,10 +1049,15 @@ export function DioramaStage({
                         '--hero-accent': appearance.accent,
                       } as CSSProperties
                     }
-                    onClick={() => onSelectCreativeSeat(seat.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerHop(actorId);
+                      onSelectCreativeSeat(seat.id);
+                    }}
                     aria-pressed={selected}
                     aria-label={`${seat.name} (${seat.role}) at ${ws.label} (${seat.status})`}
                   >
+                    {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
                     <span className={styles.speechBubble} data-tone="working">
                       <span className={styles.speechDot} data-tone="working" aria-hidden="true" />
                       <span className={styles.speechText}>
@@ -794,6 +1071,9 @@ export function DioramaStage({
                       appearance={appearance}
                       state={visualState}
                       facing={motion?.facing ?? 'right'}
+                      jumpZ={motion?.jumpZ ?? 0}
+                      shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
+                      emote={motion?.emote ?? null}
                       size="map"
                     />
                     <span className={styles.agentTokenName}>

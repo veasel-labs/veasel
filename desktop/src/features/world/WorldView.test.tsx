@@ -291,26 +291,31 @@ describe('WorldView HD-2D Isometric Diorama', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Connection lost; showing last known workspace data.');
   });
 
-  it('renders Creative & Social Studio workstations with zero fake presence and seats real active TeamworkMembers', async () => {
+  it('renders Creative Atelier map and workstations with zero fake presence and seats real active TeamworkMembers', async () => {
     const user = userEvent.setup();
-    renderWorld('/world?scene=creative-studio');
+    renderWorld('/world?scene=creative');
 
-    expect(screen.getByTestId('diorama-scene-creative-studio')).toBeInTheDocument();
-    expect(screen.getByTestId('creative-workstation-director-desk')).toHaveAttribute(
-      'aria-label',
-      expect.stringContaining("Director's Desk"),
-    );
+    const sceneEl = screen.getByTestId('diorama-scene-creative-studio');
+    expect(sceneEl).toBeInTheDocument();
+    const img = within(sceneEl).getByRole('img');
+    expect(img.getAttribute('src')).toContain('creative-atelier.webp');
+    expect(img.getAttribute('src')).not.toContain('studio.webp');
+
     expect(screen.getByTestId('creative-workstation-edit-suite')).toHaveAttribute(
       'aria-label',
-      expect.stringContaining('Edit Suite'),
+      expect.stringContaining('Video & Color Bay'),
     );
     expect(screen.getByTestId('creative-workstation-motion-sound-booth')).toHaveAttribute(
       'aria-label',
-      expect.stringContaining('Motion & Sound Booth'),
+      expect.stringContaining('Sound & Foley Booth'),
+    );
+    expect(screen.getByTestId('creative-workstation-director-desk')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Design Workbench'),
     );
     expect(screen.getByTestId('creative-workstation-social-dispatch-desk')).toHaveAttribute(
       'aria-label',
-      expect.stringContaining('Social Dispatch Desk'),
+      expect.stringContaining('Social Broadcast Deck'),
     );
     expect(screen.getByRole('status')).toHaveTextContent('no active PersonSessions or TeamworkMembers seated');
 
@@ -384,6 +389,12 @@ describe('WorldView HD-2D Isometric Diorama', () => {
     expect(screen.getByTestId('diorama-scene-forge')).toBeInTheDocument();
     const forgeNpc = screen.getByTestId('forge-agent-thread-1');
     expect(within(forgeNpc).getByTestId('world-npc-sprite')).toHaveAttribute('data-npc-state', 'working');
+
+    // Keyboard shortcut '4' switches cleanly to Creative Atelier with dedicated artwork
+    await user.keyboard('4');
+    const creativeScene = screen.getByTestId('diorama-scene-creative-studio');
+    expect(creativeScene).toBeInTheDocument();
+    expect(within(creativeScene).getByRole('img').getAttribute('src')).toContain('creative-atelier.webp');
   });
 
   it('renders standby bound People across all 4 rooms without faking active presence and supports click-to-converse', async () => {

@@ -100,12 +100,12 @@ export const DIORAMA_SCENES: readonly DioramaSceneMeta[] = [
   },
   {
     id: 'creative-studio',
-    label: 'Creative & Social Studio',
+    label: 'Creative Atelier',
     shortLabel: 'Creative',
-    subtitle: 'Media Suite, Social Dispatch & active People workstations',
+    subtitle: 'Film, Color, Sound, Design & Social Broadcast workstations',
     shortcut: '4',
-    artUrl: worldArtUrl('studio.webp'),
-    alt: "Isometric Creative & Social Studio with Director's Desk, Edit Suite, Motion & Sound Booth, and Social Dispatch Desk",
+    artUrl: worldArtUrl('creative-atelier.webp'),
+    alt: 'Isometric HD-2D Creative Atelier with Video & Color Bay, Sound & Foley Booth, Design Workbench, and Social Broadcast Deck',
   },
 ] as const;
 
@@ -211,8 +211,8 @@ export const VILLAGE_HOTSPOTS: readonly VillageHotspot[] = [
   },
   {
     id: 'creative-studio',
-    label: 'Creative & Social Studio',
-    subtitle: 'Media Suite, Social Dispatch & People',
+    label: 'Creative Atelier',
+    subtitle: 'Film, Sound, Design & Social Broadcast',
     x: 17,
     y: 34,
     width: 19,
@@ -235,52 +235,52 @@ export const VILLAGE_HOTSPOTS: readonly VillageHotspot[] = [
 
 export const CREATIVE_STUDIO_WORKSTATIONS: readonly CreativeWorkstation[] = [
   {
-    id: 'director-desk',
-    label: "Director's Desk",
-    subtitle: 'Creative Direction, Briefs & Storyboards',
-    archetype: 'architect',
-    x: 34,
-    y: 42,
-    accent: '#6CC4F0',
-  },
-  {
     id: 'edit-suite',
-    label: 'Edit Suite',
-    subtitle: 'Kdenlive, FFmpeg, GIMP & Asset Assembly',
+    label: 'Video & Color Bay',
+    subtitle: 'NLE editing, color grading, cinema camera & FFmpeg',
     archetype: 'implementer',
-    x: 56,
-    y: 44,
+    x: 36,
+    y: 34,
     accent: '#F2A949',
   },
   {
     id: 'motion-sound-booth',
-    label: 'Motion & Sound Booth',
-    subtitle: 'Glaxnimate, Audacity & PXL Sprite Craft',
+    label: 'Sound & Foley Booth',
+    subtitle: 'Acoustic vocal booth, mixing console & SFX craft',
     archetype: 'reviewer',
-    x: 36,
-    y: 69,
+    x: 61,
+    y: 38,
     accent: '#57D19A',
   },
   {
+    id: 'director-desk',
+    label: 'Design Workbench',
+    subtitle: 'Brand, illustration, Pantone & visual assets',
+    archetype: 'architect',
+    x: 36,
+    y: 67,
+    accent: '#6CC4F0',
+  },
+  {
     id: 'social-dispatch-desk',
-    label: 'Social Dispatch Desk',
-    subtitle: 'Brand Voice, Intents & Review Inbox',
+    label: 'Social Broadcast Deck',
+    subtitle: 'Storyboard wall, ring light & social queue',
     archetype: 'security',
     x: 61,
-    y: 71,
+    y: 73,
     accent: '#F472B6',
   },
 ] as const;
 
 export function resolveCreativeWorkstationId(roleOrName: string): CreativeWorkstation['id'] {
   const hay = roleOrName.toLowerCase();
-  if (/social|brand|campaign|intent|dispatch|x\.com|twitter|thread|publish/.test(hay)) {
+  if (/social|brand|campaign|intent|dispatch|x\.com|twitter|thread|publish|broadcast/.test(hay)) {
     return 'social-dispatch-desk';
   }
-  if (/motion|sound|audio|music|voice|glax|audacity|pxl|pixel|sprite|sfx/.test(hay)) {
+  if (/motion|sound|audio|music|voice|foley|mix|glax|audacity|sfx/.test(hay)) {
     return 'motion-sound-booth';
   }
-  if (/edit|video|kdenlive|ffmpeg|render|gimp|inkscape|cut|montage|clip/.test(hay)) {
+  if (/edit|video|color|grade|cinema|camera|kdenlive|ffmpeg|render|cut|montage|clip/.test(hay)) {
     return 'edit-suite';
   }
   return 'director-desk';

@@ -99,6 +99,7 @@ function workspaceLabelOf(workspacePath: string): string {
 }
 
 function parseSceneParam(raw: string | null, focusProject: string | null): DioramaSceneId {
+  if (raw === 'creative') return 'creative-studio';
   if (raw === 'studio' || raw === 'forge' || raw === 'village' || raw === 'creative-studio') return raw;
   if (focusProject) return 'studio';
   return 'village';
@@ -175,7 +176,9 @@ export default function WorldView() {
 
   // Sync scene if query parameters change (e.g. Command Palette jump to ?project=... or ?scene=forge)
   useEffect(() => {
-    if (
+    if (sceneParam === 'creative') {
+      setScene('creative-studio');
+    } else if (
       sceneParam === 'village' ||
       sceneParam === 'studio' ||
       sceneParam === 'forge' ||

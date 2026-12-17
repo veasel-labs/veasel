@@ -56,7 +56,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 66
+const latest_schema_version = 67
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -402,6 +402,8 @@ pub:
 	attention_id                   string @[omitempty]
 	artifact_id                    string @[omitempty]
 	feedback_id                    string @[omitempty]
+	steering_id                    string @[omitempty]
+	activity_id                    int    @[omitempty]
 }
 
 pub struct SessionPluginSkill {
@@ -1620,6 +1622,12 @@ fn open_store_at(path string) !&Store {
 		migrate_clean_slate_core(mut db) or {
 			db.close() or {}
 			return error('unable to migrate clean-slate core tables: ${err}')
+		}
+	}
+	if current < 67 {
+		migrate_steering_and_activity(mut db) or {
+			db.close() or {}
+			return error('unable to migrate steering queue and activity replay tables: ${err}')
 		}
 	}
 	recover_interrupted_person_sessions(mut db) or {

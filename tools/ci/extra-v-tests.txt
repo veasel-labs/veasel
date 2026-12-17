@@ -9,6 +9,7 @@ agent_token_budget_test.v
 api_auth_acl_test.v
 atif_trace_test.v
 attention_artifacts_test.v
+autopilots_test.v
 ci_remediation_test.v
 clean_slate_core_test.v
 configured_mcp_test.v

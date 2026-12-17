@@ -118,6 +118,8 @@ fn create_subagent_workspace(root string, data_directory string, run_id string) 
 	}
 	// Apply optional .veasel.json CoW reflink dependency seeding and .env preservation
 	_ = apply_worktree_pool_seeding(root_path, path, branch) or { WorktreeSeedReceipt{} }
+	// Apply optional .veasel/project.json copy_files (validated read-only copy; hooks remain fail-closed)
+	_, _ = apply_project_config_copy_files(root_path, path) or { []string{}, []string{} }
 	return SubagentWorkspace{
 		run_id:      run_id
 		path:        os.real_path(path)

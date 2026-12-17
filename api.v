@@ -1085,6 +1085,10 @@ pub fn (app &App) add_session_git_worktree(mut ctx Context, id string) veb.Resul
 	worktree := add_workspace_git_worktree(session.directory, input) or {
 		return json_request_error(mut ctx, err.msg())
 	}
+	mut store := app.store
+	_ = apply_project_config_on_worktree_create(mut store, session.directory, worktree.path) or {
+		ProjectWorktreeApplyResult{}
+	}
 	return ctx.json(worktree)
 }
 
@@ -1101,6 +1105,10 @@ pub fn (app &App) remove_session_git_worktree(mut ctx Context, id string) veb.Re
 	}
 	input := json2.decode[WorkspaceGitWorktreeRemoveInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected path field')
+	}
+	mut store := app.store
+	_ = execute_project_config_hooks(mut store, session.directory, input.path, 'settle') or {
+		ProjectHookExecutionResult{}
 	}
 	remove_workspace_git_worktree(session.directory, input) or {
 		if err.msg() == 'linked worktree not found' {
@@ -3915,5 +3923,86 @@ pub fn (app &App) editor_close_buffer(mut ctx Context) veb.Result {
 	return ctx.json(EditorCloseResult{
 		closed:    true
 		buffer_id: buffer_id
+	})
+}
+
+@['/v1/projects/config'; get]
+pub fn (app &App) get_project_config_route(mut ctx Context) veb.Result {
+	raw_path := ctx.query['path'] or {
+		ctx.query['directory'] or { ctx.query['repo'] or { '' } }
+	}.trim_space()
+	if raw_path.len == 0 {
+		return json_request_error(mut ctx, 'path query parameter is required')
+	}
+	loaded := load_project_config(raw_path) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut trusted := false
+	if loaded.exists {
+		mut store := app.store
+		trusted = store.is_project_config_trusted(loaded.repo_root, loaded.sha256) or { false }
+	}
+	return ctx.json(ProjectConfigResponse{
+		ok:          true
+		exists:      loaded.exists
+		path:        loaded.repo_root
+		config_path: loaded.config_path
+		sha256:      loaded.sha256
+		trusted:     trusted
+		has_hooks:   loaded.has_hooks
+		config:      loaded.config
+	})
+}
+
+@['/v1/projects/config/trust'; post]
+pub fn (app &App) trust_project_config_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 16_000 {
+		return json_request_error(mut ctx, 'Project config trust request exceeds size limit')
+	}
+	input := json2.decode[ProjectConfigTrustInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with path and sha256 fields')
+	}
+	raw_path := input.path.trim_space()
+	if raw_path.len == 0 {
+		return json_request_error(mut ctx, 'path is required')
+	}
+	mut store := app.store
+	if input.revoke {
+		real_root := os.real_path(raw_path)
+		store.revoke_project_config_trust(real_root) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return ctx.json(ProjectConfigTrustResponse{
+			ok:      true
+			path:    real_root
+			trusted: false
+		})
+	}
+	loaded := load_project_config(raw_path) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	if !loaded.exists {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: '.veasel/project.json not found'
+		})
+	}
+	expected_sha := input.sha256.trim_space().to_lower()
+	if expected_sha.len == 0 {
+		return json_request_error(mut ctx, 'sha256 is required to trust .veasel/project.json')
+	}
+	if expected_sha != loaded.sha256 {
+		return json_conflict_error(mut ctx, 'sha256 mismatch: .veasel/project.json changed (current: ${loaded.sha256})')
+	}
+	record := store.trust_project_config(loaded.repo_root, loaded.sha256, input.trusted_by) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(ProjectConfigTrustResponse{
+		ok:            true
+		path:          record.repo_root
+		config_sha256: record.config_sha256
+		trusted:       true
+		trusted_by:    record.trusted_by
+		trusted_at:    record.trusted_at
 	})
 }

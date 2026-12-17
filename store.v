@@ -56,7 +56,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 65
+const latest_schema_version = 66
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -1614,6 +1614,12 @@ fn open_store_at(path string) !&Store {
 		migrate_project_config_trusts(mut db) or {
 			db.close() or {}
 			return error('unable to migrate project config trusts table: ${err}')
+		}
+	}
+	if current < 66 {
+		migrate_clean_slate_core(mut db) or {
+			db.close() or {}
+			return error('unable to migrate clean-slate core tables: ${err}')
 		}
 	}
 	recover_interrupted_person_sessions(mut db) or {
@@ -4528,4 +4534,88 @@ fn (mut store Store) list_person_configs(workspace string) map[string]PersonConf
 		out[rec.person_id] = rec
 	}
 	return out
+}
+
+const default_social_blocked_patterns_json = '["nanlabs/*","skypiea*",".audit-private"]'
+
+fn migrate_clean_slate_core(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	db.exec("CREATE TABLE IF NOT EXISTS presets (
+		id TEXT PRIMARY KEY NOT NULL,
+		name TEXT NOT NULL,
+		role TEXT NOT NULL DEFAULT '',
+		goal TEXT NOT NULL DEFAULT '',
+		system_prompt TEXT NOT NULL DEFAULT '',
+		harness TEXT NOT NULL DEFAULT '',
+		preferred_provider TEXT NOT NULL DEFAULT '',
+		preferred_model TEXT NOT NULL DEFAULT '',
+		cli_flags_json TEXT NOT NULL DEFAULT '[]',
+		skills_json TEXT NOT NULL DEFAULT '[]',
+		mcp_servers_json TEXT NOT NULL DEFAULT '[]',
+		execution_policy TEXT NOT NULL DEFAULT 'ask',
+		avatar_sprite TEXT NOT NULL DEFAULT '',
+		avatar_accent TEXT NOT NULL DEFAULT '',
+		archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+		updated_at INTEGER NOT NULL DEFAULT 0
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS presets_archived_name_idx ON presets (archived, name)')!
+	db.exec("CREATE TABLE IF NOT EXISTS project_groups (
+		id TEXT PRIMARY KEY NOT NULL,
+		name TEXT NOT NULL,
+		description TEXT NOT NULL DEFAULT '',
+		updated_at INTEGER NOT NULL DEFAULT 0
+	)")!
+	add_column_if_missing(db, 'projects', 'memory_enabled', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(db, 'projects', 'memory_file_sync', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(db, 'projects', 'group_id', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'projects', 'public_visibility', "TEXT NOT NULL DEFAULT 'private'")!
+	db.exec("CREATE TABLE IF NOT EXISTS project_memories (
+		id TEXT PRIMARY KEY NOT NULL,
+		project_id TEXT NOT NULL,
+		kind TEXT NOT NULL DEFAULT 'learning',
+		title TEXT NOT NULL,
+		body_md TEXT NOT NULL DEFAULT '',
+		pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+		updated_at INTEGER NOT NULL DEFAULT 0
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS project_memories_project_idx ON project_memories (project_id, pinned DESC, updated_at DESC)')!
+	if sqlite_supports_fts5(db) {
+		db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS project_memories_fts USING fts5(id UNINDEXED, project_id UNINDEXED, title, body_md, tokenize='unicode61')")!
+	}
+	db.exec("CREATE TABLE IF NOT EXISTS automations (
+		id TEXT PRIMARY KEY NOT NULL,
+		project_id TEXT NOT NULL DEFAULT '',
+		name TEXT NOT NULL,
+		schedule TEXT NOT NULL DEFAULT '',
+		trigger_kind TEXT NOT NULL DEFAULT 'manual',
+		prompt TEXT NOT NULL DEFAULT '',
+		preset_id TEXT NOT NULL DEFAULT '',
+		enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+		last_run_at INTEGER NOT NULL DEFAULT 0,
+		updated_at INTEGER NOT NULL DEFAULT 0
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS automations_project_idx ON automations (project_id, name)')!
+	db.exec("CREATE TABLE IF NOT EXISTS automation_runs (
+		id TEXT PRIMARY KEY NOT NULL,
+		automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+		project_id TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'queued',
+		summary TEXT NOT NULL DEFAULT '',
+		artifact_path TEXT NOT NULL DEFAULT '',
+		started_at INTEGER NOT NULL DEFAULT 0,
+		finished_at INTEGER NOT NULL DEFAULT 0
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS automation_runs_automation_idx ON automation_runs (automation_id, started_at DESC)')!
+	db.exec('CREATE TABLE IF NOT EXISTS social_policy (
+		id TEXT PRIMARY KEY NOT NULL,
+		blocked_patterns_json TEXT NOT NULL DEFAULT \'["nanlabs/*","skypiea*",".audit-private"]\',
+		require_approval INTEGER NOT NULL DEFAULT 1 CHECK (require_approval IN (0, 1)),
+		paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+		updated_at INTEGER NOT NULL DEFAULT 0
+	)')!
+	_ = db.exec_param_many("INSERT OR IGNORE INTO social_policy (id, blocked_patterns_json, require_approval, paused, updated_at) VALUES ('default', ?, 1, 0, 0)",
+		[default_social_blocked_patterns_json])!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (66)')!
+	db.commit()!
 }

@@ -777,9 +777,6 @@ fn (app &App) studio_setup(id string, input StudioSetupInput) !StudioSetupResult
 			updated_at:    time.utc().format_rfc3339()
 		}
 		store.upsert_studio_profile_row(profile)!
-		if input.workspace.trim_space().len > 0 {
-			persist_workspace_studio_profile(input.workspace, profile)!
-		}
 		store.publish_system_event('studio.updated', EventData{
 			studio_id: profile.id
 			status:    if profile.enabled { 'enabled' } else { 'disabled' }
@@ -819,9 +816,6 @@ fn (app &App) studio_uninstall(id string, workspace string) !StudioUninstallResu
 		updated_at: time.utc().format_rfc3339()
 	}
 	store.upsert_studio_profile_row(profile)!
-	if workspace.trim_space().len > 0 {
-		persist_workspace_studio_profile(workspace, profile)!
-	}
 	// Non-destructive: user projects, ~/Videos, brands, intents, people, projects.yaml remain untouched.
 	mut preserved := [
 		os.join_path(os.home_dir(), 'Videos'),
@@ -915,11 +909,6 @@ pub fn (app &App) create_studio(mut ctx Context) veb.Result {
 	mut store := app.store
 	store.upsert_studio_profile_row(profile) or {
 		return json_server_error(mut ctx, 'Unable to save studio profile')
-	}
-	if input.workspace.trim_space().len > 0 {
-		persist_workspace_studio_profile(input.workspace, profile) or {
-			return json_request_error(mut ctx, err.msg())
-		}
 	}
 	store.publish_system_event('studio.updated', EventData{
 		studio_id: profile.id
@@ -1020,11 +1009,6 @@ pub fn (app &App) patch_studio(mut ctx Context, id string) veb.Result {
 	store.upsert_studio_profile_row(updated) or {
 		return json_server_error(mut ctx, 'Unable to update studio profile')
 	}
-	if workspace.len > 0 {
-		persist_workspace_studio_profile(workspace, updated) or {
-			return json_request_error(mut ctx, err.msg())
-		}
-	}
 	store.publish_system_event('studio.updated', EventData{
 		studio_id: updated.id
 		status:    if updated.enabled { 'enabled' } else { 'disabled' }
@@ -1042,22 +1026,11 @@ pub fn (app &App) patch_studio(mut ctx Context, id string) veb.Result {
 @['/v1/studios/:id'; delete]
 pub fn (app &App) delete_studio(mut ctx Context, id string) veb.Result {
 	norm := normalize_studio_id(id)
-	workspace := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
 	mut store := app.store
 	deleted := store.delete_custom_studio_profile_row(norm) or {
 		return json_request_error(mut ctx, err.msg())
 	}
-	mut removed_ws := false
-	if workspace.trim_space().len > 0 {
-		if resolved := canonical_workspace_root(workspace) {
-			p := studio_workspace_file_path(resolved, norm)
-			if os.is_file(p) && !os.is_link(p) {
-				os.rm(p) or {}
-				removed_ws = true
-			}
-		}
-	}
-	if !deleted && !removed_ws {
+	if !deleted {
 		ctx.res.set_status(.not_found)
 		return ctx.json(APIError{
 			error: 'custom studio profile not found'

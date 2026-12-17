@@ -36,6 +36,9 @@ pub:
 	person_ids        []string @[json: 'person_ids']
 	public_visibility string   @[json: 'public_visibility'] // private | public | internal | unlisted
 	social_enabled    bool     @[json: 'social_enabled']
+	group_id          string   @[json: 'group_id'; omitempty]
+	memory_enabled    bool     @[json: 'memory_enabled']
+	memory_file_sync  bool     @[json: 'memory_file_sync']
 	permission_scope  []string @[json: 'permission_scope']
 	denied_patterns   []string @[json: 'denied_patterns'; omitempty]
 	updated_at        string   @[json: 'updated_at']
@@ -353,6 +356,9 @@ fn parse_universal_project_json(raw string, workspace string) !UniversalProject 
 		person_ids:        person_ids
 		public_visibility: json_any_string(m, 'public_visibility')
 		social_enabled:    json_any_bool(m, 'social_enabled', false)
+		group_id:          json_any_string(m, 'group_id')
+		memory_enabled:    json_any_bool(m, 'memory_enabled', false)
+		memory_file_sync:  json_any_bool(m, 'memory_file_sync', false)
 		permission_scope:  perm_scope
 		denied_patterns:   denied_patterns
 		updated_at:        json_any_string(m, 'updated_at')
@@ -504,6 +510,9 @@ fn sanitize_universal_project(p UniversalProject) !UniversalProject {
 		person_ids:        p.person_ids.filter(it.trim_space().len > 0)
 		public_visibility: vis
 		social_enabled:    social_ok
+		group_id:          p.group_id.trim_space().to_lower()
+		memory_enabled:    p.memory_enabled
+		memory_file_sync:  p.memory_file_sync
 		permission_scope:  perm_scope
 		denied_patterns:   clean_denied
 		updated_at:        if p.updated_at.len > 0 {
@@ -536,12 +545,14 @@ fn (mut store Store) upsert_universal_project(raw_p UniversalProject) !Universal
 	p := sanitize_universal_project(raw_p)!
 	cfg := json2.encode(p)
 	soc_int := if p.social_enabled { '1' } else { '0' }
+	mem_int := if p.memory_enabled { '1' } else { '0' }
+	sync_int := if p.memory_file_sync { '1' } else { '0' }
 	db_vis := if p.public_visibility == 'unlisted' { 'internal' } else { p.public_visibility }
 	store.mu.lock()
-	_ = store.db.exec_param_many('INSERT INTO projects (id, workspace, name, kind, parent_project_id, target, status, public_visibility, social_enabled, config_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, name = excluded.name, kind = excluded.kind, parent_project_id = excluded.parent_project_id, target = excluded.target, status = excluded.status, public_visibility = excluded.public_visibility, social_enabled = excluded.social_enabled, config_json = excluded.config_json, updated_at = excluded.updated_at',
+	_ = store.db.exec_param_many('INSERT INTO projects (id, workspace, name, kind, parent_project_id, target, status, public_visibility, social_enabled, group_id, memory_enabled, memory_file_sync, config_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET workspace = excluded.workspace, name = excluded.name, kind = excluded.kind, parent_project_id = excluded.parent_project_id, target = excluded.target, status = excluded.status, public_visibility = excluded.public_visibility, social_enabled = excluded.social_enabled, group_id = excluded.group_id, memory_enabled = excluded.memory_enabled, memory_file_sync = excluded.memory_file_sync, config_json = excluded.config_json, updated_at = excluded.updated_at',
 		[p.id, p.workspace, p.name, p.kind, p.parent_project_id, p.target, p.status, db_vis, soc_int,
-			cfg, p.updated_at])!
+			p.group_id, mem_int, sync_int, cfg, p.updated_at])!
 	_ = store.db.exec_param('DELETE FROM project_links WHERE project_id = ?', p.id)!
 	for gid in p.goal_ids {
 		_ = store.db.exec_param_many("INSERT OR IGNORE INTO project_links (project_id, link_kind, link_id) VALUES (?, 'goal', ?)",
@@ -567,12 +578,19 @@ fn (mut store Store) get_universal_project(id string) !UniversalProject {
 	norm := id.trim_space().to_lower()
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	rows := store.db.exec_param('SELECT config_json FROM projects WHERE id = ?', norm)!
+	rows := store.db.exec_param('SELECT config_json, group_id, memory_enabled, memory_file_sync FROM projects WHERE id = ?',
+		norm)!
 	if rows.len != 1 {
 		return error('project not found')
 	}
-	return json2.decode[UniversalProject](rows[0].val(0)) or {
+	decoded := json2.decode[UniversalProject](rows[0].val(0)) or {
 		return error('unable to decode project')
+	}
+	return UniversalProject{
+		...decoded
+		group_id:         rows[0].val(1)
+		memory_enabled:   rows[0].val(2) == '1'
+		memory_file_sync: rows[0].val(3) == '1'
 	}
 }
 
@@ -580,16 +598,21 @@ fn (mut store Store) list_universal_projects(workspace string) ![]UniversalProje
 	store.mu.lock()
 	rows := if workspace.trim_space().len > 0 {
 		ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
-		store.db.exec_param('SELECT config_json FROM projects WHERE workspace = ? OR workspace = "" ORDER BY name ASC, id ASC',
+		store.db.exec_param('SELECT config_json, group_id, memory_enabled, memory_file_sync FROM projects WHERE workspace = ? OR workspace = "" ORDER BY name ASC, id ASC',
 			ws)!
 	} else {
-		store.db.exec('SELECT config_json FROM projects ORDER BY name ASC, id ASC')!
+		store.db.exec('SELECT config_json, group_id, memory_enabled, memory_file_sync FROM projects ORDER BY name ASC, id ASC')!
 	}
 	store.mu.unlock()
 	mut out := []UniversalProject{cap: rows.len}
 	for row in rows {
 		if p := json2.decode[UniversalProject](row.val(0)) {
-			out << p
+			out << UniversalProject{
+				...p
+				group_id:         row.val(1)
+				memory_enabled:   row.val(2) == '1'
+				memory_file_sync: row.val(3) == '1'
+			}
 		}
 	}
 	return out
@@ -732,7 +755,13 @@ fn parse_projects_yaml_entries(ws string) []UniversalProject {
 }
 
 fn (mut store Store) reconcile_workspace_projects(workspace string) ![]UniversalProject {
-	ws := canonical_workspace_root(workspace)!
+	if workspace.trim_space().len == 0 {
+		return store.list_universal_projects('')
+	}
+	ws := canonical_workspace_root(workspace) or {
+		// Never fail or require ~/.ai-workspace to exist; operate cleanly against SQLite alone.
+		return store.list_universal_projects('')
+	}
 	mut seen := map[string]bool{}
 	// 1. JSON manifests under <workspace>/projects/*.json (highest declarative precedence)
 	proj_dir := os.join_path(ws, 'projects')

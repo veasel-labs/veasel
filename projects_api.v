@@ -172,7 +172,9 @@ pub fn (app &App) list_projects_route(mut ctx Context) veb.Result {
 	mut store := app.store
 	projects := if workspace.trim_space().len > 0 {
 		store.reconcile_workspace_projects(workspace) or {
-			return json_request_error(mut ctx, err.msg())
+			store.list_universal_projects('') or {
+				return json_server_error(mut ctx, 'Unable to list projects')
+			}
 		}
 	} else {
 		store.list_universal_projects('') or {
@@ -197,11 +199,6 @@ pub fn (app &App) create_project_route(mut ctx Context) veb.Result {
 	mut store := app.store
 	saved := store.upsert_universal_project(input) or {
 		return json_request_error(mut ctx, err.msg())
-	}
-	if saved.workspace.len > 0 {
-		persist_workspace_project_json(saved.workspace, saved) or {
-			return json_request_error(mut ctx, err.msg())
-		}
 	}
 	ctx.res.set_status(.created)
 	return ctx.json(ProjectResponse{
@@ -277,9 +274,6 @@ pub fn (app &App) patch_project_route(mut ctx Context, id string) veb.Result {
 		id:         existing.id
 		updated_at: time.utc().format_rfc3339()
 	}) or { return json_request_error(mut ctx, err.msg()) }
-	if saved.workspace.len > 0 {
-		persist_workspace_project_json(saved.workspace, saved) or {}
-	}
 	return ctx.json(ProjectResponse{
 		ok:      true
 		project: saved

@@ -1,5 +1,6 @@
 import { isConnectCommand, isModelSettingsCommand } from "../help"
 import type { ActiveReviewKind } from "../active-review"
+import type { SessionKind } from "../api-client"
 import { slashCommands } from "../slash-commands"
 import { parseTeamworkCommand } from "./teamwork"
 
@@ -55,8 +56,15 @@ export type LiveSlashAction =
   | { kind: "intents"; filter: string }
   | { kind: "projects"; filter: string }
   | { kind: "attention"; filter: string }
+  | { kind: "assistant" }
+  | { kind: "assistant-message"; content: string }
+  | { kind: "assistant-reset" }
   | { kind: "unsupported"; command: string }
   | { kind: "unknown"; command: string }
+
+export type LiveSlashContext = {
+  sessionKind?: SessionKind
+}
 
 const mcpManageRest =
   /^(add|remove|enable|disable|credential|credentials|oauth|trust|untrust)\b/i
@@ -105,9 +113,34 @@ function knownSlashName(name: string): boolean {
 }
 
 /** Resolve a submitted composer line into a LiveApp slash action. */
-export function resolveLiveSlash(input: string): LiveSlashAction {
+export function resolveLiveSlash(input: string, context?: LiveSlashContext): LiveSlashAction {
   const content = input.trim()
   if (!content.startsWith("/")) return { kind: "passthrough" }
+
+  const lower = content.toLowerCase()
+  if (lower === "/assistant" || lower === "/veasel") {
+    return { kind: "assistant" }
+  }
+
+  if (context?.sessionKind === "veasel_assistant") {
+    if (lower === "/reset") {
+      return { kind: "assistant-reset" }
+    }
+    if (
+      lower === "/overview"
+      || lower === "/projects" || lower.startsWith("/projects ")
+      || lower === "/project" || lower.startsWith("/project ")
+      || lower === "/sessions" || lower === "/session"
+      || lower === "/config"
+      || lower === "/sync-manifest"
+      || lower === "/help" || lower.startsWith("/help ") || lower === "/?"
+    ) {
+      return {
+        kind: "assistant-message",
+        content: lower === "/?" ? "/help" : content,
+      }
+    }
+  }
 
   if (content === "/help" || content === "/?") {
     return { kind: "help", advanced: false }

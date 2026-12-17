@@ -4,6 +4,7 @@ export type CommandGroup = 'Go' | 'Session' | 'Appearance' | 'Help';
 
 export type PaletteAction =
   | { type: 'navigate'; path: DestinationPath }
+  | { type: 'toggle-assistant' }
   | { type: 'toggle-world-focus' }
   | { type: 'focus-thread'; threadId: string }
   | {
@@ -32,11 +33,23 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
   ...DESTINATIONS.map<PaletteCommand>((destination) => ({
     id: `go:${destination.path}`,
     group: 'Go' as const,
-    title: `Go to ${destination.label}`,
+    title: destination.path === '/assistant' ? 'Go to Veasel Assistant' : `Go to ${destination.label}`,
     hint: destination.question,
-    keywords: [destination.label, destination.path.slice(1)],
+    keywords:
+      destination.path === '/assistant'
+        ? [destination.label, destination.path.slice(1), 'veasel', 'manage', 'management']
+        : [destination.label, destination.path.slice(1)],
     action: { type: 'navigate', path: destination.path },
   })),
+  {
+    id: 'assistant:toggle',
+    group: 'Session',
+    title: 'Open Veasel Assistant',
+    hint: 'Toggle the global Veasel Management Assistant drawer',
+    keys: ['Ctrl', 'Shift', 'A'],
+    keywords: ['assistant', 'veasel', 'manage', 'drawer', 'chat'],
+    action: { type: 'toggle-assistant' },
+  },
   {
     id: 'go:toggle-world-focus',
     group: 'Go',
@@ -152,6 +165,7 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
 
 export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string }> = [
   { keys: ['Ctrl', 'K'], action: 'Open the command palette' },
+  { keys: ['Ctrl', 'Shift', 'A'], action: 'Toggle Veasel Management Assistant' },
   { keys: ['Alt', 'W'], action: 'Toggle between World and Focus' },
   { keys: ['Ctrl', 'Shift', 'T'], action: 'Toggle Chat / Editor and integrated PTY terminal' },
   { keys: ['Ctrl', 'P'], action: 'Go to file in Code Workbench' },

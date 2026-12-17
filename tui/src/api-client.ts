@@ -10,11 +10,14 @@ import {
 import { mergeChatTurns, type ChatTurn } from "./chat-history"
 import type { WorkspaceRepositoryMap } from "./repository-map"
 
+export type SessionKind = "workspace" | "veasel_assistant"
+
 export type ApiSession = {
   id: string
   title: string
   directory: string
   created_at: string
+  session_kind?: SessionKind
   // Server-persisted choices (epic #689); absent on older backends.
   preferred_provider?: string
   preferred_model?: string
@@ -23,6 +26,67 @@ export type ApiSession = {
   last_provider?: string
   last_model?: string
 }
+
+export type VeaselAssistantState = {
+  version: string
+  data_dir: string
+  manifest_path: string
+  manifest_exists: boolean
+  manifest_in_sync: boolean
+  project_count: number
+  repo_count: number
+  session_count: number
+  group_count: number
+  preset_count: number
+  automation_count: number
+  attention_count: number
+  active_provider: string
+  active_model: string
+  model_ready: boolean
+  execution_policy: ExecutionPolicySettingsView
+  studios: ApiStudioProfile[]
+}
+
+export type AssistantSessionResponse = {
+  ok: boolean
+  session: ApiSession
+  messages: ChatTurn[]
+  state: VeaselAssistantState
+}
+
+export type AssistantResetResponse = {
+  ok: boolean
+  session: ApiSession
+}
+
+export type AssistantStateResponse = {
+  ok: boolean
+  state: VeaselAssistantState
+}
+
+export type AssistantManifestSyncResponse = {
+  ok: boolean
+  path: string
+  project_groups: number
+  projects: number
+  presets: number
+  automations: number
+}
+
+export type SendAssistantMessageInput = {
+  content: string
+  provider?: string
+  model?: string
+  permission_mode?: string
+  collect_trace?: boolean
+  operationId?: string
+  turnSignal?: AbortSignal
+  preferAsync?: boolean
+}
+
+export type SendAssistantMessageResult =
+  | { kind: "async"; operationId: string }
+  | { kind: "sync"; messages: ChatTurn[]; provider?: string; model?: string }
 
 export type ApiCliProvider = {
   id: string
@@ -1843,6 +1907,84 @@ export class VeaselApiClient {
     })
     if (!response.ok) throw await httpError(response)
     return await response.json() as { ok: boolean; id: string; decision: "approve" | "reject" }
+  }
+
+  async getAssistantSession(): Promise<AssistantSessionResponse> {
+    const response = await fetch(`${this.base}/v1/assistant/session`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as AssistantSessionResponse
+  }
+
+  async resetAssistantSession(): Promise<AssistantResetResponse> {
+    const response = await fetch(`${this.base}/v1/assistant/session/reset`, {
+      method: "POST",
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as AssistantResetResponse
+  }
+
+  async getAssistantState(): Promise<AssistantStateResponse> {
+    const response = await fetch(`${this.base}/v1/assistant/state`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as AssistantStateResponse
+  }
+
+  async syncAssistantManifest(): Promise<AssistantManifestSyncResponse> {
+    const response = await fetch(`${this.base}/v1/assistant/manifest/sync`, {
+      method: "POST",
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as AssistantManifestSyncResponse
+  }
+
+  async sendAssistantMessage(
+    input: SendAssistantMessageInput,
+  ): Promise<SendAssistantMessageResult> {
+    const signal = input.turnSignal
+      ? AbortSignal.any([this.signal, input.turnSignal])
+      : this.signal
+    const preferAsync = input.preferAsync ?? Boolean(input.operationId)
+    const headers: Record<string, string> = { "content-type": "application/json" }
+    if (input.operationId) headers["x-veasel-operation-id"] = input.operationId
+    if (preferAsync) headers.prefer = "respond-async"
+    const body: {
+      content: string
+      provider?: string
+      model?: string
+      permission_mode?: string
+      collect_trace?: boolean
+    } = { content: input.content }
+    if (input.provider) body.provider = input.provider
+    if (input.model) body.model = input.model
+    if (input.permission_mode) body.permission_mode = input.permission_mode
+    if (input.collect_trace !== undefined) body.collect_trace = input.collect_trace
+    const response = await fetch(`${this.base}/v1/assistant/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    })
+    if (response.status === 202) {
+      const accepted = await response.json() as SessionTurnAccepted
+      if (input.operationId && accepted.operation_id !== input.operationId) {
+        throw new Error("Server returned a different operation ID")
+      }
+      return { kind: "async", operationId: accepted.operation_id }
+    }
+    if (!response.ok) throw await httpError(response)
+    const exchange = await response.json() as {
+      messages?: ChatTurn[]
+      provider?: string
+      model?: string
+    }
+    return {
+      kind: "sync",
+      messages: Array.isArray(exchange.messages) ? exchange.messages : [],
+      provider: exchange.provider,
+      model: exchange.model,
+    }
   }
 }
 

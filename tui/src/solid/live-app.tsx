@@ -9,8 +9,10 @@ import {
   type ApiTeamworkIntegrateResponse,
   type ApiTeamworkRunSnapshot,
   type ModelSettingsView,
+  type SessionKind,
   type SessionTurnCompletion,
   type VeaselApiClient,
+  type VeaselAssistantState,
 } from "../api-client"
 import { createStreamDeltaBatcher } from "../stream-events"
 import {
@@ -176,7 +178,7 @@ import {
   parseSettingsCommand,
 } from "./live-settings"
 import { createAttentionNotifier } from "./attention"
-import { pageMayHaveOlder, type ChatTurn } from "../chat-history"
+import { mergeChatTurns, pageMayHaveOlder, type ChatTurn } from "../chat-history"
 import { formatRepositoryMapSummary } from "../repository-map"
 import type { SlashArgument } from "../slash-commands"
 import {
@@ -242,6 +244,21 @@ function sessionEntry(session: ApiSession): SolidSessionEntry {
     directory: session.directory,
     settings: formatSessionSettings(session),
   }
+}
+
+export function mergeListedSessionsWithAssistant(
+  listed: ApiSession[],
+  activeId?: string,
+  activeDetails?: ApiSession,
+): ApiSession[] {
+  if (
+    activeId
+    && activeDetails?.session_kind === "veasel_assistant"
+    && !listed.some((item) => item.id === activeId)
+  ) {
+    return [activeDetails, ...listed]
+  }
+  return listed
 }
 
 /** Format active model / local CLI harness pill for the composer footer. */
@@ -316,6 +333,9 @@ function LiveAppShell(props: LiveAppProps) {
   const [modelSettings, setModelSettings] = createSignal<ModelSettingsView | undefined>()
   const [selectedIndex, setSelectedIndex] = createSignal(0)
   const [activeSessionId, setActiveSessionId] = createSignal<string | undefined>()
+  const [activeSessionKind, setActiveSessionKind] = createSignal<SessionKind>("workspace")
+  const isAssistantMode = createMemo(() => activeSessionKind() === "veasel_assistant")
+  const [assistantState, setAssistantState] = createSignal<VeaselAssistantState | undefined>()
   const activeSessionDetails = createMemo(() => {
     const id = activeSessionId()
     return id ? sessionDetailsById()[id] : undefined
@@ -415,13 +435,17 @@ function LiveAppShell(props: LiveAppProps) {
   const [composerFocused, setComposerFocused] = createSignal(false)
   const [homeComposerOpen, setHomeComposerOpen] = createSignal(false)
 
+  let currentChatTurns: ChatTurn[] = []
+
   const applyHistoryPage = (turns: ChatTurn[], mode: "replace" | "prepend") => {
     historyRevision++
     const mapped = transcriptMessagesFromChatTurns(turns)
     if (mode === "replace") {
+      currentChatTurns = turns
       setMessages(mapped)
       setOldestTurnId(turns[0]?.id)
     } else if (turns.length > 0) {
+      currentChatTurns = [...turns, ...currentChatTurns]
       setMessages((prev) => [...mapped, ...prev])
       setOldestTurnId(turns[0]!.id)
     }
@@ -840,27 +864,49 @@ function LiveAppShell(props: LiveAppProps) {
         props.api.listCliProviders(),
         props.api.listSessions(),
       ])
-      const session = listedSessions.find((item) => item.id === sessionId)
+      let session = listedSessions.find((item) => item.id === sessionId)
+      if (!session && activeSessionKind() === "veasel_assistant") {
+        try {
+          const assistantRes = await props.api.getAssistantSession()
+          if (assistantRes.session?.id === sessionId) {
+            session = {
+              ...assistantRes.session,
+              session_kind: assistantRes.session.session_kind ?? "veasel_assistant",
+            }
+            upsertSessionDetail(session)
+          }
+        } catch {
+          // Fall back to cached session details if assistant session fetch fails.
+        }
+        if (!session) {
+          session = sessionDetailsById()[sessionId]
+        }
+      }
       if (!session) throw new Error("The active session is no longer available")
+      const resolvedSession = session
       openCliProviderDialog(dialog, {
         providers,
-        current: session.preferred_provider ?? "",
-        permissionMode: session.permission_mode ?? "ask",
+        current: resolvedSession.preferred_provider ?? "",
+        permissionMode: resolvedSession.permission_mode ?? "ask",
         onSelect: (provider) => {
           void (async () => {
             try {
               if (activeSessionId() !== sessionId) {
                 throw new Error("The active session changed; reopen the runner picker")
               }
-              const updated = await props.api.updateSessionTarget(session, provider)
-              upsertSessionDetail(updated)
+              const updated = await props.api.updateSessionTarget(resolvedSession, provider)
+              const normalizedUpdated: ApiSession = {
+                ...updated,
+                session_kind: updated.session_kind ?? resolvedSession.session_kind,
+              }
+              upsertSessionDetail(normalizedUpdated)
               await refreshSessions()
               const label = provider || "default model provider"
               if (activeSessionId() !== sessionId) {
-                toast.info(`Runner updated for ${updated.title} · ${label}`, "Session runner")
+                toast.info(`Runner updated for ${normalizedUpdated.title} · ${label}`, "Session runner")
                 return
               }
-              await openSession(sessionEntry(updated))
+              await openSession(sessionEntry(normalizedUpdated))
               toast.success(`Session runner · ${label}`, "Session")
             } catch (error) {
               toast.info(error instanceof Error ? error.message : "could not update session runner", "Session runner")
@@ -908,6 +954,8 @@ function LiveAppShell(props: LiveAppProps) {
                 await props.api.deleteSession(session.id)
                 if (activeSessionId() === session.id) {
                   setActiveSessionId(undefined)
+                  setActiveSessionKind("workspace")
+                  setAssistantState(undefined)
                   setMessages([])
                 }
                 await refreshSessions()
@@ -2254,11 +2302,17 @@ function LiveAppShell(props: LiveAppProps) {
   const refreshSessions = async () => {
     try {
       const listed = await props.api.listSessions()
-      rememberSessionDetails(listed)
-      setSessions(listed.map(sessionEntry))
-      setSelectedIndex((index) => Math.min(index, Math.max(0, listed.length - 1)))
+      const activeId = activeSessionId()
+      const combined = mergeListedSessionsWithAssistant(
+        listed,
+        activeId,
+        activeId ? sessionDetailsById()[activeId] : undefined,
+      )
+      rememberSessionDetails(combined)
+      setSessions(combined.map(sessionEntry))
+      setSelectedIndex((index) => Math.min(index, Math.max(0, combined.length - 1)))
       if (!activeSessionId()) {
-        setStatus(formatHomeSessionStatus(selectedIndex(), listed.length))
+        setStatus(formatHomeSessionStatus(selectedIndex(), combined.length))
       }
     } catch (error) {
       noteError(
@@ -2353,7 +2407,18 @@ function LiveAppShell(props: LiveAppProps) {
     streamDeltaBatch.clear()
     setSessionDirectory(session.directory)
     const viewRevision = ++sessionViewRevision
+    const kind: SessionKind = sessionDetailsById()[session.id]?.session_kind === "veasel_assistant"
+      ? "veasel_assistant"
+      : "workspace"
+    setActiveSessionKind(kind)
     setActiveSessionId(session.id)
+    if (kind === "veasel_assistant") {
+      void props.api.getAssistantState().then((res) => {
+        if (!disposed && activeSessionId() === session.id && res?.state) {
+          setAssistantState(res.state)
+        }
+      }).catch(() => {})
+    }
     restoreSessionDraft(session.id)
     setUnreadSessionIds((current) => clearSessionUnread(current, session.id))
     setMessages([])
@@ -2375,7 +2440,7 @@ function LiveAppShell(props: LiveAppProps) {
       )
       const turns = await props.api.listMessages(session.id, { limit: historyPageSize })
       if (disposed || viewRevision !== sessionViewRevision) return
-      applyHistoryPage(turns, "replace")
+      applyHistoryPage(Array.isArray(turns) ? turns : [], "replace")
       const operationsResult = await operationsPromise
       if (disposed || viewRevision !== sessionViewRevision) return
       if ("operations" in operationsResult) {
@@ -2399,6 +2464,134 @@ function LiveAppShell(props: LiveAppProps) {
         session.id,
         "Open session failed",
       )
+    }
+  }
+
+  const openAssistantSession = async () => {
+    dismissHomeComposer()
+    rememberSessionDraft()
+    streamDeltaBatch.clear()
+    const viewRevision = ++sessionViewRevision
+    setStatus(formatBusyStatus("Opening Veasel Management Assistant…"))
+    try {
+      const response = await props.api.getAssistantSession()
+      if (disposed || viewRevision !== sessionViewRevision) return
+      const session = response.session
+      if (!session?.id) throw new Error("Assistant session unavailable")
+      const normalizedSession: ApiSession = {
+        ...session,
+        session_kind: session.session_kind ?? "veasel_assistant",
+      }
+      upsertSessionDetail(normalizedSession)
+      setSessions((current) => {
+        const entry = sessionEntry(normalizedSession)
+        const idx = current.findIndex((item) => item.id === normalizedSession.id)
+        if (idx >= 0) {
+          const next = [...current]
+          next[idx] = entry
+          return next
+        }
+        return [entry, ...current]
+      })
+      setAssistantState(response.state)
+      setActiveSessionKind("veasel_assistant")
+      setSessionDirectory(normalizedSession.directory || directory())
+      setActiveSessionId(normalizedSession.id)
+      restoreSessionDraft(normalizedSession.id)
+      setUnreadSessionIds((current) => clearSessionUnread(current, normalizedSession.id))
+      setStreamingText("")
+      setStreaming(false)
+      setActiveTeamwork(undefined)
+      applyHistoryPage(Array.isArray(response.messages) ? response.messages : [], "replace")
+      setHomeComposerOpen(false)
+      setComposerFocused(true)
+      const snapshotRevision = operationEventRevision
+      setRestoringSessionOperations(normalizedSession.id)
+      try {
+        const operations = await props.api.listSessionOperations(normalizedSession.id)
+        if (disposed || viewRevision !== sessionViewRevision) return
+        if (Array.isArray(operations)) {
+          restoreSessionOperations(normalizedSession.id, operations, snapshotRevision)
+        } else {
+          setStatus("● connected  ·  Veasel Assistant ready")
+        }
+      } catch {
+        if (disposed || viewRevision !== sessionViewRevision) return
+        setStatus("● connected  ·  Veasel Assistant ready")
+      } finally {
+        setRestoringSessionOperations((current) =>
+          current === normalizedSession.id ? undefined : current,
+        )
+      }
+    } catch (error) {
+      if (disposed || viewRevision !== sessionViewRevision) return
+      noteError(
+        "assistant.open",
+        `could not open Veasel Assistant · ${error instanceof Error ? error.message : "request failed"}`,
+        undefined,
+        "Assistant unavailable",
+      )
+      setComposerFocused(true)
+    }
+  }
+
+  const resetAssistantSession = async () => {
+    setStatus(formatBusyStatus("Resetting Veasel Management Assistant…"))
+    try {
+      const response = await props.api.resetAssistantSession()
+      const session = response.session
+      if (!session?.id) throw new Error("Assistant session unavailable")
+      const normalizedSession: ApiSession = {
+        ...session,
+        session_kind: session.session_kind ?? "veasel_assistant",
+      }
+      const previousId = activeSessionId()
+      const wasAssistant = previousId
+        ? sessionDetailsById()[previousId]?.session_kind === "veasel_assistant"
+        : false
+      setSessionDetailsById((current) => {
+        const next = { ...current }
+        if (previousId && wasAssistant) delete next[previousId]
+        next[normalizedSession.id] = normalizedSession
+        return next
+      })
+      setSessions((current) => {
+        const filtered = wasAssistant && previousId
+          ? current.filter((item) => item.id !== previousId)
+          : current
+        return [
+          sessionEntry(normalizedSession),
+          ...filtered.filter((item) => item.id !== normalizedSession.id),
+        ]
+      })
+      setActiveSessionKind("veasel_assistant")
+      setActiveSessionId(normalizedSession.id)
+      setSessionDirectory(normalizedSession.directory || directory())
+      setComposerDraft("")
+      setRestoreToken({ id: `assistant-reset-${++draftRevision}`, text: "" })
+      setStreamingText("")
+      setStreaming(false)
+      setSending(false)
+      setActiveTurnId(undefined)
+      activeTurnSessionId = undefined
+      applyHistoryPage([], "replace")
+      setComposerFocused(true)
+      setStatus("● connected  ·  Veasel Assistant reset")
+      toast.success("Started a fresh Veasel Management Assistant session", "Assistant")
+      try {
+        const stateRes = await props.api.getAssistantState()
+        if (stateRes?.state) setAssistantState(stateRes.state)
+      } catch {
+        // Best-effort state refresh
+      }
+    } catch (error) {
+      noteError(
+        "assistant.reset",
+        `could not reset assistant session · ${error instanceof Error ? error.message : "request failed"}`,
+        activeSessionId(),
+        "Reset failed",
+      )
+      setComposerFocused(true)
     }
   }
 
@@ -2458,11 +2651,18 @@ function LiveAppShell(props: LiveAppProps) {
     }
     try {
       const latest = await props.api.listMessages(sessionId, { limit: historyPageSize })
-      if (!disposed && viewRevision === sessionViewRevision && activeSessionId() === sessionId) {
+      if (!disposed && viewRevision === sessionViewRevision && activeSessionId() === sessionId && Array.isArray(latest)) {
         applyHistoryPage(latest, "replace")
       }
     } catch {
       // History reload is best-effort; reopen still works.
+    }
+    if (focused && activeSessionKind() === "veasel_assistant") {
+      void props.api.getAssistantState().then((res) => {
+        if (!disposed && activeSessionId() === sessionId && res?.state) {
+          setAssistantState(res.state)
+        }
+      }).catch(() => {})
     }
     const newReview = await refreshPendingReviews(sessionId, focused)
     turnPendingReviewBaselines.delete(sessionId)
@@ -2642,8 +2842,20 @@ function LiveAppShell(props: LiveAppProps) {
   }
 
   const handleComposerSubmit = (text: string) => {
-    const action = resolveLiveSlash(text)
+    const action = resolveLiveSlash(text, { sessionKind: activeSessionKind() })
     switch (action.kind) {
+      case "assistant":
+        dismissHomeComposer()
+        void openAssistantSession()
+        return
+      case "assistant-reset":
+        dismissHomeComposer()
+        void resetAssistantSession()
+        return
+      case "assistant-message":
+        dismissHomeComposer()
+        void sendMessage(action.content)
+        return
       case "passthrough":
         if (!activeSessionId()) {
           // Home `/` can race the textarea mount so the leading slash is lost
@@ -2859,6 +3071,9 @@ function LiveAppShell(props: LiveAppProps) {
     const content = text.trim()
     const sessionId = activeSessionId()
     if (!content || !sessionId) return
+    const assistantMode =
+      activeSessionKind() === "veasel_assistant"
+      || sessionDetailsById()[sessionId]?.session_kind === "veasel_assistant"
     if (restoringSessionOperations() === sessionId) {
       setRestoreToken({ id: crypto.randomUUID(), text: content })
       toast.info("Restoring this session's queued turns; try again shortly", "Session recovery")
@@ -2879,13 +3094,21 @@ function LiveAppShell(props: LiveAppProps) {
       setMessages((current) => [...current, queuedMessage])
       setStatus(formatBusyStatus(`Queuing follow-up · ${queuedFollowUps().length} waiting`))
       try {
-        await props.api.sendMessage(
-          sessionId,
-          content,
-          queuedId,
-          undefined,
-          executionPolicyForAgent(executionPolicy()),
-        )
+        if (assistantMode) {
+          await props.api.sendAssistantMessage({
+            content,
+            operationId: queuedId,
+            preferAsync: true,
+          })
+        } else {
+          await props.api.sendMessage(
+            sessionId,
+            content,
+            queuedId,
+            undefined,
+            executionPolicyForAgent(executionPolicy()),
+          )
+        }
       } catch (error) {
         // A replayed start/completion event proves the server accepted it even
         // if the HTTP response was lost after commit.
@@ -2923,16 +3146,50 @@ function LiveAppShell(props: LiveAppProps) {
     setMessages((prev) => [...prev, { role: "user", content }])
     setStatus(formatBusyStatus("Veasel is thinking…"))
     try {
-      const result = await props.api.sendMessage(
-        sessionId,
-        content,
-        operationId,
-        turnController.signal,
-        executionPolicyForAgent(executionPolicy()),
-      )
+      const result = assistantMode
+        ? await props.api.sendAssistantMessage({
+            content,
+            operationId,
+            turnSignal: turnController.signal,
+            preferAsync: true,
+          })
+        : await props.api.sendMessage(
+            sessionId,
+            content,
+            operationId,
+            turnController.signal,
+            executionPolicyForAgent(executionPolicy()),
+          )
       if (result.kind === "async") return
       streamDeltaBatch.flush()
-      if (!disposed && activeSessionId() === sessionId) {
+      if (assistantMode) {
+        let applied = false
+        try {
+          const listed = await props.api.listMessages(sessionId, { limit: historyPageSize })
+          if (!disposed && activeSessionId() === sessionId && Array.isArray(listed) && listed.length > 0) {
+            applyHistoryPage(listed, "replace")
+            applied = true
+          }
+        } catch {
+          // Fall back to the sync exchange returned by POST /v1/assistant/messages.
+        }
+        if (!applied && !disposed && activeSessionId() === sessionId) {
+          if (result.messages.some((item) => item.role === "user")) {
+            applyHistoryPage(mergeChatTurns(currentChatTurns, result.messages), "replace")
+          } else {
+            const merged = mergeChatTurns(currentChatTurns, result.messages)
+            const prior = transcriptMessagesFromChatTurns(currentChatTurns)
+            const incoming = transcriptMessagesFromChatTurns(result.messages)
+            currentChatTurns = merged
+            setMessages([...prior, { role: "user", content }, ...incoming])
+          }
+        }
+        void props.api.getAssistantState().then((res) => {
+          if (!disposed && activeSessionId() === sessionId && res?.state) {
+            setAssistantState(res.state)
+          }
+        }).catch(() => {})
+      } else if (!disposed && activeSessionId() === sessionId) {
         applyHistoryPage(result.messages, "replace")
       }
       const newReview = await refreshPendingReviews(sessionId, true)
@@ -3425,8 +3682,14 @@ function LiveAppShell(props: LiveAppProps) {
     const sessionId = sessionIdForWorktrees()
     try {
       const listed = await props.api.listSessions()
-      rememberSessionDetails(listed)
-      setSessions(listed.map(sessionEntry))
+      const activeId = activeSessionId()
+      const combined = mergeListedSessionsWithAssistant(
+        listed,
+        activeId,
+        activeId ? sessionDetailsById()[activeId] : undefined,
+      )
+      rememberSessionDetails(combined)
+      setSessions(combined.map(sessionEntry))
       let projects: SolidOpenProject[] = await fetchOpenProjects(props.api)
       let worktreesByProject = groupWorktreesByProject([])
       if (sessionId) {
@@ -3799,6 +4062,9 @@ function LiveAppShell(props: LiveAppProps) {
         showAttention: () => {
           void openLiveAttention()
         },
+        openAssistant: () => {
+          void openAssistantSession()
+        },
         previousUserMessage: () => requestMessageNav({ direction: "prev", userOnly: true }),
         nextUserMessage: () => requestMessageNav({ direction: "next", userOnly: true }),
         lastUserMessage: () => requestMessageNav({ action: "last-user" }),
@@ -4114,6 +4380,8 @@ function LiveAppShell(props: LiveAppProps) {
             rememberSessionDraft()
             sessionViewRevision++
             setActiveSessionId(undefined)
+            setActiveSessionKind("workspace")
+            setAssistantState(undefined)
             setSessionDirectory(undefined)
             setComposerDraft("")
             setRestoreToken({ id: `home-draft-${++draftRevision}`, text: "" })
@@ -4127,6 +4395,39 @@ function LiveAppShell(props: LiveAppProps) {
             setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
           }}
         />
+        <Show when={isAssistantMode()}>
+          <box
+            width="100%"
+            height={1}
+            flexShrink={0}
+            flexDirection="row"
+            justifyContent="space-between"
+            alignItems="center"
+            backgroundColor={colors.panelBg}
+            paddingLeft={1}
+            paddingRight={1}
+            gap={2}
+          >
+            <text flexShrink={0} wrapMode="none">
+              <span style={{ fg: colors.brand }}><strong>[Veasel Assistant]</strong></span>
+              <Show when={assistantState()}>
+                {(state) => (
+                  <>
+                    <span style={{ fg: colors.muted }}>{" · "}</span>
+                    <span style={{ fg: colors.headerMeta }}>
+                      {`${state().project_count} projects · ${state().repo_count} repos · manifest ${state().manifest_in_sync ? "synced" : state().manifest_exists ? "out of sync" : "missing"}`}
+                    </span>
+                  </>
+                )}
+              </Show>
+            </text>
+            <Show when={terminalColumns() >= 92}>
+              <text fg={colors.muted} flexShrink={1} wrapMode="none" overflow="hidden">
+                {"/overview · /projects · /config · /sync-manifest · /reset"}
+              </text>
+            </Show>
+          </box>
+        </Show>
         <SolidTranscript
           messages={messages}
           session={{ title: sessionTitle(), directory: directory() }}
@@ -4190,7 +4491,9 @@ function LiveAppShell(props: LiveAppProps) {
                   ? activeTurnSessionId === activeSessionId()
                     ? "Message Veasel…  ·  queued after this turn"
                     : "Turn in another session · return to queue a follow-up"
-                  : undefined)
+                  : isAssistantMode()
+                    ? "Veasel Management Assistant — ask about or manage projects, repos, sessions, config..."
+                    : undefined)
               : "Type /connect · /skills · /help  (Esc dismisses)"
           }
           onSubmit={(text) => {

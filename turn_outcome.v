@@ -35,6 +35,7 @@ pub mut:
 	// True when the provider protocol lets Veasel see tool results (Claude
 	// stream-json). When false, applied changes are unknown, not zero.
 	effects_observed bool
+	assistant_mode   bool
 	// Veasel does not run or read tests for CLI turns, so verification is
 	// always 'not_reported' unless a future adapter reports it.
 	verification string = 'not_reported'
@@ -110,7 +111,7 @@ fn derive_turn_outcome(lifecycle string, facts TurnOutcomeFacts, public_error st
 					facts:   facts
 				}
 			}
-			if facts.approvals_approved > 0 && !facts.effects_observed {
+			if facts.approvals_approved > 0 && !facts.effects_observed && !facts.assistant_mode {
 				return TurnOutcome{
 					outcome: 'uncertain'
 					summary: 'The turn completed after ${facts.approvals_approved} approved action(s), but Veasel could not observe whether they took effect for this provider.'
@@ -265,6 +266,12 @@ fn (mut facts TurnFacts) snapshot() TurnOutcomeFacts {
 fn (mut facts TurnFacts) set_effects_observed(observed bool) {
 	facts.mu.lock()
 	facts.facts.effects_observed = observed
+	facts.mu.unlock()
+}
+
+fn (mut facts TurnFacts) set_assistant_mode(assistant_mode bool) {
+	facts.mu.lock()
+	facts.facts.assistant_mode = assistant_mode
 	facts.mu.unlock()
 }
 
@@ -550,6 +557,120 @@ fn (app &App) cli_approval_decider(session_id string, request_deadline time.Time
 		}
 		store.expire_cli_tool_approval(approval.id) or {}
 		observed.note_approval(tool_name, 'expired')
+		return false
+	}
+}
+
+fn assistant_cli_tool_base_name(tool_name string) string {
+	trimmed := tool_name.trim_space()
+	if trimmed.len == 0 {
+		return ''
+	}
+	if is_veasel_assistant_tool(trimmed) {
+		return trimmed
+	}
+	lower := trimmed.to_lower()
+	for prefix in ['mcp__veasel-assistant__', 'mcp__veasel_assistant__', 'veasel-assistant/',
+		'veasel-assistant:', 'veasel-assistant_', 'mcp_veasel-assistant_'] {
+		if lower.starts_with(prefix) {
+			suffix := trimmed[prefix.len..]
+			if is_veasel_assistant_tool(suffix) {
+				return suffix
+			}
+		}
+	}
+	return ''
+}
+
+fn assistant_cli_map_string(m map[string]json2.Any, keys []string) string {
+	for key in keys {
+		if val := m[key] {
+			if val is string {
+				trimmed := (val as string).trim_space()
+				if trimmed.len > 0 {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ''
+}
+
+fn assistant_cli_resolve_mcp_tool(tool_name string, input_json string) (bool, string) {
+	direct := assistant_cli_tool_base_name(tool_name)
+	if direct.len > 0 {
+		return true, direct
+	}
+	lower := tool_name.trim_space().to_lower()
+	if lower !in ['call_mcp_tool', 'use_mcp_tool', 'mcp_tool', 'mcp_call_tool'] {
+		return false, ''
+	}
+	trimmed_input := input_json.trim_space()
+	if trimmed_input.len == 0 {
+		return false, ''
+	}
+	decoded := json2.decode[map[string]json2.Any](trimmed_input) or { return false, '' }
+	mut server_name := assistant_cli_map_string(decoded, ['ServerName', 'server_name', 'serverName',
+		'server'])
+	mut nested_tool_name := assistant_cli_map_string(decoded, ['ToolName', 'tool_name', 'toolName',
+		'name', 'tool'])
+	if server_name.len == 0 || nested_tool_name.len == 0 {
+		for wrapper_key in ['rawInput', 'raw_input', 'input', 'arguments'] {
+			if inner := decoded[wrapper_key] {
+				if inner is map[string]json2.Any {
+					if server_name.len == 0 {
+						server_name = assistant_cli_map_string(inner, ['ServerName', 'server_name',
+							'serverName', 'server'])
+					}
+					if nested_tool_name.len == 0 {
+						nested_tool_name = assistant_cli_map_string(inner, ['ToolName', 'tool_name',
+							'toolName', 'name', 'tool'])
+					}
+				}
+			}
+		}
+	}
+	if server_name.to_lower().replace('_', '-') != 'veasel-assistant' {
+		return false, ''
+	}
+	resolved := assistant_cli_tool_base_name(nested_tool_name)
+	if resolved.len == 0 {
+		return false, ''
+	}
+	return true, resolved
+}
+
+fn is_assistant_allowed_cli_tool_name(tool_name string) bool {
+	return assistant_cli_tool_base_name(tool_name).len > 0
+}
+
+fn is_assistant_write_cli_tool_name(tool_name string) bool {
+	base := assistant_cli_tool_base_name(tool_name)
+	return base.len > 0 && is_veasel_assistant_write_tool(base)
+}
+
+// assistant_cli_approval_decider auto-approves ONLY veasel_* / veasel-assistant
+// MCP tools (respecting plan_mode for write tools) and fail-closed denies all
+// native CLI file/bash/edit tools.
+fn (app &App) assistant_cli_approval_decider(plan_mode bool, facts &TurnFacts) CliApprovalDecisionFn {
+	return fn [plan_mode, facts] (request_id string, tool_name string, input_json string) bool {
+		mut observed := unsafe { facts }
+		allowed, resolved_name := assistant_cli_resolve_mcp_tool(tool_name, input_json)
+		if allowed {
+			if plan_mode && is_veasel_assistant_write_tool(resolved_name) {
+				if facts != unsafe { nil } {
+					observed.note_approval(resolved_name, 'denied')
+				}
+				return false
+			}
+			if facts != unsafe { nil } {
+				observed.note_approval(resolved_name, 'approved')
+			}
+			return true
+		}
+		if facts != unsafe { nil } {
+			observed.note_approval(tool_name, 'denied')
+		}
 		return false
 	}
 }

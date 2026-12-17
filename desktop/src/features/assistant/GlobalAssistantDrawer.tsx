@@ -1,0 +1,627 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useNavigate } from 'react-router';
+import {
+  assistantKeys,
+  invalidateAssistantDomainQueries,
+  useAssistantActivity,
+  useAssistantSession,
+  useAssistantState,
+  useResetAssistantSession,
+  useSendAssistantMessage,
+  useSyncAssistantManifest,
+} from '../../data/assistant';
+import { useBackend } from '../../data/backend';
+import {
+  errorMessage,
+  isAssistantTurnAccepted,
+  type AssistantActivityEntry,
+  type VeaselAssistantState,
+} from '../../lib/api';
+import { useSessionContext } from '../../shell/useSessionContext';
+import { Button, LoadingState, StatusBadge, VectorIcon } from '../../ui';
+import { Markdown } from '../focus/Markdown';
+import styles from './assistant.module.css';
+
+export interface QuickActionItem {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export const ASSISTANT_QUICK_ACTIONS: readonly QuickActionItem[] = [
+  { id: 'overview', label: 'Overview', prompt: '/overview' },
+  { id: 'projects', label: 'List Projects', prompt: '/projects' },
+  {
+    id: 'discover',
+    label: 'Discover Unlinked Repos',
+    prompt: 'Discover unlinked local git repositories and summarize how they map to Veasel projects.',
+  },
+  { id: 'sync-manifest', label: 'Sync Manifest', prompt: '/sync-manifest' },
+  { id: 'config', label: 'Show Config', prompt: '/config' },
+];
+
+export const ASSISTANT_SLASH_COMMANDS: readonly { cmd: string; description: string }[] = [
+  { cmd: '/overview', description: 'Live Veasel health, counts & manifest status' },
+  { cmd: '/projects', description: 'List all projects in SQLite' },
+  { cmd: '/project ', description: 'Inspect one project by ID or name' },
+  { cmd: '/sessions', description: 'List workspace & assistant sessions' },
+  { cmd: '/config', description: 'Non-secret model, policy & studio config' },
+  { cmd: '/sync-manifest', description: 'Export SQLite state to veasel.manifest.json' },
+  { cmd: '/help', description: 'Show assistant commands & capabilities' },
+];
+
+interface NoticeBanner {
+  tone: 'ok' | 'err';
+  text: string;
+}
+
+function manifestChipInfo(state: VeaselAssistantState | undefined): {
+  label: string;
+  tone: 'ok' | 'warn' | 'idle';
+} {
+  if (!state) return { label: 'Manifest: unknown', tone: 'idle' };
+  if (state.manifest_in_sync) return { label: 'Manifest: synced', tone: 'ok' };
+  if (state.manifest_exists) return { label: 'Manifest: out of sync', tone: 'warn' };
+  return { label: 'Manifest: missing', tone: 'warn' };
+}
+
+function toolDisplayName(entry: AssistantActivityEntry): string {
+  const title = entry.title || '';
+  if (title.startsWith('Tool call: ')) return title.slice('Tool call: '.length);
+  return title || entry.event_kind || 'tool';
+}
+
+export function AssistantStateChips({ state }: { state: VeaselAssistantState | undefined }) {
+  if (!state) return null;
+  const manifestInfo = manifestChipInfo(state);
+  const providerText = state.active_model
+    ? `${state.active_provider || 'none'} / ${state.active_model}`
+    : state.active_provider || 'none';
+
+  return (
+    <div className={styles.stateStrip} aria-label="Live Veasel state">
+      <span className={styles.stateChip}>{state.project_count} projects</span>
+      <span className={styles.stateChip}>{state.repo_count} repos</span>
+      <span className={styles.stateChip}>{state.group_count} groups</span>
+      <span className={styles.stateChip}>{state.session_count} sessions</span>
+      <span className={styles.stateChip} data-tone={state.model_ready ? 'info' : 'warn'}>
+        Provider: {providerText}
+      </span>
+      <span className={styles.stateChip} data-tone={manifestInfo.tone}>
+        {manifestInfo.label}
+      </span>
+    </div>
+  );
+}
+
+export function AssistantWorkspace({
+  draft,
+  onDraftChange,
+  externalNotice,
+  onClearExternalNotice,
+  autoFocusInput = false,
+}: {
+  draft: string;
+  onDraftChange: (value: string) => void;
+  externalNotice?: NoticeBanner | null;
+  onClearExternalNotice?: () => void;
+  autoFocusInput?: boolean;
+}) {
+  const { client } = useBackend();
+  const queryClient = useQueryClient();
+  const sessionQuery = useAssistantSession();
+  const stateQuery = useAssistantState();
+  const session = sessionQuery.data?.session;
+  const state = stateQuery.data?.state ?? sessionQuery.data?.state;
+  const messages = sessionQuery.data?.messages ?? [];
+
+  const activityQuery = useAssistantActivity(session?.id);
+  const sendMessage = useSendAssistantMessage();
+
+  const [streamingText, setStreamingText] = useState('');
+  const [activeOperationId, setActiveOperationId] = useState<string | null>(null);
+  const [isTurnRunning, setIsTurnRunning] = useState(false);
+  const [optimisticUserPrompt, setOptimisticUserPrompt] = useState<string | null>(null);
+  const [localNotice, setLocalNotice] = useState<NoticeBanner | null>(null);
+
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const timelineEndRef = useRef<HTMLDivElement>(null);
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
+  const baselineMessageCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    seenEventIdsRef.current.clear();
+  }, [session?.id]);
+
+  useEffect(() => {
+    if (autoFocusInput) {
+      inputRef.current?.focus();
+    }
+  }, [autoFocusInput]);
+
+  useEffect(() => {
+    if (typeof timelineEndRef.current?.scrollIntoView === 'function') {
+      timelineEndRef.current.scrollIntoView({ block: 'end' });
+    }
+  }, [messages.length, streamingText, optimisticUserPrompt]);
+
+  const settleTurn = useCallback(
+    (status?: string, errorText?: string) => {
+      setIsTurnRunning(false);
+      setActiveOperationId(null);
+      setStreamingText('');
+      setOptimisticUserPrompt(null);
+      if (status && status !== 'completed') {
+        const fallbackMsg =
+          status === 'cancelled'
+            ? 'Turn cancelled.'
+            : status === 'uncertain'
+              ? 'Turn outcome is uncertain.'
+              : 'Assistant turn failed.';
+        setLocalNotice({ tone: 'err', text: errorText || fallbackMsg });
+      }
+      void invalidateAssistantDomainQueries(queryClient);
+    },
+    [queryClient],
+  );
+
+  // Subscribe to SSE /api/v1/events only while an async turn is actively running,
+  // deduplicating by event id and filtering strictly by session_id + activeOperationId.
+  useEffect(() => {
+    if (!isTurnRunning || !activeOperationId || !session?.id || !client || typeof client.eventsUrl !== 'function') {
+      return;
+    }
+    const EventSourceCtor = (globalThis as { EventSource?: typeof EventSource }).EventSource;
+    if (!EventSourceCtor) return;
+
+    const url = client.eventsUrl({ types: 'assistant.delta,session.turn_started,session.turn_completed' });
+    const source = new EventSourceCtor(url);
+    let closed = false;
+
+    const parseScopedEvent = (rawEvent: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(rawEvent.data ?? '{}')) as {
+          id?: number | string;
+          session_id?: string;
+          data?: { operation_id?: string; delta?: string; status?: string; error?: string };
+        };
+        if (parsed.session_id !== session.id) return null;
+        if (parsed.data?.operation_id !== activeOperationId) return null;
+        const eventKey = String(rawEvent.lastEventId || parsed.id || '');
+        if (eventKey) {
+          if (seenEventIdsRef.current.has(eventKey)) return null;
+          if (seenEventIdsRef.current.size >= 2000) {
+            seenEventIdsRef.current.clear();
+          }
+          seenEventIdsRef.current.add(eventKey);
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    };
+
+    const onDelta = (rawEvent: MessageEvent) => {
+      const parsed = parseScopedEvent(rawEvent);
+      const delta = parsed?.data?.delta;
+      if (typeof delta === 'string' && delta.length > 0) {
+        setStreamingText((prev) => prev + delta);
+      }
+    };
+
+    const onTurnStarted = (rawEvent: MessageEvent) => {
+      parseScopedEvent(rawEvent);
+    };
+
+    const onTurnCompleted = (rawEvent: MessageEvent) => {
+      const parsed = parseScopedEvent(rawEvent);
+      if (!parsed) return;
+      settleTurn(parsed.data?.status, parsed.data?.error);
+    };
+
+    const onError = () => {
+      if (closed) return;
+      closed = true;
+      source.close();
+    };
+
+    source.addEventListener('assistant.delta', onDelta);
+    source.addEventListener('session.turn_started', onTurnStarted);
+    source.addEventListener('session.turn_completed', onTurnCompleted);
+    source.addEventListener('error', onError);
+
+    return () => {
+      closed = true;
+      source.removeEventListener('assistant.delta', onDelta);
+      source.removeEventListener('session.turn_started', onTurnStarted);
+      source.removeEventListener('session.turn_completed', onTurnCompleted);
+      source.removeEventListener('error', onError);
+      source.close();
+    };
+  }, [activeOperationId, client, isTurnRunning, session?.id, settleTurn]);
+
+  // Fallback polling while an async turn is running so SSE drops or missed frames still settle.
+  useEffect(() => {
+    if (!isTurnRunning || !session?.id || !client) return;
+    let cancelled = false;
+
+    const poll = async () => {
+      if (cancelled) return;
+      try {
+        if (activeOperationId && typeof client.getSessionOperation === 'function') {
+          const op = await client.getSessionOperation(session.id, activeOperationId);
+          if (cancelled) return;
+          if (op && ['completed', 'failed', 'cancelled', 'uncertain'].includes(op.status)) {
+            settleTurn(op.status, op.error || op.outcome_summary);
+            return;
+          }
+        }
+        if (typeof client.getAssistantSession === 'function') {
+          const snapshot = await client.getAssistantSession();
+          if (cancelled) return;
+          const lastMsg = snapshot.messages.at(-1);
+          if (
+            snapshot.session.id === session.id &&
+            snapshot.messages.length > baselineMessageCountRef.current &&
+            lastMsg?.role === 'assistant'
+          ) {
+            queryClient.setQueryData(assistantKeys.session(), snapshot);
+            settleTurn('completed');
+          }
+        }
+      } catch {
+        // Keep polling on transient network errors until the turn completes or is stopped.
+      }
+    };
+
+    const timer = setInterval(() => {
+      void poll();
+    }, 1_500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeOperationId, client, isTurnRunning, queryClient, session?.id, settleTurn]);
+
+  const busy = sendMessage.isPending || isTurnRunning;
+
+  const submitPrompt = useCallback(
+    async (rawText: string) => {
+      const content = rawText.trim();
+      if (!content || busy) return;
+      setLocalNotice(null);
+      onClearExternalNotice?.();
+      baselineMessageCountRef.current = messages.length;
+      setOptimisticUserPrompt(content);
+      setStreamingText('');
+      if (rawText === draft) onDraftChange('');
+
+      try {
+        const response = await sendMessage.mutateAsync({ content });
+        if (isAssistantTurnAccepted(response)) {
+          setActiveOperationId(response.operation_id);
+          setIsTurnRunning(true);
+        } else {
+          setOptimisticUserPrompt(null);
+          setIsTurnRunning(false);
+          setActiveOperationId(null);
+        }
+      } catch (err) {
+        setOptimisticUserPrompt(null);
+        setIsTurnRunning(false);
+        setActiveOperationId(null);
+        setLocalNotice({ tone: 'err', text: errorMessage(err) });
+      }
+    },
+    [busy, draft, messages.length, onClearExternalNotice, onDraftChange, sendMessage],
+  );
+
+  const handleStop = useCallback(async () => {
+    if (!client || !session?.id || !activeOperationId || typeof client.cancelSessionOperation !== 'function') return;
+    try {
+      await client.cancelSessionOperation(session.id, activeOperationId);
+      setLocalNotice({ tone: 'ok', text: 'Cancellation requested.' });
+    } catch (err) {
+      setLocalNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  }, [activeOperationId, client, session?.id]);
+
+  const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submitPrompt(draft);
+    }
+  };
+
+  const toolReceipts = useMemo(
+    () =>
+      (activityQuery.data?.items ?? []).filter(
+        (item) => item.event_kind === 'tool' || item.title.startsWith('Tool call:'),
+      ),
+    [activityQuery.data?.items],
+  );
+
+  const showSlashHints = draft.trimStart().startsWith('/');
+  const activeNotice = localNotice ?? externalNotice ?? null;
+
+  return (
+    <div className={styles.workspace}>
+      <AssistantStateChips state={state} />
+
+      <div className={styles.quickActions} role="group" aria-label="Quick assistant actions">
+        {ASSISTANT_QUICK_ACTIONS.map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            className={styles.quickChip}
+            disabled={busy || !client}
+            onClick={() => void submitPrompt(action.prompt)}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+
+      {activeNotice ? (
+        <div
+          className={styles.statusBanner}
+          data-tone={activeNotice.tone}
+          role={activeNotice.tone === 'err' ? 'alert' : 'status'}
+        >
+          <span>{activeNotice.text}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setLocalNotice(null);
+              onClearExternalNotice?.();
+            }}
+          >
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+
+      <div className={styles.timeline} aria-label="Assistant conversation">
+        {sessionQuery.isPending ? <LoadingState label="Loading Veasel Management Assistant" /> : null}
+        {sessionQuery.isError ? (
+          <div className={styles.statusBanner} data-tone="err" role="alert">
+            <span>{errorMessage(sessionQuery.error)}</span>
+            <Button size="sm" onClick={() => void sessionQuery.refetch()}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
+
+        {!sessionQuery.isPending && messages.length === 0 && !optimisticUserPrompt ? (
+          <div className={styles.emptyCard}>
+            <p className={styles.emptyTitle}>Scoped exclusively to Veasel management &amp; Q&amp;A</p>
+            <p className={styles.emptyHint}>
+              Ask about projects, repositories, groups, sessions, presets, automations, studios, or configuration — or
+              use deterministic offline commands like <code>/overview</code>, <code>/projects</code>,{' '}
+              <code>/sessions</code>, <code>/config</code>, and <code>/sync-manifest</code>.
+            </p>
+          </div>
+        ) : null}
+
+        {messages.map((msg) => (
+          <article key={msg.id} className={styles.message} data-role={msg.role}>
+            <div className={styles.messageMeta}>
+              <span>{msg.role === 'user' ? 'You' : 'Veasel Assistant'}</span>
+              {msg.created_at ? <time dateTime={msg.created_at}>{msg.created_at}</time> : null}
+            </div>
+            {msg.role === 'user' ? <p className={styles.userText}>{msg.content}</p> : <Markdown source={msg.content} />}
+          </article>
+        ))}
+
+        {optimisticUserPrompt && !messages.some((m) => m.role === 'user' && m.content === optimisticUserPrompt) ? (
+          <article className={styles.message} data-role="user">
+            <div className={styles.messageMeta}>
+              <span>You</span>
+            </div>
+            <p className={styles.userText}>{optimisticUserPrompt}</p>
+          </article>
+        ) : null}
+
+        {busy ? (
+          <article className={styles.message} data-role="assistant" data-streaming="true">
+            <div className={styles.messageMeta}>
+              <span className={styles.streamingLine}>Veasel Assistant · Working…</span>
+              {activeOperationId ? (
+                <Button size="sm" variant="ghost" onClick={() => void handleStop()}>
+                  Stop
+                </Button>
+              ) : null}
+            </div>
+            {streamingText ? <Markdown source={streamingText} /> : null}
+          </article>
+        ) : null}
+
+        {toolReceipts.length > 0 ? (
+          <section className={styles.toolReceipts} aria-label="Tool execution receipts">
+            <p className={styles.toolReceiptsTitle}>Tool Execution Receipts ({toolReceipts.length})</p>
+            {toolReceipts.map((entry) => (
+              <details key={entry.id} className={styles.toolReceipt}>
+                <summary className={styles.toolReceiptSummary}>
+                  <span>{toolDisplayName(entry)}</span>
+                  <span>{entry.created_at}</span>
+                </summary>
+                <pre className={styles.toolReceiptDetail}>
+                  {entry.detail || entry.summary || entry.detail_json || '(no detail)'}
+                </pre>
+              </details>
+            ))}
+          </section>
+        ) : null}
+
+        <div ref={timelineEndRef} />
+      </div>
+
+      <form
+        className={styles.composer}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitPrompt(draft);
+        }}
+      >
+        {showSlashHints ? (
+          <div className={styles.slashHintRow} aria-label="Slash commands">
+            {ASSISTANT_SLASH_COMMANDS.map((item) => (
+              <button
+                key={item.cmd}
+                type="button"
+                className={styles.slashPill}
+                title={item.description}
+                onClick={() => {
+                  if (item.cmd.endsWith(' ')) {
+                    onDraftChange(item.cmd);
+                    inputRef.current?.focus();
+                  } else {
+                    void submitPrompt(item.cmd);
+                  }
+                }}
+              >
+                {item.cmd.trim()}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className={styles.composerBox}>
+          <textarea
+            ref={inputRef}
+            className={styles.composerInput}
+            rows={2}
+            value={draft}
+            onChange={(event) => onDraftChange(event.target.value)}
+            onKeyDown={handleComposerKeyDown}
+            placeholder="Ask about or manage anything in Veasel (projects, repos, sessions, config)..."
+            aria-label="Message Veasel Management Assistant"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            size="md"
+            busy={busy}
+            busyLabel="Running"
+            disabled={!draft.trim() || !client}
+          >
+            Send
+          </Button>
+        </div>
+        <div className={styles.composerFooter}>
+          <span>
+            Enter to send · Shift+Enter for newline · Slash: /overview /projects /sessions /config /sync-manifest
+          </span>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const navigate = useNavigate();
+  const { href } = useSessionContext();
+  const resetSession = useResetAssistantSession();
+  const syncManifest = useSyncAssistantManifest();
+  const [draft, setDraft] = useState('');
+  const [headerNotice, setHeaderNotice] = useState<NoticeBanner | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, open]);
+
+  if (!open) return null;
+
+  const handleOpenFullView = () => {
+    onClose();
+    navigate(href('/assistant'));
+  };
+
+  const handleSyncManifest = async () => {
+    setHeaderNotice(null);
+    try {
+      const res = await syncManifest.mutateAsync();
+      setHeaderNotice({
+        tone: 'ok',
+        text: `Synced manifest to ${res.path} (${res.projects} projects, ${res.project_groups} groups).`,
+      });
+    } catch (err) {
+      setHeaderNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  };
+
+  const handleReset = async () => {
+    setHeaderNotice(null);
+    try {
+      await resetSession.mutateAsync();
+      setHeaderNotice({ tone: 'ok', text: 'Started a fresh assistant session.' });
+    } catch (err) {
+      setHeaderNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  };
+
+  return (
+    <div className={styles.drawerBackdrop}>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
+        className={styles.drawerBackdropDismiss}
+        onClick={onClose}
+      />
+      <aside className={styles.drawer} role="dialog" aria-modal="false" aria-label="Veasel Management Assistant">
+        <header className={styles.drawerHeader}>
+          <div className={styles.drawerTitleGroup}>
+            <VectorIcon name="assistant" size={16} className={styles.drawerTitleIcon} />
+            <h2 className={styles.drawerTitle}>Veasel Assistant</h2>
+            <StatusBadge tone="info" label="Veasel Management Assistant" />
+          </div>
+          <div className={styles.drawerActions}>
+            <Button size="sm" variant="ghost" onClick={handleOpenFullView}>
+              Open Full View
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              busy={syncManifest.isPending}
+              busyLabel="Syncing"
+              onClick={() => void handleSyncManifest()}
+            >
+              Sync Manifest
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              busy={resetSession.isPending}
+              busyLabel="Resetting"
+              onClick={() => void handleReset()}
+            >
+              Reset
+            </Button>
+            <Button size="sm" variant="ghost" aria-label="Close assistant" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </header>
+
+        <AssistantWorkspace
+          draft={draft}
+          onDraftChange={setDraft}
+          externalNotice={headerNotice}
+          onClearExternalNotice={() => setHeaderNotice(null)}
+          autoFocusInput
+        />
+      </aside>
+    </div>
+  );
+}

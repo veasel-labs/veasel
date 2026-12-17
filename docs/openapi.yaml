@@ -904,6 +904,15 @@ paths:
   /v1/sessions:
     get:
       operationId: listSessions
+      parameters:
+        - in: query
+          name: kind
+          required: false
+          description: Filter sessions by session_kind (workspace by default, veasel_assistant, or all).
+          schema:
+            type: string
+            enum: [workspace, veasel_assistant, all]
+            default: workspace
       responses:
         '200':
           description: Stored sessions, newest first.
@@ -913,6 +922,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Session'
+        '400':
+          description: Invalid kind query parameter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     post:
       operationId: createSession
       requestBody:
@@ -1167,6 +1182,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Session'
+        '400':
+          description: Invalid fork request or veasel_assistant sessions cannot be forked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: Session not found.
           content:
@@ -1882,6 +1903,212 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: The active turn was cancelled or the operation identifier is already in use.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/assistant/session:
+    get:
+      operationId: getAssistantSession
+      description: Idempotently returns or creates the global veasel_assistant session along with its chat history and live Veasel state snapshot.
+      responses:
+        '200':
+          description: Global assistant session, recent messages, and live Veasel state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSessionResponse'
+        '401':
+          description: Authentication is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unable to load assistant session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/assistant/session/reset:
+    post:
+      operationId: resetAssistantSession
+      description: Creates a fresh veasel_assistant session so history starts clean without breaking prior traces. Returns 409 if the current assistant session has an active turn.
+      responses:
+        '200':
+          description: Fresh assistant session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantResetResponse'
+        '401':
+          description: Authentication is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Active assistant turn is queued, running, or cancelling.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unable to reset assistant session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/assistant/messages:
+    post:
+      operationId: sendAssistantMessage
+      description: Sends a user prompt or deterministic offline slash command (/overview, /projects, /project <id>, /sessions, /config, /sync-manifest, /help) to the global veasel_assistant session. Supports synchronous ChatExchange and Prefer respond-async (202 Accepted).
+      parameters:
+        - in: header
+          name: X-Veasel-Operation-ID
+          required: false
+          description: Optional caller-generated UUID for cancellation.
+          schema:
+            type: string
+            format: uuid
+        - in: header
+          name: Prefer
+          required: false
+          description: Use respond-async to return 202 immediately with an operation_id.
+          schema:
+            type: string
+            example: respond-async
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessage'
+      responses:
+        '200':
+          description: Persisted exchange from synchronous model turn or deterministic slash command.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatExchange'
+        '202':
+          description: Turn queued for asynchronous execution.
+          headers:
+            Preference-Applied:
+              schema:
+                type: string
+                example: respond-async
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionTurnAccepted'
+        '400':
+          description: Invalid or oversized message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Execution policy forbids the requested mode.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Operation cancelled or operation ID already in use.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: Model provider request failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Provider not configured or busy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: Turn deadline exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/assistant/state:
+    get:
+      operationId: getAssistantState
+      description: Returns a live non-secret snapshot of Veasel state (version, counts, manifest sync status, active provider/model, execution policy, and studios).
+      responses:
+        '200':
+          description: Live Veasel assistant state snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantStateResponse'
+        '401':
+          description: Authentication is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/assistant/manifest/sync:
+    post:
+      operationId: syncAssistantManifest
+      description: Exports the SQLite clean-slate manifest atomically to VEASEL_MANIFEST_PATH or ~/.config/veasel/veasel.manifest.json.
+      responses:
+        '200':
+          description: Manifest synced successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantManifestSyncResponse'
+        '401':
+          description: Authentication is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unable to write manifest file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/assistant/tools/execute:
+    post:
+      operationId: executeAssistantTool
+      description: Executes a single scoped veasel_* assistant tool against the active veasel_assistant session (used by the veasel assistant-mcp stdio bridge).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantToolExecuteInput'
+      responses:
+        '200':
+          description: Tool execution output.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantToolExecuteResponse'
+        '400':
+          description: Invalid or unknown assistant tool request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Write tool disabled in plan mode or invalid session_kind.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Session not found.
           content:
             application/json:
               schema:
@@ -3980,6 +4207,11 @@ paths:
         - in: query
           name: workspace
           schema: { type: string }
+        - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
+          schema: { type: string }
       responses:
         '200':
           description: Working tree status for project repository.
@@ -3996,6 +4228,11 @@ paths:
           schema: { type: string }
         - in: query
           name: workspace
+          schema: { type: string }
+        - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
           schema: { type: string }
         - in: query
           name: path
@@ -4018,11 +4255,24 @@ paths:
           name: id
           required: true
           schema: { type: string }
+        - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
+          schema: { type: string }
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              required: [paths]
+              properties:
+                workspace: { type: string }
+                repo: { type: string }
+                paths:
+                  type: array
+                  items: { type: string }
       responses:
         '200':
           description: Staged paths and returned updated Git status.
@@ -4034,11 +4284,24 @@ paths:
           name: id
           required: true
           schema: { type: string }
+        - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
+          schema: { type: string }
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              required: [paths]
+              properties:
+                workspace: { type: string }
+                repo: { type: string }
+                paths:
+                  type: array
+                  items: { type: string }
       responses:
         '200':
           description: Unstaged paths and returned updated Git status.
@@ -4052,6 +4315,11 @@ paths:
           schema: { type: string }
         - in: query
           name: workspace
+          schema: { type: string }
+        - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
           schema: { type: string }
         - in: query
           name: limit
@@ -4071,6 +4339,11 @@ paths:
           name: workspace
           schema: { type: string }
         - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
+          schema: { type: string }
+        - in: query
           name: hash
           required: true
           schema: { type: string }
@@ -4085,11 +4358,24 @@ paths:
           name: id
           required: true
           schema: { type: string }
+        - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
+          schema: { type: string }
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              required: [path, staged, hunk]
+              properties:
+                workspace: { type: string }
+                repo: { type: string }
+                path: { type: string }
+                staged: { type: boolean }
+                hunk: { type: integer }
       responses:
         '200':
           description: Staged/unstaged specific hunk and returned updated Git status.
@@ -4101,11 +4387,22 @@ paths:
           name: id
           required: true
           schema: { type: string }
+        - in: query
+          name: repo
+          required: false
+          description: Optional repository name or directory basename within a multi-repo project.
+          schema: { type: string }
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              required: [message]
+              properties:
+                workspace: { type: string }
+                repo: { type: string }
+                message: { type: string }
       responses:
         '200':
           description: Created Git commit and returned updated Git status.
@@ -5896,6 +6193,10 @@ components:
           type: array
           items: { type: string }
         budget: { $ref: '#/components/schemas/PersonBudget' }
+        session_kind:
+          type: string
+          enum: [workspace, veasel_assistant]
+          default: workspace
     ProviderCliStatus:
       type: object
       required: [id, name, exec, binary_names, version_args, protocol, installed, version, auth_probe_present, auth_check, auth_state, auth_method, account_mode, auth_error, permission_modes, session_resume_verified, supports_streaming_json, supports_session_resume, supports_mcp, supports_approvals, status, usage_reporting, launchable, launch_reason]
@@ -6898,6 +7199,10 @@ components:
           type: array
           items: { type: string }
         budget: { $ref: '#/components/schemas/PersonBudget' }
+        session_kind:
+          type: string
+          enum: [workspace, veasel_assistant]
+          default: workspace
         confirm_bypass: { type: boolean }
         pty_id: { type: string }
     PersonStartResponse:
@@ -7157,3 +7462,86 @@ components:
         status: { type: string }
         linked_goal_id: { type: string }
         follow_up_draft_id: { type: string }
+    ExecutionPolicySettingsView:
+      type: object
+      required: [allow_auto_edit, allow_autonomous, default_policy, effective_allow_auto_edit, effective_allow_autonomous, env_allow_auto_edit, env_allow_autonomous]
+      properties:
+        allow_auto_edit: { type: boolean }
+        allow_autonomous: { type: boolean }
+        default_policy: { type: string }
+        effective_allow_auto_edit: { type: boolean }
+        effective_allow_autonomous: { type: boolean }
+        env_allow_auto_edit: { type: boolean }
+        env_allow_autonomous: { type: boolean }
+    VeaselAssistantState:
+      type: object
+      required: [version, data_dir, manifest_path, manifest_exists, manifest_in_sync, project_count, repo_count, session_count, group_count, preset_count, automation_count, attention_count, active_provider, active_model, model_ready, execution_policy, studios]
+      properties:
+        version: { type: string }
+        data_dir: { type: string }
+        manifest_path: { type: string }
+        manifest_exists: { type: boolean }
+        manifest_in_sync: { type: boolean }
+        project_count: { type: integer }
+        repo_count: { type: integer }
+        session_count: { type: integer }
+        group_count: { type: integer }
+        preset_count: { type: integer }
+        automation_count: { type: integer }
+        attention_count: { type: integer }
+        active_provider: { type: string }
+        active_model: { type: string }
+        model_ready: { type: boolean }
+        execution_policy: { $ref: '#/components/schemas/ExecutionPolicySettingsView' }
+        studios:
+          type: array
+          items: { $ref: '#/components/schemas/StudioProfile' }
+    AssistantSessionResponse:
+      type: object
+      required: [ok, session, messages, state]
+      properties:
+        ok: { type: boolean }
+        session: { $ref: '#/components/schemas/Session' }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/ChatTurn' }
+        state: { $ref: '#/components/schemas/VeaselAssistantState' }
+    AssistantResetResponse:
+      type: object
+      required: [ok, session]
+      properties:
+        ok: { type: boolean }
+        session: { $ref: '#/components/schemas/Session' }
+    AssistantStateResponse:
+      type: object
+      required: [ok, state]
+      properties:
+        ok: { type: boolean }
+        state: { $ref: '#/components/schemas/VeaselAssistantState' }
+    AssistantManifestSyncResponse:
+      type: object
+      required: [ok, path, project_groups, projects, presets, automations]
+      properties:
+        ok: { type: boolean }
+        path: { type: string }
+        project_groups: { type: integer }
+        projects: { type: integer }
+        presets: { type: integer }
+        automations: { type: integer }
+    AssistantToolExecuteInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        arguments:
+          oneOf:
+            - type: object
+            - type: string
+        session_id: { type: string, format: uuid }
+    AssistantToolExecuteResponse:
+      type: object
+      required: [ok, name, result]
+      properties:
+        ok: { type: boolean }
+        name: { type: string }
+        result: { type: string }

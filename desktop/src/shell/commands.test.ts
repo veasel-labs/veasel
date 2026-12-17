@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { DESTINATIONS } from './destinations';
-import { filterCommands, PALETTE_COMMANDS } from './commands';
+import { filterCommands, PALETTE_COMMANDS, SHORTCUTS } from './commands';
 
 describe('command palette routes', () => {
   it('offers only registered destinations and valid world jumps', () => {
     const paths = new Set(DESTINATIONS.map((destination) => destination.path));
+    expect(paths.size).toBe(13);
     expect(paths).toEqual(
       new Set([
         '/focus',
         '/projects',
+        '/assistant',
         '/code',
         '/mission-control',
         '/world',
@@ -26,6 +28,9 @@ describe('command palette routes', () => {
       switch (command.action.type) {
         case 'navigate':
           expect(paths.has(command.action.path), command.id).toBe(true);
+          break;
+        case 'toggle-assistant':
+        case 'toggle-world-focus':
           break;
         case 'world-jump':
           expect(['world-memory', 'world-projects', 'world-terminal', 'world-attention']).toContain(
@@ -48,6 +53,7 @@ describe('command palette routes', () => {
     for (const path of [
       '/focus',
       '/projects',
+      '/assistant',
       '/code',
       '/mission-control',
       '/world',
@@ -63,6 +69,29 @@ describe('command palette routes', () => {
         PALETTE_COMMANDS.some((command) => command.action.type === 'navigate' && command.action.path === path),
       ).toBe(true);
     }
+  });
+
+  it('registers Global Veasel Assistant commands and Ctrl+Shift+A shortcut', () => {
+    const openAssistant = PALETTE_COMMANDS.find((command) => command.id === 'assistant:toggle');
+    expect(openAssistant).toMatchObject({
+      title: 'Open Veasel Assistant',
+      keys: ['Ctrl', 'Shift', 'A'],
+      action: { type: 'toggle-assistant' },
+    });
+
+    const goAssistant = PALETTE_COMMANDS.find((command) => command.id === 'go:/assistant');
+    expect(goAssistant).toMatchObject({
+      title: 'Go to Veasel Assistant',
+      action: { type: 'navigate', path: '/assistant' },
+    });
+
+    expect(SHORTCUTS).toContainEqual({
+      keys: ['Ctrl', 'Shift', 'A'],
+      action: 'Toggle Veasel Management Assistant',
+    });
+
+    const veaselMatches = filterCommands(PALETTE_COMMANDS, 'veasel').map((command) => command.id);
+    expect(veaselMatches).toEqual(expect.arrayContaining(['assistant:toggle', 'go:/assistant']));
   });
 
   it('keeps semantic world places and terminal actions', () => {

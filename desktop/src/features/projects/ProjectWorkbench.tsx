@@ -5,6 +5,8 @@ import { requireClient, useBackend } from '../../data/backend';
 import {
   useProjectGitCommit,
   useProjectGitDiff,
+  useProjectGitLog,
+  useProjectGitShow,
   useProjectGitStage,
   useProjectGitStatus,
   useProjectGitUnstage,
@@ -90,15 +92,50 @@ export default function ProjectWorkbench() {
   const attentionItems = attentionQuery.data?.items ?? [];
 
   // --- Engineering git tab ---
-  const repoCount = project?.repositories?.length ?? 0;
-  const gitTarget = repoCount > 0 ? project?.repositories?.[0]?.name || projectId : '';
-  const gitStatusQuery = useProjectGitStatus(workspace, gitTarget);
-  const [diffPath, setDiffPath] = useState('');
-  const [diffStaged, setDiffStaged] = useState(false);
-  const diffQuery = useProjectGitDiff(workspace, gitTarget, diffPath, diffStaged);
-  const stageMutation = useProjectGitStage(workspace, gitTarget);
-  const unstageMutation = useProjectGitUnstage(workspace, gitTarget);
-  const commitMutation = useProjectGitCommit(workspace, gitTarget);
+  const repositories = project?.repositories ?? [];
+  const directories = project?.directories ?? [];
+  const repoCount = repositories.length;
+  const [selectedRepoState, setSelectedRepoState] = useState<{ projectId: string; repo: string }>({
+    projectId,
+    repo: '',
+  });
+  const rawSelectedRepo = selectedRepoState.projectId === projectId ? selectedRepoState.repo : '';
+  const selectedRepo = repositories.find((r) => r.name === rawSelectedRepo)?.name ?? repositories[0]?.name ?? '';
+  const activeRepo = selectedRepo || undefined;
+  const activeRepoSpec = repositories.find((r) => r.name === selectedRepo) ?? repositories[0];
+
+  const [diffSelection, setDiffSelection] = useState<{
+    projectId: string;
+    repo: string;
+    path: string;
+    staged: boolean;
+  }>({ projectId, repo: '', path: '', staged: false });
+  const diffPath =
+    diffSelection.projectId === projectId && diffSelection.repo === selectedRepo ? diffSelection.path : '';
+  const diffStaged =
+    diffSelection.projectId === projectId && diffSelection.repo === selectedRepo ? diffSelection.staged : false;
+
+  const [commitSelection, setCommitSelection] = useState<{ projectId: string; repo: string; hash: string }>({
+    projectId,
+    repo: '',
+    hash: '',
+  });
+  const selectedCommitHash =
+    commitSelection.projectId === projectId && commitSelection.repo === selectedRepo ? commitSelection.hash : '';
+
+  const gitStatusQuery = useProjectGitStatus(workspace, projectId, activeRepo, { enabled: repoCount > 0 });
+  const diffQuery = useProjectGitDiff(workspace, projectId, diffPath, diffStaged, activeRepo, {
+    enabled: repoCount > 0,
+  });
+  const gitLogQuery = useProjectGitLog(workspace, projectId, activeRepo, 25, {
+    enabled: repoCount > 0 && tab === 'engineering',
+  });
+  const gitShowQuery = useProjectGitShow(workspace, projectId, selectedCommitHash, activeRepo, {
+    enabled: repoCount > 0 && tab === 'engineering',
+  });
+  const stageMutation = useProjectGitStage(workspace, projectId, activeRepo);
+  const unstageMutation = useProjectGitUnstage(workspace, projectId, activeRepo);
+  const commitMutation = useProjectGitCommit(workspace, projectId, activeRepo);
   const [commitMessage, setCommitMessage] = useState('');
 
   // --- Research & Memory ---
@@ -359,7 +396,7 @@ export default function ProjectWorkbench() {
         lede={
           repoCount === 0
             ? '0-repo non-git project combining authorized directories, artifacts, creative production, feedback triage, and goals.'
-            : `${repoCount} linked repository · unified engineering, research, creative, distribution, and feedback.`
+            : `${repoCount} linked ${repoCount === 1 ? 'repository' : 'repositories'} · unified engineering, research, creative, distribution, and feedback.`
         }
         actions={
           <ButtonRow>
@@ -416,59 +453,110 @@ export default function ProjectWorkbench() {
       </div>
 
       {tab === 'overview' ? (
-        <div className={styles.columns}>
-          <Panel title="Project Profile & Policy" meta={project.id}>
-            <div className={styles.list}>
-              <KeyValue
-                items={[
-                  { label: 'Kind', value: project.kind },
-                  { label: 'Visibility', value: project.public_visibility },
-                  { label: 'Social enabled', value: String(project.social_enabled) },
-                  { label: 'Repositories', value: String(repoCount) },
-                  { label: 'Authorized dirs', value: (project.directories ?? []).join(', ') || 'None' },
-                  { label: 'Brand ID', value: project.brand_id || 'None' },
-                ]}
-              />
-              <ButtonRow>
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    updateProjectMutation.mutate({
-                      social_enabled: !project.social_enabled,
-                      public_visibility: !project.social_enabled ? 'public' : project.public_visibility,
-                    })
-                  }
-                >
-                  {project.social_enabled ? 'Disable Social' : 'Enable Social (Public)'}
-                </Button>
-              </ButtonRow>
-            </div>
-          </Panel>
+        <Stack>
+          <div className={styles.columns}>
+            <Panel title="Project Profile & Policy" meta={project.id}>
+              <div className={styles.list}>
+                <KeyValue
+                  items={[
+                    { label: 'Kind', value: project.kind },
+                    { label: 'Visibility', value: project.public_visibility },
+                    { label: 'Social enabled', value: String(project.social_enabled) },
+                    { label: 'Repositories', value: String(repoCount) },
+                    { label: 'Directories', value: String(directories.length) },
+                    { label: 'Primary target', value: project.target || 'None', mono: Boolean(project.target) },
+                    { label: 'Brand ID', value: project.brand_id || 'None' },
+                  ]}
+                />
+                <ButtonRow>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      updateProjectMutation.mutate({
+                        social_enabled: !project.social_enabled,
+                        public_visibility: !project.social_enabled ? 'public' : project.public_visibility,
+                      })
+                    }
+                  >
+                    {project.social_enabled ? 'Disable Social' : 'Enable Social (Public)'}
+                  </Button>
+                </ButtonRow>
+              </div>
+            </Panel>
 
-          <Panel title="Project Attention Items" meta={`${attentionItems.length} pending`}>
-            {attentionItems.length === 0 ? (
-              <EmptyState title="No pending approvals for this project.">
-                Pending edits, creative QA checks, social publish reviews, and feedback proposals appear here and in
-                Mission Control.
-              </EmptyState>
-            ) : (
-              <ul className={styles.list}>
-                {attentionItems.map((item) => (
-                  <li key={item.id} className={styles.card}>
-                    <div className={styles.cardHeader}>
-                      <strong>{item.title}</strong>
-                      <StatusBadge tone="warn" label={item.kind} />
-                    </div>
-                    <p className={styles.notice}>{item.summary}</p>
-                    <Button size="sm" onClick={() => navigate(href('/mission-control'))}>
-                      Review in Mission Control
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Panel>
-        </div>
+            <Panel title="Project Attention Items" meta={`${attentionItems.length} pending`}>
+              {attentionItems.length === 0 ? (
+                <EmptyState title="No pending approvals for this project.">
+                  Pending edits, creative QA checks, social publish reviews, and feedback proposals appear here and in
+                  Mission Control.
+                </EmptyState>
+              ) : (
+                <ul className={styles.list}>
+                  {attentionItems.map((item) => (
+                    <li key={item.id} className={styles.card}>
+                      <div className={styles.cardHeader}>
+                        <strong>{item.title}</strong>
+                        <StatusBadge tone="warn" label={item.kind} />
+                      </div>
+                      <p className={styles.notice}>{item.summary}</p>
+                      <Button size="sm" onClick={() => navigate(href('/mission-control'))}>
+                        Review in Mission Control
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          </div>
+
+          <div className={styles.columns}>
+            <Panel title="Linked Repositories" meta={`${repoCount} ${repoCount === 1 ? 'repository' : 'repositories'}`}>
+              {repoCount === 0 ? (
+                <EmptyState title="No Git repositories linked to this project." />
+              ) : (
+                <ul className={styles.list}>
+                  {repositories.map((repo) => (
+                    <li key={repo.id || repo.path || repo.name} className={styles.card}>
+                      <div className={styles.cardHeader}>
+                        <strong>{repo.name}</strong>
+                        <ButtonRow>
+                          {repo.default_branch ? <StatusBadge tone="info" label={repo.default_branch} /> : null}
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setSelectedRepoState({ projectId, repo: repo.name });
+                              setTab('engineering');
+                            }}
+                          >
+                            Inspect Git
+                          </Button>
+                        </ButtonRow>
+                      </div>
+                      <span className={styles.meta}>{repo.path}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+
+            <Panel
+              title="Linked Directories"
+              meta={`${directories.length} ${directories.length === 1 ? 'directory' : 'directories'}`}
+            >
+              {directories.length === 0 ? (
+                <EmptyState title="No linked directories for this project." />
+              ) : (
+                <ul className={styles.list}>
+                  {directories.map((dir) => (
+                    <li key={dir} className={styles.card}>
+                      <span className={styles.meta}>{dir}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          </div>
+        </Stack>
       ) : null}
 
       {tab === 'engineering' ? (
@@ -476,101 +564,218 @@ export default function ProjectWorkbench() {
           <Panel title="Non-Git Project (0 Repositories)" meta="Engineering repo optional">
             <EmptyState title="No Git repository attached to this project.">
               Creative, research, and brand projects work end-to-end without Git repositories. Authorized directories:{' '}
-              {(project.directories ?? []).join(', ') || workspace || 'workspace root'}.
+              {directories.join(', ') || workspace || 'workspace root'}.
             </EmptyState>
           </Panel>
         ) : (
-          <div className={styles.columns}>
-            <Panel
-              title={`Git Changes (${gitTarget})`}
-              meta={gitStatusQuery.data?.branch || 'HEAD'}
-              actions={
-                <Button size="sm" onClick={() => navigate(href('/code', { project: projectId }))}>
-                  Full /code Editor
-                </Button>
-              }
-            >
-              {gitStatusQuery.isPending ? <LoadingState label="Reading git status" /> : null}
-              {gitStatusQuery.data ? (
-                <div className={styles.list}>
-                  {['staged', 'unstaged', 'untracked'].map((group) => {
-                    const list =
-                      group === 'staged'
-                        ? gitStatusQuery.data.staged
-                        : group === 'unstaged'
-                          ? gitStatusQuery.data.unstaged
-                          : gitStatusQuery.data.untracked;
-                    if (list.length === 0) return null;
-                    return (
-                      <div key={group} className={styles.card}>
-                        <strong>
-                          {group} ({list.length})
-                        </strong>
-                        <ul className={styles.list}>
-                          {list.map((f) => (
-                            <li key={`${group}-${f.path}`} className={styles.cardHeader}>
+          <Stack>
+            {repoCount > 1 ? (
+              <Panel
+                title="Repository Selector"
+                meta={`${repoCount} linked repositories`}
+                actions={activeRepoSpec?.path ? <span className={styles.meta}>{activeRepoSpec.path}</span> : undefined}
+              >
+                <div className={styles.filterRow}>
+                  <Field label="Repository">
+                    {(control) => (
+                      <Select
+                        {...control}
+                        aria-label="Repository"
+                        value={selectedRepo}
+                        onChange={(event) => {
+                          setSelectedRepoState({ projectId, repo: event.target.value });
+                        }}
+                      >
+                        {repositories.map((repo) => (
+                          <option key={repo.id || repo.path || repo.name} value={repo.name}>
+                            {repo.name} ({repo.path})
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </Field>
+                </div>
+              </Panel>
+            ) : null}
+
+            <div className={styles.columns}>
+              <Stack>
+                <Panel
+                  title={`Git Changes (${selectedRepo || project.name})`}
+                  meta={gitStatusQuery.data?.branch || activeRepoSpec?.default_branch || 'HEAD'}
+                  actions={
+                    <Button size="sm" onClick={() => navigate(href('/code', { project: projectId }))}>
+                      Full /code Editor
+                    </Button>
+                  }
+                >
+                  {gitStatusQuery.isPending ? <LoadingState label="Reading git status" /> : null}
+                  {gitStatusQuery.isError ? (
+                    <ErrorState
+                      title="Could not read git status"
+                      error={gitStatusQuery.error}
+                      onRetry={() => void gitStatusQuery.refetch()}
+                    />
+                  ) : null}
+                  {gitStatusQuery.data ? (
+                    <div className={styles.list}>
+                      {gitStatusQuery.data.staged.length === 0 &&
+                      gitStatusQuery.data.unstaged.length === 0 &&
+                      gitStatusQuery.data.untracked.length === 0 ? (
+                        <EmptyState title="Working tree clean." />
+                      ) : null}
+                      {['staged', 'unstaged', 'untracked'].map((group) => {
+                        const list =
+                          group === 'staged'
+                            ? gitStatusQuery.data.staged
+                            : group === 'unstaged'
+                              ? gitStatusQuery.data.unstaged
+                              : gitStatusQuery.data.untracked;
+                        if (list.length === 0) return null;
+                        return (
+                          <div key={group} className={styles.card}>
+                            <strong>
+                              {group} ({list.length})
+                            </strong>
+                            <ul className={styles.list}>
+                              {list.map((f) => (
+                                <li key={`${group}-${f.path}`} className={styles.cardHeader}>
+                                  <button
+                                    type="button"
+                                    className={styles.tabBtn}
+                                    onClick={() => {
+                                      setCommitSelection({ projectId, repo: selectedRepo, hash: '' });
+                                      setDiffSelection({
+                                        projectId,
+                                        repo: selectedRepo,
+                                        path: f.path,
+                                        staged: group === 'staged',
+                                      });
+                                    }}
+                                  >
+                                    {f.code} {f.path}
+                                  </button>
+                                  {group === 'staged' ? (
+                                    <Button size="sm" onClick={() => unstageMutation.mutate([f.path])}>
+                                      Unstage
+                                    </Button>
+                                  ) : (
+                                    <Button size="sm" onClick={() => stageMutation.mutate([f.path])}>
+                                      Stage
+                                    </Button>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        );
+                      })}
+                      <div className={styles.formGrid}>
+                        <Field label="Commit message">
+                          {(control) => (
+                            <TextInput
+                              {...control}
+                              value={commitMessage}
+                              placeholder="feat: update project changes"
+                              onChange={(event) => setCommitMessage(event.target.value)}
+                            />
+                          )}
+                        </Field>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={!commitMessage.trim()}
+                          busy={commitMutation.isPending}
+                          onClick={() => {
+                            commitMutation.mutate(commitMessage.trim(), {
+                              onSuccess: () => setCommitMessage(''),
+                            });
+                          }}
+                        >
+                          Commit Staged
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </Panel>
+
+                <Panel
+                  title={`Recent Commits (${selectedRepo || project.name})`}
+                  meta={`${gitLogQuery.data?.commits?.length ?? 0} commits`}
+                >
+                  {gitLogQuery.isPending ? <LoadingState label="Reading git log" /> : null}
+                  {gitLogQuery.isError ? (
+                    <ErrorState
+                      title="Could not read git log"
+                      error={gitLogQuery.error}
+                      onRetry={() => void gitLogQuery.refetch()}
+                    />
+                  ) : null}
+                  {gitLogQuery.data ? (
+                    gitLogQuery.data.commits.length === 0 ? (
+                      <EmptyState title="No commits found." />
+                    ) : (
+                      <ul className={styles.list}>
+                        {gitLogQuery.data.commits.map((commit) => (
+                          <li key={commit.hash} className={styles.card}>
+                            <div className={styles.cardHeader}>
                               <button
                                 type="button"
                                 className={styles.tabBtn}
+                                aria-pressed={selectedCommitHash === commit.hash}
                                 onClick={() => {
-                                  setDiffPath(f.path);
-                                  setDiffStaged(group === 'staged');
+                                  setDiffSelection({ projectId, repo: selectedRepo, path: '', staged: false });
+                                  setCommitSelection({ projectId, repo: selectedRepo, hash: commit.hash });
                                 }}
                               >
-                                {f.code} {f.path}
+                                {commit.short || commit.hash.slice(0, 7)} · {commit.subject}
                               </button>
-                              {group === 'staged' ? (
-                                <Button size="sm" onClick={() => unstageMutation.mutate([f.path])}>
-                                  Unstage
-                                </Button>
-                              ) : (
-                                <Button size="sm" onClick={() => stageMutation.mutate([f.path])}>
-                                  Stage
-                                </Button>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    );
-                  })}
-                  <div className={styles.formGrid}>
-                    <Field label="Commit message">
-                      {(control) => (
-                        <TextInput
-                          {...control}
-                          value={commitMessage}
-                          placeholder="feat: update project changes"
-                          onChange={(event) => setCommitMessage(event.target.value)}
-                        />
-                      )}
-                    </Field>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={!commitMessage.trim()}
-                      busy={commitMutation.isPending}
-                      onClick={() => {
-                        commitMutation.mutate(commitMessage.trim(), {
-                          onSuccess: () => setCommitMessage(''),
-                        });
-                      }}
-                    >
-                      Commit Staged
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </Panel>
+                            </div>
+                            <span className={styles.meta}>
+                              {commit.author} · {commit.date}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
+                </Panel>
+              </Stack>
 
-            <Panel title="Diff Inspector" meta={diffPath || 'Select a file'}>
-              {diffPath ? (
-                <pre className={styles.diffPre}>{diffQuery.data?.diff || '(no diff output)'}</pre>
-              ) : (
-                <EmptyState title="Select a changed file to inspect diff." />
-              )}
-            </Panel>
-          </div>
+              <Panel
+                title={selectedCommitHash ? 'Commit Diff Inspector' : 'Diff Inspector'}
+                meta={selectedCommitHash ? selectedCommitHash.slice(0, 12) : diffPath || 'Select a file or commit'}
+              >
+                {selectedCommitHash ? (
+                  gitShowQuery.isPending ? (
+                    <LoadingState label="Loading commit diff" />
+                  ) : gitShowQuery.isError ? (
+                    <ErrorState
+                      title="Could not load commit diff"
+                      error={gitShowQuery.error}
+                      onRetry={() => void gitShowQuery.refetch()}
+                    />
+                  ) : (
+                    <pre className={styles.diffPre}>{gitShowQuery.data?.diff || '(no diff output)'}</pre>
+                  )
+                ) : diffPath ? (
+                  diffQuery.isPending ? (
+                    <LoadingState label="Loading file diff" />
+                  ) : diffQuery.isError ? (
+                    <ErrorState
+                      title="Could not load file diff"
+                      error={diffQuery.error}
+                      onRetry={() => void diffQuery.refetch()}
+                    />
+                  ) : (
+                    <pre className={styles.diffPre}>{diffQuery.data?.diff || '(no diff output)'}</pre>
+                  )
+                ) : (
+                  <EmptyState title="Select a changed file or commit to inspect diff." />
+                )}
+              </Panel>
+            </div>
+          </Stack>
         )
       ) : null}
 

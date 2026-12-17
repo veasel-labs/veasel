@@ -343,9 +343,11 @@ fn agent_tool_allows_parallel_readonly(name string) bool {
 }
 
 // Count all built-in read-only exploration toward the code-change nudge. This
-// is broader than parallel safety: skill reads, batch_read_tools, and subagent runs stay serial.
+// is broader than parallel safety: skill reads, batch_read_tools, subagent runs,
+// and Veasel assistant read tools stay serial through execute_agent_tool_if_allowed_with_mcp_catalog.
 fn agent_tool_is_readonly_exploration(name string) bool {
 	return agent_tool_allows_parallel_readonly(name)
+		|| is_veasel_assistant_readonly_tool(name)
 		|| name in ['batch_read_tools', 'workspace_diagnostics', 'subagent_run', 'agent_skill_load',
 			'agent_skill_read_resource', mcp_lazy_tool_describe_name, mcp_lazy_tool_search_name]
 }
@@ -1324,7 +1326,8 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	installed_cli_provider := provider_config.harness == 'custom' || provider_config.provider == 'custom'
 		|| provider_cli_by_id(provider_config.provider) != none
 	session_record := app.store.get_session(session_id) or { Session{} }
-	mut active_mcp_servers := if policy.isolated {
+	assistant_mode := session_record.session_kind == session_kind_veasel_assistant
+	mut active_mcp_servers := if policy.isolated || assistant_mode {
 		[]SessionPluginMCPServer{}
 	} else if skill_context.worker_attribution.active {
 		app.store.session_plugin_mcp_servers(skill_context.worker_attribution.parent_session_id)!.filter(worker_attribution_allows_server(skill_context.worker_attribution,
@@ -1332,7 +1335,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	} else {
 		app.store.session_plugin_mcp_servers(session_id)!
 	}
-	if session_record.mcp_servers.len > 0 {
+	if session_record.mcp_servers.len > 0 && !assistant_mode {
 		active_mcp_servers = active_mcp_servers.filter(session_mcp_server_matches(session_record.mcp_servers,
 			it.plugin_name, it.server_name))
 	}
@@ -1349,7 +1352,8 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 			mcp_slots.post()
 		}
 	}
-	raw_mcp_tools, raw_mcp_bindings, mut mcp_connections := if policy.isolated || active_mcp_servers.len == 0 {
+	raw_mcp_tools, raw_mcp_bindings, mut mcp_connections := if policy.isolated || assistant_mode
+		|| active_mcp_servers.len == 0 {
 		[]AgentToolDefinition{}, map[string]PluginMCPToolBinding{}, []PluginMCPConnection{}
 	} else if skill_context.worker_attribution.active {
 		app.load_worker_plugin_mcp_tools(skill_context.worker_attribution.parent_session_id,
@@ -1359,7 +1363,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	}
 	mut mcp_tools := raw_mcp_tools.clone()
 	mut mcp_bindings := raw_mcp_bindings.clone()
-	if session_record.mcp_servers.len > 0 {
+	if session_record.mcp_servers.len > 0 && !assistant_mode {
 		mut scoped_tools := []AgentToolDefinition{}
 		mut scoped_bindings := map[string]PluginMCPToolBinding{}
 		for tool in raw_mcp_tools {
@@ -1377,8 +1381,8 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	defer {
 		close_plugin_mcp_connections(mut mcp_connections)
 	}
-	mut tools := workspace_agent_tools()
-	if !policy.isolated {
+	mut tools := if assistant_mode { veasel_assistant_tools() } else { workspace_agent_tools() }
+	if !policy.isolated && !assistant_mode {
 		tools << agent_skill_load_tools(app.available_skills_for_turn(project_directory_for_skills(root),
 			session_id))
 	}
@@ -1422,9 +1426,21 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	mut edit_recovery_prompt_issued := false
 	mut workspace_effect_applied := false
 	mut workspace_effect_pending_review := false
-	code_change_request_text := agent_latest_user_request_text(messages)
-	code_change_request := explicit_agent_code_change_request(messages)
-	verification_required := explicit_agent_verification_request(messages)
+	code_change_request_text := if assistant_mode {
+		''
+	} else {
+		agent_latest_user_request_text(messages)
+	}
+	code_change_request := if assistant_mode {
+		false
+	} else {
+		explicit_agent_code_change_request(messages)
+	}
+	verification_required := if assistant_mode {
+		false
+	} else {
+		explicit_agent_verification_request(messages)
+	}
 	mut verification_succeeded := false
 	mut verification_failed := false
 	mut verification_prompt_issued := false
@@ -1913,7 +1929,8 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		spill_threshold := configured_tool_output_spill_bytes()
 		for i, call in output.tool_calls {
 			mut result := tool_results[i]
-			if tool_output_spill_eligible(call.function.name, call.function.arguments) {
+			if !assistant_mode && !is_veasel_assistant_tool(call.function.name)
+				&& tool_output_spill_eligible(call.function.name, call.function.arguments) {
 				result = spill_oversized_tool_output(root, call.function.name, call.id,
 					result, spill_threshold)
 			}
@@ -2140,6 +2157,24 @@ fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontex
 	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
 	mut mcp_connections []PluginMCPConnection, mut mcp_catalog MCPLazyCatalog,
 	policy ExecutionPolicyTurn) !string {
+	if is_veasel_assistant_tool(call.function.name) {
+		mut sess_store := app.store
+		sess := sess_store.get_session(session_id) or {
+			return encode_agent_tool_error('session not found')
+		}
+		if sess.session_kind != session_kind_veasel_assistant {
+			return encode_agent_tool_error('Veasel assistant tools are only available in veasel_assistant sessions.')
+		}
+		if is_veasel_assistant_write_tool(call.function.name) && policy.plan_mode {
+			return encode_agent_tool_error('Write tool `${call.function.name}` is disabled while assistant session is in plan mode.')
+		}
+		if decide_execution_permission_with_rules(policy, call.function.name, '', false) == .deny {
+			return encode_agent_tool_error('`${call.function.name}` is denied by execution policy rules.')
+		}
+		result, _ := execute_veasel_assistant_tool(app, call.function.name, call.function.arguments,
+			sess)
+		return result
+	}
 	is_lazy_mcp_meta_tool := mcp_catalog.active
 		&& call.function.name in [mcp_lazy_tool_describe_name, mcp_lazy_tool_search_name]
 	if !is_lazy_mcp_meta_tool && !skill_context.tool_policy.allows(call.function.name) {

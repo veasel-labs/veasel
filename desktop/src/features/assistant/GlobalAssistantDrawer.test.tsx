@@ -1,0 +1,653 @@
+import type { ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FocusStore } from '../../data/focus';
+import type {
+  AssistantActivityPage,
+  AssistantChatTurn,
+  AssistantManifestSyncResponse,
+  AssistantResetResponse,
+  AssistantSendMessageInput,
+  AssistantSendMessageResponse,
+  AssistantSession,
+  AssistantSessionOperation,
+  AssistantSessionResponse,
+  AssistantStateResponse,
+  CleanSlateManifest,
+  VeaselAssistantState,
+} from '../../lib/api';
+import Shell from '../../shell/Shell';
+import type { FocusBridge } from '../../types/focus';
+
+const assistantMocks = vi.hoisted(() => {
+  const focusStore = { current: null as FocusStore | null };
+
+  const makeState = (overrides: Partial<VeaselAssistantState> = {}): VeaselAssistantState => ({
+    version: '0.145.0-unified',
+    data_dir: '/home/ulisesjcf/.local/share/veasel',
+    manifest_path: '/home/ulisesjcf/.config/veasel/veasel.manifest.json',
+    manifest_exists: true,
+    manifest_in_sync: true,
+    project_count: 10,
+    repo_count: 70,
+    session_count: 3,
+    group_count: 4,
+    preset_count: 6,
+    automation_count: 0,
+    attention_count: 0,
+    active_provider: 'agy',
+    active_model: 'default',
+    model_ready: true,
+    execution_policy: {
+      allow_auto_edit: true,
+      allow_autonomous: false,
+      default_policy: 'auto-edit',
+      effective_allow_auto_edit: true,
+      effective_allow_autonomous: false,
+      env_allow_auto_edit: false,
+      env_allow_autonomous: false,
+    },
+    studios: [],
+    ...overrides,
+  });
+
+  const baseSession: AssistantSession = {
+    id: 'assistant-sess-1',
+    title: 'Veasel Management Assistant',
+    directory: '/home/ulisesjcf/.local/share/veasel',
+    created_at: '2026-12-17T12:00:00Z',
+    preferred_provider: 'agy',
+    preferred_model: 'default',
+    permission_mode: 'accept-edits',
+    prefs_version: 1,
+    last_provider: 'agy',
+    last_model: 'default',
+    session_kind: 'veasel_assistant',
+  };
+
+  let stateSnapshot: VeaselAssistantState = makeState();
+  let currentSession: AssistantSession = { ...baseSession };
+  let messages: AssistantChatTurn[] = [];
+  let turnSeq = 1;
+
+  const getAssistantSession = vi.fn(async (): Promise<AssistantSessionResponse> => ({
+    ok: true,
+    session: currentSession,
+    messages: [...messages],
+    state: stateSnapshot,
+  }));
+
+  const getAssistantState = vi.fn(async (): Promise<AssistantStateResponse> => ({
+    ok: true,
+    state: stateSnapshot,
+  }));
+
+  const sendAssistantMessage = vi.fn(
+    async (input: AssistantSendMessageInput): Promise<AssistantSendMessageResponse> => {
+      const userTurn: AssistantChatTurn = {
+        id: turnSeq++,
+        session_id: currentSession.id,
+        role: 'user',
+        content: input.content,
+        created_at: '2026-12-17T12:01:00Z',
+      };
+      const replyContent =
+        input.content === '/overview'
+          ? 'Live Veasel overview: 10 projects, 70 repos, 4 groups, manifest synced.'
+          : `Assistant reply to: ${input.content}`;
+      const assistantTurn: AssistantChatTurn = {
+        id: turnSeq++,
+        session_id: currentSession.id,
+        role: 'assistant',
+        content: replyContent,
+        created_at: '2026-12-17T12:01:01Z',
+      };
+      messages = [...messages, userTurn, assistantTurn];
+      return {
+        messages: [userTurn, assistantTurn],
+        provider: 'agy',
+        model: 'default',
+      };
+    },
+  );
+
+  const getSessionOperation = vi.fn(
+    async (sessionId: string, operationId: string): Promise<AssistantSessionOperation> => ({
+      id: operationId,
+      session_id: sessionId,
+      status: 'running',
+      provider: 'agy',
+      model: 'default',
+    }),
+  );
+
+  const appendSessionTurns = (turns: AssistantChatTurn[]) => {
+    messages = [...messages, ...turns];
+  };
+
+  const syncAssistantManifest = vi.fn(async (): Promise<AssistantManifestSyncResponse> => {
+    stateSnapshot = makeState({ manifest_exists: true, manifest_in_sync: true });
+    return {
+      ok: true,
+      path: '/home/ulisesjcf/.config/veasel/veasel.manifest.json',
+      project_groups: 4,
+      projects: 10,
+      presets: 6,
+      automations: 0,
+    };
+  });
+
+  const resetAssistantSession = vi.fn(async (): Promise<AssistantResetResponse> => {
+    currentSession = {
+      ...baseSession,
+      id: 'assistant-sess-2',
+      created_at: '2026-12-17T12:05:00Z',
+    };
+    messages = [];
+    return { ok: true, session: currentSession };
+  });
+
+  const listAssistantActivity = vi.fn(async (sessionId: string): Promise<AssistantActivityPage> => ({
+    ok: true,
+    session_id: sessionId,
+    items: [],
+    has_more: false,
+    total_in_page: 0,
+  }));
+
+  const exportManifest = vi.fn(async (): Promise<CleanSlateManifest> => ({
+    schema_version: 1,
+    project_groups: [
+      { id: 'core-platforms', name: 'Core Platforms & Research', description: 'Flagship ecosystems' },
+      { id: 'create-app', name: 'Create App Scaffolding', description: 'Scaffolding CLIs' },
+    ],
+    projects: [],
+    presets: [],
+    automations: [],
+  }));
+
+  const projects = vi.fn(async () => ({
+    ok: true,
+    projects: [
+      {
+        id: 'hornero-os',
+        name: 'HorneroOS',
+        target: '/repos/HorneroOS/hornero',
+        status: 'active',
+        kind: 'multidisciplinary',
+        repositories: [{ id: 'hornero', name: 'hornero', path: '/repos/HorneroOS/hornero' }],
+      },
+      {
+        id: 'veasel',
+        name: 'Veasel Labs',
+        target: '/repos/veasel-labs/veasel',
+        status: 'active',
+        kind: 'multidisciplinary',
+        repositories: [{ id: 'veasel', name: 'veasel', path: '/repos/veasel-labs/veasel' }],
+      },
+    ],
+  }));
+
+  const resetFixtures = (stateOverrides: Partial<VeaselAssistantState> = {}) => {
+    stateSnapshot = makeState(stateOverrides);
+    currentSession = { ...baseSession };
+    messages = [];
+    turnSeq = 1;
+  };
+
+  return {
+    focusStore,
+    getAssistantSession,
+    getAssistantState,
+    sendAssistantMessage,
+    getSessionOperation,
+    appendSessionTurns,
+    syncAssistantManifest,
+    resetAssistantSession,
+    listAssistantActivity,
+    exportManifest,
+    projects,
+    resetFixtures,
+  };
+});
+
+vi.mock('../../data/veasel-focus', () => ({
+  useVeaselFocusStore: () => assistantMocks.focusStore.current,
+  resolveVeaselBackendUrl: async () => 'http://127.0.0.1:4097',
+}));
+
+vi.mock('../../data/backend', () => {
+  const client = {
+    listStudios: async () => ({ ok: true, studios: [] }),
+    projects: assistantMocks.projects,
+    eventsUrl: () => 'http://127.0.0.1:4097/api/v1/events',
+    getAssistantSession: assistantMocks.getAssistantSession,
+    getAssistantState: assistantMocks.getAssistantState,
+    sendAssistantMessage: assistantMocks.sendAssistantMessage,
+    getSessionOperation: assistantMocks.getSessionOperation,
+    syncAssistantManifest: assistantMocks.syncAssistantManifest,
+    resetAssistantSession: assistantMocks.resetAssistantSession,
+    listAssistantActivity: assistantMocks.listAssistantActivity,
+    exportManifest: assistantMocks.exportManifest,
+  };
+  const backendState = {
+    client,
+    backend: { harness: { path: '/home/ulisesjcf/.local/share/veasel', source: 'env' } },
+    backendUrl: 'http://127.0.0.1:4097',
+    restartBackend: async () => {},
+  };
+  return {
+    requireClient: (c: unknown) => c,
+    useBackend: () => backendState,
+    useHealth: () => ({ data: { version: '0.145.0-unified' } }),
+  };
+});
+
+vi.mock('../../data/live', () => ({
+  LiveProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+vi.mock('../../data/terminal', () => ({
+  TerminalProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  useTerminalSessions: () => ({
+    available: false,
+    loading: false,
+    sessions: [],
+    extras: {},
+    activeId: null,
+    creating: false,
+    setCreating: () => {},
+    setActiveId: () => {},
+    focusSession: () => false,
+    create: async () => null,
+    stop: async () => false,
+    close: async () => {},
+    restart: async () => {},
+  }),
+}));
+
+vi.mock('../focus/FocusView', () => ({
+  default: () => (
+    <div>
+      <h1>Focus workspace</h1>
+      <input aria-label="Mock focus input" />
+      <div className="xterm">
+        <div data-testid="xterm-terminal" />
+      </div>
+    </div>
+  ),
+}));
+
+function noopFocusBridge(): FocusBridge {
+  return {
+    providers: async () => [],
+    listThreads: async () => [],
+    listOperations: async () => [],
+    createThread: async () => ({ ok: false, error: 'noop' }),
+    readThread: async () => null,
+    updateThread: async () => ({ ok: false, error: 'noop' }),
+    deleteThread: async () => ({ ok: true, value: true }),
+    send: async () => ({ ok: true, value: true }),
+    respondApproval: async () => ({ ok: true, value: true }),
+    respondUserInput: async () => ({ ok: false, error: 'noop' }),
+    interrupt: async () => ({ ok: true, value: true }),
+    gitChanges: async () => ({ ok: true, value: { branch: 'main', changes: [], truncated: false } }),
+    gitDiff: async (_id, path, staged) => ({ ok: true, value: { path, staged, diff: '', truncated: false } }),
+    onUpdate: () => () => {},
+  };
+}
+
+function renderShell(initialHash = '#/focus') {
+  window.location.hash = initialHash;
+  const qc = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <Shell />
+    </QueryClientProvider>,
+  );
+}
+
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  readonly url: string;
+  closed = false;
+  private listeners = new Map<string, Set<(event: MessageEvent) => void>>();
+
+  constructor(url: string) {
+    this.url = url;
+    MockEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, listener: (event: MessageEvent) => void) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (event: MessageEvent) => void) {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  emit(type: string, payload?: unknown, lastEventId = '') {
+    const event = {
+      type,
+      data: payload !== undefined ? JSON.stringify(payload) : '',
+      lastEventId,
+    } as MessageEvent;
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event);
+    }
+  }
+}
+
+const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+
+describe('GlobalAssistantDrawer', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    MockEventSource.instances = [];
+    assistantMocks.resetFixtures();
+    assistantMocks.focusStore.current = new FocusStore(noopFocusBridge());
+  });
+
+  afterEach(() => {
+    if (originalEventSource === undefined) {
+      delete (globalThis as { EventSource?: unknown }).EventSource;
+    } else {
+      (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
+    }
+  });
+
+  it('opens from TopBar Assistant button and Ctrl+Shift+A, while ignoring Ctrl+Shift+A inside input or .xterm', async () => {
+    const user = userEvent.setup();
+    renderShell('#/focus');
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    // Ignored when target is an <input>
+    const plainInput = screen.getByLabelText('Mock focus input');
+    fireEvent.keyDown(plainInput, { key: 'a', ctrlKey: true, shiftKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
+
+    // Ignored when target is inside .xterm
+    const xtermInner = screen.getByTestId('xterm-terminal');
+    fireEvent.keyDown(xtermInner, { key: 'A', ctrlKey: true, shiftKey: true });
+    expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
+
+    // Opens via Ctrl+Shift+A outside editable / .xterm elements (key events bubble from document.body to window)
+    fireEvent.keyDown(document.body, { key: 'A', ctrlKey: true, shiftKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Veasel Management Assistant' })).toBeInTheDocument();
+
+    // Closes via Ctrl+Shift+A toggle
+    fireEvent.keyDown(document.body, { key: 'a', ctrlKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
+    });
+
+    // Opens from TopBar "Assistant" button
+    await user.click(screen.getByRole('button', { name: 'Assistant' }));
+    expect(await screen.findByRole('dialog', { name: 'Veasel Management Assistant' })).toBeInTheDocument();
+  });
+
+  it('renders live state chips, quick action chips, sends messages via POST /v1/assistant/messages, syncs manifest, resets, and opens /assistant', async () => {
+    const user = userEvent.setup();
+    assistantMocks.resetFixtures({ manifest_in_sync: false, manifest_exists: true });
+    renderShell('#/focus');
+
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    // Live state chips
+    const stateStrip = await within(drawer).findByLabelText('Live Veasel state');
+    expect(within(stateStrip).getByText('10 projects')).toBeInTheDocument();
+    expect(within(stateStrip).getByText('70 repos')).toBeInTheDocument();
+    expect(within(stateStrip).getByText('4 groups')).toBeInTheDocument();
+    expect(within(stateStrip).getByText('3 sessions')).toBeInTheDocument();
+    expect(within(stateStrip).getByText('Provider: agy / default')).toBeInTheDocument();
+    expect(within(stateStrip).getByText('Manifest: out of sync')).toBeInTheDocument();
+
+    // Quick action chips
+    const quickActions = within(drawer).getByRole('group', { name: 'Quick assistant actions' });
+    expect(within(quickActions).getByRole('button', { name: 'Overview' })).toBeInTheDocument();
+    expect(within(quickActions).getByRole('button', { name: 'List Projects' })).toBeInTheDocument();
+    expect(within(quickActions).getByRole('button', { name: 'Discover Unlinked Repos' })).toBeInTheDocument();
+    expect(within(quickActions).getByRole('button', { name: 'Sync Manifest' })).toBeInTheDocument();
+    expect(within(quickActions).getByRole('button', { name: 'Show Config' })).toBeInTheDocument();
+
+    // Click Overview quick action chip -> sends /overview via sendAssistantMessage
+    await user.click(within(quickActions).getByRole('button', { name: 'Overview' }));
+    await waitFor(() => {
+      expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
+        { content: '/overview' },
+        expect.objectContaining({ preferAsync: expect.any(Boolean) }),
+      );
+    });
+    expect(
+      await within(drawer).findByText('Live Veasel overview: 10 projects, 70 repos, 4 groups, manifest synced.'),
+    ).toBeInTheDocument();
+
+    // Send a custom prompt via composer
+    const composer = within(drawer).getByLabelText('Message Veasel Management Assistant');
+    await user.type(composer, 'Show HorneroOS details');
+    await user.click(within(drawer).getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
+        { content: 'Show HorneroOS details' },
+        expect.objectContaining({ preferAsync: expect.any(Boolean) }),
+      );
+    });
+    expect(await within(drawer).findByText('Assistant reply to: Show HorneroOS details')).toBeInTheDocument();
+
+    // Sync Manifest header button
+    const drawerHeader = drawer.querySelector('header')!;
+    await user.click(within(drawerHeader).getByRole('button', { name: 'Sync Manifest' }));
+    await waitFor(() => {
+      expect(assistantMocks.syncAssistantManifest).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await within(drawer).findByText(
+        'Synced manifest to /home/ulisesjcf/.config/veasel/veasel.manifest.json (10 projects, 4 groups).',
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(stateStrip).getByText('Manifest: synced')).toBeInTheDocument();
+    });
+
+    // Reset header button
+    await user.click(within(drawer).getByRole('button', { name: 'Reset' }));
+    await waitFor(() => {
+      expect(assistantMocks.resetAssistantSession).toHaveBeenCalledTimes(1);
+    });
+    expect(await within(drawer).findByText('Started a fresh assistant session.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(drawer).queryByText('Assistant reply to: Show HorneroOS details')).not.toBeInTheDocument();
+    });
+
+    // Open Full View navigates to /assistant and renders AssistantView
+    await user.click(within(drawer).getByRole('button', { name: 'Open Full View' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
+    });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Veasel Management Assistant' })).toBeInTheDocument();
+    const stateSummary = screen.getByLabelText('Live Veasel state summary');
+    expect(await within(stateSummary).findByText('Core Platforms & Research')).toBeInTheDocument();
+    expect(await within(stateSummary).findByRole('link', { name: 'HorneroOS' })).toBeInTheDocument();
+  });
+
+  it('scopes EventSource to active operation_id, deduplicates repeated event IDs, and ignores stale completions', async () => {
+    (globalThis as { EventSource?: unknown }).EventSource = MockEventSource;
+    const user = userEvent.setup();
+
+    assistantMocks.sendAssistantMessage.mockResolvedValueOnce({
+      accepted: true,
+      session_id: 'assistant-sess-1',
+      operation_id: 'op-live-1',
+      status: 'queued',
+    } as AssistantSendMessageResponse);
+
+    renderShell('#/focus');
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    // No EventSource is opened while idle before an async turn starts
+    expect(MockEventSource.instances).toHaveLength(0);
+
+    const composer = within(drawer).getByLabelText('Message Veasel Management Assistant');
+    await user.type(composer, 'Audit projects');
+    await user.click(within(drawer).getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => {
+      expect(MockEventSource.instances).toHaveLength(1);
+    });
+    expect(await within(drawer).findByText('Veasel Assistant · Working…')).toBeInTheDocument();
+
+    const source = MockEventSource.instances[0]!;
+
+    // Historical / wrong-operation completion must be ignored
+    act(() => {
+      source.emit(
+        'session.turn_completed',
+        {
+          id: 900,
+          session_id: 'assistant-sess-1',
+          data: { operation_id: 'op-old-999', status: 'completed' },
+        },
+        'evt-old-999',
+      );
+    });
+    expect(within(drawer).getByText('Veasel Assistant · Working…')).toBeInTheDocument();
+    expect(source.closed).toBe(false);
+
+    // Duplicate assistant.delta event IDs must not append twice
+    act(() => {
+      source.emit(
+        'assistant.delta',
+        {
+          id: 101,
+          session_id: 'assistant-sess-1',
+          data: { operation_id: 'op-live-1', delta: 'Chunk 1 ' },
+        },
+        'evt-delta-1',
+      );
+      source.emit(
+        'assistant.delta',
+        {
+          id: 101,
+          session_id: 'assistant-sess-1',
+          data: { operation_id: 'op-live-1', delta: 'Chunk 1 ' },
+        },
+        'evt-delta-1',
+      );
+      source.emit(
+        'assistant.delta',
+        {
+          id: 102,
+          session_id: 'assistant-sess-1',
+          data: { operation_id: 'op-live-1', delta: 'done.' },
+        },
+        'evt-delta-2',
+      );
+    });
+
+    expect(await within(drawer).findByText('Chunk 1 done.')).toBeInTheDocument();
+    expect(within(drawer).queryByText(/Chunk 1\s+Chunk 1/)).not.toBeInTheDocument();
+
+    // Persisted messages are ready when completion invalidates session query
+    assistantMocks.appendSessionTurns([
+      {
+        id: 10,
+        session_id: 'assistant-sess-1',
+        role: 'user',
+        content: 'Audit projects',
+        created_at: '2026-12-17T12:10:00Z',
+      },
+      {
+        id: 11,
+        session_id: 'assistant-sess-1',
+        role: 'assistant',
+        content: 'Chunk 1 done.',
+        created_at: '2026-12-17T12:10:02Z',
+      },
+    ]);
+
+    act(() => {
+      source.emit(
+        'session.turn_completed',
+        {
+          id: 103,
+          session_id: 'assistant-sess-1',
+          data: { operation_id: 'op-live-1', status: 'completed' },
+        },
+        'evt-done-1',
+      );
+    });
+
+    await waitFor(() => {
+      expect(within(drawer).queryByText('Veasel Assistant · Working…')).not.toBeInTheDocument();
+    });
+    expect(source.closed).toBe(true);
+    expect(await within(drawer).findByText('Chunk 1 done.')).toBeInTheDocument();
+  });
+
+  it('settles busy state via 1500ms fallback polling when EventSource drops with error', async () => {
+    (globalThis as { EventSource?: unknown }).EventSource = MockEventSource;
+    const user = userEvent.setup();
+
+    assistantMocks.sendAssistantMessage.mockResolvedValueOnce({
+      accepted: true,
+      session_id: 'assistant-sess-1',
+      operation_id: 'op-live-2',
+      status: 'queued',
+    } as AssistantSendMessageResponse);
+
+    assistantMocks.getSessionOperation.mockResolvedValueOnce({
+      id: 'op-live-2',
+      session_id: 'assistant-sess-1',
+      status: 'completed',
+      provider: 'agy',
+      model: 'default',
+    });
+
+    renderShell('#/focus');
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    const composer = within(drawer).getByLabelText('Message Veasel Management Assistant');
+    await user.type(composer, 'Sync status');
+    await user.click(within(drawer).getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => {
+      expect(MockEventSource.instances).toHaveLength(1);
+    });
+    expect(await within(drawer).findByText('Veasel Assistant · Working…')).toBeInTheDocument();
+
+    const source = MockEventSource.instances[0]!;
+    act(() => {
+      source.emit('error');
+    });
+    expect(source.closed).toBe(true);
+
+    // 1500ms fallback poll queries getSessionOperation and settles busy state cleanly
+    await waitFor(
+      () => {
+        expect(assistantMocks.getSessionOperation).toHaveBeenCalledWith('assistant-sess-1', 'op-live-2');
+        expect(within(drawer).queryByText('Veasel Assistant · Working…')).not.toBeInTheDocument();
+      },
+      { timeout: 3500 },
+    );
+  });
+});

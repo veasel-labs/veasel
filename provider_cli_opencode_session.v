@@ -160,6 +160,37 @@ pub fn run_acp_cli_turn_cancellable(command string, spawn_args []string, cwd str
 		decide, cancel, map[string]string{})
 }
 
+pub fn assistant_acp_mcp_servers_json(veasel_exec string, data_dir string, port int) string {
+	exec_cmd := if veasel_exec.trim_space().len > 0 {
+		veasel_exec.trim_space()
+	} else {
+		os.executable()
+	}
+	mut env_entries := []json2.Any{}
+	if data_dir.trim_space().len > 0 {
+		mut item := map[string]json2.Any{}
+		item['name'] = json2.Any('VEASEL_DATA_DIR')
+		item['value'] = json2.Any(data_dir.trim_space())
+		env_entries << json2.Any(item)
+	}
+	if port > 0 {
+		mut item := map[string]json2.Any{}
+		item['name'] = json2.Any('VEASEL_PORT')
+		item['value'] = json2.Any(port.str())
+		env_entries << json2.Any(item)
+	}
+	mut args_arr := []json2.Any{}
+	args_arr << json2.Any('assistant-mcp')
+	mut server := map[string]json2.Any{}
+	server['name'] = json2.Any('veasel-assistant')
+	server['command'] = json2.Any(exec_cmd)
+	server['args'] = json2.Any(args_arr)
+	server['env'] = json2.Any(env_entries)
+	mut list := []json2.Any{}
+	list << json2.Any(server)
+	return json2.encode(list)
+}
+
 // run_acp_cli_turn_cancellable_with_env additionally overlays extra_env on
 // the inherited environment of the spawned CLI (empty overlay = inherit).
 pub fn run_acp_cli_turn_cancellable_with_env(command string, spawn_args []string, cwd string,
@@ -167,6 +198,16 @@ pub fn run_acp_cli_turn_cancellable_with_env(command string, spawn_args []string
 	timeout_ms int, on_text_delta ProviderTextDeltaFn,
 	decide CliApprovalDecisionFn, cancel CliCancelFn,
 	extra_env map[string]string) !OpencodeCliTurnResult {
+	return run_acp_cli_turn_cancellable_with_env_and_mcp(command, spawn_args, cwd,
+		config_options, resume_session_id, user_text, timeout_ms, on_text_delta,
+		decide, cancel, extra_env, '[]')
+}
+
+pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args []string, cwd string,
+	config_options []AcpSessionConfig, resume_session_id string, user_text string,
+	timeout_ms int, on_text_delta ProviderTextDeltaFn,
+	decide CliApprovalDecisionFn, cancel CliCancelFn,
+	extra_env map[string]string, mcp_servers_json string) !OpencodeCliTurnResult {
 	mut process := os.new_process(command)
 	process.set_args(spawn_args)
 	apply_worker_cli_env(mut process, extra_env)
@@ -233,13 +274,18 @@ pub fn run_acp_cli_turn_cancellable_with_env(command string, spawn_args []string
 					result := opencode_cli_map(frame, 'result')
 					if phase == 0 {
 						process.stdin_write('{"jsonrpc":"2.0","method":"initialized","params":{}}' + '\n')
+						mcp_json := if mcp_servers_json.trim_space().len > 0 {
+							mcp_servers_json.trim_space()
+						} else {
+							'[]'
+						}
 						if resume_session_id.len > 0 {
 							process.stdin_write(opencode_rpc(2, 'session/load',
-								'{"sessionId":${json2.encode(resume_session_id)},"cwd":${json2.encode(cwd)},"mcpServers":[]}') +
+								'{"sessionId":${json2.encode(resume_session_id)},"cwd":${json2.encode(cwd)},"mcpServers":${mcp_json}}') +
 								'\n')
 						} else {
 							process.stdin_write(opencode_rpc(2, 'session/new',
-								'{"cwd":${json2.encode(cwd)},"mcpServers":[]}') + '\n')
+								'{"cwd":${json2.encode(cwd)},"mcpServers":${mcp_json}}') + '\n')
 						}
 						phase = 1
 					} else if phase == 1 {
@@ -317,7 +363,10 @@ pub fn run_acp_cli_turn_cancellable_with_env(command string, spawn_args []string
 						approvals_denied += 1
 					} else if event.kind == 'approval_request' {
 						tool_call := opencode_cli_map(params, 'toolCall')
-						tool_name := opencode_cli_string(tool_call, 'name')
+						mut tool_name := opencode_cli_string(tool_call, 'name')
+						if tool_name.len == 0 {
+							tool_name = opencode_cli_string(tool_call, 'title')
+						}
 						input_json := json2.encode(opencode_cli_map(tool_call, 'rawInput'))
 						request_id := 'opencode-${event.request_id}'
 						if decide(request_id, tool_name, input_json) {

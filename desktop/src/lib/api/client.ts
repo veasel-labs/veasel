@@ -89,6 +89,14 @@ import type {
   StudioUninstallResult,
   ArtifactGCInput,
   ArtifactGCResult,
+  AssistantActivityPage,
+  AssistantManifestSyncResponse,
+  AssistantResetResponse,
+  AssistantSendMessageInput,
+  AssistantSendMessageResponse,
+  AssistantSessionOperation,
+  AssistantSessionResponse,
+  AssistantStateResponse,
   AutomationInput,
   AutomationListResponse,
   AutomationResponse,
@@ -181,7 +189,7 @@ export class ApiClient {
   private async send(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
-    options: { body?: unknown; query?: Record<string, string> } = {},
+    options: { body?: unknown; query?: Record<string, string>; headers?: Record<string, string> } = {},
   ): Promise<Response> {
     const query = options.query ? `?${new URLSearchParams(options.query).toString()}` : '';
     let response: Response;
@@ -191,6 +199,7 @@ export class ApiClient {
         headers: {
           'x-atk-desktop': '1',
           'content-type': 'application/json',
+          ...(options.headers ?? {}),
         },
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
       });
@@ -210,7 +219,7 @@ export class ApiClient {
   private async json<T>(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
-    options?: { body?: unknown; query?: Record<string, string> },
+    options?: { body?: unknown; query?: Record<string, string>; headers?: Record<string, string> },
   ): Promise<T> {
     const response = await this.send(method, path, options);
     return (await response.json()) as T;
@@ -599,39 +608,71 @@ export class ApiClient {
     return `${this.baseUrl}${path}`;
   }
 
-  projectGitStatus(workspace: string, projectId: string): Promise<ProjectGitStatusResponse> {
+  projectGitStatus(workspace: string, projectId: string, repo?: string): Promise<ProjectGitStatusResponse> {
+    const query: Record<string, string> = { workspace };
+    const normalizedRepo = repo?.trim();
+    if (normalizedRepo) query.repo = normalizedRepo;
     return this.json('GET', fillPath('/api/v1/projects/{id}/git/status', { id: projectId }), {
-      query: { workspace },
+      query,
     });
   }
 
-  projectGitDiff(workspace: string, projectId: string, path: string, staged: boolean): Promise<ProjectGitDiffResponse> {
+  projectGitDiff(
+    workspace: string,
+    projectId: string,
+    path: string,
+    staged: boolean,
+    repo?: string,
+  ): Promise<ProjectGitDiffResponse> {
+    const query: Record<string, string> = { workspace, path, staged: staged ? '1' : '0' };
+    const normalizedRepo = repo?.trim();
+    if (normalizedRepo) query.repo = normalizedRepo;
     return this.json('GET', fillPath('/api/v1/projects/{id}/git/diff', { id: projectId }), {
-      query: { workspace, path, staged: staged ? '1' : '0' },
+      query,
     });
   }
 
-  projectGitStage(workspace: string, projectId: string, paths: string[]): Promise<ProjectGitStatusResponse> {
+  projectGitStage(
+    workspace: string,
+    projectId: string,
+    paths: string[],
+    repo?: string,
+  ): Promise<ProjectGitStatusResponse> {
+    const normalizedRepo = repo?.trim();
     return this.json('POST', fillPath('/api/v1/projects/{id}/git/stage', { id: projectId }), {
-      body: { workspace, paths },
+      query: normalizedRepo ? { repo: normalizedRepo } : undefined,
+      body: normalizedRepo ? { workspace, repo: normalizedRepo, paths } : { workspace, paths },
     });
   }
 
-  projectGitUnstage(workspace: string, projectId: string, paths: string[]): Promise<ProjectGitStatusResponse> {
+  projectGitUnstage(
+    workspace: string,
+    projectId: string,
+    paths: string[],
+    repo?: string,
+  ): Promise<ProjectGitStatusResponse> {
+    const normalizedRepo = repo?.trim();
     return this.json('POST', fillPath('/api/v1/projects/{id}/git/unstage', { id: projectId }), {
-      body: { workspace, paths },
+      query: normalizedRepo ? { repo: normalizedRepo } : undefined,
+      body: normalizedRepo ? { workspace, repo: normalizedRepo, paths } : { workspace, paths },
     });
   }
 
-  projectGitLog(workspace: string, projectId: string, limit = 50): Promise<ProjectGitLogResponse> {
+  projectGitLog(workspace: string, projectId: string, limit = 50, repo?: string): Promise<ProjectGitLogResponse> {
+    const query: Record<string, string> = { workspace, limit: String(limit) };
+    const normalizedRepo = repo?.trim();
+    if (normalizedRepo) query.repo = normalizedRepo;
     return this.json('GET', fillPath('/api/v1/projects/{id}/git/log', { id: projectId }), {
-      query: { workspace, limit: String(limit) },
+      query,
     });
   }
 
-  projectGitShow(workspace: string, projectId: string, hash: string): Promise<ProjectGitShowResponse> {
+  projectGitShow(workspace: string, projectId: string, hash: string, repo?: string): Promise<ProjectGitShowResponse> {
+    const query: Record<string, string> = { workspace, hash };
+    const normalizedRepo = repo?.trim();
+    if (normalizedRepo) query.repo = normalizedRepo;
     return this.json('GET', fillPath('/api/v1/projects/{id}/git/show', { id: projectId }), {
-      query: { workspace, hash },
+      query,
     });
   }
 
@@ -641,15 +682,27 @@ export class ApiClient {
     path: string,
     staged: boolean,
     hunk: number,
+    repo?: string,
   ): Promise<ProjectGitStatusResponse> {
+    const normalizedRepo = repo?.trim();
     return this.json('POST', fillPath('/api/v1/projects/{id}/git/stage-hunk', { id: projectId }), {
-      body: { workspace, path, staged, hunk },
+      query: normalizedRepo ? { repo: normalizedRepo } : undefined,
+      body: normalizedRepo
+        ? { workspace, repo: normalizedRepo, path, staged, hunk }
+        : { workspace, path, staged, hunk },
     });
   }
 
-  projectGitCommit(workspace: string, projectId: string, message: string): Promise<ProjectGitStatusResponse> {
+  projectGitCommit(
+    workspace: string,
+    projectId: string,
+    message: string,
+    repo?: string,
+  ): Promise<ProjectGitStatusResponse> {
+    const normalizedRepo = repo?.trim();
     return this.json('POST', fillPath('/api/v1/projects/{id}/git/commit', { id: projectId }), {
-      body: { workspace, message },
+      query: normalizedRepo ? { repo: normalizedRepo } : undefined,
+      body: normalizedRepo ? { workspace, repo: normalizedRepo, message } : { workspace, message },
     });
   }
 
@@ -1539,5 +1592,60 @@ export class ApiClient {
 
   runArtifactGc(input: ArtifactGCInput = {}): Promise<ArtifactGCResult> {
     return this.json('POST', '/api/v1/gc', { body: input });
+  }
+
+  // --- Global Veasel Management Assistant (/api/v1/assistant/*) ---
+
+  getAssistantSession(): Promise<AssistantSessionResponse> {
+    return this.json('GET', '/api/v1/assistant/session' satisfies PathWith<'get'>);
+  }
+
+  resetAssistantSession(): Promise<AssistantResetResponse> {
+    return this.json('POST', '/api/v1/assistant/session/reset' satisfies PathWith<'post'>, { body: {} });
+  }
+
+  sendAssistantMessage(
+    input: AssistantSendMessageInput,
+    options: { preferAsync?: boolean } = {},
+  ): Promise<AssistantSendMessageResponse> {
+    return this.json('POST', '/api/v1/assistant/messages' satisfies PathWith<'post'>, {
+      body: input,
+      headers: options.preferAsync ? { Prefer: 'respond-async' } : undefined,
+    });
+  }
+
+  getAssistantState(): Promise<AssistantStateResponse> {
+    return this.json('GET', '/api/v1/assistant/state' satisfies PathWith<'get'>);
+  }
+
+  syncAssistantManifest(): Promise<AssistantManifestSyncResponse> {
+    return this.json('POST', '/api/v1/assistant/manifest/sync' satisfies PathWith<'post'>, { body: {} });
+  }
+
+  listAssistantActivity(sessionId: string, limit = 50): Promise<AssistantActivityPage> {
+    return this.json('GET', '/api/v1/activity', {
+      query: { session_id: sessionId, limit: String(limit) },
+    });
+  }
+
+  cancelSessionOperation(sessionId: string, operationId: string): Promise<{ ok?: boolean }> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/sessions/{id}/operations/{operation_id}/cancel' satisfies PathWith<'post'>, {
+        id: sessionId,
+        operation_id: operationId,
+      }),
+      { body: {} },
+    );
+  }
+
+  getSessionOperation(sessionId: string, operationId: string): Promise<AssistantSessionOperation> {
+    return this.json(
+      'GET',
+      fillPath('/api/v1/sessions/{id}/operations/{operation_id}' satisfies PathWith<'get'>, {
+        id: sessionId,
+        operation_id: operationId,
+      }),
+    );
   }
 }

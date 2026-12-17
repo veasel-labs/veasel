@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
+import { openAssistantDrawer } from '../../data/assistant';
 import { requireClient, useBackend } from '../../data/backend';
 import { useUniversalProjects } from '../../data/unified';
 import type { ProjectKind, UniversalProject } from '../../lib/api';
@@ -133,6 +134,9 @@ export default function ProjectsView() {
         lede="First-class projects spanning multi-repo engineering, 0-repo creative productions, research knowledge, social distribution, community feedback triage, and unified FTS5 artifacts."
         actions={
           <ButtonRow>
+            <Button size="sm" variant="secondary" onClick={() => openAssistantDrawer()}>
+              Manage with Assistant
+            </Button>
             <Button
               size="sm"
               disabled={!client || !workspace}

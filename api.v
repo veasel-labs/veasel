@@ -423,9 +423,12 @@ pub struct App {
 	refinery_locks              map[string]&sync.Mutex
 	cli_provider_cache          &ProviderCliStatusCache
 	editor_manager              &EditorSessionManager
+	assistant_plan_mu           &sync.Mutex
 mut:
-	teamwork_closing bool
-	notifications    &NotificationDispatcher = unsafe { nil }
+	teamwork_closing     bool
+	notifications        &NotificationDispatcher = unsafe { nil }
+	listen_port          int
+	assistant_plan_turns map[string]bool
 pub:
 	store                     &Store
 	plugin_directory          string
@@ -500,6 +503,8 @@ fn new_app(store &Store, plugin_directory string) &App {
 		refinery_locks:              map[string]&sync.Mutex{}
 		cli_provider_cache:          new_provider_cli_status_cache()
 		editor_manager:              editor_mgr
+		assistant_plan_mu:           sync.new_mutex()
+		assistant_plan_turns:        map[string]bool{}
 	}
 	mut bridge := live_runtime_settings_bridge()
 	bridge.bind(app.runtime_settings)
@@ -512,6 +517,47 @@ fn new_app(store &Store, plugin_directory string) &App {
 	app.resume_durable_queued_operations()
 	app.resume_goal_task_verification_dispatches()
 	return app
+}
+
+fn (app &App) effective_listen_port() int {
+	if app.listen_port > 0 && app.listen_port < 65536 {
+		return app.listen_port
+	}
+	env_port := os.getenv('VEASEL_PORT').trim_space().int()
+	if env_port > 0 && env_port < 65536 {
+		return env_port
+	}
+	return default_port
+}
+
+pub fn (mut app App) set_assistant_turn_plan_mode(session_id string, plan_mode bool) {
+	sid := session_id.trim_space()
+	if sid.len == 0 {
+		return
+	}
+	mut mu := app.assistant_plan_mu
+	mu.lock()
+	defer {
+		mu.unlock()
+	}
+	if plan_mode {
+		app.assistant_plan_turns[sid] = true
+	} else {
+		app.assistant_plan_turns.delete(sid)
+	}
+}
+
+pub fn (app &App) is_assistant_turn_plan_mode(session_id string) bool {
+	sid := session_id.trim_space()
+	if sid.len == 0 {
+		return false
+	}
+	mut mu := app.assistant_plan_mu
+	mu.lock()
+	defer {
+		mu.unlock()
+	}
+	return app.assistant_plan_turns[sid] or { false }
 }
 
 fn (app &App) session_turn_lock(id string) &sync.Semaphore {
@@ -626,11 +672,35 @@ fn (app &App) complete_agent_with_model_override(mut turn_ctx vcontext.Context,
 		config.cli_cancel = fn [mut turn_ctx] () ?string {
 			return turn_context_error(mut turn_ctx)
 		}
-		decide := app.cli_approval_decider(session_id, request_deadline, turn_facts,
-			config.cli_cancel)
+		is_assistant := session.session_kind == session_kind_veasel_assistant
+		if is_assistant {
+			turn_facts.set_assistant_mode(true)
+		}
+		decide := if is_assistant {
+			app.assistant_cli_approval_decider(config.permission_mode == 'plan', turn_facts)
+		} else {
+			app.cli_approval_decider(session_id, request_deadline, turn_facts,
+				config.cli_cancel)
+		}
+		assistant_ctx := if is_assistant {
+			has_mcp_bridge := config.provider in ['agy', 'opencode', 'muse', 'claude-code']
+			snapshot_prompt := if has_mcp_bridge {
+				''
+			} else {
+				veasel_assistant_system_prompt() + '\n\n' + build_veasel_state_snapshot_prompt(app)
+			}
+			CliAssistantContext{
+				assistant_mode:  true
+				veasel_data_dir: assistant_default_directory(app)
+				veasel_port:     app.effective_listen_port()
+				snapshot_prompt: snapshot_prompt
+			}
+		} else {
+			CliAssistantContext{}
+		}
 		mut resume_store := app.store
-		output := complete_cli_provider_turn_with_resume(mut resume_store, session_id,
-			messages, config, session.directory, on_text_delta, decide) or {
+		output := complete_cli_provider_turn_with_resume_and_context(mut resume_store, session_id,
+			messages, config, session.directory, on_text_delta, decide, assistant_ctx) or {
 			// No approval may outlive the CLI process it belonged to.
 			resume_store.expire_pending_cli_tool_approvals(session_id) or {}
 			return err
@@ -1205,7 +1275,7 @@ fn (app &App) resolve_lsp_workspace_root(session_id string, directory string) !(
 	}
 	real_dir := os.real_path(dir)
 	mut store := app.store
-	sessions := store.list_sessions() or {
+	sessions := store.list_sessions_filtered(session_kind_workspace) or {
 		return error('unable to verify registered session workspaces')
 	}
 	for session in sessions {
@@ -3038,20 +3108,40 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		handoff_store.persist_context_handoff_retained(id, operation_id, model_config.provider,
 			model_config.model, policy, 'parent_turn')!
 	}
-	base_system_message := agent_system_message_for_provider(model_config.provider,
-		model_config.permission_mode, policy,
-		explicit_agent_code_change_request([user_message]))
-	system_message := if session.system_prompt.trim_space().len > 0 {
-		session.system_prompt.trim_space() + '\n\n' + base_system_message
+	is_assistant := session.session_kind == session_kind_veasel_assistant
+	if is_assistant {
+		mut mutable_app := unsafe { app }
+		mutable_app.set_assistant_turn_plan_mode(id, policy.plan_mode
+			|| model_config.permission_mode == 'plan')
+	}
+	defer {
+		if is_assistant {
+			mut mutable_app := unsafe { app }
+			mutable_app.set_assistant_turn_plan_mode(id, false)
+		}
+	}
+	system_message := if is_assistant {
+		mut assistant_prompt := veasel_assistant_system_prompt()
+		if policy.plan_mode {
+			assistant_prompt += '\n\nSession Mode: plan (read-only). Only read-only veasel_* tools are enabled; do not claim to apply mutations.'
+		}
+		assistant_prompt
 	} else {
-		base_system_message
+		base_system_message := agent_system_message_for_provider(model_config.provider,
+			model_config.permission_mode, policy,
+			explicit_agent_code_change_request([user_message]))
+		if session.system_prompt.trim_space().len > 0 {
+			session.system_prompt.trim_space() + '\n\n' + base_system_message
+		} else {
+			base_system_message
+		}
 	}
 	mut messages := [ChatMessage{
 		role:    'system'
 		content: system_message
 	}]
 	mut symbolic_skills := []string{}
-	mut skill_context := if policy.isolated {
+	mut skill_context := if policy.isolated || is_assistant {
 		SessionSkillContext{}
 	} else {
 		active_skills := app.store.session_plugin_skills(id) or {
@@ -3124,14 +3214,17 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 	// Sticky hint-free map on system keeps the prompt-cacheable prefix stable
 	// across turns; mention focus (if any) lands on the user message below.
 	mut map_cache := app.repository_map_symbol_cache
-	map_result := maybe_attach_repository_map_with_cache(mut messages, session.directory,
-		input.content, repository_map_default_budget_bytes, mut map_cache) or {
-		return error('Unable to build the workspace repository map')
-	}
-	if map_result.measurement.injected {
-		mut store := app.store
-		store.record_session_repository_map(id, operation_id, map_result.measurement, map_result.text) or {
-			return error('Unable to record repository map event')
+	if !is_assistant {
+		map_result := maybe_attach_repository_map_with_cache(mut messages, session.directory,
+			input.content, repository_map_default_budget_bytes, mut map_cache) or {
+			return error('Unable to build the workspace repository map')
+		}
+		if map_result.measurement.injected {
+			mut store := app.store
+			store.record_session_repository_map(id, operation_id, map_result.measurement,
+				map_result.text) or {
+				return error('Unable to record repository map event')
+			}
 		}
 	}
 	history := app.store.messages_for_session(id, max_chat_messages - 2) or {
@@ -3144,19 +3237,21 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		}
 	}
 	messages << user_message
-	volatile_ctx := agent_collect_volatile_context(session.directory)
-	if volatile_ctx.git_branch.len > 0 {
-		attach_volatile_context_to_user_message(mut messages, volatile_ctx)
-	}
-	focus_result := maybe_attach_repository_map_focus_with_cache(mut messages, session.directory,
-		input.content, repository_map_focus_budget_bytes, mut map_cache) or {
-		return error('Unable to build the workspace repository map focus')
-	}
-	if focus_result.measurement.injected {
-		mut focus_store := app.store
-		focus_store.record_session_repository_map(id, operation_id, focus_result.measurement,
-			focus_result.text) or {
-			return error('Unable to record repository map focus event')
+	if !is_assistant {
+		volatile_ctx := agent_collect_volatile_context(session.directory)
+		if volatile_ctx.git_branch.len > 0 {
+			attach_volatile_context_to_user_message(mut messages, volatile_ctx)
+		}
+		focus_result := maybe_attach_repository_map_focus_with_cache(mut messages, session.directory,
+			input.content, repository_map_focus_budget_bytes, mut map_cache) or {
+			return error('Unable to build the workspace repository map focus')
+		}
+		if focus_result.measurement.injected {
+			mut focus_store := app.store
+			focus_store.record_session_repository_map(id, operation_id, focus_result.measurement,
+				focus_result.text) or {
+				return error('Unable to record repository map focus event')
+			}
 		}
 	}
 	mut delta_buffer := &AssistantDeltaBuffer{
@@ -3245,7 +3340,11 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 
 @['/v1/sessions'; get]
 pub fn (app &App) list_sessions(mut ctx Context) veb.Result {
-	sessions := app.store.list_sessions() or {
+	kind := ctx.query['kind'] or { 'workspace' }
+	sessions := app.store.list_sessions_filtered(kind) or {
+		if err.msg().starts_with('invalid session kind') {
+			return json_request_error(mut ctx, err.msg())
+		}
 		return json_server_error(mut ctx, 'Unable to list sessions')
 	}
 	return ctx.json(sessions)
@@ -3305,6 +3404,11 @@ pub fn (app &App) fork_session(mut ctx Context, id string) veb.Result {
 	}
 	trimmed_body := ctx.req.data.trim_space()
 	mut store := app.store
+	if existing := store.get_session(id) {
+		if existing.session_kind == session_kind_veasel_assistant {
+			return json_request_error(mut ctx, 'veasel_assistant sessions cannot be forked')
+		}
+	}
 	if trimmed_body.len == 0 {
 		session := store.fork_session(id) or {
 			if err.msg() == 'session not found' {
@@ -3312,6 +3416,9 @@ pub fn (app &App) fork_session(mut ctx Context, id string) veb.Result {
 				return ctx.json(APIError{
 					error: 'session not found'
 				})
+			}
+			if err.msg() == 'veasel_assistant sessions cannot be forked' {
+				return json_request_error(mut ctx, err.msg())
 			}
 			eprintln('veasel: fork session failed: ${err}')
 			return json_server_error(mut ctx, 'Unable to fork session')
@@ -4610,4 +4717,34 @@ pub fn (app &App) list_autopilot_runs_route(mut ctx Context, id string) veb.Resu
 		autopilot_id: id
 		runs:         runs
 	})
+}
+
+@['/v1/assistant/session'; get]
+pub fn (app &App) get_assistant_session(mut ctx Context) veb.Result {
+	return handle_assistant_get_session(app, mut ctx)
+}
+
+@['/v1/assistant/session/reset'; post]
+pub fn (app &App) reset_assistant_session(mut ctx Context) veb.Result {
+	return handle_assistant_reset_session(app, mut ctx)
+}
+
+@['/v1/assistant/messages'; post]
+pub fn (app &App) post_assistant_message(mut ctx Context) veb.Result {
+	return handle_assistant_post_message(app, mut ctx)
+}
+
+@['/v1/assistant/state'; get]
+pub fn (app &App) get_assistant_state(mut ctx Context) veb.Result {
+	return handle_assistant_get_state(app, mut ctx)
+}
+
+@['/v1/assistant/manifest/sync'; post]
+pub fn (app &App) post_assistant_manifest_sync(mut ctx Context) veb.Result {
+	return handle_assistant_manifest_sync(app, mut ctx)
+}
+
+@['/v1/assistant/tools/execute'; post]
+pub fn (app &App) post_assistant_execute_tool(mut ctx Context) veb.Result {
+	return handle_assistant_execute_tool(app, mut ctx)
 }

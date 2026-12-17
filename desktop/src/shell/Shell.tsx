@@ -1,6 +1,11 @@
 import { QueryClientContext } from '@tanstack/react-query';
 import { lazy, Suspense, useContext, useEffect, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
+import {
+  CLOSE_ASSISTANT_DRAWER_EVENT,
+  OPEN_ASSISTANT_DRAWER_EVENT,
+  TOGGLE_ASSISTANT_DRAWER_EVENT,
+} from '../data/assistant';
 import { useBackend, useHealth } from '../data/backend';
 import { FocusProvider, useFocusOperations } from '../data/focus';
 import { LiveProvider } from '../data/live';
@@ -9,6 +14,7 @@ import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
 import { setThemePreference, useAppearance } from '../design/theme';
+import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDrawer';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import {
@@ -29,6 +35,7 @@ type HealthTone = 'ok' | 'warn' | 'err' | 'idle';
 
 function destinationVectorIcon(path: string): VectorIconName {
   if (path === '/projects') return 'projects';
+  if (path === '/assistant') return 'assistant';
   if (path === '/code') return 'code';
   if (path === '/mission-control') return 'mission';
   if (path === '/world') return 'world';
@@ -120,7 +127,7 @@ function TopBarProjectSwitcher({
   );
 }
 
-function TopBar() {
+function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; onToggleAssistant: () => void }) {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useContext(QueryClientContext);
@@ -244,6 +251,18 @@ function TopBar() {
           <span className={styles.dot} data-tone={health.tone} aria-hidden="true" />
           <span className={styles.healthLabel}>{health.label}</span>
         </span>
+
+        <button
+          type="button"
+          className={styles.assistantButton}
+          data-active={assistantOpen || undefined}
+          aria-expanded={assistantOpen}
+          onClick={onToggleAssistant}
+          title="Toggle Veasel Management Assistant (Ctrl+Shift+A)"
+        >
+          <VectorIcon name="assistant" size={14} className={styles.assistantButtonIcon} />
+          <span>Assistant</span>
+        </button>
 
         <button
           type="button"
@@ -371,6 +390,21 @@ function ShellFrame() {
   const { href } = useSessionContext();
   const fleet = useOptionalFleetAttention();
   const queryClient = useContext(QueryClientContext);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+
+  useEffect(() => {
+    const onOpen = () => setAssistantOpen(true);
+    const onClose = () => setAssistantOpen(false);
+    const onToggle = () => setAssistantOpen((open) => !open);
+    window.addEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpen);
+    window.addEventListener(CLOSE_ASSISTANT_DRAWER_EVENT, onClose);
+    window.addEventListener(TOGGLE_ASSISTANT_DRAWER_EVENT, onToggle);
+    return () => {
+      window.removeEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpen);
+      window.removeEventListener(CLOSE_ASSISTANT_DRAWER_EVENT, onClose);
+      window.removeEventListener(TOGGLE_ASSISTANT_DRAWER_EVENT, onToggle);
+    };
+  }, []);
 
   useEffect(() => {
     if (location.pathname !== '/focus') return;
@@ -381,19 +415,28 @@ function ShellFrame() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
+      const target = event.target;
+      const targetEl = target instanceof Element ? target : null;
+      const inEditable =
+        targetEl !== null &&
+        (targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.tagName === 'SELECT' ||
+          (targetEl instanceof HTMLElement && targetEl.isContentEditable) ||
+          Boolean(targetEl.closest('.xterm')));
+
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
+        if (inEditable || document.querySelector('dialog[open]')) return;
+        event.preventDefault();
+        setAssistantOpen((open) => !open);
+        return;
+      }
+
       if (event.key.toLowerCase() !== 'w') return;
       const altToggle = event.altKey && !event.ctrlKey && !event.metaKey;
       const chordToggle = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
       if (!altToggle && !chordToggle) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable ||
-          Boolean(target.closest('.xterm')))
-      ) {
+      if (inEditable) {
         return;
       }
       if (document.querySelector('[role="dialog"]')) return;
@@ -422,7 +465,7 @@ function ShellFrame() {
       <a className={styles.skipLink} href="#main">
         Skip to content
       </a>
-      <TopBar />
+      <TopBar assistantOpen={assistantOpen} onToggleAssistant={() => setAssistantOpen((open) => !open)} />
       <div className={styles.workspace}>
         <LeftRail />
         <div className={styles.main}>
@@ -458,6 +501,7 @@ function ShellFrame() {
         </div>
       </div>
       <StatusBar />
+      {queryClient ? <GlobalAssistantDrawer open={assistantOpen} onClose={() => setAssistantOpen(false)} /> : null}
       <CommandPalette />
       {queryClient ? <FocusOperationsSync /> : null}
     </div>

@@ -49,14 +49,16 @@ pub:
 	skills         []string           @[omitempty]
 	mcp_servers    []string           @[omitempty]
 	budget         ?PersonBudget      @[omitempty]
+	// Session kind ('workspace' | 'veasel_assistant', migration 68).
+	session_kind string = 'workspace' @[json: 'session_kind']
 }
 
-const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json"
+const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind"
 
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 67
+const latest_schema_version = 68
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -133,6 +135,10 @@ fn append_like_token_filters(tokens []string, columns []string, mut filters []st
 }
 
 const valid_session_permission_modes = ['ask', 'accept-edits', 'plan', 'bypass']
+const valid_session_kinds = ['workspace', 'veasel_assistant']
+const session_kind_workspace = 'workspace'
+const session_kind_veasel_assistant = 'veasel_assistant'
+const assistant_session_title = 'Veasel Management Assistant'
 
 fn decode_session_string_array_json(raw string) []string {
 	trimmed := raw.trim_space()
@@ -168,6 +174,8 @@ fn decode_session_budget_json(raw string) ?PersonBudget {
 }
 
 fn session_from_row(row sqlite.Row) Session {
+	raw_kind := row.val(23).trim_space()
+	session_kind := if raw_kind.len > 0 { raw_kind } else { session_kind_workspace }
 	return Session{
 		id:                 row.val(0)
 		title:              row.val(1)
@@ -192,6 +200,7 @@ fn session_from_row(row sqlite.Row) Session {
 		skills:             decode_session_string_array_json(row.val(20))
 		mcp_servers:        decode_session_string_array_json(row.val(21))
 		budget:             decode_session_budget_json(row.val(22))
+		session_kind:       session_kind
 	}
 }
 
@@ -327,6 +336,7 @@ pub:
 	skills             []string           @[omitempty]
 	mcp_servers        []string           @[omitempty]
 	budget             ?PersonBudget      @[omitempty]
+	session_kind       string             @[json: 'session_kind'; omitempty]
 }
 
 struct Event {
@@ -1630,6 +1640,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate steering queue and activity replay tables: ${err}')
 		}
 	}
+	if current < 68 {
+		migrate_assistant_session_kind(mut db) or {
+			db.close() or {}
+			return error('unable to migrate session_kind column: ${err}')
+		}
+	}
 	recover_interrupted_person_sessions(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted person sessions: ${err}')
@@ -2407,6 +2423,10 @@ fn (mut store Store) create_session(input SessionInput) !Session {
 	defer {
 		store.mu.unlock()
 	}
+	return store.create_session_unlocked(input)
+}
+
+fn (mut store Store) create_session_unlocked(input SessionInput) !Session {
 	id := uuid.new_v4().str()
 	permission_mode := if input.permission_mode.len == 0 { 'ask' } else { input.permission_mode }
 	if permission_mode !in valid_session_permission_modes {
@@ -2414,6 +2434,14 @@ fn (mut store Store) create_session(input SessionInput) !Session {
 	}
 	if permission_mode == 'bypass' && !input.confirm_bypass {
 		return error('bypass_confirmation_required')
+	}
+	session_kind := if input.session_kind.trim_space().len == 0 {
+		session_kind_workspace
+	} else {
+		input.session_kind.trim_space()
+	}
+	if session_kind !in valid_session_kinds {
+		return error('session_kind is invalid')
 	}
 	cli_flags_json := if input.cli_flags.len > 0 { json2.encode(input.cli_flags) } else { '[]' }
 	permissions_json := if p := input.permissions { json2.encode(p) } else { '{}' }
@@ -2425,10 +2453,11 @@ fn (mut store Store) create_session(input SessionInput) !Session {
 	}
 	budget_json := if b := input.budget { json2.encode(b) } else { '{}' }
 	store.db.begin()!
-	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 		[id, input.title, input.directory, input.preferred_provider, input.preferred_model,
 			permission_mode, input.person_id, input.harness, input.custom_command, cli_flags_json,
-			input.system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json]) or {
+			input.system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json,
+			session_kind]) or {
 		store.db.rollback() or {}
 		return error('unable to write session')
 	}
@@ -2466,10 +2495,13 @@ fn (mut store Store) fork_session(source_id string) !Session {
 	defer {
 		store.mu.unlock()
 	}
-	source_rows := store.db.exec_param('SELECT title, directory, preferred_provider, preferred_model FROM sessions WHERE id = ?',
+	source_rows := store.db.exec_param('SELECT title, directory, preferred_provider, preferred_model, session_kind FROM sessions WHERE id = ?',
 		source_id)!
 	if source_rows.len != 1 {
 		return error('session not found')
+	}
+	if source_rows[0].val(4) == session_kind_veasel_assistant {
+		return error('veasel_assistant sessions cannot be forked')
 	}
 	source_title := source_rows[0].val(0)
 	source_directory := source_rows[0].val(1)
@@ -2516,16 +2548,99 @@ fn (mut store Store) fork_session(source_id string) !Session {
 }
 
 fn (mut store Store) list_sessions() ![]Session {
+	return store.list_sessions_by_kind('all')
+}
+
+fn (mut store Store) list_sessions_filtered(kind string) ![]Session {
+	return store.list_sessions_by_kind(kind)
+}
+
+fn (mut store Store) list_sessions_by_kind(kind string) ![]Session {
+	norm := kind.trim_space().to_lower()
+	filter_kind := if norm.len == 0 { session_kind_workspace } else { norm }
+	if filter_kind !in ['workspace', 'veasel_assistant', 'all'] {
+		return error('invalid session kind: ${kind}')
+	}
 	store.mu.lock()
 	defer {
 		store.mu.unlock()
 	}
-	rows := store.db.exec('SELECT ${session_columns} FROM sessions ORDER BY created_at DESC, id DESC')!
+	rows := if filter_kind == 'all' {
+		store.db.exec('SELECT ${session_columns} FROM sessions ORDER BY created_at DESC, id DESC')!
+	} else {
+		store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE session_kind = ? ORDER BY created_at DESC, id DESC',
+			filter_kind)!
+	}
 	mut sessions := []Session{cap: rows.len}
 	for row in rows {
 		sessions << session_from_row(row)
 	}
 	return sessions
+}
+
+fn (mut store Store) get_assistant_session_unlocked() !Session {
+	rows := store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE session_kind = ? ORDER BY rowid DESC LIMIT 1',
+		session_kind_veasel_assistant)!
+	if rows.len == 0 {
+		return error('assistant session not found')
+	}
+	row := rows[0]
+	return session_from_row(row)
+}
+
+fn (mut store Store) resolve_assistant_default_dir(default_dir string) string {
+	trimmed := default_dir.trim_space()
+	if trimmed.len > 0 {
+		return trimmed
+	}
+	if store.path.len > 0 && store.path != ':memory:' {
+		return os.dir(store.path)
+	}
+	return default_data_dir()
+}
+
+fn (mut store Store) get_or_create_assistant_session(default_dir string, default_provider string,
+	default_model string) !Session {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	if existing := store.get_assistant_session_unlocked() {
+		return existing
+	}
+	dir := store.resolve_assistant_default_dir(default_dir)
+	return store.create_session_unlocked(SessionInput{
+		title:              assistant_session_title
+		directory:          dir
+		preferred_provider: default_provider.trim_space()
+		preferred_model:    default_model.trim_space()
+		permission_mode:    'accept-edits'
+		session_kind:       session_kind_veasel_assistant
+	})
+}
+
+fn (mut store Store) reset_assistant_session(default_dir string, default_provider string,
+	default_model string) !Session {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	if existing := store.get_assistant_session_unlocked() {
+		active := store.db.exec_param("SELECT COUNT(*) FROM session_operations WHERE session_id = ? AND status IN ('queued', 'running', 'cancelling')",
+			existing.id)!
+		if active.len == 1 && active[0].val(0).int() > 0 {
+			return error('session_busy')
+		}
+	}
+	dir := store.resolve_assistant_default_dir(default_dir)
+	return store.create_session_unlocked(SessionInput{
+		title:              assistant_session_title
+		directory:          dir
+		preferred_provider: default_provider.trim_space()
+		preferred_model:    default_model.trim_space()
+		permission_mode:    'accept-edits'
+		session_kind:       session_kind_veasel_assistant
+	})
 }
 
 fn (mut store Store) get_session(id string) !Session {
@@ -4625,5 +4740,14 @@ fn migrate_clean_slate_core(mut db sqlite.DB) ! {
 	_ = db.exec_param_many("INSERT OR IGNORE INTO social_policy (id, blocked_patterns_json, require_approval, paused, updated_at) VALUES ('default', ?, 1, 0, 0)",
 		[default_social_blocked_patterns_json])!
 	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (66)')!
+	db.commit()!
+}
+
+fn migrate_assistant_session_kind(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	add_column_if_missing(db, 'sessions', 'session_kind', "TEXT NOT NULL DEFAULT 'workspace'")!
+	db.exec('CREATE INDEX IF NOT EXISTS sessions_kind_created ON sessions (session_kind, created_at DESC, id DESC)')!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (68)')!
 	db.commit()!
 }

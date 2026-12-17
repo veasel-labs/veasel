@@ -463,6 +463,7 @@ export type LivePaletteHandlers = {
   showIntents?: () => void
   showProjects?: () => void
   showAttention?: () => void
+  openAssistant?: () => void
   previousUserMessage: () => void
   nextUserMessage: () => void
   lastUserMessage: () => void
@@ -868,6 +869,16 @@ export function buildLivePaletteCommands(handlers: LivePaletteHandlers): Palette
           group: "session",
           keywords: ["attention", "approvals", "qa", "social", "feedback", "/attention"],
           run: () => handlers.showAttention?.(),
+        }]
+      : []),
+    ...(handlers.openAssistant
+      ? [{
+          id: "veasel.assistant.open",
+          title: "Open Veasel Management Assistant",
+          description: "Open or focus the global Veasel Management Assistant (/assistant)",
+          group: "session",
+          keywords: ["assistant", "veasel", "manage", "projects", "/assistant", "/veasel"],
+          run: () => handlers.openAssistant?.(),
         }]
       : []),
     {

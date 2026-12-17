@@ -344,3 +344,148 @@ fn test_clean_slate_gc_evicts_expired_artifacts_and_decouples_missing_workspace(
 	assert gc_opts.days == 7
 	assert gc_opts.json == true
 }
+
+fn test_clean_slate_manifest_preserves_project_metadata_and_links_roundtrip() {
+	root := clean_slate_test_dir('veasel-clean-slate-manifest-links')
+	defer { os.rmdir_all(root) or {} }
+	repo_a := os.join_path(root, 'repo-a')
+	repo_b := os.join_path(root, 'repo-b')
+	media_dir := os.join_path(root, 'media')
+	knowledge_file := os.join_path(root, 'notes.md')
+	os.mkdir_all(repo_a) or { panic(err) }
+	os.mkdir_all(repo_b) or { panic(err) }
+	os.mkdir_all(media_dir) or { panic(err) }
+	os.write_file(knowledge_file, '# Notes\n') or { panic(err) }
+
+	mut store1 := open_store_at(os.join_path(root, 'db1.sqlite3')) or { panic(err) }
+	defer { store1.close() or {} }
+
+	_ = store1.upsert_project_group(ProjectGroupInput{
+		id:          'core-platforms'
+		name:        'Core Platforms'
+		description: 'Flagship ecosystems'
+	}, 'core-platforms') or { panic(err) }
+
+	saved := store1.upsert_universal_project(UniversalProject{
+		id:                'hornero-os'
+		name:              'HorneroOS'
+		target:            repo_a
+		kind:              'multidisciplinary'
+		group_id:          'core-platforms'
+		public_visibility: 'public'
+		social_enabled:    true
+		memory_enabled:    true
+		memory_file_sync:  false
+		repositories:      [
+			ProjectRepositorySpec{
+				name: 'hornero'
+				path: repo_a
+			},
+			ProjectRepositorySpec{
+				name: 'shell'
+				path: repo_b
+			},
+		]
+		directories:       [media_dir]
+		websites:          ['https://www.horneroos.com']
+		brand_id:          'ulises'
+		social_accounts:   ['x:@ulisesjcf']
+		knowledge_paths:   [knowledge_file]
+		goal_ids:          ['goal-launch']
+		intent_ids:        ['hornero-flagship-launch', 'personal-oss-brand']
+		person_ids:        ['creative-director', 'community-manager']
+		permission_scope:  ['repository.read', 'repository.write', 'social.draft']
+		denied_patterns:   ['secret-draft', '.audit-private']
+	}) or { panic(err) }
+	assert saved.social_enabled == true
+
+	// Confirm project_links rows exist in SQLite before export.
+	store1.mu.lock()
+	initial_links := store1.db.exec_param('SELECT link_kind, link_id FROM project_links WHERE project_id = ? ORDER BY link_kind ASC, link_id ASC',
+		'hornero-os') or {
+		store1.mu.unlock()
+		panic(err)
+	}
+	store1.mu.unlock()
+	assert initial_links.len == 5
+
+	// Export manifest (JSON + YAML) and verify every extended field is present.
+	manifest := store1.export_clean_slate_manifest() or { panic(err) }
+	exported_json := json2.encode(manifest)
+	assert exported_json.contains('https://www.horneroos.com')
+	assert exported_json.contains('"brand_id":"ulises"')
+	assert exported_json.contains('x:@ulisesjcf')
+	assert exported_json.contains('hornero-flagship-launch')
+	assert exported_json.contains('creative-director')
+	assert exported_json.contains('"social_enabled":true')
+	assert exported_json.contains('social.draft')
+	assert exported_json.contains('secret-draft')
+
+	yaml_out := encode_clean_slate_manifest_yaml(manifest)
+	assert yaml_out.contains('websites:')
+	assert yaml_out.contains('brand_id: "ulises"')
+	assert yaml_out.contains('social_accounts:')
+	assert yaml_out.contains('knowledge_paths:')
+	assert yaml_out.contains('goal_ids:')
+	assert yaml_out.contains('intent_ids:')
+	assert yaml_out.contains('person_ids:')
+	assert yaml_out.contains('social_enabled: true')
+	assert yaml_out.contains('permission_scope:')
+	assert yaml_out.contains('denied_patterns:')
+
+	// Re-apply onto the SAME store1 (must NOT wipe project_links or metadata).
+	decoded := json2.decode[CleanSlateManifest](exported_json) or { panic(err) }
+	reapply_res := store1.apply_clean_slate_manifest(decoded) or { panic(err) }
+	assert reapply_res.projects == 1
+
+	store1.mu.lock()
+	links_after_reapply := store1.db.exec_param('SELECT link_kind, link_id FROM project_links WHERE project_id = ? ORDER BY link_kind ASC, link_id ASC',
+		'hornero-os') or {
+		store1.mu.unlock()
+		panic(err)
+	}
+	store1.mu.unlock()
+	assert links_after_reapply.len == 5
+
+	// Apply into a FRESH store2 and verify all fields + SQLite project_links survive intact.
+	mut store2 := open_store_at(os.join_path(root, 'db2.sqlite3')) or { panic(err) }
+	defer { store2.close() or {} }
+	apply_res := store2.apply_clean_slate_manifest(decoded) or { panic(err) }
+	assert apply_res.project_groups == 1
+	assert apply_res.projects == 1
+
+	restored := store2.get_universal_project('hornero-os') or { panic(err) }
+	assert restored.websites == ['https://www.horneroos.com']
+	assert restored.brand_id == 'ulises'
+	assert restored.social_accounts == ['x:@ulisesjcf']
+	assert restored.knowledge_paths == [knowledge_file]
+	assert restored.goal_ids == ['goal-launch']
+	assert restored.intent_ids == ['hornero-flagship-launch', 'personal-oss-brand']
+	assert restored.person_ids == ['creative-director', 'community-manager']
+	assert restored.social_enabled == true
+	assert restored.permission_scope == ['repository.read', 'repository.write', 'social.draft']
+	assert restored.denied_patterns == ['secret-draft', '.audit-private']
+
+	store2.mu.lock()
+	restored_links := store2.db.exec_param('SELECT link_kind, link_id FROM project_links WHERE project_id = ? ORDER BY link_kind ASC, link_id ASC',
+		'hornero-os') or {
+		store2.mu.unlock()
+		panic(err)
+	}
+	store2.mu.unlock()
+	assert restored_links.len == 5
+	mut link_pairs := []string{}
+	for row in restored_links {
+		link_pairs << '${row.val(0)}:${row.val(1)}'
+	}
+	assert link_pairs == [
+		'goal:goal-launch',
+		'intent:hornero-flagship-launch',
+		'intent:personal-oss-brand',
+		'person:community-manager',
+		'person:creative-director',
+	]
+
+	reexported_json := json2.encode(store2.export_clean_slate_manifest() or { panic(err) })
+	assert reexported_json == exported_json
+}

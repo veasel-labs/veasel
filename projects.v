@@ -821,41 +821,66 @@ fn (mut store Store) reconcile_workspace_projects(workspace string) ![]Universal
 	return store.list_universal_projects(ws)
 }
 
-fn (mut store Store) resolve_project_repo_root(workspace string, id_or_name string) !string {
+fn resolve_repo_root_in_project(p UniversalProject, repo_name string) !string {
+	clean_repo := repo_name.trim_space()
+	if clean_repo.len > 0 {
+		for r in p.repositories {
+			if r.path.len == 0 {
+				continue
+			}
+			if r.name == clean_repo || os.file_name(r.path) == clean_repo {
+				return os.real_path(r.path)
+			}
+		}
+		if p.repositories.len == 0 && p.target.len > 0 && os.is_dir(os.join_path(p.target, '.git'))
+			&& os.file_name(p.target) == clean_repo {
+			return os.real_path(p.target)
+		}
+		return error('repository "${clean_repo}" not found in project "${p.id}"')
+	}
+	if p.repositories.len > 0 && p.repositories[0].path.len > 0 {
+		return os.real_path(p.repositories[0].path)
+	}
+	if p.target.len > 0 && os.is_dir(os.join_path(p.target, '.git')) {
+		return os.real_path(p.target)
+	}
+	return error('project "${p.id}" has no attached Git repository')
+}
+
+fn (mut store Store) resolve_project_repo_root_for_repo(workspace string, id_or_name string, repo_name string) !string {
 	if workspace.trim_space().len > 0 {
 		store.reconcile_workspace_projects(workspace) or { []UniversalProject{} }
 	}
 	if p := store.get_universal_project(id_or_name) {
-		if p.repositories.len > 0 && p.repositories[0].path.len > 0 {
-			return os.real_path(p.repositories[0].path)
-		}
-		if p.target.len > 0 && os.is_dir(os.join_path(p.target, '.git')) {
-			return os.real_path(p.target)
-		}
-		return error('project "${p.id}" has no attached Git repository')
+		return resolve_repo_root_in_project(p, repo_name)
 	}
 	// Legacy slug match by name
 	for p in store.list_universal_projects(workspace) or { []UniversalProject{} } {
 		if p.name == id_or_name || person_slugify(p.name) == person_slugify(id_or_name) {
-			if p.repositories.len > 0 && p.repositories[0].path.len > 0 {
-				return os.real_path(p.repositories[0].path)
-			}
-			if p.target.len > 0 && os.is_dir(os.join_path(p.target, '.git')) {
-				return os.real_path(p.target)
-			}
+			return resolve_repo_root_in_project(p, repo_name)
 		}
 	}
+	clean_repo := repo_name.trim_space()
 	if workspace.trim_space().len > 0 {
 		ws := canonical_workspace_root(workspace)!
 		cand := os.join_path(ws, 'projects', id_or_name)
 		if os.is_dir(cand) {
 			resolved := os.real_path(cand)
-			if os.is_dir(os.join_path(resolved, '.git')) {
+			if os.is_dir(os.join_path(resolved, '.git'))
+				&& (clean_repo.len == 0 || clean_repo == id_or_name
+					|| os.file_name(resolved) == clean_repo) {
 				return resolved
 			}
 		}
 	}
+	if clean_repo.len > 0 {
+		return error('repository "${clean_repo}" not found for project "${id_or_name}"')
+	}
 	return error('project repository not found')
+}
+
+fn (mut store Store) resolve_project_repo_root(workspace string, id_or_name string) !string {
+	return store.resolve_project_repo_root_for_repo(workspace, id_or_name, '')
 }
 
 // verify_project_path_access enforces strict runtime project_id boundary confinement

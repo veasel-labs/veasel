@@ -1,8 +1,12 @@
 module main
 
+import json2
+import net
+import net.http
 import os
-import uuid
 import time
+import uuid
+import veb
 
 fn projects_test_temp_dir(prefix string) string {
 	dir := os.join_path(os.temp_dir(), '${prefix}-${uuid.new_v4().str()}')
@@ -376,4 +380,244 @@ fn test_reconcile_projects_yaml_boolean_and_visibility_compat() {
 	assert got_priv.id == 'client-app'
 	assert got_priv.public_visibility == 'private'
 	assert got_priv.social_enabled == false
+}
+
+struct ProjectsGitHTTPServer {
+	app          &App
+	port         int
+	server_ready chan &veb.Server
+}
+
+pub fn (mut s ProjectsGitHTTPServer) init_server(server &veb.Server) {
+	s.server_ready <- server
+}
+
+@['/v1/projects/:id/git/status'; get]
+pub fn (mut s ProjectsGitHTTPServer) git_status(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_status_route(mut ctx, id)
+}
+
+@['/v1/projects/:id/git/diff'; get]
+pub fn (mut s ProjectsGitHTTPServer) git_diff(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_diff_route(mut ctx, id)
+}
+
+@['/v1/projects/:id/git/stage'; post]
+pub fn (mut s ProjectsGitHTTPServer) git_stage(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_stage_route(mut ctx, id)
+}
+
+@['/v1/projects/:id/git/unstage'; post]
+pub fn (mut s ProjectsGitHTTPServer) git_unstage(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_unstage_route(mut ctx, id)
+}
+
+@['/v1/projects/:id/git/log'; get]
+pub fn (mut s ProjectsGitHTTPServer) git_log(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_log_route(mut ctx, id)
+}
+
+@['/v1/projects/:id/git/show'; get]
+pub fn (mut s ProjectsGitHTTPServer) git_show(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_show_route(mut ctx, id)
+}
+
+@['/v1/projects/:id/git/stage-hunk'; post]
+pub fn (mut s ProjectsGitHTTPServer) git_stage_hunk(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_stage_hunk_route(mut ctx, id)
+}
+
+@['/v1/projects/:id/git/commit'; post]
+pub fn (mut s ProjectsGitHTTPServer) git_commit(mut ctx Context, id string) veb.Result {
+	return s.app.project_git_commit_route(mut ctx, id)
+}
+
+fn run_projects_git_http_server(mut srv ProjectsGitHTTPServer) {
+	veb.run_at[ProjectsGitHTTPServer, Context](mut srv,
+		host:   '127.0.0.1'
+		family: .ip
+		port:   srv.port
+	) or { panic(err) }
+}
+
+fn projects_http_test_auth_header() http.Header {
+	api_auth_state().configure('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+		'', true)
+	mut header := http.new_header()
+	header.set(.authorization, 'Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+	header.set(.content_type, 'application/json')
+	return header
+}
+
+fn test_multi_repo_project_git_resolution_and_http_routes() {
+	root := projects_test_temp_dir('veasel-multirepo-git')
+	defer { os.rmdir_all(root) or {} }
+
+	repo1_dir := os.join_path(root, 'repos', 'core-api')
+	repo2_dir := os.join_path(root, 'repos', 'web-dir-slug')
+	init_projects_git_repo(repo1_dir)
+	init_projects_git_repo(repo2_dir)
+
+	// Prepare distinct working-tree modifications in both repositories.
+	os.write_file(os.join_path(repo1_dir, 'README.md'), 'hello veasel\nrepo1 change\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(repo2_dir, 'README.md'), 'hello veasel\nrepo2 change\n') or {
+		panic(err)
+	}
+
+	mut store := open_store(os.join_path(root, 'data', 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+
+	// Repo 2 has an explicit name ('web-frontend') different from its directory basename ('web-dir-slug').
+	_ := store.upsert_universal_project(UniversalProject{
+		id:                'hornero-suite'
+		name:              'Hornero Suite'
+		kind:              'multidisciplinary'
+		public_visibility: 'public'
+		repositories:      [
+			ProjectRepositorySpec{
+				name: 'core-api'
+				path: repo1_dir
+			},
+			ProjectRepositorySpec{
+				name: 'web-frontend'
+				path: repo2_dir
+			},
+		]
+	}) or { panic(err) }
+
+	// 1. Direct resolver tests: fallback to repositories[0], match by name, match by basename, reject unknown.
+	resolved_default := store.resolve_project_repo_root_for_repo('', 'hornero-suite', '') or {
+		panic(err)
+	}
+	assert resolved_default == os.real_path(repo1_dir)
+
+	resolved_by_name := store.resolve_project_repo_root_for_repo('', 'hornero-suite', 'web-frontend') or {
+		panic(err)
+	}
+	assert resolved_by_name == os.real_path(repo2_dir)
+
+	resolved_by_basename := store.resolve_project_repo_root_for_repo('', 'hornero-suite',
+		'web-dir-slug') or { panic(err) }
+	assert resolved_by_basename == os.real_path(repo2_dir)
+
+	if _ := store.resolve_project_repo_root_for_repo('', 'hornero-suite', 'missing') {
+		assert false, 'unknown repo must return an error'
+	}
+
+	// 2. HTTP /v1/projects/:id/git/* route tests across repositories.
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	port := listener.addr() or { panic(err) }.port() or { panic(err) }
+	listener.close() or { panic(err) }
+
+	mut srv := &ProjectsGitHTTPServer{
+		app:          app
+		port:         port
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	srv_thread := spawn run_projects_git_http_server(mut srv)
+	server := <-srv.server_ready
+	server.wait_till_running() or { panic(err) }
+	defer {
+		server.shutdown(timeout: 5 * time.second) or {}
+		srv_thread.wait()
+	}
+
+	base := 'http://127.0.0.1:${port}/v1/projects/hornero-suite/git'
+	hdr := projects_http_test_auth_header()
+
+	// Default (omitted ?repo=) targets repositories[0] (repo1).
+	diff_default := http.fetch(url: '${base}/diff?path=README.md', header: hdr) or { panic(err) }
+	assert diff_default.status_code == 200
+	diff_default_body := json2.decode[ProjectGitDiffResponse](diff_default.body) or { panic(err) }
+	assert diff_default_body.diff.contains('repo1 change')
+	assert !diff_default_body.diff.contains('repo2 change')
+
+	// Explicit ?repo=<name> and ?repo=<basename> target repositories[1] (repo2).
+	for selector in ['web-frontend', 'web-dir-slug'] {
+		st_res := http.fetch(url: '${base}/status?repo=${selector}', header: hdr) or { panic(err) }
+		assert st_res.status_code == 200
+		st_body := json2.decode[ProjectGitStatusResponse](st_res.body) or { panic(err) }
+		assert st_body.unstaged.any(it.path == 'README.md')
+
+		diff_res := http.fetch(url: '${base}/diff?repo=${selector}&path=README.md', header: hdr) or {
+			panic(err)
+		}
+		assert diff_res.status_code == 200
+		diff_body := json2.decode[ProjectGitDiffResponse](diff_res.body) or { panic(err) }
+		assert diff_body.diff.contains('repo2 change')
+		assert !diff_body.diff.contains('repo1 change')
+	}
+
+	// Unknown ?repo=missing returns 400 error.
+	missing_get := http.fetch(url: '${base}/status?repo=missing', header: hdr) or { panic(err) }
+	assert missing_get.status_code == 400
+	missing_err := json2.decode[APIError](missing_get.body) or { panic(err) }
+	assert missing_err.error.contains('missing')
+
+	missing_post := http.fetch(
+		url:    '${base}/stage?repo=missing'
+		method: .post
+		header: hdr
+		data:   '{"paths":["README.md"]}'
+	) or { panic(err) }
+	assert missing_post.status_code == 400
+
+	// POST stage + commit targeting the second repo leaves the first repo completely unstaged/uncommitted.
+	stage_res := http.fetch(
+		url:    '${base}/stage?repo=web-frontend'
+		method: .post
+		header: hdr
+		data:   '{"paths":["README.md"]}'
+	) or { panic(err) }
+	assert stage_res.status_code == 200
+	stage_body := json2.decode[ProjectGitStatusResponse](stage_res.body) or { panic(err) }
+	assert stage_body.staged.any(it.path == 'README.md')
+	assert stage_body.unstaged.len == 0
+
+	// Repo 1 must still have README.md unstaged and nothing staged.
+	repo1_st_res := http.fetch(url: '${base}/status', header: hdr) or { panic(err) }
+	assert repo1_st_res.status_code == 200
+	repo1_st := json2.decode[ProjectGitStatusResponse](repo1_st_res.body) or { panic(err) }
+	assert repo1_st.staged.len == 0
+	assert repo1_st.unstaged.any(it.path == 'README.md')
+
+	// POST commit targeting repo 2 via JSON `repo` body field.
+	commit_res := http.fetch(
+		url:    '${base}/commit'
+		method: .post
+		header: hdr
+		data:   '{"repo":"web-dir-slug","message":"feat: update second repo"}'
+	) or { panic(err) }
+	assert commit_res.status_code == 200
+	commit_body := json2.decode[ProjectGitStatusResponse](commit_res.body) or { panic(err) }
+	assert commit_body.staged.len == 0
+	assert commit_body.unstaged.len == 0
+
+	// Verify commit landed in repo 2 log & show, while repo 1 log still only has 'init'.
+	log2_res := http.fetch(url: '${base}/log?repo=web-frontend', header: hdr) or { panic(err) }
+	assert log2_res.status_code == 200
+	log2 := json2.decode[ProjectGitLogResponse](log2_res.body) or { panic(err) }
+	assert log2.commits.len == 2
+	assert log2.commits[0].subject == 'feat: update second repo'
+
+	show2_res := http.fetch(
+		url:    '${base}/show?repo=web-frontend&hash=${log2.commits[0].hash}'
+		header: hdr
+	) or { panic(err) }
+	assert show2_res.status_code == 200
+	show2 := json2.decode[ProjectGitShowResponse](show2_res.body) or { panic(err) }
+	assert show2.diff.contains('repo2 change')
+
+	log1_res := http.fetch(url: '${base}/log', header: hdr) or { panic(err) }
+	assert log1_res.status_code == 200
+	log1 := json2.decode[ProjectGitLogResponse](log1_res.body) or { panic(err) }
+	assert log1.commits.len == 1
+	assert log1.commits[0].subject == 'init'
 }

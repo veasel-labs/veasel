@@ -165,6 +165,7 @@ export function buildVulpiBinary({
   appDir = defaultAppDir,
   platform = process.platform,
   cc,
+  prod = true,
   env = process.env,
   execSync = execFileSync,
 } = {}) {
@@ -173,7 +174,8 @@ export function buildVulpiBinary({
   const outBin = path.join('target', 'release', exeName);
   const outBinAbs = path.join(appDir, outBin);
   fs.mkdirSync(path.join(appDir, 'target', 'release'), { recursive: true });
-  const args = ['-no-parallel', '-d', 'vulpi_embedded', '-prod'];
+  const args = ['-no-parallel', '-d', 'vulpi_embedded'];
+  if (prod) args.push('-prod');
   const ghostty = detectLibghosttySupport({ appDir, platform, env });
   if (ghostty.enabled) {
     stageGhosttyLicense({ appDir, licenseFiles: ghostty.licenseFiles });
@@ -196,6 +198,7 @@ export function packageVulpi({
   arch = process.arch,
   skipCompile = false,
   cc,
+  prod = true,
   env = process.env,
   execSync = execFileSync,
   log = console.log,
@@ -207,7 +210,7 @@ export function packageVulpi({
   const binaryRel = `target/release/${exeName}`;
 
   if (!skipCompile) {
-    buildVulpiBinary({ appDir, platform, cc, env, execSync });
+    buildVulpiBinary({ appDir, platform, cc, prod, env, execSync });
   }
 
   const bundlerArch = arch === 'arm64' || arch === 'aarch64' ? 'arm64' : 'x86_64';
@@ -242,7 +245,7 @@ export function packageVulpi({
 }
 
 function parseCliArgs(argv) {
-  const opts = { formats: [] };
+  const opts = { formats: [], prod: true };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--version' && argv[i + 1]) opts.version = argv[++i];
@@ -250,6 +253,7 @@ function parseCliArgs(argv) {
     else if (arg === '--cc' && argv[i + 1]) opts.cc = argv[++i];
     else if (arg === '--skip-compile') opts.skipCompile = true;
     else if (arg === '--compile-only') opts.compileOnly = true;
+    else if (arg === '--no-prod') opts.prod = false;
   }
   return opts;
 }
@@ -267,7 +271,7 @@ if (isEntrypoint()) {
   try {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.compileOnly) {
-      const bin = buildVulpiBinary({ cc: opts.cc });
+      const bin = buildVulpiBinary({ cc: opts.cc, prod: opts.prod });
       console.log(`built ${bin}`);
     } else {
       packageVulpi(opts);

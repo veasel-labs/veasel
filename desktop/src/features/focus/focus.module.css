@@ -980,6 +980,84 @@
   min-width: 0;
 }
 
+.contextHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: var(--space-2);
+}
+
+.contextModePill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--accent-amber) 16%, transparent);
+  color: var(--accent-amber);
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 34%, transparent);
+}
+
+.contextModePill[data-matched] {
+  background: color-mix(in srgb, var(--accent-emerald, #3ef0a8) 16%, transparent);
+  color: var(--accent-emerald, #3ef0a8);
+  border-color: color-mix(in srgb, var(--accent-emerald, #3ef0a8) 38%, transparent);
+}
+
+.contextControls {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.contextControls select {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.autoContextCard {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 3px;
+  margin-top: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface-raised, rgba(255, 255, 255, 0.04)) 85%, transparent);
+  border: 1px solid var(--border-subtle, var(--border-default));
+  border-left: 3px solid var(--accent-amber);
+}
+
+.autoContextCard[data-matched] {
+  border-left-color: var(--accent-emerald, #3ef0a8);
+}
+
+.autoContextLabel {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.autoContextDetail {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.unavailableBox {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
 .startField label,
 .providers legend {
   font-size: var(--text-sm);

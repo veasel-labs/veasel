@@ -2,16 +2,17 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
 import { Button, PixelIcon } from '../../ui';
+import {
+  AUTO_CONTEXT_VALUE,
+  matchesStartProject,
+  resolveAutoContext,
+  type StartProject,
+} from './autoContext';
 import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import styles from './focus.module.css';
 
-/** A folder a session can run in: sessions carry their own directory, so no registry is involved. */
-export interface StartProject {
-  name: string;
-  target: string;
-  status: 'ok' | string;
-}
+export type { StartProject };
 
 export interface NewSessionDefaults {
   project?: string;
@@ -20,7 +21,8 @@ export interface NewSessionDefaults {
 /** Never silently substitute a different repository for an explicit project selection. */
 export function selectStartProject(projects: readonly StartProject[], selected: string): StartProject | undefined {
   const usable = projects.filter((entry) => entry.status === 'ok');
-  return selected ? usable.find((entry) => entry.name === selected) : usable[0];
+  if (!selected || selected === AUTO_CONTEXT_VALUE) return usable[0];
+  return usable.find((entry) => matchesStartProject(entry, selected));
 }
 
 /** The backend requires a non-empty printable title; the task's first line is the natural one. */
@@ -37,6 +39,7 @@ export function titleFromTask(task: string): string {
 export function NewSession({
   projects,
   projectsLoading,
+  workspaceFallback,
   onChooseFolder,
   providers,
   providersLoading,
@@ -47,6 +50,8 @@ export function NewSession({
 }: {
   projects: readonly StartProject[];
   projectsLoading: boolean;
+  /** Default workspace root used by Auto mode when no individual repository is pinned. */
+  workspaceFallback?: StartProject;
   /** Opens the native folder picker; resolves to the chosen folder, or null when cancelled. */
   onChooseFolder?: () => Promise<StartProject | null>;
   providers: readonly FocusProviderStatus[];
@@ -68,7 +73,8 @@ export function NewSession({
   const [linkError, setLinkError] = useState<string | null>(null);
   const usable = useMemo(() => projects.filter((project) => project.status === 'ok'), [projects]);
   const ready = useMemo(() => providers.filter((provider) => providerBlocker(provider) === null), [providers]);
-  const [project, setProject] = useState(defaults?.project ?? '');
+  // Default to Auto (Veasel decides) unless a specific project was deep-linked.
+  const [project, setProject] = useState(defaults?.project ?? AUTO_CONTEXT_VALUE);
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
@@ -77,7 +83,25 @@ export function NewSession({
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
 
-  const activeProject = selectStartProject(usable, project);
+  const isAutoMode = project === AUTO_CONTEXT_VALUE || project === '';
+  const pinnedProject = isAutoMode ? undefined : selectStartProject(usable, project);
+  const autoResolution = useMemo(
+    () =>
+      resolveAutoContext({
+        task,
+        projects: usable,
+        // If the user came from a multi-repo Universal Project, still allow
+        // smart repo-level routing inside that project when they stay on it.
+        scopedProject: pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? pinnedProject : undefined,
+        workspaceFallback,
+      }),
+    [pinnedProject, task, usable, workspaceFallback],
+  );
+  const activeProject = isAutoMode
+    ? autoResolution.targetProject
+    : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1
+      ? autoResolution.targetProject
+      : pinnedProject;
   const activeProvider = ready.find((entry) => entry.id === providerId) ?? ready[0];
 
   // Starting a session in bypass needs explicit confirmation (#1799 port);
@@ -160,9 +184,9 @@ export function NewSession({
     : !bridge
       ? 'Veasel backend is not connected.'
       : !activeProject
-        ? project
-          ? 'The selected repository is unavailable. Choose an available project.'
-          : 'Choose a repository folder to start.'
+        ? !isAutoMode && project
+          ? 'The selected repository is unavailable. Choose an available project or switch to Auto.'
+          : 'Choose a workspace or pin a folder to start.'
         : !activeProvider
           ? providersLoading
             ? 'Checking installed agents…'
@@ -173,6 +197,16 @@ export function NewSession({
             ? 'Enter a task to start.'
             : null;
   const canStart = startBlocker === null;
+
+  const selectableProjects = useMemo(
+    () => usable.filter((entry) => !entry.isWorkspaceFallback),
+    [usable],
+  );
+  const selectValue = isAutoMode
+    ? AUTO_CONTEXT_VALUE
+    : pinnedProject
+      ? pinnedProject.name
+      : '';
 
   return (
     <form className={styles.start} onSubmit={(event) => void submit(event)} aria-labelledby="focus-start-title">
@@ -198,32 +232,76 @@ export function NewSession({
 
       <div className={styles.startRow}>
         <div className={styles.startField}>
-          <label htmlFor="focus-start-project">Project</label>
-          {usable.length > 0 ? (
+          <div className={styles.contextHeader}>
+            <label htmlFor="focus-start-project">Project</label>
+            <span className={styles.contextModePill} data-matched={autoResolution.mode === 'auto-matched-repo' || autoResolution.mode === 'auto-matched-project' || undefined}>
+              {isAutoMode ? '✦ Auto' : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? '✦ Project Auto' : 'Pinned'}
+            </span>
+          </div>
+          <div className={styles.contextControls}>
             <select
               id="focus-start-project"
-              value={activeProject?.name ?? ''}
-              onChange={(event) => setProject(event.target.value)}
+              value={selectValue}
+              onChange={(event) => setProject(event.target.value || AUTO_CONTEXT_VALUE)}
             >
-              {usable.map((entry) => (
-                <option key={entry.name} value={entry.name}>
-                  {entry.name}
-                </option>
-              ))}
+              <option value={AUTO_CONTEXT_VALUE}>✦ Auto — Veasel decides</option>
+              {selectableProjects.map((entry) => {
+                const repoCount = entry.repositories?.length ?? 0;
+                const suffix = repoCount > 1 ? ` (${repoCount} repos)` : '';
+                return (
+                  <option key={entry.id ?? entry.name} value={entry.name}>
+                    {entry.name}
+                    {suffix}
+                  </option>
+                );
+              })}
             </select>
-          ) : (
-            <p className={styles.startEmpty}>{projectsLoading ? 'Looking for projects…' : 'No project linked yet.'}</p>
-          )}
-          <Button variant={usable.length === 0 ? 'primary' : 'ghost'} size="sm" onClick={linkFolder} busy={linking}>
-            <PixelIcon name="projects" size={12} />
-            {usable.length === 0 ? 'Choose a repository folder' : 'Link another folder'}
-          </Button>
-          {project && !activeProject ? (
-            <p className={styles.startError} role="alert">
-              The selected repository is unavailable. Choose an available project before starting.
-            </p>
+            {onChooseFolder ? (
+              <Button variant="ghost" size="sm" onClick={linkFolder} busy={linking}>
+                <PixelIcon name="projects" size={12} />
+                Pin folder…
+              </Button>
+            ) : null}
+          </div>
+          {!isAutoMode && project && !activeProject ? (
+            <div className={styles.unavailableBox} role="alert">
+              <p className={styles.startError}>
+                The selected repository is unavailable. Choose an available project before starting.
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setProject(AUTO_CONTEXT_VALUE)}
+              >
+                Let Veasel decide (Auto)
+              </Button>
+            </div>
           ) : null}
-          {activeProject ? <p className={styles.startPath}>{activeProject.target}</p> : null}
+          {activeProject ? (
+            <div
+              className={styles.autoContextCard}
+              data-matched={
+                autoResolution.mode === 'auto-matched-repo' || autoResolution.mode === 'auto-matched-project'
+                  ? true
+                  : undefined
+              }
+            >
+              <p className={styles.autoContextLabel}>
+                {isAutoMode || (pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1)
+                  ? autoResolution.label
+                  : `Pinned · ${activeProject.name}`}
+              </p>
+              <p className={styles.autoContextDetail}>
+                {isAutoMode || (pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1)
+                  ? autoResolution.detail
+                  : 'Veasel will start directly inside this folder.'}
+              </p>
+              <p className={styles.startPath}>{activeProject.target}</p>
+            </div>
+          ) : projectsLoading ? (
+            <p className={styles.startEmpty}>Discovering workspace context…</p>
+          ) : null}
           {linkError ? (
             <p className={styles.startError} role="alert">
               {linkError}

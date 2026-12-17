@@ -17,6 +17,7 @@ import {
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Button, Dialog, PixelIcon } from '../../ui';
 import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
+import { AUTO_CONTEXT_VALUE, resolveAutoContext } from './autoContext';
 import { selectStartProject, titleFromTask, type StartProject } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import styles from './focus.module.css';
@@ -106,6 +107,7 @@ export function TeamworkModal({
   snapshot,
   baseUrl,
   projects = [],
+  workspaceFallback,
   onChooseFolder,
   providers = [],
   onRefreshProviders,
@@ -120,6 +122,7 @@ export function TeamworkModal({
   snapshot: TeamworkRunSnapshot | null;
   baseUrl: string | null;
   projects?: readonly StartProject[];
+  workspaceFallback?: StartProject;
   onChooseFolder?: () => Promise<StartProject | null>;
   providers?: readonly FocusProviderStatus[];
   onRefreshProviders?: () => void;
@@ -164,7 +167,7 @@ export function TeamworkModal({
       return;
     }
     setGoal(defaults?.initialPrompt ?? '');
-    setProject(defaults?.project ?? '');
+    setProject(defaults?.project ?? AUTO_CONTEXT_VALUE);
     setProviderId(defaults?.providerId ?? '');
     setModel(defaults?.model ?? '');
     setMode(defaults?.mode ?? 'ask');
@@ -225,7 +228,23 @@ export function TeamworkModal({
       ? executionPolicyQuery.data
       : null;
 
-  const activeProject = selectStartProject(usableProjects, project);
+  const isAutoMode = project === AUTO_CONTEXT_VALUE || project === '';
+  const pinnedProject = isAutoMode ? undefined : selectStartProject(usableProjects, project);
+  const autoResolution = useMemo(
+    () =>
+      resolveAutoContext({
+        task: goal,
+        projects: usableProjects,
+        scopedProject: pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? pinnedProject : undefined,
+        workspaceFallback,
+      }),
+    [goal, pinnedProject, usableProjects, workspaceFallback],
+  );
+  const activeProject = isAutoMode
+    ? autoResolution.targetProject
+    : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1
+      ? autoResolution.targetProject
+      : pinnedProject;
   const activeProvider = readyProviders.find((entry) => entry.id === providerId) ?? readyProviders[0];
 
   const permissionGuard = usePermissionModeGuard(
@@ -597,21 +616,25 @@ export function TeamworkModal({
               <div className={styles.startRow}>
                 <div className={styles.startField}>
                   <label htmlFor="teamwork-start-project">Project</label>
-                  {usableProjects.length > 0 ? (
-                    <select
-                      id="teamwork-start-project"
-                      value={activeProject?.name ?? ''}
-                      onChange={(event) => setProject(event.target.value)}
-                    >
-                      {usableProjects.map((entry) => (
-                        <option key={entry.name} value={entry.name}>
+                  <select
+                    id="teamwork-start-project"
+                    value={isAutoMode ? AUTO_CONTEXT_VALUE : (pinnedProject?.name ?? '')}
+                    onChange={(event) => setProject(event.target.value || AUTO_CONTEXT_VALUE)}
+                  >
+                    <option value={AUTO_CONTEXT_VALUE}>✦ Auto — Veasel decides</option>
+                    {usableProjects
+                      .filter((entry) => !entry.isWorkspaceFallback)
+                      .map((entry) => (
+                        <option key={entry.id ?? entry.name} value={entry.name}>
                           {entry.name}
                         </option>
                       ))}
-                    </select>
-                  ) : (
-                    <p className={styles.startEmpty}>No project linked yet.</p>
-                  )}
+                  </select>
+                  {activeProject ? (
+                    <p className={styles.startHint}>
+                      {isAutoMode ? autoResolution.label : `Pinned · ${activeProject.name}`}
+                    </p>
+                  ) : null}
                   {onChooseFolder ? (
                     <Button
                       variant="ghost"
@@ -623,7 +646,7 @@ export function TeamworkModal({
                       }}
                     >
                       <PixelIcon name="projects" size={12} />
-                      {usableProjects.length === 0 ? 'Choose a repository folder' : 'Link another folder'}
+                      Pin folder…
                     </Button>
                   ) : null}
                 </div>

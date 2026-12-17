@@ -35,7 +35,7 @@ import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
 import { BranchToolbar } from './BranchToolbar';
 import { Conversation } from './Conversation';
 import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels';
-import { NewSession } from './NewSession';
+import { NewSession, type StartProject } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import { SessionChanges } from './SessionChanges';
 import {
@@ -542,28 +542,51 @@ export default function FocusView() {
   const backendDown = useFocusBackendDown();
   const providers = useFocusProviders();
   const folders = useFocusFolders(threads);
-  const workspaceScope = params.get('workspace') || backend?.harness?.path || '';
-  const universalProjectsQuery = useUniversalProjects(workspaceScope, {
+  const requestedWorkspace = params.get('workspace') || backend?.harness?.path || '';
+  const universalProjectsQuery = useUniversalProjects(requestedWorkspace, {
     enabled: Boolean(client && typeof client.projects === 'function'),
   });
-  const startProjects = useMemo(() => {
-    const merged = [...folders.folders];
-    const seenTargets = new Set(merged.map((entry) => entry.target));
+  const workspaceScope = requestedWorkspace || universalProjectsQuery.data?.workspace || '';
+  const workspaceFallback = useMemo<StartProject | undefined>(() => {
+    const target = workspaceScope || folders.folders[0]?.target || '';
+    if (!target) return undefined;
+    return {
+      id: 'veasel-workspace',
+      name: 'Veasel Workspace',
+      target,
+      status: 'ok',
+      isWorkspaceFallback: true,
+    };
+  }, [folders.folders, workspaceScope]);
+  const startProjects = useMemo<StartProject[]>(() => {
+    const merged: StartProject[] = [];
+    const seenTargets = new Set<string>();
     for (const proj of universalProjectsQuery.data?.projects ?? []) {
-      const target = proj.target || proj.directories?.[0] || workspaceScope;
-      if (!target || seenTargets.has(target)) continue;
+      const repos = (proj.repositories ?? [])
+        .filter((repo) => Boolean(repo?.path?.trim()))
+        .map((repo) => ({ id: repo.id, name: repo.name || repo.id, path: repo.path }));
+      const target = proj.target || proj.directories?.[0] || repos[0]?.path || workspaceScope;
+      if (!target) continue;
       seenTargets.add(target);
       merged.push({
+        id: proj.id || proj.name,
         name: proj.name || proj.id,
         target,
         status: proj.status || 'ok',
+        kind: proj.kind,
+        repositories: repos,
       });
     }
-    if (merged.length === 0 && workspaceScope) {
-      merged.push({ name: 'Orchestrator Workspace', target: workspaceScope, status: 'ok' });
+    for (const folder of folders.folders) {
+      if (!folder.target || seenTargets.has(folder.target)) continue;
+      seenTargets.add(folder.target);
+      merged.push(folder);
+    }
+    if (merged.length === 0 && workspaceFallback) {
+      merged.push(workspaceFallback);
     }
     return merged;
-  }, [folders.folders, universalProjectsQuery.data?.projects, workspaceScope]);
+  }, [folders.folders, universalProjectsQuery.data?.projects, workspaceFallback, workspaceScope]);
   const terminals = useTerminalSessions();
   const bridge = useFocusBridge();
   const [error, setError] = useState<string | null>(null);
@@ -907,7 +930,8 @@ export default function FocusView() {
         ) : (
           <NewSession
             projects={startProjects}
-            projectsLoading={false}
+            projectsLoading={universalProjectsQuery.isLoading}
+            workspaceFallback={workspaceFallback}
             onChooseFolder={folders.choose}
             providers={providers.data ?? []}
             providersLoading={providers.isLoading}
@@ -965,7 +989,8 @@ export default function FocusView() {
         thread={active}
         snapshot={teamwork.snapshot}
         baseUrl={teamwork.baseUrl}
-        projects={folders.folders}
+        projects={startProjects}
+        workspaceFallback={workspaceFallback}
         onChooseFolder={folders.choose}
         providers={providers.data ?? []}
         onRefreshProviders={() => {

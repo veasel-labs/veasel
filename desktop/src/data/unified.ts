@@ -14,12 +14,13 @@ import { requireClient, useBackend } from './backend';
 
 export function useUniversalProjects(workspace = '', options: { enabled?: boolean } = {}) {
   const { client } = useBackend();
-  return useQuery<{ ok: boolean; projects: UniversalProject[] }>({
+  return useQuery<{ ok: boolean; workspace?: string; projects: UniversalProject[] }>({
     queryKey: qk.projects.list(workspace),
     queryFn: async () => {
       const res = await requireClient(client).projects(workspace || undefined);
       return {
         ok: res.ok,
+        workspace: res.workspace,
         projects: (res.projects ?? []).map((entry) => ({
           id: entry.id || entry.name,
           kind: entry.kind || 'engineering',

@@ -210,10 +210,89 @@ describe('NewSession', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Provider rejected the task.');
     expect(task).toHaveValue('Keep this task after an error');
-    expect(screen.getByLabelText('Project')).toHaveValue('demo');
+    expect(screen.getByLabelText('Project')).toHaveValue('__auto__');
     expect(createThread).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledWith(created.id, 'Keep this task after an error');
     expect(onStarted).not.toHaveBeenCalled();
+  });
+
+  it('defaults to Auto mode and live-routes to a matching repository mentioned in the task', async () => {
+    const createThread = vi.fn(async () => ({ ok: true as const, value: created }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    window.atk = { focus: { createThread, send } as unknown as FocusBridge } as unknown as AtkBridge;
+    const user = userEvent.setup();
+
+    render(
+      createElement(NewSession, {
+        projects: [
+          {
+            id: 'veasel',
+            name: 'Veasel',
+            target: '/ws/veasel',
+            status: 'ok',
+            repositories: [
+              { id: 'veasel-core', name: 'veasel-labs/veasel', path: '/ws/veasel' },
+              { id: 'veasel-website', name: 'veasel-labs/website', path: '/ws/website' },
+            ],
+          },
+        ],
+        projectsLoading: false,
+        workspaceFallback: {
+          id: 'workspace',
+          name: 'Veasel Workspace',
+          target: '/ws',
+          status: 'ok',
+          isWorkspaceFallback: true,
+        },
+        providers: [provider],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted: vi.fn(),
+      }),
+    );
+
+    expect(screen.getByLabelText('Project')).toHaveValue('__auto__');
+    await user.type(screen.getByLabelText('Task'), 'Polish the hero layout on website');
+    expect(screen.getByText('Matched veasel-labs/website')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+    expect(createThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: '/ws/website',
+        projectName: 'veasel-labs/website',
+      }),
+    );
+  });
+
+  it('lets the user recover from an unavailable deep-linked project in one click with Auto', async () => {
+    const createThread = vi.fn(async () => ({ ok: true as const, value: created }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    window.atk = { focus: { createThread, send } as unknown as FocusBridge } as unknown as AtkBridge;
+    const user = userEvent.setup();
+
+    render(
+      createElement(NewSession, {
+        projects: [{ name: 'available', target: '/ws/available', status: 'ok' }],
+        projectsLoading: false,
+        workspaceFallback: {
+          id: 'workspace',
+          name: 'Veasel Workspace',
+          target: '/ws',
+          status: 'ok',
+          isWorkspaceFallback: true,
+        },
+        providers: [provider],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        defaults: { project: 'deleted-project' },
+        onStarted: vi.fn(),
+      }),
+    );
+
+    await user.type(screen.getByLabelText('Task'), 'Inspect workspace');
+    expect(screen.getByRole('button', { name: 'Start session' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Let Veasel decide (Auto)' }));
+    expect(screen.getByRole('button', { name: 'Start session' })).toBeEnabled();
   });
 
   it('shows thrown IPC errors without clearing the task or leaving the composer', async () => {

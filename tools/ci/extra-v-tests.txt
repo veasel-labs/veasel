@@ -126,4 +126,5 @@ workspace_git_changes_test.v
 workspace_git_test.v
 workspace_read_identity_test.v
 worktree_pooling_test.v
+world_quests_test.v
 youtube_feedback_test.v

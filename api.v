@@ -4182,3 +4182,216 @@ pub fn (app &App) governance_resolve_breaker(mut ctx Context, id string) veb.Res
 		event: event
 	})
 }
+
+@['/v1/world/squads'; get]
+pub fn (app &App) world_list_squads(mut ctx Context) veb.Result {
+	district := ctx.query['district'] or { '' }
+	mut store := app.store
+	squads := store.list_world_squads(district) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(WorldSquadsResponse{
+		ok:     true
+		squads: squads
+	})
+}
+
+@['/v1/world/squads'; post]
+pub fn (app &App) world_create_squad(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_world_request_bytes {
+		return json_request_error(mut ctx, 'World squad request exceeds 64 KiB limit')
+	}
+	input := json2.decode[WorldSquadInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON body for world squad')
+	}
+	mut store := app.store
+	squad := store.create_world_squad(input) or {
+		if err.msg() == 'world squad already exists' {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(WorldSquadResponse{
+		ok:    true
+		squad: squad
+	})
+}
+
+@['/v1/world/squads'; delete]
+pub fn (app &App) world_delete_squad(mut ctx Context) veb.Result {
+	id := extract_world_id_from_query_or_body(ctx)
+	if id.len == 0 {
+		return json_request_error(mut ctx, 'squad id is required')
+	}
+	return app.world_delete_squad_by_id(mut ctx, id)
+}
+
+@['/v1/world/squads/:id'; delete]
+pub fn (app &App) world_delete_squad_by_id(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	deleted := store.delete_world_squad(id) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	if !deleted {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'world squad not found'
+		})
+	}
+	return ctx.json(WorldDeleteResponse{
+		ok:      true
+		deleted: true
+		id:      id.trim_space()
+	})
+}
+
+@['/v1/world/quests'; get]
+pub fn (app &App) world_list_quests(mut ctx Context) veb.Result {
+	filter := WorldQuestFilter{
+		project_id:         ctx.query['project_id'] or { '' }
+		district:           ctx.query['district'] or { '' }
+		squad_id:           ctx.query['squad_id'] or { '' }
+		assignee_preset_id: ctx.query['assignee_preset_id'] or { '' }
+		status:             ctx.query['status'] or { '' }
+	}
+	mut store := app.store
+	quests := store.list_world_quests(filter) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(WorldQuestsResponse{
+		ok:     true
+		quests: quests
+	})
+}
+
+@['/v1/world/quests'; post]
+pub fn (app &App) world_create_quest(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_world_request_bytes {
+		return json_request_error(mut ctx, 'World quest request exceeds 64 KiB limit')
+	}
+	input := json2.decode[WorldQuestInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON body for world quest')
+	}
+	mut store := app.store
+	quest := store.create_world_quest(input) or {
+		if err.msg() == 'world quest already exists' {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		if err.msg() == 'world squad not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(WorldQuestResponse{
+		ok:    true
+		quest: quest
+	})
+}
+
+@['/v1/world/quests'; patch]
+pub fn (app &App) world_patch_quest(mut ctx Context) veb.Result {
+	body_id, patch := decode_world_quest_patch_json(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	id := if body_id.len > 0 { body_id } else { ctx.query['id'] or { '' }.trim_space() }
+	if id.len == 0 {
+		return json_request_error(mut ctx, 'quest id is required')
+	}
+	return world_apply_quest_patch(app, mut ctx, id, patch)
+}
+
+@['/v1/world/quests/:id'; patch]
+pub fn (app &App) world_patch_quest_by_id(mut ctx Context, id string) veb.Result {
+	_, patch := decode_world_quest_patch_json(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return world_apply_quest_patch(app, mut ctx, id, patch)
+}
+
+fn world_apply_quest_patch(app &App, mut ctx Context, id string, patch WorldQuestPatch) veb.Result {
+	mut store := app.store
+	quest := store.update_world_quest(id, patch) or {
+		if err.msg() == 'world quest not found' || err.msg() == 'world squad not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(WorldQuestResponse{
+		ok:    true
+		quest: quest
+	})
+}
+
+@['/v1/world/quests'; delete]
+pub fn (app &App) world_delete_quest(mut ctx Context) veb.Result {
+	id := extract_world_id_from_query_or_body(ctx)
+	if id.len == 0 {
+		return json_request_error(mut ctx, 'quest id is required')
+	}
+	return app.world_delete_quest_by_id(mut ctx, id)
+}
+
+@['/v1/world/quests/:id'; delete]
+pub fn (app &App) world_delete_quest_by_id(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	deleted := store.delete_world_quest(id) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	if !deleted {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'world quest not found'
+		})
+	}
+	return ctx.json(WorldDeleteResponse{
+		ok:      true
+		deleted: true
+		id:      id.trim_space()
+	})
+}
+
+@['/v1/world/events'; get]
+pub fn (app &App) world_list_events(mut ctx Context) veb.Result {
+	limit_str := ctx.query['limit'] or { '' }.trim_space()
+	limit := if limit_str.len > 0 { limit_str.int() } else { 0 }
+	filter := WorldSpatialEventFilter{
+		district:   ctx.query['district'] or { '' }
+		event_kind: ctx.query['event_kind'] or { '' }
+		limit:      limit
+	}
+	mut store := app.store
+	events := store.list_world_spatial_events(filter) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(WorldSpatialEventsResponse{
+		ok:     true
+		events: events
+	})
+}
+
+@['/v1/world/events'; post]
+pub fn (app &App) world_create_event(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_world_request_bytes {
+		return json_request_error(mut ctx, 'World spatial event request exceeds 64 KiB limit')
+	}
+	input := json2.decode[WorldSpatialEventInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON body for world spatial event')
+	}
+	mut store := app.store
+	ev := store.record_world_spatial_event(input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(WorldSpatialEventResponse{
+		ok:    true
+		event: ev
+	})
+}

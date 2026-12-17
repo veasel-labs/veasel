@@ -4006,3 +4006,50 @@ pub fn (app &App) trust_project_config_route(mut ctx Context) veb.Result {
 		trusted_at:    record.trusted_at
 	})
 }
+
+// --- Agent Ops Kanban Board & Declarative Issue Wakeups (issue #951) ---
+
+@['/v1/board/issues'; get]
+pub fn (app &App) list_board_issues(mut ctx Context) veb.Result {
+	return app.handle_list_board_issues(mut ctx)
+}
+
+@['/v1/board/issues'; post]
+pub fn (app &App) create_board_issue(mut ctx Context) veb.Result {
+	return app.handle_create_board_issue(mut ctx)
+}
+
+@['/v1/board/wakeups/due'; get]
+pub fn (app &App) list_due_board_wakeups(mut ctx Context) veb.Result {
+	return app.handle_list_due_board_wakeups(mut ctx)
+}
+
+@['/v1/board/issues/:id'; get]
+pub fn (app &App) get_board_issue(mut ctx Context, id string) veb.Result {
+	return app.handle_get_board_issue(mut ctx, id)
+}
+
+@['/v1/board/issues/:id'; patch]
+pub fn (app &App) patch_board_issue(mut ctx Context, id string) veb.Result {
+	return app.handle_patch_board_issue(mut ctx, id)
+}
+
+@['/v1/board/issues/:id'; delete]
+pub fn (app &App) delete_board_issue(mut ctx Context, id string) veb.Result {
+	return app.handle_delete_board_issue(mut ctx, id)
+}
+
+@['/v1/board/issues/:id/comments'; get]
+pub fn (app &App) list_board_issue_comments(mut ctx Context, id string) veb.Result {
+	return app.handle_list_board_issue_comments(mut ctx, id)
+}
+
+@['/v1/board/issues/:id/comments'; post]
+pub fn (app &App) create_board_issue_comment(mut ctx Context, id string) veb.Result {
+	return app.handle_create_board_issue_comment(mut ctx, id)
+}
+
+@['/v1/board/issues/:id/wakeup'; post]
+pub fn (app &App) schedule_board_issue_wakeup(mut ctx Context, id string) veb.Result {
+	return app.handle_schedule_board_issue_wakeup(mut ctx, id)
+}

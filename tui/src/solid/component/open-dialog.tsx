@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import type { ApiProjectSummary } from "../../api-client"
+import type { ApiUniversalProject } from "../../api-client"
 import type { useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import type { SolidSessionEntry } from "./session-list-dialog"
@@ -35,7 +35,9 @@ export function demoOpenProjects(): SolidOpenProject[] {
   ]
 }
 
-export function mapApiProjectsToOpenProjects(items: readonly ApiProjectSummary[]): SolidOpenProject[] {
+export function mapApiProjectsToOpenProjects(
+  items: readonly Pick<ApiUniversalProject, "id" | "name" | "target" | "directories">[],
+): SolidOpenProject[] {
   const out: SolidOpenProject[] = []
   const seen = new Set<string>()
   for (const item of items) {
@@ -53,12 +55,17 @@ export function mapApiProjectsToOpenProjects(items: readonly ApiProjectSummary[]
  * Query `/v1/projects` via the TUI API client with graceful offline fallback.
  */
 export async function fetchOpenProjects(
-  api?: { listProjects?: () => Promise<ApiProjectSummary[]> } | null,
+  api?: {
+    listProjects?: (
+      workspace?: string,
+    ) => Promise<{ ok?: boolean; projects?: ApiUniversalProject[] } | ApiUniversalProject[]>
+  } | null,
   fallback: SolidOpenProject[] = [],
 ): Promise<SolidOpenProject[]> {
   if (!api?.listProjects) return fallback
   try {
-    const listed = await api.listProjects()
+    const res = await api.listProjects()
+    const listed = Array.isArray(res) ? res : Array.isArray(res?.projects) ? res.projects : []
     const mapped = mapApiProjectsToOpenProjects(listed)
     return mapped.length > 0 ? mapped : fallback
   } catch {

@@ -233,14 +233,6 @@ export type ApiGitWorktree = {
   is_main: boolean
 }
 
-export type ApiProjectSummary = {
-  id?: string
-  name: string
-  target?: string
-  directories?: string[]
-  kind?: string
-}
-
 export type ApiGitWorktreeCatalog = {
   worktrees: ApiGitWorktree[]
 }
@@ -1288,14 +1280,6 @@ export class VeaselApiClient {
       skill_name: string
       pending: Array<{ plugin_name: string; skill_name: string }>
     }
-  }
-
-  async listProjects(): Promise<ApiProjectSummary[]> {
-    const response = await fetch(`${this.base}/v1/projects`, { signal: this.signal })
-    if (!response.ok) throw await httpError(response)
-    const body = (await response.json()) as { projects?: ApiProjectSummary[] } | ApiProjectSummary[]
-    if (Array.isArray(body)) return body
-    return Array.isArray(body?.projects) ? body.projects : []
   }
 
   async listGitWorktrees(sessionId: string): Promise<ApiGitWorktreeCatalog> {

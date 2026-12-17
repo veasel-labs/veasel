@@ -1,6 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { DESTINATIONS } from './destinations';
-import { filterCommands, PALETTE_COMMANDS, SHORTCUTS } from './commands';
+import {
+  CHORD_DESTINATIONS,
+  clearCommandFrecency,
+  filterCommands,
+  PALETTE_COMMANDS,
+  parsePaletteQuery,
+  readCommandFrecency,
+  recordCommandUsage,
+  SHORTCUTS,
+  splitMatchSegments,
+  type PaletteCommand,
+} from './commands';
 
 describe('command palette routes', () => {
   it('offers only registered destinations and valid world jumps', () => {
@@ -44,6 +55,12 @@ describe('command palette routes', () => {
           break;
         case 'theme':
         case 'help':
+        case 'code-quick-open':
+        case 'toggle-focus-rail':
+        case 'cycle-chat-width':
+        case 'toggle-diff-scheme':
+        case 'toggle-contrast':
+        case 'toggle-sound':
           break;
       }
     }
@@ -130,5 +147,85 @@ describe('command palette routes', () => {
     expect(filterCommands(PALETTE_COMMANDS, 'workstation').map((command) => command.id)).toContain(
       'session:new-terminal',
     );
+  });
+});
+
+describe('command palette 2.0 mode filtering, frecency, highlighting, and chords', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    clearCommandFrecency();
+  });
+
+  const sampleCommands: PaletteCommand[] = [
+    ...PALETTE_COMMANDS,
+    {
+      id: 'session:focus:t1',
+      group: 'Session',
+      title: 'Working: Fix auth token refresh',
+      hint: 'veasel · Working',
+      action: { type: 'focus-thread', threadId: 't1' },
+    },
+    {
+      id: 'session:focus:t2',
+      group: 'Session',
+      title: 'Needs you: Approve deploy',
+      hint: 'api · Approval required',
+      action: { type: 'focus-thread', threadId: 't2' },
+    },
+  ];
+
+  it('parses > actions and # threads prefixes and scopes filterCommands accordingly', () => {
+    expect(parsePaletteQuery('> theme')).toEqual({ mode: 'actions', text: 'theme', terms: ['theme'] });
+    expect(parsePaletteQuery('# deploy')).toEqual({ mode: 'threads', text: 'deploy', terms: ['deploy'] });
+    expect(parsePaletteQuery('focus', 'all')).toEqual({ mode: 'all', text: 'focus', terms: ['focus'] });
+
+    const threadOnly = filterCommands(sampleCommands, '#');
+    expect(threadOnly.map((c) => c.id)).toEqual(['session:focus:t1', 'session:focus:t2']);
+
+    const actionOnly = filterCommands(sampleCommands, '> approve');
+    expect(actionOnly).toHaveLength(0);
+
+    const explicitThreads = filterCommands(sampleCommands, 'auth', { mode: 'threads' });
+    expect(explicitThreads.map((c) => c.id)).toEqual(['session:focus:t1']);
+  });
+
+  it('boosts frecency-recorded commands above unused peers', () => {
+    const now = 1_700_000_000_000;
+    recordCommandUsage('go:/terminal', now);
+    recordCommandUsage('go:/terminal', now + 1000);
+    const frecency = readCommandFrecency();
+    expect(frecency['go:/terminal']?.count).toBe(2);
+
+    const ranked = filterCommands(PALETTE_COMMANDS, 't', { frecency, now: now + 2000 });
+    expect(ranked[0]?.id).toBe('go:/terminal');
+  });
+
+  it('splits match segments safely for <mark> highlighting', () => {
+    expect(splitMatchSegments('Go to Terminal', ['term'])).toEqual([
+      { text: 'Go to ', match: false },
+      { text: 'Term', match: true },
+      { text: 'inal', match: false },
+    ]);
+    expect(splitMatchSegments('Assistant [Ctrl+Shift+A]', ['ctrl+'])).toEqual([
+      { text: 'Assistant [', match: false },
+      { text: 'Ctrl+', match: true },
+      { text: 'Shift+A]', match: false },
+    ]);
+  });
+
+  it('defines all 11 g <key> navigation chords', () => {
+    expect(CHORD_DESTINATIONS.map((d) => [d.key, d.path])).toEqual([
+      ['f', '/focus'],
+      ['p', '/projects'],
+      ['a', '/assistant'],
+      ['c', '/code'],
+      ['m', '/mission-control'],
+      ['w', '/world'],
+      ['s', '/studios'],
+      ['e', '/people'],
+      ['r', '/providers'],
+      ['l', '/library'],
+      ['t', '/terminal'],
+    ]);
   });
 });

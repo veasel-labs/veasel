@@ -153,6 +153,11 @@ export class FocusStore {
     });
   }
 
+  /** Re-reads one thread from the server (a pending approval appeared, or history was rewound). */
+  refreshThread(id: string): void {
+    this.reloadThread(id);
+  }
+
   /** Re-reads one thread from the server (a pending approval appeared or was decided mid-turn). */
   private reloadThread(id: string): void {
     if (!this.bridge) return;

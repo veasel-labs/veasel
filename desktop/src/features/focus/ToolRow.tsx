@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { PixelIcon } from '../../ui';
 import { TOOL_ICON, TOOL_VERB, TOOL_VERB_ACTIVE } from './labels';
-import type { ToolItem, ToolState } from './timeline';
+import { formatDuration, type ToolItem, type ToolState } from './timeline';
 import styles from './focus.module.css';
 
 const STATE_NOTE: Record<ToolState, string> = {
-  running: '',
+  running: 'running',
   'awaiting-approval': 'waiting for you',
-  ok: '',
+  ok: 'ok',
   failed: 'failed',
-  denied: 'you said no',
+  denied: 'denied',
   cancelled: 'stopped',
 };
 
@@ -139,6 +139,17 @@ export function ToolRow({ item }: { item: ToolItem }) {
   const verb = active ? TOOL_VERB_ACTIVE[item.toolKind] : TOOL_VERB[item.toolKind];
   const note = STATE_NOTE[item.state];
   const steps = item.children.length;
+  const durationLabel =
+    item.durationMs !== undefined && item.durationMs !== null ? formatDuration(item.durationMs) : '';
+  const commandSnippet = text(field(item.input, 'command'));
+  const target = targetPath(item.input);
+  const inlinePreview =
+    commandSnippet && commandSnippet !== item.title
+      ? commandSnippet
+      : target && target.value !== item.title
+        ? target.value
+        : null;
+
   return (
     <div className={styles.tool} data-state={item.state}>
       <button type="button" className={styles.toolHead} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
@@ -147,8 +158,14 @@ export function ToolRow({ item }: { item: ToolItem }) {
         </span>
         <span className={styles.toolVerb}>{verb}</span>
         <span className={styles.toolTitle}>{item.title}</span>
-        {steps > 0 ? <span className={styles.toolNoteInline}>{steps === 1 ? '1 step' : `${steps} steps`}</span> : null}
-        {note ? <span className={styles.toolNoteInline}>{note}</span> : null}
+        {inlinePreview ? <span className={styles.toolMonoPreview}>{inlinePreview}</span> : null}
+        {steps > 0 ? <span className={styles.toolChildBadge}>{steps === 1 ? '1 step' : `${steps} steps`}</span> : null}
+        {durationLabel ? <span className={styles.toolDurationBadge}>{durationLabel}</span> : null}
+        {note ? (
+          <span className={styles.toolStatusPill} data-state={item.state}>
+            {note}
+          </span>
+        ) : null}
         {item.state === 'running' ? <span className={styles.spinner} aria-label="In progress" /> : null}
       </button>
       {open ? <ToolDetail item={item} /> : null}

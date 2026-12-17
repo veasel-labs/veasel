@@ -59,6 +59,11 @@ export function matchesStartProject(entry: StartProject, query: string): boolean
   return base.length > 0 && base === needle;
 }
 
+interface CandidateAlias {
+  value: string;
+  kind: 'full-path' | 'full' | 'leaf' | 'org';
+}
+
 function extractTaskTokens(task: string): Set<string> {
   const tokens = new Set<string>();
   const lower = task.toLowerCase();
@@ -66,37 +71,68 @@ function extractTaskTokens(task: string): Set<string> {
   for (const raw of matches) {
     const trimmed = raw.replace(/^[./-]+|[./-]+$/g, '');
     if (trimmed.length >= 3) tokens.add(trimmed);
-    for (const part of trimmed.split('/')) {
+    const parts = trimmed.split('/').filter(Boolean);
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i] ?? '';
       if (part.length >= 3) tokens.add(part);
+      if (i + 1 < parts.length) {
+        const pair = `${part}/${parts[i + 1]}`;
+        if (pair.length >= 3) tokens.add(pair);
+      }
     }
   }
   return tokens;
 }
 
-function candidateAliases(name: string, path: string, id?: string): string[] {
-  const raw = [id, name, pathBasename(path)];
-  const out = new Set<string>();
-  for (const value of raw) {
+function candidateAliases(name: string, path: string, id?: string): CandidateAlias[] {
+  const out = new Map<string, CandidateAlias['kind']>();
+  const rank: Record<CandidateAlias['kind'], number> = {
+    'full-path': 4,
+    full: 3,
+    leaf: 2,
+    org: 1,
+  };
+  const add = (value: string | undefined, kind: CandidateAlias['kind']) => {
     const norm = normalizeKey(value);
-    if (norm.length >= 3) out.add(norm);
-    for (const part of norm.split('/')) {
-      if (part.length >= 3) out.add(part);
+    if (norm.length < 3) return;
+    const prev = out.get(norm);
+    if (!prev || rank[kind] > rank[prev]) {
+      out.set(norm, kind);
     }
+  };
+
+  add(id, 'full');
+  const normName = normalizeKey(name);
+  if (normName.includes('/')) {
+    add(normName, 'full-path');
+    const parts = normName.split('/').filter(Boolean);
+    const leaf = parts[parts.length - 1];
+    if (leaf) add(leaf, 'leaf');
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      add(parts[i], 'org');
+    }
+  } else {
+    add(normName, 'full');
   }
-  return [...out];
+  add(pathBasename(path), 'leaf');
+
+  return [...out.entries()].map(([value, kind]) => ({ value, kind }));
 }
 
-function scoreTaskMatch(tokens: Set<string>, taskLower: string, aliases: readonly string[]): number {
+function scoreTaskMatch(tokens: Set<string>, taskLower: string, aliases: readonly CandidateAlias[]): number {
   let best = 0;
-  for (const alias of aliases) {
+  for (const { value: alias, kind } of aliases) {
     if (alias.length < 3) continue;
+    const lenBonus = Math.min(alias.length, 20);
     if (tokens.has(alias)) {
-      best = Math.max(best, alias.includes('/') ? 120 : 100 + Math.min(alias.length, 20));
+      const base = kind === 'full-path' ? 220 : kind === 'full' ? 180 : kind === 'leaf' ? 150 : 60;
+      best = Math.max(best, base + lenBonus);
       continue;
     }
-    // Match multi-word project names like "Veasel Labs" or "Agent Toolkit".
-    if (alias.includes(' ') && taskLower.includes(alias)) {
-      best = Math.max(best, 110 + Math.min(alias.length, 20));
+    // Match multi-word project names like "Veasel Labs" or "Agent Toolkit", or full org/repo paths inside URLs.
+    if ((alias.includes(' ') || kind === 'full-path') && taskLower.includes(alias)) {
+      const base = kind === 'full-path' ? 220 : 170;
+      best = Math.max(best, base + lenBonus);
     }
   }
   return best;

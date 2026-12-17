@@ -5,7 +5,7 @@ import react from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import prettier from 'eslint-plugin-prettier';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
-import { importX } from 'eslint-plugin-import-x';
+import { createNodeResolver, importX } from 'eslint-plugin-import-x';
 
 export default [
   {
@@ -83,13 +83,18 @@ export default [
   // Strict type safety is enforced by `pnpm type-check` (tsc, both projects).
   ...tseslint.configs.recommended,
   {
-    // eslint-plugin-import-x's TypeScript resolver does not support
-    // TypeScript 6 yet ("invalid interface loaded as resolver"); use the
-    // node resolver. All app imports are relative, so nothing is lost.
-    // Revisit when import-x supports TS6.
-    files: ['**/*.{ts,tsx}'],
+    // Use eslint-plugin-import-x's unrs-resolver (`createNodeResolver`) instead
+    // of legacy `node: true`: it handles package `exports` / pnpm symlinks and
+    // TypeScript extension aliases cleanly without needing eslint-import-resolver-typescript
+    // (which is not yet compatible with TypeScript 6).
+    files: ['**/*.{ts,tsx,js,mjs,cjs}'],
     settings: {
-      'import-x/resolver': { node: true },
+      'import-x/resolver-next': [
+        createNodeResolver({
+          extensions: ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mjs', '.cjs', '.json'],
+          extensionAlias: { '.js': ['.ts', '.tsx', '.d.ts', '.js'], '.mjs': ['.mts', '.d.ts', '.mjs'] },
+        }),
+      ],
     },
   },
   react.configs.flat.recommended,

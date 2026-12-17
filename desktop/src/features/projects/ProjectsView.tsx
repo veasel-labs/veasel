@@ -14,7 +14,6 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  LoadingState,
   PageHeader,
   Panel,
   Select,
@@ -23,6 +22,7 @@ import {
   useReceipts,
   type Tone,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import styles from './projects.module.css';
 
 const KIND_FILTERS = ['all', 'engineering', 'creative', 'research', 'product', 'multidisciplinary'] as const;
@@ -176,7 +176,13 @@ export default function ProjectsView() {
           </Field>
         </div>
 
-        {projectsQuery.isPending ? <LoadingState label="Loading projects" /> : null}
+        {projectsQuery.isPending ? (
+          <div className={styles.grid} role="status" aria-label="Loading projects">
+            <Skeleton variant="card" height={110} />
+            <Skeleton variant="card" height={110} />
+            <Skeleton variant="card" height={110} />
+          </div>
+        ) : null}
         {projectsQuery.isError ? (
           <ErrorState
             title="Could not load projects"

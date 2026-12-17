@@ -4,7 +4,9 @@ import { useBackend } from '../../data/backend';
 import { useFocusThreads } from '../../data/focus';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
+import { consumePendingOpenCodeQuickOpen, OPEN_CODE_QUICK_OPEN_EVENT } from '../../shell/events';
 import { Button, PixelIcon, StatusBadge, useReceipts } from '../../ui';
+import { Skeleton, Stack } from '../../ui/primitives';
 import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
 import {
@@ -593,6 +595,20 @@ export default function CodeView() {
   }, [handleSave, quickOpenVisible]);
 
   useEffect(() => {
+    const onOpenQuickOpen = () => {
+      consumePendingOpenCodeQuickOpen();
+      setQuickOpenVisible(true);
+      setQuickOpenQuery('');
+      setQuickOpenIndex(0);
+    };
+    if (consumePendingOpenCodeQuickOpen()) {
+      onOpenQuickOpen();
+    }
+    window.addEventListener(OPEN_CODE_QUICK_OPEN_EVENT, onOpenQuickOpen);
+    return () => window.removeEventListener(OPEN_CODE_QUICK_OPEN_EVENT, onOpenQuickOpen);
+  }, []);
+
+  useEffect(() => {
     if (quickOpenVisible) {
       requestAnimationFrame(() => quickOpenInputRef.current?.focus());
     }
@@ -851,7 +867,14 @@ export default function CodeView() {
 
           <div className={styles.treeScroll} role={treeNodes.length > 0 ? 'tree' : 'region'} aria-label="Files">
             {filesLoading ? (
-              <p className={styles.explorerEmpty}>Loading workspace files…</p>
+              <div className={styles.explorerEmpty}>
+                <Stack>
+                  <Skeleton variant="row" label="Loading workspace files…" />
+                  <Skeleton variant="row" />
+                  <Skeleton variant="row" />
+                  <Skeleton variant="row" />
+                </Stack>
+              </div>
             ) : filesError ? (
               <p className={styles.explorerEmpty}>Unable to load files: {filesError}</p>
             ) : treeNodes.length === 0 ? (
@@ -1043,7 +1066,9 @@ export default function CodeView() {
                 </Button>
               </div>
             ) : activeTab.loading ? (
-              <div className={styles.editorPlaceholder}>Reading {activeTab.path}…</div>
+              <div className={styles.editorPlaceholder}>
+                <Skeleton variant="line" lines={6} width="65%" label={`Reading ${activeTab.path}…`} />
+              </div>
             ) : activeTab.error ? (
               <div className={styles.editorPlaceholder}>Unable to open file: {activeTab.error}</div>
             ) : diffMode ? (

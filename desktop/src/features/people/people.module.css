@@ -183,6 +183,7 @@
   display: grid;
   max-height: 10rem;
   overflow: auto;
+  scrollbar-gutter: stable;
   gap: 1px;
   margin: 0;
   padding: 2px;
@@ -283,6 +284,7 @@
   box-sizing: border-box;
   max-height: 12rem;
   overflow: auto;
+  scrollbar-gutter: stable;
   margin: 0;
   border: 2px solid var(--border-strong);
   border-left: 4px solid var(--accent-gold);

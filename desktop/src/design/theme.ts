@@ -3,23 +3,36 @@ import { useSyncExternalStore } from 'react';
 /**
  * Appearance preferences (renderer-local UI state).
  *
- * Theme and motion are durable per-user preferences; `serve` exposes no
- * preference endpoint yet, so they persist in localStorage. When the backend
- * owns UI preferences this module becomes a thin cache over that endpoint.
+ * Theme, motion, contrast, diff palette, reading width, and notification sound
+ * are durable per-user preferences persisted in localStorage.
  */
 
 export type ThemePreference = 'system' | 'meadow' | 'dusk';
 export type ResolvedTheme = 'meadow' | 'dusk';
 export type MotionPreference = 'system' | 'reduced';
+export type ContrastMode = 'standard' | 'high';
+export type DiffColorScheme = 'default' | 'blue-orange';
+export type ChatWidth = 'standard' | 'wide' | 'full';
+export type NotificationSound = 'off' | 'on';
 
 export interface Appearance {
   theme: ThemePreference;
   resolvedTheme: ResolvedTheme;
   motion: MotionPreference;
+  contrast: ContrastMode;
+  diffColorScheme: DiffColorScheme;
+  chatWidth: ChatWidth;
+  notificationSound: NotificationSound;
 }
 
 const THEME_KEY = 'atk.appearance.theme';
 const MOTION_KEY = 'atk.appearance.motion';
+const CONTRAST_KEY = 'atk.appearance.contrast';
+const DIFF_COLOR_SCHEME_KEY = 'atk.appearance.diffColorScheme';
+const CHAT_WIDTH_KEY = 'atk.appearance.chatWidth';
+const SOUND_KEY = 'atk.appearance.sound';
+
+const CHAT_WIDTH_ORDER: readonly ChatWidth[] = ['standard', 'wide', 'full'];
 
 function readStorage(key: string): string | null {
   try {
@@ -45,30 +58,75 @@ export function parseMotionPreference(raw: string | null): MotionPreference {
   return raw === 'reduced' ? 'reduced' : 'system';
 }
 
+export function parseContrastMode(raw: string | null): ContrastMode {
+  return raw === 'high' ? 'high' : 'standard';
+}
+
+export function parseDiffColorScheme(raw: string | null): DiffColorScheme {
+  return raw === 'blue-orange' ? 'blue-orange' : 'default';
+}
+
+export function parseChatWidth(raw: string | null): ChatWidth {
+  return raw === 'wide' || raw === 'full' ? raw : 'standard';
+}
+
+export function parseNotificationSound(raw: string | null): NotificationSound {
+  return raw === 'on' ? 'on' : 'off';
+}
+
 export function resolveTheme(preference: ThemePreference, prefersDark: boolean): ResolvedTheme {
   if (preference === 'system') return prefersDark ? 'dusk' : 'meadow';
   return preference;
 }
 
+export function nextChatWidth(current: ChatWidth): ChatWidth {
+  const index = CHAT_WIDTH_ORDER.indexOf(current);
+  return CHAT_WIDTH_ORDER[(index + 1) % CHAT_WIDTH_ORDER.length] ?? 'standard';
+}
+
 function prefersDarkQuery(): MediaQueryList | null {
-  return typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)')
+    : null;
 }
 
 const listeners = new Set<() => void>();
-let snapshot: Appearance = computeAppearance();
 
 function computeAppearance(): Appearance {
   const theme = parseThemePreference(readStorage(THEME_KEY));
   const motion = parseMotionPreference(readStorage(MOTION_KEY));
-  return { theme, motion, resolvedTheme: resolveTheme(theme, prefersDarkQuery()?.matches ?? false) };
+  const contrast = parseContrastMode(readStorage(CONTRAST_KEY));
+  const diffColorScheme = parseDiffColorScheme(readStorage(DIFF_COLOR_SCHEME_KEY));
+  const chatWidth = parseChatWidth(readStorage(CHAT_WIDTH_KEY));
+  const notificationSound = parseNotificationSound(readStorage(SOUND_KEY));
+  return {
+    theme,
+    motion,
+    contrast,
+    diffColorScheme,
+    chatWidth,
+    notificationSound,
+    resolvedTheme: resolveTheme(theme, prefersDarkQuery()?.matches ?? false),
+  };
 }
 
+let snapshot: Appearance = computeAppearance();
+
 function applyToDocument(appearance: Appearance): void {
+  if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.dataset.theme = appearance.resolvedTheme;
   root.dataset.themePreference = appearance.theme;
   if (appearance.motion === 'reduced') root.dataset.motion = 'reduced';
   else delete root.dataset.motion;
+
+  if (appearance.contrast === 'high') root.dataset.contrast = 'high';
+  else delete root.dataset.contrast;
+
+  if (appearance.diffColorScheme === 'blue-orange') root.dataset.diffColorScheme = 'blue-orange';
+  else delete root.dataset.diffColorScheme;
+
+  root.dataset.chatWidth = appearance.chatWidth;
 }
 
 function refresh(): void {
@@ -79,6 +137,7 @@ function refresh(): void {
 
 /** Apply the stored appearance before first paint and follow OS changes. */
 export function initAppearance(): void {
+  snapshot = computeAppearance();
   applyToDocument(snapshot);
   prefersDarkQuery()?.addEventListener('change', refresh);
 }
@@ -90,6 +149,42 @@ export function setThemePreference(theme: ThemePreference): void {
 
 export function setMotionPreference(motion: MotionPreference): void {
   writeStorage(MOTION_KEY, motion);
+  refresh();
+}
+
+export function getContrastMode(): ContrastMode {
+  return parseContrastMode(readStorage(CONTRAST_KEY));
+}
+
+export function setContrastMode(mode: ContrastMode): void {
+  writeStorage(CONTRAST_KEY, mode);
+  refresh();
+}
+
+export function getDiffColorScheme(): DiffColorScheme {
+  return parseDiffColorScheme(readStorage(DIFF_COLOR_SCHEME_KEY));
+}
+
+export function setDiffColorScheme(scheme: DiffColorScheme): void {
+  writeStorage(DIFF_COLOR_SCHEME_KEY, scheme);
+  refresh();
+}
+
+export function getChatWidth(): ChatWidth {
+  return parseChatWidth(readStorage(CHAT_WIDTH_KEY));
+}
+
+export function setChatWidth(width: ChatWidth): void {
+  writeStorage(CHAT_WIDTH_KEY, width);
+  refresh();
+}
+
+export function getNotificationSound(): NotificationSound {
+  return parseNotificationSound(readStorage(SOUND_KEY));
+}
+
+export function setNotificationSound(sound: NotificationSound): void {
+  writeStorage(SOUND_KEY, sound);
   refresh();
 }
 

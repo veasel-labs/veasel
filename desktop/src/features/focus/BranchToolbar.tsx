@@ -1,8 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
-import { useFocusBridge } from '../../data/focus';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import type { FocusGitChanges, FocusGitWorktree, FocusThread } from '../../types/focus';
-import { PixelIcon } from '../../ui';
+import { Button, PixelIcon } from '../../ui';
 import styles from './focus.module.css';
 
 export interface ResolvedBranchEnvironment {
@@ -23,6 +23,63 @@ function normalizePath(value: string): string {
 function basename(value: string): string {
   const parts = normalizePath(value).split('/').filter(Boolean);
   return parts.at(-1) ?? value;
+}
+
+function parentDir(value: string): string {
+  const norm = normalizePath(value);
+  const idx = norm.lastIndexOf('/');
+  if (idx <= 0) return norm.startsWith('/') ? '/' : '.';
+  return norm.slice(0, idx);
+}
+
+export function sanitizeBranchForPath(branch: string): string {
+  return branch
+    .trim()
+    .replace(/[/\\]+/g, '-')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+export function defaultWorktreePath(cwd: string, branch: string): string {
+  const base = basename(cwd) || 'workspace';
+  const parent = parentDir(cwd);
+  const suffix = sanitizeBranchForPath(branch) || 'worktree';
+  const prefix = parent === '/' ? '' : parent;
+  return `${prefix}/${base}-${suffix}`;
+}
+
+export function validateGitBranchName(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return 'Branch name is required.';
+  if (trimmed.length > 200) return 'Branch name is too long (max 200 characters).';
+  if (
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('.') ||
+    trimmed.endsWith('.') ||
+    trimmed.endsWith('/') ||
+    trimmed.includes('..') ||
+    trimmed.includes('\\') ||
+    trimmed.includes(' ') ||
+    trimmed.includes('\t') ||
+    trimmed.includes('\n') ||
+    trimmed.includes('\0') ||
+    trimmed.includes('@{') ||
+    trimmed.includes('~') ||
+    trimmed.includes('^') ||
+    trimmed.includes(':') ||
+    trimmed.includes('?') ||
+    trimmed.includes('*') ||
+    trimmed.includes('[')
+  ) {
+    return 'Invalid git branch name.';
+  }
+  for (const ch of trimmed) {
+    if (!/[A-Za-z0-9_\-/.+]/.test(ch)) {
+      return 'Branch name contains unsupported characters.';
+    }
+  }
+  return null;
 }
 
 export function resolveBranchEnvironment(input: {
@@ -55,20 +112,36 @@ export function BranchToolbar({
   thread,
   onOpenChanges,
   onOpenFind,
+  onSelectThread,
 }: {
   thread: FocusThread;
   onOpenChanges: () => void;
   onOpenFind: () => void;
+  onSelectThread?: (threadId: string) => void;
 }) {
   const bridge = useFocusBridge();
+  const focusStore = useOptionalFocusStore();
+  const queryClient = useQueryClient();
   const [worktreesOpen, setWorktreesOpen] = useState(false);
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
+  const [newWtOpen, setNewWtOpen] = useState(false);
+  const [newBranch, setNewBranch] = useState('');
+  const [newPath, setNewPath] = useState('');
+  const [pathEdited, setPathEdited] = useState(false);
+  const [wtError, setWtError] = useState<string | null>(null);
+  const [wtBusy, setWtBusy] = useState(false);
+  const [openingPath, setOpeningPath] = useState<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const worktreeWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setWorktreesOpen(false);
     setCopiedValue(null);
+    setNewWtOpen(false);
+    setNewBranch('');
+    setNewPath('');
+    setPathEdited(false);
+    setWtError(null);
   }, [thread.id]);
 
   useEffect(() => {
@@ -139,6 +212,69 @@ export function BranchToolbar({
     );
   };
 
+  const hasCreateWorktree = typeof bridge?.createWorktree === 'function';
+  const showWorktreePicker =
+    env.worktrees.length > 1 || (env.isGitRepo && hasCreateWorktree && env.worktrees.length >= 1);
+
+  const openSessionInWorktree = async (wtPath: string, branchName?: string) => {
+    if (!bridge || openingPath) return;
+    setOpeningPath(wtPath);
+    setWtError(null);
+    try {
+      const created = await bridge.createThread({
+        cwd: wtPath,
+        projectName: env.repoLabel,
+        provider: thread.provider === 'unknown' ? 'claude' : thread.provider,
+        model: thread.model,
+        permissionMode: 'ask',
+        title: branchName ? `Worktree: ${branchName}` : basename(wtPath),
+      });
+      if (!created.ok) {
+        setWtError(created.error);
+        return;
+      }
+      focusStore?.apply({ kind: 'thread', thread: created.value });
+      setWorktreesOpen(false);
+      onSelectThread?.(created.value.id);
+    } finally {
+      setOpeningPath(null);
+    }
+  };
+
+  const submitNewWorktree = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!bridge?.createWorktree || wtBusy) return;
+    const branchError = validateGitBranchName(newBranch);
+    if (branchError) {
+      setWtError(branchError);
+      return;
+    }
+    const targetPath = (newPath.trim() || defaultWorktreePath(thread.cwd, newBranch)).trim();
+    if (!targetPath.startsWith('/')) {
+      setWtError('Worktree path must be an absolute path.');
+      return;
+    }
+    setWtBusy(true);
+    setWtError(null);
+    try {
+      const res = await bridge.createWorktree(thread.id, {
+        path: targetPath,
+        new_branch: newBranch.trim(),
+      });
+      if (!res.ok) {
+        setWtError(res.error);
+        return;
+      }
+      await queryClient.invalidateQueries({ queryKey: ['focus', 'git', thread.id, 'worktrees'] });
+      setNewWtOpen(false);
+      setNewBranch('');
+      setNewPath('');
+      setPathEdited(false);
+    } finally {
+      setWtBusy(false);
+    }
+  };
+
   const changeLabel = env.changeCount > 0 ? `${env.changeCount}${env.truncated ? '+' : ''} changes` : 'Clean';
 
   return (
@@ -174,7 +310,7 @@ export function BranchToolbar({
           </span>
         ) : null}
 
-        {env.worktrees.length > 1 ? (
+        {showWorktreePicker ? (
           <div ref={worktreeWrapRef} className={styles.worktreePickerWrap}>
             <button
               type="button"
@@ -187,6 +323,70 @@ export function BranchToolbar({
             </button>
             {worktreesOpen ? (
               <div className={styles.worktreePopover} role="region" aria-label="Linked worktrees">
+                <div className={styles.worktreePopoverHeader}>
+                  <span>Git worktrees</span>
+                  {hasCreateWorktree ? (
+                    <button
+                      type="button"
+                      className={styles.branchMiniAction}
+                      onClick={() => {
+                        setNewWtOpen((open) => !open);
+                        setWtError(null);
+                      }}
+                    >
+                      {newWtOpen ? 'Close' : '+ New Worktree'}
+                    </button>
+                  ) : null}
+                </div>
+
+                {newWtOpen ? (
+                  <form className={styles.worktreeCreateForm} onSubmit={(event) => void submitNewWorktree(event)}>
+                    <label className={styles.worktreeField}>
+                      <span>Branch name</span>
+                      <input
+                        type="text"
+                        value={newBranch}
+                        placeholder="feat/new-branch"
+                        onChange={(event) => {
+                          const val = event.target.value;
+                          setNewBranch(val);
+                          if (!pathEdited) {
+                            setNewPath(val.trim() ? defaultWorktreePath(thread.cwd, val) : '');
+                          }
+                        }}
+                      />
+                    </label>
+                    <label className={styles.worktreeField}>
+                      <span>Worktree path</span>
+                      <input
+                        type="text"
+                        value={newPath}
+                        placeholder={defaultWorktreePath(thread.cwd, newBranch || 'worktree')}
+                        onChange={(event) => {
+                          setPathEdited(true);
+                          setNewPath(event.target.value);
+                        }}
+                      />
+                    </label>
+                    {wtError ? (
+                      <p className={styles.proposalError} role="alert">
+                        {wtError}
+                      </p>
+                    ) : null}
+                    <div className={styles.worktreeCreateActions}>
+                      <Button type="submit" variant="primary" size="sm" busy={wtBusy} busyLabel="Creating…">
+                        Create worktree
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
+
+                {!newWtOpen && wtError ? (
+                  <p className={styles.proposalError} role="alert">
+                    {wtError}
+                  </p>
+                ) : null}
+
                 <ul className={styles.worktreeList}>
                   {env.worktrees.map((wt) => {
                     const isActive = normalizePath(wt.path) === normalizePath(thread.cwd);
@@ -202,13 +402,25 @@ export function BranchToolbar({
                             {wt.path}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          className={styles.branchMiniAction}
-                          onClick={() => copyPath(wt.path, wt.path)}
-                        >
-                          {copiedValue === wt.path ? 'Copied' : 'Copy'}
-                        </button>
+                        <div className={styles.worktreeItemActions}>
+                          <button
+                            type="button"
+                            className={styles.branchMiniAction}
+                            onClick={() => copyPath(wt.path, wt.path)}
+                          >
+                            {copiedValue === wt.path ? 'Copied' : 'Copy'}
+                          </button>
+                          {!isActive && onSelectThread ? (
+                            <button
+                              type="button"
+                              className={styles.branchMiniAction}
+                              disabled={openingPath === wt.path}
+                              onClick={() => void openSessionInWorktree(wt.path, wt.branch)}
+                            >
+                              {openingPath === wt.path ? 'Opening…' : 'Open'}
+                            </button>
+                          ) : null}
+                        </div>
                       </li>
                     );
                   })}

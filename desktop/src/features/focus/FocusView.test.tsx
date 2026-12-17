@@ -1,0 +1,184 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FocusProvider, FocusStore } from '../../data/focus';
+import { TerminalProvider } from '../../data/terminal';
+import { selectFocusThreadIndex, toggleFocusRail } from '../../shell/events';
+import type { FocusBridge, FocusThread } from '../../types/focus';
+import FocusView from './FocusView';
+
+vi.mock('../../data/veasel-focus', () => ({
+  resolveVeaselBackendUrl: async () => 'http://127.0.0.1:4097',
+}));
+
+vi.mock('../../data/backend', () => ({
+  requireClient: (c: unknown) => c,
+  useBackend: () => ({
+    client: {
+      projects: async () => ({
+        ok: true,
+        workspace: '/ws',
+        projects: [{ id: 'proj-alpha', name: 'alpha', target: '/ws/alpha', status: 'ok' }],
+      }),
+    },
+    backend: { harness: { path: '/ws' } },
+    backendUrl: 'http://127.0.0.1:4097',
+    restartBackend: async () => {},
+  }),
+}));
+
+const makeThread = (id: string, title: string, patch: Partial<FocusThread> = {}): FocusThread => ({
+  id,
+  title,
+  workspace: '/ws',
+  projectName: 'alpha',
+  cwd: '/ws/alpha',
+  provider: 'claude',
+  model: null,
+  resolvedModel: null,
+  permissionMode: 'ask',
+  providerSessionId: null,
+  status: 'idle',
+  createdAt: '2026-12-17T00:00:00.000Z',
+  updatedAt: '2026-12-17T00:00:00.000Z',
+  turns: 1,
+  lastError: null,
+  usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null },
+  ...patch,
+});
+
+function makeBridge(threads: FocusThread[]): FocusBridge {
+  return {
+    providers: async () => [],
+    listThreads: async () => threads,
+    listOperations: async () => [],
+    createThread: async () => ({ ok: false, error: 'unused' }),
+    readThread: async (id) => {
+      const found = threads.find((t) => t.id === id);
+      return found ? { thread: found, events: [] } : null;
+    },
+    updateThread: async () => ({ ok: false, error: 'unused' }),
+    deleteThread: async () => ({ ok: true, value: true }),
+    send: async () => ({ ok: true, value: true }),
+    respondApproval: async () => ({ ok: true, value: true }),
+    respondUserInput: async () => ({ ok: true, value: true }),
+    interrupt: async () => ({ ok: true, value: true }),
+    gitChanges: async () => ({ ok: true, value: { branch: 'main', changes: [], truncated: false } }),
+    gitDiff: async () => ({ ok: true, value: { path: '', staged: false, diff: '', truncated: false } }),
+    listSubagents: async () => ({ ok: true, value: [] }),
+    onUpdate: () => () => undefined,
+  };
+}
+
+describe('FocusView M2 rail, search, hotkeys, and Subagents tab', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('78.0625rem'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ active: null, runs: [] }), { status: 200 })),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('toggles thread rail via Ctrl+B event, jumps threads via Alt+1..9 event, filters sessions, and opens Subagents tab', async () => {
+    const threads = [
+      makeThread('th-1', 'Alpha auth refactor', { updatedAt: '2026-12-17T02:00:00.000Z' }),
+      makeThread('th-2', 'Beta billing cleanup', {
+        projectName: 'beta',
+        cwd: '/ws/beta',
+        updatedAt: '2026-12-17T01:00:00.000Z',
+      }),
+    ];
+    const store = new FocusStore(makeBridge(threads));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/focus?thread=th-1']}>
+          <TerminalProvider>
+            <FocusProvider store={store}>
+              <Routes>
+                <Route path="/focus" element={<FocusView />} />
+              </Routes>
+            </FocusProvider>
+          </TerminalProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const nav = await screen.findByRole('navigation', { name: 'Sessions' });
+    await waitFor(() => expect(within(nav).getByText('Alpha auth refactor')).toBeInTheDocument());
+    expect(within(nav).getByText('Beta billing cleanup')).toBeInTheDocument();
+
+    // Thread search filter
+    const search = within(nav).getByRole('searchbox', { name: 'Filter sessions' });
+    await user.type(search, 'billing');
+    expect(within(nav).queryByText('Alpha auth refactor')).toBeNull();
+    expect(within(nav).getByText('Beta billing cleanup')).toBeInTheDocument();
+    await user.clear(search);
+
+    // Collapsible rail via TOGGLE_FOCUS_RAIL_EVENT
+    act(() => {
+      toggleFocusRail();
+    });
+    expect(screen.getByRole('button', { name: 'Expand sessions rail' })).toBeInTheDocument();
+    act(() => {
+      toggleFocusRail();
+    });
+    expect(screen.getByRole('button', { name: 'Collapse sessions rail' })).toBeInTheDocument();
+
+    // Jump to thread index 1 via SELECT_FOCUS_THREAD_INDEX_EVENT
+    act(() => {
+      selectFocusThreadIndex(1);
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1, name: 'Beta billing cleanup' })).toBeInTheDocument(),
+    );
+
+    // Jump back to thread 0 and check Open in Project Workbench + Subagents tab
+    act(() => {
+      selectFocusThreadIndex(0);
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1, name: 'Alpha auth refactor' })).toBeInTheDocument(),
+    );
+    expect(await screen.findByRole('link', { name: 'Open in Project Workbench' })).toHaveAttribute(
+      'href',
+      '/projects/proj-alpha',
+    );
+
+    const tablist = screen.getByRole('tablist', { name: 'Inspector' });
+    const subagentsTab = within(tablist).getByRole('tab', { name: 'Subagents' });
+    await user.click(subagentsTab);
+    expect(subagentsTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('No delegated subagents yet')).toBeInTheDocument();
+
+    // Sync via detail.threadId from Shell.tsx Alt+1..9
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('atk:select-focus-thread-index', { detail: { index: 0, threadId: 'th-2' } }),
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1, name: 'Beta billing cleanup' })).toBeInTheDocument(),
+    );
+  });
+});

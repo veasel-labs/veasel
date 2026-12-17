@@ -26,10 +26,12 @@ test.describe('desktop smoke', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('World diorama renders with Engineering Village by default', async ({ page }) => {
+  test('World diorama renders Open World by default and switches to Engineering Village', async ({ page }) => {
     test.setTimeout(60_000);
     await page.goto('/#/world', { waitUntil: 'commit' });
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByTestId('diorama-scene-open-world')).toBeVisible();
+    await page.getByRole('tab', { name: 'Village' }).click();
     await expect(page.getByTestId('diorama-scene-village')).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'World quick-action hotbar' })).toBeVisible();
   });

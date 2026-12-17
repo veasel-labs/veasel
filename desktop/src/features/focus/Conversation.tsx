@@ -1,5 +1,7 @@
+import { QueryClientContext } from '@tanstack/react-query';
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -10,16 +12,38 @@ import {
 } from 'react';
 import { useFocusBridge, useFocusStore, useFocusTimeline } from '../../data/focus';
 import { parseTeamworkCommand, type TeamworkParsedCommand } from '../../data/teamwork';
-import type { FocusApprovalDecision, FocusProviderStatus, FocusThread } from '../../types/focus';
-import { Button, PixelIcon } from '../../ui';
+import { nextChatWidth, setChatWidth, setDiffColorScheme, useAppearance } from '../../design/theme';
+import type {
+  FocusApprovalDecision,
+  FocusEvent,
+  FocusPermissionMode,
+  FocusProviderStatus,
+  FocusSessionTree,
+  FocusSessionTreeNode,
+  FocusSteeringDirective,
+  FocusThread,
+} from '../../types/focus';
+import { Button, Dialog, PixelIcon } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import {
   appendPromptText,
   consumePendingPromptInjection,
   FOCUS_INJECT_PROMPT_EVENT,
   type FocusInjectPromptDetail,
 } from './composerBridge';
-import { approvalQuestion, MODE_OPTIONS, relativeTime, STATUS_LABEL } from './labels';
+import {
+  applyComposerCompletion,
+  detectComposerTrigger,
+  filterComposerSuggestions,
+  SLASH_COMMAND_SUGGESTIONS,
+  type ComposerSuggestionItem,
+  type ComposerTriggerMatch,
+} from './composerMentions';
+import { ComposerTriggerMenu } from './ComposerTriggerMenu';
+import { approvalQuestion, MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels';
 import { Markdown } from './Markdown';
+import type { StartProject } from './NewSession';
+import { usePermissionModeGuard } from './PermissionModeGuard';
 import { usePromptStash } from './promptStashStore';
 import { findThreadMatches, stepThreadFindIndex } from './threadFind';
 import { ThreadFindBar } from './ThreadFindBar';
@@ -33,12 +57,64 @@ import {
   type TimelineTurn,
   type ToolItem,
 } from './timeline';
+import { TimelineMinimap } from './TimelineMinimap';
 import { ToolDetail, ToolRow } from './ToolRow';
 import { appendDroppedFilesToDraft, makeWorkspaceFileDropHandlers } from './workspaceFileDrop';
 import { WorkspaceFileDropOverlay } from './WorkspaceFileDropOverlay';
 import styles from './focus.module.css';
 
 export const OPEN_THREAD_FIND_EVENT = 'veasel:focus-find';
+
+const SHORT_MODE_LABEL: Record<FocusPermissionMode, string> = {
+  ask: 'Ask',
+  'accept-edits': 'Auto-edit',
+  plan: 'Plan',
+  bypass: 'Bypass',
+};
+
+export function computeTurnMessagePrefixCount(
+  events: readonly FocusEvent[],
+  upToTurn: number,
+  maxTurnCount?: number,
+): number {
+  let count = 0;
+  for (const event of events) {
+    if (event.turn <= upToTurn && (event.type === 'user' || event.type === 'assistant')) {
+      count += 1;
+    }
+  }
+  if (typeof maxTurnCount === 'number' && maxTurnCount >= 0) {
+    return Math.min(count, maxTurnCount);
+  }
+  return count;
+}
+
+function findCurrentTreeNode(node: FocusSessionTreeNode | undefined, sessionId: string): FocusSessionTreeNode | null {
+  if (!node) return null;
+  if (node.id === sessionId || node.is_current) return node;
+  for (const child of node.children ?? []) {
+    const found = findCurrentTreeNode(child, sessionId);
+    if (found) return found;
+  }
+  return null;
+}
+
+function formatTurnCopyText(turn: TimelineTurn): string {
+  const blocks: string[] = [];
+  for (const item of turn.items) {
+    if (item.kind === 'user' && item.text.trim()) {
+      blocks.push(`User:\n${item.text.trim()}`);
+    } else if (item.kind === 'assistant' && item.text.trim()) {
+      blocks.push(`Assistant:\n${item.text.trim()}`);
+    }
+  }
+  return blocks.join('\n\n');
+}
+
+function turnPromptText(turn: TimelineTurn): string {
+  const user = turn.items.find((item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user');
+  return user?.text ?? '';
+}
 
 function TurnEnd({ item }: { item: Extract<TimelineItem, { kind: 'turn-end' }> }) {
   // Partial work is never reduced to "failed" (it hides what was applied) and
@@ -156,6 +232,31 @@ function UserInputBar({
   useLayoutEffect(() => {
     firstAnswer.current?.focus();
   }, []);
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          (target.tagName === 'INPUT' &&
+            ['text', 'password', 'search', 'email', 'url'].includes((target as HTMLInputElement).type)))
+      ) {
+        return;
+      }
+      if (!/^[1-9]$/.test(event.key)) return;
+      const optionIdx = Number.parseInt(event.key, 10) - 1;
+      const firstQuestionWithOptions = request.questions.find((q) => q.options.length > 0);
+      if (!firstQuestionWithOptions) return;
+      const chosen = firstQuestionWithOptions.options[optionIdx];
+      if (!chosen) return;
+      event.preventDefault();
+      setValues((current) => ({ ...current, [firstQuestionWithOptions.id]: chosen.label }));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [request.questions]);
   const answers = Object.fromEntries(
     request.questions.map((question) => {
       const selected = values[question.id] ?? '';
@@ -212,7 +313,10 @@ function UserInputBar({
                       onChange={() => setValues((current) => ({ ...current, [question.id]: option.label }))}
                     />
                     <span>
-                      <strong>{option.label}</strong>
+                      <strong>
+                        {index < 9 ? <kbd className={styles.optionHotkey}>{index + 1}</kbd> : null}
+                        {option.label}
+                      </strong>
                       <small id={`focus-option-description-${question.id}-${index}`}>{option.description}</small>
                     </span>
                   </div>
@@ -273,14 +377,29 @@ function Turn({
   providerLabel,
   isMatch,
   isActiveMatch,
+  canFork,
+  canRewind,
+  copiedTurn,
+  forkingTurn,
+  onCopyTurn,
+  onForkTurn,
+  onRewindTurn,
   registerRef,
 }: {
   turn: TimelineTurn;
   providerLabel: string;
   isMatch: boolean;
   isActiveMatch: boolean;
+  canFork: boolean;
+  canRewind: boolean;
+  copiedTurn: boolean;
+  forkingTurn: boolean;
+  onCopyTurn: (turn: TimelineTurn) => void;
+  onForkTurn: (turn: TimelineTurn) => void;
+  onRewindTurn: (turn: TimelineTurn) => void;
   registerRef: (turnNumber: number, node: HTMLElement | null) => void;
 }) {
+  const copyable = turn.items.some((item) => (item.kind === 'user' || item.kind === 'assistant') && item.text.trim());
   return (
     <section
       ref={(node) => registerRef(turn.turn, node)}
@@ -289,6 +408,44 @@ function Turn({
       data-find-match={isMatch || undefined}
       data-find-active={isActiveMatch || undefined}
     >
+      <div className={styles.turnHeader}>
+        <span className={styles.turnNumberBadge}>Turn {turn.turn}</span>
+        <div className={styles.turnActions} role="toolbar" aria-label={`Actions for turn ${turn.turn}`}>
+          {copyable ? (
+            <button
+              type="button"
+              className={styles.turnActionButton}
+              onClick={() => onCopyTurn(turn)}
+              title="Copy turn text"
+            >
+              {copiedTurn ? 'Copied' : 'Copy'}
+            </button>
+          ) : null}
+          {canFork ? (
+            <button
+              type="button"
+              className={styles.turnActionButton}
+              disabled={forkingTurn}
+              aria-label={`Fork from turn ${turn.turn}`}
+              onClick={() => onForkTurn(turn)}
+              title="Fork a new session from this turn"
+            >
+              {forkingTurn ? 'Forking…' : 'Fork'}
+            </button>
+          ) : null}
+          {canRewind ? (
+            <button
+              type="button"
+              className={styles.turnActionButton}
+              aria-label={`Rewind to turn ${turn.turn}`}
+              onClick={() => onRewindTurn(turn)}
+              title="Rewind session to this turn"
+            >
+              Rewind
+            </button>
+          ) : null}
+        </div>
+      </div>
       {turn.items.map((item) => (
         <Item key={item.key} item={item} providerLabel={providerLabel} />
       ))}
@@ -340,24 +497,39 @@ function ApprovalBar({
 export function Conversation({
   thread,
   provider,
+  projects = [],
+  threads = [],
+  people = [],
   onError,
   onTeamworkCommand,
+  onSelectThread,
+  onOpenSubagents,
   findOpenRequestId = 0,
 }: {
   thread: FocusThread;
   provider: FocusProviderStatus | undefined;
+  projects?: readonly StartProject[];
+  threads?: readonly FocusThread[];
+  people?: readonly { id: string; name: string; role?: string }[];
   onError: (message: string) => void;
   onTeamworkCommand?: (command: TeamworkParsedCommand) => void;
+  onSelectThread?: (threadId: string) => void;
+  onOpenSubagents?: () => void;
   findOpenRequestId?: number;
 }) {
   const bridge = useFocusBridge();
   const focusStore = useFocusStore();
+  const queryClient = useContext(QueryClientContext);
+  const appearance = useAppearance();
   const timeline = useFocusTimeline(thread.id);
   const turns = useMemo(() => buildTimeline(timeline.events, timeline.live), [timeline.events, timeline.live]);
   const approval = pendingApproval(turns);
   const userInput = pendingUserInput(turns);
   const userInputRequestId = userInput?.requestId;
   const [draft, setDraft] = useState(() => focusStore.getDraft(thread.id));
+  const [cursorPos, setCursorPos] = useState(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [triggerIndex, setTriggerIndex] = useState(0);
   const [stashOpen, setStashOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -365,6 +537,21 @@ export function Conversation({
   const [findIndex, setFindIndex] = useState(0);
   const [findFocusRequestId, setFindFocusRequestId] = useState(0);
   const [findFilterOnly, setFindFilterOnly] = useState(false);
+  const [copiedTurnNumber, setCopiedTurnNumber] = useState<number | null>(null);
+  const [forkingTurnNumber, setForkingTurnNumber] = useState<number | null>(null);
+  const [rewindTarget, setRewindTarget] = useState<{
+    turn: TimelineTurn;
+    turnIndex: number;
+    hasCheckpoint: boolean;
+    checkpointId: string;
+  } | null>(null);
+  const [restoreCheckpoint, setRestoreCheckpoint] = useState(true);
+  const [rewindBusy, setRewindBusy] = useState(false);
+  const [rewindError, setRewindError] = useState<{ message: string; missingCheckpoint: boolean } | null>(null);
+  const [steerReceipts, setSteerReceipts] = useState<FocusSteeringDirective[]>([]);
+  const [steerBusy, setSteerBusy] = useState(false);
+  const [viewportRatio, setViewportRatio] = useState(0);
+  const [activeMinimapTurn, setActiveMinimapTurn] = useState<number | null>(null);
   const { entries: stashEntries, stash: stashPrompt, take: takeStash, remove: removeStash } = usePromptStash(thread.id);
 
   const scroller = useRef<HTMLDivElement>(null);
@@ -373,11 +560,112 @@ export function Conversation({
   const activeThreadId = useRef(thread.id);
   const previousUserInputId = useRef<string | null>(null);
   const turnRefs = useRef(new Map<number, HTMLElement>());
+  const copyTurnTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const running =
     thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'awaiting-input';
+  const isMidRunRunning = thread.status === 'running' && !approval && !userInput;
   const waitingForTurn = (running && !provider?.capabilities?.sendWhileRunning) || Boolean(approval || userInput);
   const providerLabel =
     provider?.label ?? (thread.provider && thread.provider !== 'unknown' ? thread.provider : 'The agent');
+  const isAssistantSession = thread.sessionKind === 'veasel_assistant';
+  const canForkBridge = typeof bridge?.forkThread === 'function' && !isAssistantSession;
+  const canRewindBridge = typeof bridge?.rewindThread === 'function';
+  const canSteerBridge = typeof bridge?.steer === 'function';
+
+  const permissionGuard = usePermissionModeGuard(
+    thread.permissionMode,
+    providerLabel,
+    thread.cwd,
+    thread.id,
+    (nextMode) => {
+      void bridge?.updateThread(thread.id, { permissionMode: nextMode }).then((res) => {
+        if (!res.ok) onError(res.error);
+      });
+    },
+  );
+
+  // Silent background fetches for tree/checkpoints, workspace files, skills, and steering receipts.
+  const [treeData, setTreeData] = useState<FocusSessionTree | null>(null);
+  const [treeRefreshTick, setTreeRefreshTick] = useState(0);
+  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
+  const [skillsList, setSkillsList] = useState<Array<{ key: string; name: string; description: string }>>([]);
+  const [polledSteerDirectives, setPolledSteerDirectives] = useState<FocusSteeringDirective[]>([]);
+
+  useEffect(() => {
+    setTreeData(null);
+    setWorkspaceFiles([]);
+    setPolledSteerDirectives([]);
+  }, [thread.id]);
+
+  useEffect(() => {
+    if (typeof bridge?.getThreadTree !== 'function' || !timeline.loaded) return;
+    let cancelled = false;
+    void bridge
+      .getThreadTree(thread.id)
+      .then((res) => {
+        if (!cancelled && res.ok) setTreeData(res.value);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, thread.id, timeline.loaded, treeRefreshTick]);
+
+  useEffect(() => {
+    if (typeof bridge?.listWorkspaceFiles !== 'function') return;
+    let cancelled = false;
+    void bridge
+      .listWorkspaceFiles(thread.id)
+      .then((res) => {
+        if (!cancelled && res.ok) setWorkspaceFiles(res.value);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, thread.id]);
+
+  useEffect(() => {
+    if (typeof bridge?.listSkills !== 'function') return;
+    let cancelled = false;
+    void bridge
+      .listSkills(thread.cwd)
+      .then((res) => {
+        if (!cancelled && res.ok) setSkillsList(res.value);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, thread.cwd]);
+
+  const fetchSteerQueue = useCallback(async () => {
+    if (typeof bridge?.listSteer !== 'function') return;
+    const targetThreadId = thread.id;
+    try {
+      const res = await bridge.listSteer(targetThreadId);
+      if (activeThreadId.current !== targetThreadId) return;
+      if (res.ok) setPolledSteerDirectives(res.value.directives ?? []);
+    } catch {
+      // Fail silently on 404 / unsupported servers.
+    }
+  }, [bridge, thread.id]);
+
+  useEffect(() => {
+    if (!isMidRunRunning || typeof bridge?.listSteer !== 'function') return;
+    void fetchSteerQueue();
+    const timer = setInterval(() => void fetchSteerQueue(), 2_500);
+    return () => clearInterval(timer);
+  }, [bridge, fetchSteerQueue, isMidRunRunning]);
+
+  const currentTreeNode = useMemo(() => findCurrentTreeNode(treeData?.root, thread.id), [thread.id, treeData?.root]);
+
+  const combinedSteerReceipts = useMemo(() => {
+    const byId = new Map<string, FocusSteeringDirective>();
+    for (const item of steerReceipts) byId.set(item.id, item);
+    for (const item of polledSteerDirectives) byId.set(item.id, item);
+    return [...byId.values()];
+  }, [polledSteerDirectives, steerReceipts]);
 
   const registerTurnRef = useCallback((turnNumber: number, node: HTMLElement | null) => {
     if (node) turnRefs.current.set(turnNumber, node);
@@ -410,15 +698,24 @@ export function Conversation({
       focusStore.setDraft(thread.id, initialDraft);
     }
     setDraft(initialDraft);
+    setCursorPos(initialDraft.length);
+    setDismissedTriggerKey(null);
+    setTriggerIndex(0);
     setStashOpen(false);
     setDragActive(false);
     setFindOpen(false);
     setFindQuery('');
     setFindIndex(0);
     setFindFilterOnly(false);
+    setRewindTarget(null);
+    setRewindError(null);
+    setSteerReceipts([]);
+    setSteerBusy(false);
     pinned.current = true;
     composer.current?.focus();
   }, [focusStore, thread.id]);
+
+  useEffect(() => () => void (copyTurnTimer.current && clearTimeout(copyTurnTimer.current)), []);
 
   useEffect(() => {
     const onInjectPrompt = (event: Event) => {
@@ -496,11 +793,254 @@ export function Conversation({
   );
 
   const updateDraft = useCallback(
-    (next: string) => {
+    (next: string, nextCursor?: number) => {
       setDraft(next);
+      if (nextCursor !== undefined) setCursorPos(nextCursor);
+      setDismissedTriggerKey(null);
       focusStore.setDraft(thread.id, next);
     },
     [focusStore, thread.id],
+  );
+
+  const rawTriggerMatch: ComposerTriggerMatch | null = useMemo(
+    () => (approval || userInput ? null : detectComposerTrigger(draft, cursorPos)),
+    [approval, cursorPos, draft, userInput],
+  );
+  const triggerKey = rawTriggerMatch
+    ? `${rawTriggerMatch.trigger}:${rawTriggerMatch.startIndex}:${rawTriggerMatch.query}`
+    : null;
+  const activeTriggerMatch = triggerKey && dismissedTriggerKey !== triggerKey ? rawTriggerMatch : null;
+
+  const allSuggestions = useMemo<ComposerSuggestionItem[]>(() => {
+    const items: ComposerSuggestionItem[] = [...SLASH_COMMAND_SUGGESTIONS];
+    for (const file of workspaceFiles) {
+      items.push({
+        id: `file:${file}`,
+        trigger: '@',
+        category: 'file',
+        label: file,
+        insertText: `@${file}`,
+        detail: 'Workspace file',
+      });
+    }
+    for (const proj of projects) {
+      if (proj.isWorkspaceFallback) continue;
+      items.push({
+        id: `project:${proj.id ?? proj.name}`,
+        trigger: '@',
+        category: 'project',
+        label: proj.name,
+        insertText: `@${proj.name}`,
+        detail: proj.target,
+      });
+    }
+    for (const person of people) {
+      items.push({
+        id: `agent:${person.id}`,
+        trigger: '@',
+        category: 'agent',
+        label: person.name,
+        insertText: `@${person.name}`,
+        detail: person.role || 'Collaborator',
+      });
+    }
+    for (const other of threads) {
+      if (other.id === thread.id) continue;
+      items.push({
+        id: `thread:${other.id}`,
+        trigger: '@',
+        category: 'thread',
+        label: threadTitle(other),
+        insertText: `@${threadTitle(other)}`,
+        detail: other.projectName ?? 'Focus thread',
+      });
+    }
+    for (const skill of skillsList) {
+      items.push({
+        id: `skill:${skill.key}`,
+        trigger: '$',
+        category: 'skill',
+        label: skill.name,
+        insertText: `$${skill.name}`,
+        detail: skill.description,
+      });
+    }
+    return items;
+  }, [people, projects, skillsList, thread.id, threads, workspaceFiles]);
+
+  const triggerSuggestions = useMemo(() => {
+    if (!activeTriggerMatch) return [];
+    return filterComposerSuggestions(allSuggestions, activeTriggerMatch.trigger, activeTriggerMatch.query, 10);
+  }, [activeTriggerMatch, allSuggestions]);
+
+  const clampedTriggerIndex =
+    triggerSuggestions.length === 0 ? 0 : Math.min(triggerIndex, triggerSuggestions.length - 1);
+
+  const selectTriggerSuggestion = useCallback(
+    (item: ComposerSuggestionItem) => {
+      if (!activeTriggerMatch) return;
+      const { nextText, nextCursor } = applyComposerCompletion(draft, activeTriggerMatch, item);
+      updateDraft(nextText, nextCursor);
+      setTriggerIndex(0);
+      requestAnimationFrame(() => {
+        if (composer.current) {
+          composer.current.focus();
+          composer.current.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+    [activeTriggerMatch, draft, updateDraft],
+  );
+
+  const handleCopyTurn = useCallback(
+    (turn: TimelineTurn) => {
+      const text = formatTurnCopyText(turn);
+      if (!text) return;
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        onError('Clipboard is unavailable in this environment.');
+        return;
+      }
+      void navigator.clipboard.writeText(text).then(
+        () => {
+          setCopiedTurnNumber(turn.turn);
+          if (copyTurnTimer.current) clearTimeout(copyTurnTimer.current);
+          copyTurnTimer.current = setTimeout(() => setCopiedTurnNumber(null), 2_000);
+        },
+        () => onError('Could not copy turn text.'),
+      );
+    },
+    [onError],
+  );
+
+  const handleForkTurn = useCallback(
+    async (turn?: TimelineTurn) => {
+      if (!bridge?.forkThread || isAssistantSession) return;
+      const targetTurnNum = turn?.turn ?? turns.at(-1)?.turn ?? 0;
+      const turnIndex = computeTurnMessagePrefixCount(timeline.events, targetTurnNum, currentTreeNode?.turn_count);
+      setForkingTurnNumber(targetTurnNum);
+      try {
+        const res = await bridge.forkThread(thread.id, {
+          turn_index: turnIndex,
+          label: targetTurnNum > 0 ? `turn-${targetTurnNum}` : undefined,
+        });
+        if (!res.ok) {
+          onError(res.error);
+          return;
+        }
+        focusStore.apply({ kind: 'thread', thread: res.value });
+        setTreeRefreshTick((n) => n + 1);
+        onSelectThread?.(res.value.id);
+      } finally {
+        setForkingTurnNumber(null);
+      }
+    },
+    [
+      bridge,
+      currentTreeNode?.turn_count,
+      focusStore,
+      isAssistantSession,
+      onError,
+      onSelectThread,
+      thread.id,
+      timeline.events,
+      turns,
+    ],
+  );
+
+  const openRewindForTurn = useCallback(
+    (turn?: TimelineTurn) => {
+      const targetTurn = turn ?? turns.at(-1);
+      if (!targetTurn || !bridge?.rewindThread) return;
+      const turnIndex = computeTurnMessagePrefixCount(timeline.events, targetTurn.turn, currentTreeNode?.turn_count);
+      const checkpoint = (currentTreeNode?.checkpoints ?? []).find((cp) => cp.turn_index === turnIndex);
+      setRewindError(null);
+      setRestoreCheckpoint(Boolean(checkpoint));
+      setRewindTarget({
+        turn: targetTurn,
+        turnIndex,
+        hasCheckpoint: Boolean(checkpoint),
+        checkpointId: checkpoint?.checkpoint_id ?? '',
+      });
+    },
+    [bridge?.rewindThread, currentTreeNode?.checkpoints, currentTreeNode?.turn_count, timeline.events, turns],
+  );
+
+  const executeRewind = useCallback(
+    async (useCheckpoint: boolean) => {
+      if (!rewindTarget || !bridge?.rewindThread || rewindBusy) return;
+      setRewindBusy(true);
+      setRewindError(null);
+      try {
+        const res = await bridge.rewindThread(thread.id, {
+          turn_index: rewindTarget.turnIndex,
+          ...(useCheckpoint && rewindTarget.checkpointId ? { checkpoint_id: rewindTarget.checkpointId } : {}),
+          restore_checkpoint: useCheckpoint,
+        });
+        if (!res.ok) {
+          const msg = res.error;
+          const missingCp = useCheckpoint && (res.status === 400 || msg.toLowerCase().includes('no shadow checkpoint'));
+          setRewindError({
+            message: res.status === 409 ? `Active operation conflict (409): ${msg}` : msg,
+            missingCheckpoint: missingCp,
+          });
+          return;
+        }
+        const prompt = turnPromptText(rewindTarget.turn);
+        if (prompt) {
+          updateDraft(prompt, prompt.length);
+        }
+        setRewindTarget(null);
+        setRewindError(null);
+        focusStore.refreshThread(thread.id);
+        setTreeRefreshTick((n) => n + 1);
+        void queryClient?.invalidateQueries({ queryKey: ['focus', 'git', thread.id] });
+        requestAnimationFrame(() => composer.current?.focus());
+      } finally {
+        setRewindBusy(false);
+      }
+    },
+    [bridge, focusStore, queryClient, rewindBusy, rewindTarget, thread.id, updateDraft],
+  );
+
+  const steerNow = useCallback(
+    async (overrideText?: string) => {
+      const text = (overrideText ?? draft).trim();
+      if (!text || !bridge?.steer || steerBusy) return;
+      const threadId = thread.id;
+      setSteerBusy(true);
+      if (overrideText === undefined) {
+        setDraft('');
+        setCursorPos(0);
+        focusStore.setDraft(threadId, '');
+      }
+      try {
+        const res = await bridge.steer(threadId, text);
+        if (!res.ok) {
+          if (overrideText === undefined) {
+            focusStore.setDraft(threadId, text);
+            if (activeThreadId.current === threadId) setDraft(text);
+          }
+          onError(res.error);
+          return;
+        }
+        if (activeThreadId.current !== threadId) return;
+        const receipt: FocusSteeringDirective = res.value.directive ?? {
+          id: `local-${Date.now()}`,
+          session_id: threadId,
+          author: 'operator',
+          priority: 'high',
+          directive: text,
+          status: 'queued',
+          delivery_channel: res.value.supports_mid_run_steer ? 'v_native' : 'next_turn_fallback',
+          created_at: new Date().toISOString(),
+        };
+        setSteerReceipts((prev) => [...prev, receipt]);
+        void fetchSteerQueue();
+      } finally {
+        if (activeThreadId.current === threadId) setSteerBusy(false);
+      }
+    },
+    [bridge, draft, fetchSteerQueue, focusStore, onError, steerBusy, thread.id],
   );
 
   const send = async () => {
@@ -508,13 +1048,41 @@ export function Conversation({
     if (!text) return;
     const parsedTeamwork = parseTeamworkCommand(text);
     if (parsedTeamwork && onTeamworkCommand) {
-      updateDraft('');
+      updateDraft('', 0);
       onTeamworkCommand(parsedTeamwork);
       return;
+    }
+    if (text === '/clear') {
+      updateDraft('', 0);
+      return;
+    }
+    if (text === '/side') {
+      updateDraft('', 0);
+      onOpenSubagents?.();
+      return;
+    }
+    if (text === '/fork' || text.startsWith('/fork ')) {
+      updateDraft('', 0);
+      await handleForkTurn(turns.at(-1));
+      return;
+    }
+    if (text === '/rewind') {
+      updateDraft('', 0);
+      openRewindForTurn(turns.at(-1));
+      return;
+    }
+    if (text.startsWith('/steer ')) {
+      const directive = text.slice('/steer '.length).trim();
+      if (directive && canSteerBridge) {
+        updateDraft('', 0);
+        await steerNow(directive);
+        return;
+      }
     }
     if (!bridge || waitingForTurn) return;
     const threadId = thread.id;
     setDraft('');
+    setCursorPos(0);
     focusStore.setDraft(threadId, '');
     pinned.current = true;
     const sent = await run(bridge.send(threadId, text));
@@ -568,6 +1136,45 @@ export function Conversation({
   );
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (activeTriggerMatch && triggerSuggestions.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setTriggerIndex((idx) => (idx + 1) % triggerSuggestions.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setTriggerIndex((idx) => (idx - 1 + triggerSuggestions.length) % triggerSuggestions.length);
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        const item = triggerSuggestions[clampedTriggerIndex];
+        if (item) selectTriggerSuggestion(item);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (triggerKey) setDismissedTriggerKey(triggerKey);
+        return;
+      }
+    } else if (activeTriggerMatch && event.key === 'Escape') {
+      event.preventDefault();
+      if (triggerKey) setDismissedTriggerKey(triggerKey);
+      return;
+    }
+
+    if (
+      event.key === 'Enter' &&
+      (event.ctrlKey || event.metaKey) &&
+      isMidRunRunning &&
+      canSteerBridge &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      void steerNow();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
@@ -585,11 +1192,28 @@ export function Conversation({
     }
   };
 
+  const scrollToTurn = useCallback((turnNumber: number) => {
+    const node = turnRefs.current.get(turnNumber);
+    node?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    setActiveMinimapTurn(turnNumber);
+  }, []);
+
   const mode = MODE_OPTIONS.find((option) => option.id === thread.permissionMode);
   const parsedTeamworkDraft = useMemo(() => parseTeamworkCommand(draft), [draft]);
   const showTeamworkHint = draft.trimStart().startsWith('/teamwork');
+  const isSpecialSlash =
+    draft.trim() === '/clear' ||
+    draft.trim() === '/side' ||
+    draft.trim() === '/fork' ||
+    draft.trim().startsWith('/fork ') ||
+    draft.trim() === '/rewind' ||
+    (draft.trim().startsWith('/steer ') && canSteerBridge);
   const sendDisabled =
-    !draft.trim() || Boolean(approval || userInput) || (waitingForTurn && !(parsedTeamworkDraft && onTeamworkCommand));
+    !draft.trim() ||
+    Boolean(approval || userInput) ||
+    (waitingForTurn && !(parsedTeamworkDraft && onTeamworkCommand) && !isSpecialSlash);
+  const models = (provider?.models ?? []).filter((m) => m.id !== 'default');
+  const canSwitchPrefs = typeof bridge?.updateThread === 'function' && !running;
 
   return (
     <div className={styles.conversation}>
@@ -610,49 +1234,87 @@ export function Conversation({
         onClose={closeFind}
       />
 
-      <div
-        ref={scroller}
-        className={styles.timeline}
-        role="log"
-        aria-label="Conversation"
-        aria-live="polite"
-        aria-relevant="additions"
-        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable conversation log must be keyboard-reachable
-        tabIndex={0}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
-        }}
-      >
-        <div className={styles.timelineInner}>
-          {!timeline.loaded ? <p className={styles.quiet}>Loading this session…</p> : null}
-          {timeline.loaded && turns.length === 0 ? (
-            <p className={styles.quiet}>
-              Nothing here yet. Say what you want done in {thread.projectName ?? 'this folder'}.
-            </p>
-          ) : null}
-          {findOpen && findFilterOnly && findQuery.trim() && visibleTurns.length === 0 ? (
-            <p className={styles.quiet} role="status">
-              No turns match “{findQuery.trim()}”.
-            </p>
-          ) : null}
-          {visibleTurns.map((turn) => (
-            <Turn
-              key={turn.turn}
-              turn={turn}
-              providerLabel={providerLabel}
-              isMatch={findOpen && Boolean(findQuery.trim()) && matchingTurns.has(turn.turn)}
-              isActiveMatch={findOpen && activeMatch?.turn === turn.turn}
-              registerRef={registerTurnRef}
-            />
-          ))}
-          {thread.status === 'running' && !approval ? (
-            <p className={styles.working} role="status">
-              <span className={styles.spinner} aria-hidden="true" />
-              {providerLabel} is working
-            </p>
-          ) : null}
+      <div className={styles.timelineStage}>
+        <div
+          ref={scroller}
+          className={styles.timeline}
+          role="log"
+          aria-label="Conversation"
+          aria-live="polite"
+          aria-relevant="additions"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable conversation log must be keyboard-reachable
+          tabIndex={0}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+            const maxScroll = Math.max(1, element.scrollHeight - element.clientHeight);
+            setViewportRatio(element.scrollTop / maxScroll);
+          }}
+        >
+          <div className={styles.timelineInner}>
+            {!timeline.loaded ? (
+              <div className={styles.timelineSkeleton} aria-hidden="true">
+                <Skeleton variant="line" lines={3} />
+                <Skeleton variant="card" height={64} />
+              </div>
+            ) : null}
+            {timeline.loaded && turns.length === 0 ? (
+              <p className={styles.quiet}>
+                Nothing here yet. Say what you want done in {thread.projectName ?? 'this folder'}.
+              </p>
+            ) : null}
+            {findOpen && findFilterOnly && findQuery.trim() && visibleTurns.length === 0 ? (
+              <p className={styles.quiet} role="status">
+                No turns match “{findQuery.trim()}”.
+              </p>
+            ) : null}
+            {visibleTurns.map((turn) => (
+              <Turn
+                key={turn.turn}
+                turn={turn}
+                providerLabel={providerLabel}
+                isMatch={findOpen && Boolean(findQuery.trim()) && matchingTurns.has(turn.turn)}
+                isActiveMatch={findOpen && activeMatch?.turn === turn.turn}
+                canFork={canForkBridge}
+                canRewind={canRewindBridge && !running}
+                copiedTurn={copiedTurnNumber === turn.turn}
+                forkingTurn={forkingTurnNumber === turn.turn}
+                onCopyTurn={handleCopyTurn}
+                onForkTurn={(t) => void handleForkTurn(t)}
+                onRewindTurn={openRewindForTurn}
+                registerRef={registerTurnRef}
+              />
+            ))}
+            {combinedSteerReceipts.length > 0 ? (
+              <div className={styles.steerReceipts} aria-label="Steering directives">
+                {combinedSteerReceipts.map((receipt) => (
+                  <div key={receipt.id} className={styles.steerReceipt} data-status={receipt.status}>
+                    <span className={styles.steerReceiptBadge}>
+                      {receipt.status === 'injected_mid_turn'
+                        ? 'Steered mid-turn'
+                        : receipt.status === 'delivered_next_turn'
+                          ? 'Delivered'
+                          : 'Steer queued'}
+                    </span>
+                    <span className={styles.steerReceiptText}>{receipt.directive}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {thread.status === 'running' && !approval ? (
+              <p className={styles.working} role="status">
+                <span className={styles.spinner} aria-hidden="true" />
+                {providerLabel} is working
+              </p>
+            ) : null}
+          </div>
         </div>
+        <TimelineMinimap
+          turns={visibleTurns}
+          activeTurn={activeMinimapTurn ?? visibleTurns.at(-1)?.turn ?? null}
+          viewportRatio={viewportRatio}
+          onSelectTurn={scrollToTurn}
+        />
       </div>
 
       {approval ? (
@@ -686,6 +1348,15 @@ export function Conversation({
         }}
       >
         <WorkspaceFileDropOverlay active={dragActive} />
+        <ComposerTriggerMenu
+          open={Boolean(activeTriggerMatch)}
+          trigger={activeTriggerMatch?.trigger ?? null}
+          query={activeTriggerMatch?.query ?? ''}
+          items={triggerSuggestions}
+          activeIndex={clampedTriggerIndex}
+          onHover={setTriggerIndex}
+          onSelect={selectTriggerSuggestion}
+        />
         {showTeamworkHint ? (
           <div className={styles.teamworkHint} role="status">
             <span className={styles.teamworkHintPill}>/teamwork</span>
@@ -738,22 +1409,90 @@ export function Conversation({
           placeholder={
             approval
               ? 'Answer the request above to continue'
-              : waitingForTurn
-                ? 'Draft your next message. Send it when the agent finishes, or stop the current turn'
-                : running
-                  ? 'Add a note for the agent. It is delivered when the current step ends'
-                  : 'Describe the next change (or drop files here)'
+              : isMidRunRunning && canSteerBridge
+                ? 'Steer the active run (Ctrl+Enter), or type @ / $ for mentions & commands'
+                : waitingForTurn
+                  ? 'Draft your next message. Send it when the agent finishes, or stop the current turn'
+                  : running
+                    ? 'Add a note for the agent. It is delivered when the current step ends'
+                    : 'Describe the next change — type @ for files, / for commands, $ for skills'
           }
           disabled={Boolean(approval || userInput)}
-          onChange={(event) => updateDraft(event.target.value)}
+          onChange={(event) =>
+            updateDraft(event.target.value, event.target.selectionStart ?? event.target.value.length)
+          }
+          onSelect={(event) => setCursorPos(event.currentTarget.selectionStart ?? draft.length)}
           onKeyDown={onKeyDown}
         />
         <div className={styles.composerBar}>
-          <p className={styles.composerMeta} title={mode?.hint}>
+          <div className={styles.composerMeta} title={mode?.hint}>
             <span data-status={thread.status}>{STATUS_LABEL[thread.status]}</span>
-            <span>{mode?.label}</span>
-            {thread.resolvedModel ? <span>{thread.resolvedModel}</span> : null}
-          </p>
+            {canSwitchPrefs ? (
+              <label className={styles.composerInlineSelect}>
+                <span className={styles.srOnly}>Composer permission mode</span>
+                <select
+                  aria-label="Composer permission mode"
+                  value={thread.permissionMode}
+                  onChange={(event) => permissionGuard.choose(event.target.value as FocusPermissionMode)}
+                >
+                  {MODE_OPTIONS.map((option) => (
+                    <option
+                      key={option.id}
+                      value={option.id}
+                      disabled={provider?.capabilities.permissionModes?.includes(option.id) === false}
+                    >
+                      {SHORT_MODE_LABEL[option.id]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <span>{mode?.label}</span>
+            )}
+            {canSwitchPrefs && models.length > 0 ? (
+              <label className={styles.composerInlineSelect}>
+                <span className={styles.srOnly}>Composer model</span>
+                <select
+                  aria-label="Composer model"
+                  value={thread.model ?? ''}
+                  onChange={(event) => {
+                    void bridge?.updateThread(thread.id, { model: event.target.value || null }).then((res) => {
+                      if (!res.ok) onError(res.error);
+                    });
+                  }}
+                >
+                  <option value="">Default model</option>
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : thread.resolvedModel ? (
+              <span>{thread.resolvedModel}</span>
+            ) : null}
+            <button
+              type="button"
+              className={styles.composerFooterPill}
+              onClick={() => setChatWidth(nextChatWidth(appearance.chatWidth))}
+              title="Cycle reading width (Alt+Shift+W)"
+            >
+              Width:{' '}
+              {appearance.chatWidth === 'standard' ? 'Standard' : appearance.chatWidth === 'wide' ? 'Wide' : 'Full'}
+            </button>
+            <button
+              type="button"
+              className={styles.composerFooterPill}
+              data-active={appearance.diffColorScheme === 'blue-orange' || undefined}
+              onClick={() =>
+                setDiffColorScheme(appearance.diffColorScheme === 'blue-orange' ? 'default' : 'blue-orange')
+              }
+              title="Toggle colorblind-safe blue/orange diff palette"
+            >
+              Diff: {appearance.diffColorScheme === 'blue-orange' ? 'Blue-Orange' : 'Default'}
+            </button>
+          </div>
           <div className={styles.composerActions}>
             {stashEntries.length > 0 ? (
               <Button
@@ -776,19 +1515,109 @@ export function Conversation({
                 Stash
               </Button>
             ) : null}
+            {isMidRunRunning && canSteerBridge ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={!draft.trim() || steerBusy}
+                busy={steerBusy}
+                busyLabel="Steering…"
+                onClick={() => void steerNow()}
+                title="Send steering directive mid-run (Ctrl+Enter)"
+              >
+                Steer now
+              </Button>
+            ) : null}
             {running ? (
               <Button variant="secondary" onClick={stop} title="Stop the agent (Esc)">
                 <PixelIcon name="stop" size={12} />
                 Stop
               </Button>
             ) : null}
-            <Button type="submit" variant="primary" disabled={sendDisabled} title="Send (Enter)">
-              <PixelIcon name="send" size={12} />
-              Send
-            </Button>
+            {!(isMidRunRunning && canSteerBridge) ? (
+              <Button type="submit" variant="primary" disabled={sendDisabled} title="Send (Enter)">
+                <PixelIcon name="send" size={12} />
+                Send
+              </Button>
+            ) : null}
           </div>
         </div>
       </form>
+      <Dialog
+        open={Boolean(rewindTarget)}
+        onClose={() => {
+          if (!rewindBusy) {
+            setRewindTarget(null);
+            setRewindError(null);
+          }
+        }}
+        title={rewindTarget ? `Rewind to Turn ${rewindTarget.turn.turn}?` : 'Rewind session'}
+        description={
+          rewindTarget
+            ? `Truncates conversation history after turn ${rewindTarget.turn.turn} (message prefix ${rewindTarget.turnIndex}) and restores that prompt into the composer.`
+            : undefined
+        }
+        closeDisabled={rewindBusy}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={rewindBusy}
+              onClick={() => {
+                setRewindTarget(null);
+                setRewindError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            {rewindError?.missingCheckpoint ? (
+              <Button
+                variant="secondary"
+                disabled={rewindBusy}
+                busy={rewindBusy}
+                busyLabel="Rewinding…"
+                onClick={() => void executeRewind(false)}
+              >
+                Rewind conversation only
+              </Button>
+            ) : null}
+            <Button
+              variant="primary"
+              disabled={rewindBusy}
+              busy={rewindBusy}
+              busyLabel="Rewinding…"
+              onClick={() => void executeRewind(restoreCheckpoint)}
+            >
+              Rewind
+            </Button>
+          </>
+        }
+      >
+        {rewindTarget ? (
+          <div className={styles.rewindDialogBody}>
+            <label className={styles.teamworkPolicyToggle}>
+              <input
+                type="checkbox"
+                checked={restoreCheckpoint}
+                onChange={(event) => setRestoreCheckpoint(event.target.checked)}
+              />
+              <span>Restore workspace files from shadow checkpoint</span>
+            </label>
+            <p className={styles.startHint}>
+              {rewindTarget.hasCheckpoint
+                ? `Shadow checkpoint ${rewindTarget.checkpointId.slice(0, 12)} is available for this turn.`
+                : 'No shadow checkpoint recorded for this turn; uncheck to rewind conversation history only.'}
+            </p>
+            {rewindError ? (
+              <p className={styles.proposalError} role="alert">
+                {rewindError.message}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </Dialog>
+      {permissionGuard.dialog}
     </div>
   );
 }

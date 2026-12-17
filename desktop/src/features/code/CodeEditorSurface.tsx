@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, type KeyboardEvent, type SyntheticEvent } from 'react';
+import { Skeleton, Stack } from '../../ui/primitives';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 import styles from './code.module.css';
 
@@ -143,7 +144,15 @@ export function GitDiffSurface({
   if (loading) {
     return (
       <div className={styles.diffEmpty}>
-        Loading {staged ? 'staged' : 'working-tree'} diff for {path}…
+        <Stack>
+          <Skeleton
+            variant="row"
+            width="24rem"
+            label={`Loading ${staged ? 'staged' : 'working-tree'} diff for ${path}…`}
+          />
+          <Skeleton variant="row" width="24rem" />
+          <Skeleton variant="row" width="24rem" />
+        </Stack>
       </div>
     );
   }

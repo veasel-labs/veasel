@@ -1,10 +1,17 @@
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusStore } from '../data/focus';
-import type { FocusBridge } from '../types/focus';
+import { getChatWidth, getNotificationSound, initAppearance } from '../design/theme';
+import type { FocusBridge, FocusThread } from '../types/focus';
+import {
+  OPEN_CODE_QUICK_OPEN_EVENT,
+  SELECT_FOCUS_THREAD_INDEX_EVENT,
+  TOGGLE_FOCUS_RAIL_EVENT,
+  consumePendingOpenCodeQuickOpen,
+} from './events';
 import Shell from './Shell';
 
 const mockFocusStore = vi.hoisted(() => ({ current: null as FocusStore | null }));
@@ -78,10 +85,10 @@ vi.mock('../features/mission-control/MissionControlView', () => ({
   default: () => <h1>Mission Control</h1>,
 }));
 
-function noopFocusBridge(): FocusBridge {
+function noopFocusBridge(threads: FocusThread[] = []): FocusBridge {
   return {
     providers: async () => [],
-    listThreads: async () => [],
+    listThreads: async () => threads,
     listOperations: async () => [],
     createThread: async () => ({ ok: false, error: 'noop' }),
     readThread: async () => null,
@@ -97,8 +104,34 @@ function noopFocusBridge(): FocusBridge {
   };
 }
 
+function makeThread(overrides: Partial<FocusThread> = {}): FocusThread {
+  return {
+    id: 'th-1',
+    title: 'Fix failing tests',
+    workspace: '/tmp/ws',
+    projectName: 'veasel',
+    cwd: '/tmp/ws',
+    provider: 'claude',
+    model: null,
+    resolvedModel: null,
+    permissionMode: 'ask',
+    providerSessionId: null,
+    status: 'idle',
+    createdAt: '2026-12-17T00:00:00Z',
+    updatedAt: '2026-12-17T01:00:00Z',
+    turns: 1,
+    lastError: null,
+    usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null },
+    ...overrides,
+  };
+}
+
 describe('Shell routing for #/library', () => {
   beforeEach(() => {
+    window.localStorage.clear();
+    delete document.documentElement.dataset.chatWidth;
+    initAppearance();
+    document.title = 'Veasel';
     mockFocusStore.current = new FocusStore(noopFocusBridge());
     window.location.hash = '';
   });
@@ -188,5 +221,206 @@ describe('Shell routing for #/library', () => {
     expect(nav.querySelector('a[href="#/creative"]')).toBeNull();
     expect(nav.querySelector('a[href="#/social"]')).toBeNull();
     unmount();
+  });
+
+  it('supports g <key> two-key chord navigation and renders the chord HUD', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '#/focus';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    await user.keyboard('g');
+    expect(screen.getByTestId('chord-hud')).toBeInTheDocument();
+    await user.keyboard('m');
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Mission Control' })).toBeInTheDocument();
+    expect(screen.queryByTestId('chord-hud')).not.toBeInTheDocument();
+  });
+
+  it('supports Alt+Shift+W reading width cycling without colliding with Alt+W World toggle, plus Ctrl+B and Alt+1', async () => {
+    const threads = [
+      makeThread({ id: 'th-alpha', title: 'Alpha thread', status: 'running' }),
+      makeThread({ id: 'th-beta', title: 'Beta thread', status: 'idle', updatedAt: '2026-12-17T00:30:00Z' }),
+    ];
+    mockFocusStore.current = new FocusStore(noopFocusBridge(threads));
+    window.location.hash = '#/mission-control';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Mission Control' })).toBeInTheDocument();
+
+    expect(getChatWidth()).toBe('standard');
+    fireEvent.keyDown(window, { key: 'W', code: 'KeyW', altKey: true, shiftKey: true });
+    expect(getChatWidth()).toBe('wide');
+    expect(document.documentElement.dataset.chatWidth).toBe('wide');
+    expect(window.location.hash).toBe('#/mission-control');
+
+    const railToggleSpy = vi.fn();
+    window.addEventListener(TOGGLE_FOCUS_RAIL_EVENT, railToggleSpy);
+    fireEvent.keyDown(window, { key: 'b', code: 'KeyB', ctrlKey: true });
+    expect(railToggleSpy).toHaveBeenCalledTimes(1);
+    window.removeEventListener(TOGGLE_FOCUS_RAIL_EVENT, railToggleSpy);
+
+    const threadIndexSpy = vi.fn();
+    window.addEventListener(SELECT_FOCUS_THREAD_INDEX_EVENT, threadIndexSpy);
+    await waitFor(() => {
+      expect(screen.getByRole('contentinfo', { name: 'Status bar' })).toHaveTextContent('2 sessions');
+    });
+    fireEvent.keyDown(window, { key: '1', code: 'Digit1', altKey: true });
+    expect(threadIndexSpy).toHaveBeenCalledTimes(1);
+    const eventDetail = (threadIndexSpy.mock.calls[0]?.[0] as CustomEvent<{ index: number; threadId?: string }>).detail;
+    expect(eventDetail).toEqual({ index: 0, threadId: 'th-alpha' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+    expect(window.location.hash).toContain('thread=th-alpha');
+    window.removeEventListener(SELECT_FOCUS_THREAD_INDEX_EVENT, threadIndexSpy);
+  });
+
+  it('supports Command Palette 2.0 mode tabs, substring highlighting, and Code Quick-Open', async () => {
+    const user = userEvent.setup();
+    const threads = [makeThread({ id: 'th-palette', title: 'Investigate memory leak', status: 'awaiting-approval' })];
+    mockFocusStore.current = new FocusStore(noopFocusBridge(threads));
+    window.location.hash = '#/focus';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.getByRole('dialog', { name: 'Commands' })).toBeInTheDocument();
+
+    // Mode tabs present
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    const threadsTab = screen.getByRole('tab', { name: /Threads/i });
+    await user.click(threadsTab);
+    expect(threadsTab).toHaveAttribute('aria-selected', 'true');
+
+    const input = screen.getByRole('textbox', { name: 'Filter commands' });
+    await user.type(input, 'memory');
+    const marks = document.querySelectorAll('mark');
+    expect(Array.from(marks).some((m) => m.textContent?.toLowerCase() === 'memory')).toBe(true);
+
+    // Code Quick-Open shortcut button sets pending flag + dispatches event
+    const quickOpenSpy = vi.fn();
+    window.addEventListener(OPEN_CODE_QUICK_OPEN_EVENT, quickOpenSpy);
+    await user.click(screen.getByRole('button', { name: /Code Quick-Open/i }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Code Workbench' })).toBeInTheDocument();
+    await waitFor(() => expect(quickOpenSpy).toHaveBeenCalledTimes(1));
+    expect(consumePendingOpenCodeQuickOpen()).toBe(true);
+    expect(consumePendingOpenCodeQuickOpen()).toBe(false);
+    window.removeEventListener(OPEN_CODE_QUICK_OPEN_EVENT, quickOpenSpy);
+  });
+
+  it('updates document.title unread badge when attention threads wait off-Focus and keeps sound off by default', async () => {
+    const user = userEvent.setup();
+    expect(getNotificationSound()).toBe('off');
+    const threads = [
+      makeThread({ id: 'th-need-1', status: 'awaiting-approval' }),
+      makeThread({ id: 'th-need-2', status: 'error' }),
+      makeThread({ id: 'th-ok', status: 'idle' }),
+    ];
+    mockFocusStore.current = new FocusStore(noopFocusBridge(threads));
+    window.location.hash = '#/library';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Plugin Library' })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(document.title).toBe('(2) Veasel');
+    });
+
+    // Navigating to /focus while window is focused clears the unread badge
+    await user.keyboard('g');
+    await user.keyboard('f');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => {
+      expect(document.title).toBe('Veasel');
+    });
+
+    // Blurring the window while on /focus restores the unread badge
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    await waitFor(() => {
+      expect(document.title).toBe('(2) Veasel');
+    });
+  });
+
+  it('toggles Assistant via Ctrl+Shift+A even when a non-modal drawer (aria-modal="false") is open, while respecting modal dialogs', async () => {
+    window.location.hash = '#/focus';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    const assistantBtn = screen.getByRole('button', { name: 'Assistant' });
+    expect(assistantBtn).toHaveAttribute('aria-expanded', 'false');
+
+    const nonModalDrawer = document.createElement('aside');
+    nonModalDrawer.setAttribute('role', 'dialog');
+    nonModalDrawer.setAttribute('aria-modal', 'false');
+    document.body.appendChild(nonModalDrawer);
+
+    fireEvent.keyDown(window, { key: 'A', ctrlKey: true, shiftKey: true });
+    expect(assistantBtn).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true, shiftKey: true });
+    expect(assistantBtn).toHaveAttribute('aria-expanded', 'false');
+
+    nonModalDrawer.remove();
+
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modal);
+
+    fireEvent.keyDown(window, { key: 'A', ctrlKey: true, shiftKey: true });
+    expect(assistantBtn).toHaveAttribute('aria-expanded', 'false');
+
+    modal.remove();
+  });
+
+  it('allows Ctrl+Shift+A inside #focus-composer while keeping g-chords capture-safe and guarding ? in modals/.xterm', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '#/focus';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    const assistantBtn = screen.getByRole('button', { name: 'Assistant' });
+    const composer = document.createElement('textarea');
+    composer.id = 'focus-composer';
+    document.body.appendChild(composer);
+    composer.focus();
+
+    fireEvent.keyDown(composer, { key: 'A', ctrlKey: true, shiftKey: true });
+    expect(assistantBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(composer, { key: 'a', ctrlKey: true, shiftKey: true });
+    expect(assistantBtn).toHaveAttribute('aria-expanded', 'false');
+    composer.remove();
+
+    // Capture-phase g <key> prevents bubble-phase window listeners (e.g. DioramaHotbar on /world) from firing
+    const unpreventedBubbleKeys: string[] = [];
+    const worldBubbleListener = (e: KeyboardEvent) => {
+      if (!e.defaultPrevented) unpreventedBubbleKeys.push(e.key);
+    };
+    window.addEventListener('keydown', worldBubbleListener);
+    await user.keyboard('g');
+    await user.keyboard('m');
+    window.removeEventListener('keydown', worldBubbleListener);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Mission Control' })).toBeInTheDocument();
+    expect(unpreventedBubbleKeys).toEqual([]);
+
+    // ? guard ignores .xterm and modal dialogs
+    const xterm = document.createElement('div');
+    xterm.className = 'xterm';
+    const xtermChild = document.createElement('div');
+    xterm.appendChild(xtermChild);
+    document.body.appendChild(xterm);
+    fireEvent.keyDown(xtermChild, { key: '?' });
+    expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument();
+    xterm.remove();
+
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modal);
+    fireEvent.keyDown(document.body, { key: '?' });
+    expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument();
+    modal.remove();
   });
 });

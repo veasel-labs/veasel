@@ -1,5 +1,5 @@
 import { QueryClientContext } from '@tanstack/react-query';
-import { lazy, Suspense, useContext, useEffect, useState } from 'react';
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import {
   CLOSE_ASSISTANT_DRAWER_EVENT,
@@ -13,12 +13,13 @@ import { useProjects } from '../data/projects';
 import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
-import { setThemePreference, useAppearance } from '../design/theme';
+import { getChatWidth, nextChatWidth, setChatWidth, setThemePreference, useAppearance } from '../design/theme';
 import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDrawer';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import {
   DestinationBoundary,
+  Kbd,
   LoadingState,
   ReceiptsProvider,
   VeaselMark,
@@ -26,10 +27,15 @@ import {
   type VectorIconName,
 } from '../ui';
 import { CommandPalette, openCommandPalette } from './CommandPalette';
+import { CHORD_DESTINATIONS } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
+import { selectFocusThreadIndex, toggleFocusRail } from './events';
 import { HOME_PATH } from './home';
 import styles from './shell.module.css';
+import { ThreadNotifications } from './ThreadNotifications';
 import { useSessionContext } from './useSessionContext';
+
+const G_CHORD_TIMEOUT_MS = 1200;
 
 type HealthTone = 'ok' | 'warn' | 'err' | 'idle';
 
@@ -202,6 +208,7 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
           className={styles.commandTrigger}
           onClick={openCommandPalette}
           aria-haspopup="dialog"
+          aria-label="Search commands, sessions… Ctrl+K"
           title="Open commands & session breadcrumbs (Ctrl+K)"
         >
           <VectorIcon name="search" size={13} className={styles.commandTriggerIcon} />
@@ -384,6 +391,52 @@ function FocusOperationsSync() {
   return null;
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  const targetEl = target instanceof Element ? target : null;
+  return (
+    targetEl !== null &&
+    (targetEl.tagName === 'INPUT' ||
+      targetEl.tagName === 'TEXTAREA' ||
+      targetEl.tagName === 'SELECT' ||
+      (targetEl instanceof HTMLElement && targetEl.isContentEditable) ||
+      Boolean(targetEl.closest('.xterm')))
+  );
+}
+
+function isModifierOnlyKey(key: string): boolean {
+  return key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta';
+}
+
+function hasOpenModal(): boolean {
+  return Boolean(document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'));
+}
+
+function ChordHud({ visible }: { visible: boolean }) {
+  if (!visible) return null;
+  return (
+    <div
+      className={styles.chordHud}
+      role="status"
+      aria-live="polite"
+      aria-label="Go to destination chord active"
+      data-testid="chord-hud"
+    >
+      <div className={styles.chordHudHeader}>
+        <Kbd keys={['g']} />
+        <span>then go to…</span>
+      </div>
+      <div className={styles.chordHudGrid}>
+        {CHORD_DESTINATIONS.map((dest) => (
+          <span key={dest.key} className={styles.chordHudItem}>
+            <kbd className={styles.chordHudKey}>{dest.key}</kbd>
+            <span>{dest.label}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ShellFrame() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -391,6 +444,20 @@ function ShellFrame() {
   const fleet = useOptionalFleetAttention();
   const queryClient = useContext(QueryClientContext);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [chordPending, setChordPending] = useState(false);
+  const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chordPendingRef = useRef(false);
+
+  const clearChord = () => {
+    if (chordTimerRef.current !== null) {
+      clearTimeout(chordTimerRef.current);
+      chordTimerRef.current = null;
+    }
+    chordPendingRef.current = false;
+    setChordPending(false);
+  };
+
+  useEffect(() => clearChord, []);
 
   useEffect(() => {
     const onOpen = () => setAssistantOpen(true);
@@ -413,33 +480,104 @@ function ShellFrame() {
   }, [location.pathname, location.search]);
 
   useEffect(() => {
+    const onChordCapture = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (isModifierOnlyKey(event.key)) return;
+
+      const inEditable = isEditableElement(event.target);
+      const modalOpen = hasOpenModal();
+
+      if (chordPendingRef.current) {
+        clearChord();
+        if (inEditable || modalOpen || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+          return;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        const match = CHORD_DESTINATIONS.find((dest) => dest.key === event.key.toLowerCase());
+        if (match) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          navigate(href(match.path));
+        }
+        return;
+      }
+
+      if (inEditable || modalOpen) return;
+
+      if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === 'g') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        chordPendingRef.current = true;
+        setChordPending(true);
+        chordTimerRef.current = setTimeout(clearChord, G_CHORD_TIMEOUT_MS);
+      }
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
-      const target = event.target;
-      const targetEl = target instanceof Element ? target : null;
-      const inEditable =
-        targetEl !== null &&
-        (targetEl.tagName === 'INPUT' ||
-          targetEl.tagName === 'TEXTAREA' ||
-          targetEl.tagName === 'SELECT' ||
-          (targetEl instanceof HTMLElement && targetEl.isContentEditable) ||
-          Boolean(targetEl.closest('.xterm')));
+      if (isModifierOnlyKey(event.key)) return;
 
+      const targetEl = event.target instanceof Element ? event.target : null;
+      const inEditable = isEditableElement(event.target);
+      const modalOpen = hasOpenModal();
+      const inFocusComposer = targetEl?.id === 'focus-composer' || targetEl?.id === 'focus-start-task';
+
+      // Global Veasel Assistant drawer toggle (Ctrl+Shift+A) — allowed when #focus-composer is auto-focused
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
-        if (inEditable || document.querySelector('dialog[open]')) return;
+        if (modalOpen || (inEditable && !inFocusComposer)) return;
         event.preventDefault();
         setAssistantOpen((open) => !open);
         return;
       }
 
-      if (event.key.toLowerCase() !== 'w') return;
-      const altToggle = event.altKey && !event.ctrlKey && !event.metaKey;
-      const chordToggle = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
-      if (!altToggle && !chordToggle) return;
-      if (inEditable) {
+      if (inEditable || modalOpen) return;
+
+      // Focus left thread rail toggle (Ctrl+B / Cmd+B)
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
+        event.preventDefault();
+        toggleFocusRail();
         return;
       }
-      if (document.querySelector('[role="dialog"]')) return;
+
+      // Quick jump to active Focus thread 1..9 (Alt+1..9)
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        const digitMatch = /^Digit([1-9])$/.exec(event.code) ?? /^([1-9])$/.exec(event.key);
+        if (digitMatch) {
+          const digit = Number(digitMatch[1]);
+          const index = digit - 1;
+          const targetThread = fleet.items[index]?.thread;
+          event.preventDefault();
+          selectFocusThreadIndex(index, targetThread?.id);
+          if (targetThread) {
+            saveLastFocusThreadId(targetThread.id);
+            navigate(href('/focus', { thread: targetThread.id }));
+          }
+          return;
+        }
+      }
+
+      // Cycle Focus reading width (Alt+Shift+W) — distinct from Alt+W & Ctrl+Shift+W
+      if (
+        event.altKey &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key.toLowerCase() === 'w' || event.code === 'KeyW')
+      ) {
+        event.preventDefault();
+        setChatWidth(nextChatWidth(getChatWidth()));
+        return;
+      }
+
+      // World <-> Focus toggle (Alt+W or Ctrl/Cmd+Shift+W)
+      if (event.key.toLowerCase() !== 'w') return;
+      const altToggle = event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey;
+      const chordToggle = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
+      if (!altToggle && !chordToggle) return;
       event.preventDefault();
       if (location.pathname === '/world') {
         const lastId = readLastFocusThreadId();
@@ -456,8 +594,12 @@ function ShellFrame() {
         navigate(href('/world'));
       }
     };
+    window.addEventListener('keydown', onChordCapture, true);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onChordCapture, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [fleet.items, fleet.nextUrgentThread, href, location.pathname, location.search, navigate]);
 
   return (
@@ -503,6 +645,8 @@ function ShellFrame() {
       <StatusBar />
       {queryClient ? <GlobalAssistantDrawer open={assistantOpen} onClose={() => setAssistantOpen(false)} /> : null}
       <CommandPalette />
+      <ChordHud visible={chordPending} />
+      <ThreadNotifications />
       {queryClient ? <FocusOperationsSync /> : null}
     </div>
   );

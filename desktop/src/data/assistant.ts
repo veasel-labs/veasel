@@ -53,6 +53,8 @@ export function invalidateAssistantDomainQueries(queryClient: QueryClient): Prom
     queryClient.invalidateQueries({ queryKey: ['intents'] }),
     queryClient.invalidateQueries({ queryKey: ['presets'] }),
     queryClient.invalidateQueries({ queryKey: ['automations'] }),
+    queryClient.invalidateQueries({ queryKey: ['board'] }),
+    queryClient.invalidateQueries({ queryKey: ['governance'] }),
     queryClient.invalidateQueries({ queryKey: ['config'] }),
     queryClient.invalidateQueries({ queryKey: ['providers'] }),
     queryClient.invalidateQueries({ queryKey: ['models'] }),

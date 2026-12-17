@@ -379,4 +379,74 @@ describe('NewSession', () => {
     );
     expect(onStarted).toHaveBeenCalledWith(created.id);
   });
+
+  it('populates starter chips and segmented permission pills while preserving Auto live routing', async () => {
+    const createThread = vi.fn(async () => ({ ok: true as const, value: created }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    window.atk = { focus: { createThread, send } as unknown as FocusBridge } as unknown as AtkBridge;
+    const user = userEvent.setup();
+
+    render(
+      createElement(NewSession, {
+        projects: [{ name: 'demo', target: '/ws/demo', status: 'ok' }],
+        projectsLoading: false,
+        providers: [provider],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted: vi.fn(),
+      }),
+    );
+
+    expect(screen.getByLabelText('Project')).toHaveValue('__auto__');
+    await user.click(screen.getByRole('button', { name: 'Fix failing tests' }));
+    expect(screen.getByLabelText('Task')).toHaveValue('Find and fix the failing tests, then re-run the test suite.');
+
+    await user.click(screen.getByRole('button', { name: 'Auto-edit' }));
+    expect(screen.getByRole('button', { name: 'Auto-edit' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Permissions')).toHaveValue('accept-edits');
+
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+    await waitFor(() =>
+      expect(createThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          permissionMode: 'accept-edits',
+        }),
+      ),
+    );
+  });
+
+  it('passes __auto__ to onStartTeamwork when Start Teamwork is clicked in Auto mode with workspaceFallback', async () => {
+    window.atk = { focus: {} as FocusBridge } as unknown as AtkBridge;
+    const onStartTeamwork = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      createElement(NewSession, {
+        projects: [],
+        projectsLoading: false,
+        workspaceFallback: {
+          id: 'veasel-workspace',
+          name: 'Veasel Workspace',
+          target: '/ws',
+          status: 'ok',
+          isWorkspaceFallback: true,
+        },
+        providers: [provider],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted: vi.fn(),
+        onStartTeamwork,
+      }),
+    );
+
+    await user.type(screen.getByLabelText('Task'), 'Build feature');
+    await user.click(screen.getByRole('button', { name: 'Start Teamwork' }));
+
+    expect(onStartTeamwork).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialPrompt: 'Build feature',
+        project: '__auto__',
+      }),
+    );
+  });
 });

@@ -33,7 +33,11 @@
 
 .button:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
+  background: var(--surface-raised);
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+  box-shadow: none;
+  opacity: 0.85;
 }
 
 .button[data-size='sm'] {
@@ -83,6 +87,24 @@
 }
 .button[data-variant='danger']:hover:not(:disabled) {
   background: var(--action-danger-bg-hover);
+}
+
+.button[data-variant='primary']:disabled,
+.button[data-variant='secondary']:disabled,
+.button[data-variant='danger']:disabled {
+  background: var(--surface-raised);
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+  box-shadow: none;
+  opacity: 0.85;
+}
+
+.button[data-variant='ghost']:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  box-shadow: none;
+  opacity: 0.75;
 }
 
 .buttonRow {
@@ -298,6 +320,7 @@
   margin: 0;
   max-height: 28rem;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-3);
   background: var(--surface-terminal);
   color: var(--text-terminal);
@@ -446,7 +469,52 @@
   align-items: end;
 }
 
-/* ---------- States ---------- */
+/* ---------- States & Skeleton ---------- */
+
+.skeletonGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.skeleton {
+  position: relative;
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-subtle);
+  animation:
+    skeletonHold 200ms step-end,
+    skeletonPulse 2.4s steps(4) 200ms infinite;
+}
+
+.skeleton[data-variant='line'] {
+  width: 100%;
+  height: 0.875rem;
+  border-radius: var(--radius-sm);
+  border-color: transparent;
+}
+
+.skeleton[data-variant='row'] {
+  width: 100%;
+  height: 2.375rem;
+}
+
+.skeleton[data-variant='card'] {
+  width: 100%;
+  min-height: 6.5rem;
+  border-radius: var(--radius-lg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: skeletonHold 200ms step-end;
+  }
+}
+
+:root[data-motion='reduced'] .skeleton {
+  animation: skeletonHold 200ms step-end;
+}
 
 .state {
   display: flex;
@@ -456,8 +524,36 @@
   padding: var(--space-3) 0;
 }
 
+.state[data-rich='true'] {
+  align-items: center;
+  text-align: center;
+  padding: var(--space-6) var(--space-5);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.stateIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--hearth-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  color: var(--accent-amber);
+  box-shadow: var(--hearth-bevel);
+  margin-bottom: var(--space-1);
+}
+
 .stateTitle {
   font-weight: 600;
+  color: var(--text-primary);
+}
+
+.stateAction {
+  margin-top: var(--space-2);
 }
 
 .state[data-tone='err'] {
@@ -515,6 +611,11 @@
   color: var(--text-primary);
   box-shadow: var(--hearth-glow), var(--shadow-raised);
   overflow: hidden;
+  transform-origin: center;
+}
+
+.dialog[open] {
+  animation: dialogScaleIn var(--duration-base) var(--ease-drawer);
 }
 
 .dialog[data-size='wide'] {
@@ -523,6 +624,8 @@
 
 .dialog::backdrop {
   background: var(--surface-overlay);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
 .dialogForm {
@@ -546,6 +649,7 @@
   min-height: 0;
   padding: var(--space-2) var(--space-5) var(--space-4);
   overflow: auto;
+  scrollbar-gutter: stable;
   color: var(--text-secondary);
 }
 

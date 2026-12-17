@@ -8,6 +8,7 @@
   inset: var(--topbar-height) 0 var(--statusbar-height) 0;
   z-index: calc(var(--z-dock) + 5);
   background: var(--surface-overlay);
+  backdrop-filter: blur(4px);
   display: flex;
   justify-content: flex-end;
   pointer-events: auto;
@@ -30,7 +31,8 @@
   height: 100%;
   background: var(--surface-panel);
   border-left: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-menu);
+  box-shadow: var(--shadow-raised);
+  animation: drawerSlideIn var(--duration-base) var(--ease-drawer) both;
   color: var(--text-primary);
   min-width: 0;
   min-height: 0;
@@ -194,6 +196,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-4);
   display: flex;
   flex-direction: column;
@@ -254,8 +257,106 @@
   justify-content: space-between;
   gap: var(--space-2);
   font-size: var(--text-2xs);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
+}
+
+.messageMetaActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.copyBtn {
+  padding: 1px 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.copyBtn:hover {
+  border-color: var(--hearth-border-strong);
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.codeBlockWrap {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  overflow: hidden;
+  margin: var(--space-1) 0;
+}
+
+.codeBlockHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 3px var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-chrome);
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+  color: var(--text-muted);
+}
+
+.codeBlockPre {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.deepLinkRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  padding-top: var(--space-1-5);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.deepLinkChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border: 1px solid var(--hearth-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.deepLinkChip:hover {
+  border-color: var(--hearth-border-strong);
+  background: var(--surface-selected);
+}
+
+.toolReceiptHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .userText {

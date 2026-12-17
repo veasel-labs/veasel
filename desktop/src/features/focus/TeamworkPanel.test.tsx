@@ -1095,7 +1095,7 @@ describe('FocusView and CommandPalette teamwork entrypoints', () => {
     window.dispatchEvent(new Event('atk:open-palette'));
     const filter = await screen.findByLabelText('Filter commands');
     await user.type(filter, 'teamwork');
-    await user.click(screen.getByRole('option', { name: /Start Teamwork \(\/teamwork\)/ }));
+    await user.click(screen.getByRole('option', { name: /Start Teamwork \(\/\s*teamwork\s*\)/ }));
 
     expect(await screen.findByRole('dialog', { name: 'New Teamwork Session' })).toBeInTheDocument();
   });

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, ErrorState, Field, LoadingState, Panel, Select, StatusBadge, TextInput } from '../../ui';
+import { Button, ErrorState, Field, Panel, Select, StatusBadge, TextInput } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import {
   getRuntimeSettings,
   updateRuntimeSettings,
@@ -214,7 +215,12 @@ export default function RuntimeControlsPanel() {
         ) : undefined
       }
     >
-      {runtimeSettings.isPending ? <LoadingState label="Loading runtime settings" /> : null}
+      {runtimeSettings.isPending ? (
+        <div className={styles.runtimeGrid}>
+          <Skeleton variant="card" label="Loading runtime settings…" />
+          <Skeleton variant="card" />
+        </div>
+      ) : null}
       {runtimeSettings.isError ? (
         <div className={styles.connectionState}>
           <ErrorState

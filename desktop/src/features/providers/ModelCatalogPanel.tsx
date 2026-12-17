@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, ErrorState, Field, LoadingState, Mono, Panel, Select, StatusBadge, TextInput } from '../../ui';
+import { Button, ErrorState, Field, Mono, Panel, Select, StatusBadge, TextInput } from '../../ui';
+import { Skeleton, Stack } from '../../ui/primitives';
 import {
   discoverProviderModels,
   filterModelProviders,
@@ -184,7 +185,15 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
         ) : undefined
       }
     >
-      {settingsQuery.isPending ? <LoadingState label="Loading full AI provider catalog" /> : null}
+      {settingsQuery.isPending ? (
+        <Stack>
+          <Skeleton variant="row" label="Loading full AI provider catalog…" />
+          <div className={styles.catalogSplit}>
+            <Skeleton variant="card" />
+            <Skeleton variant="card" />
+          </div>
+        </Stack>
+      ) : null}
       {settingsQuery.isError ? (
         <div className={styles.connectionState}>
           <ErrorState

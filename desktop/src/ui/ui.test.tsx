@@ -8,6 +8,7 @@ import {
   CommandReport,
   ConfirmAction,
   Dialog,
+  EmptyState,
   ErrorState,
   Field,
   Panel,
@@ -17,6 +18,7 @@ import {
   TextInput,
   useReceipts,
 } from './index';
+import { Skeleton } from './primitives';
 import { RECEIPT_DISMISS_MS } from './receipts';
 
 describe('Panel', () => {
@@ -44,6 +46,33 @@ describe('StatusBadge', () => {
   it('always states the status in words', () => {
     render(<StatusBadge tone="err" label="failed" />);
     expect(screen.getByText('failed')).toHaveAttribute('data-tone', 'err');
+  });
+});
+
+describe('Skeleton', () => {
+  it('renders line, card, and row variants with multi-line support', () => {
+    const { container, rerender } = render(<Skeleton variant="line" lines={3} label="Loading items" />);
+    expect(screen.getByRole('status')).toHaveTextContent('Loading items');
+    expect(container.querySelectorAll('[data-variant="line"]')).toHaveLength(3);
+
+    rerender(<Skeleton variant="card" lines={2} />);
+    expect(container.querySelectorAll('[data-variant="card"]')).toHaveLength(2);
+
+    rerender(<Skeleton variant="row" lines={4} />);
+    expect(container.querySelectorAll('[data-variant="row"]')).toHaveLength(4);
+  });
+});
+
+describe('EmptyState', () => {
+  it('supports optional icon and action alongside title and hint', () => {
+    render(
+      <EmptyState title="No active sessions" icon="focus" action={<Button variant="primary">Start session</Button>}>
+        <p>Create a session to begin.</p>
+      </EmptyState>,
+    );
+    expect(screen.getByText('No active sessions')).toBeInTheDocument();
+    expect(screen.getByText('Create a session to begin.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start session' })).toBeInTheDocument();
   });
 });
 

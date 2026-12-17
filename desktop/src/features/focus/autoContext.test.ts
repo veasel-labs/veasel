@@ -90,4 +90,15 @@ describe('autoContext', () => {
     expect(resolved.targetProject?.target).toBe(veaselProject.target);
     expect(resolved.label).toContain('Veasel (2 repos)');
   });
+
+  it('prefers full org/repo and leaf repo matches over shared org prefix in GitHub URLs', () => {
+    const resolved = resolveAutoContext({
+      task: 'Review https://github.com/veasel-labs/website/pull/1 and fix layout',
+      projects: [veaselProject, toolkitProject],
+      workspaceFallback,
+    });
+    expect(resolved.mode).toBe('auto-matched-repo');
+    expect(resolved.matchedRepoName).toBe('veasel-labs/website');
+    expect(resolved.targetProject?.target).toBe('/home/user/.local/share/veasel/repos/github.com/veasel-labs/website');
+  });
 });

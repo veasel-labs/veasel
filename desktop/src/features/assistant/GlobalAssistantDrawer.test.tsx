@@ -19,7 +19,7 @@ import type {
   VeaselAssistantState,
 } from '../../lib/api';
 import Shell from '../../shell/Shell';
-import type { FocusBridge } from '../../types/focus';
+import type { FocusBridge, FocusLiveUpdate } from '../../types/focus';
 
 const assistantMocks = vi.hoisted(() => {
   const focusStore = { current: null as FocusStore | null };
@@ -649,5 +649,129 @@ describe('GlobalAssistantDrawer', () => {
       },
       { timeout: 3500 },
     );
+  });
+
+  it('renders copy buttons on code blocks and tool receipts plus clickable project deep-link chips', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    assistantMocks.appendSessionTurns([
+      {
+        id: 21,
+        session_id: 'assistant-sess-1',
+        role: 'assistant',
+        content: 'Inspect HorneroOS build:\n```bash\nv test .\n```',
+        created_at: '2026-12-17T12:15:00Z',
+      },
+    ]);
+    assistantMocks.listAssistantActivity.mockResolvedValueOnce({
+      ok: true,
+      session_id: 'assistant-sess-1',
+      items: [
+        {
+          id: 9,
+          event_kind: 'tool',
+          title: 'Tool call: list_projects',
+          summary: '10 projects found',
+          detail: '{"count":10}',
+          created_at: '2026-12-17T12:15:01Z',
+        },
+      ],
+      has_more: false,
+      total_in_page: 1,
+    });
+
+    renderShell('#/focus');
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    const copyCodeBtn = await within(drawer).findByRole('button', { name: 'Copy bash block' });
+    await user.click(copyCodeBtn);
+    expect(writeText).toHaveBeenCalledWith('v test .');
+
+    const copyReceiptBtn = await within(drawer).findByRole('button', { name: 'Copy receipt list_projects' });
+    await user.click(copyReceiptBtn);
+    expect(writeText).toHaveBeenCalledWith('{"count":10}');
+
+    const deepLinkChip = await within(drawer).findByRole('button', { name: 'Open project: HorneroOS' });
+    await user.click(deepLinkChip);
+    await waitFor(() => {
+      expect(window.location.hash).toContain('/projects/hornero-os');
+    });
+  });
+
+  it('reactively updates session deep-link chips when focusStore threads change and cleans up CopyButton timer on unmount', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    let emitUpdate: ((event: FocusLiveUpdate) => void) | null = null;
+    const dynamicThreads = [
+      {
+        id: 'thread-alpha-99',
+        title: 'Alpha Thread',
+        workspace: '/ws',
+        projectName: 'veasel',
+        cwd: '/ws',
+        provider: 'claude' as const,
+        model: 'claude-sonnet',
+        resolvedModel: 'claude-sonnet',
+        permissionMode: 'ask' as const,
+        providerSessionId: null,
+        status: 'idle' as const,
+        createdAt: '2026-12-17T12:00:00Z',
+        updatedAt: '2026-12-17T12:00:00Z',
+        turns: 0,
+        lastError: null,
+        usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null },
+      },
+    ];
+    const bridge = noopFocusBridge();
+    bridge.listThreads = async () => [];
+    bridge.onUpdate = (listener) => {
+      emitUpdate = (ev) => listener(ev);
+      return () => {
+        emitUpdate = null;
+      };
+    };
+    assistantMocks.focusStore.current = new FocusStore(bridge);
+
+    assistantMocks.appendSessionTurns([
+      {
+        id: 31,
+        session_id: 'assistant-sess-1',
+        role: 'assistant',
+        content: 'Check thread-alpha-99:\n```ts\nconst x = 1;\n```',
+        created_at: '2026-12-17T12:20:00Z',
+      },
+    ]);
+
+    const view = renderShell('#/focus');
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    expect(within(drawer).queryByRole('button', { name: 'Open session: thread-alpha-99' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      emitUpdate?.({ kind: 'thread', thread: dynamicThreads[0]! });
+    });
+
+    expect(await within(drawer).findByRole('button', { name: 'Open session: thread-alpha-99' })).toBeInTheDocument();
+
+    const copyBtn = within(drawer).getByRole('button', { name: 'Copy ts block' });
+    await user.click(copyBtn);
+    expect(within(drawer).getByRole('button', { name: 'Copy ts block' })).toHaveTextContent('Copied');
+
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    view.unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
   });
 });

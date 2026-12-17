@@ -539,4 +539,51 @@ describe('ApiClient', () => {
       'POST /api/v1/gc',
     ]);
   });
+
+  it('calls typed Ops Board, Governance Budgets/Breakers, and Project Activity routes', async () => {
+    const api = client({ ok: true, issues: [], comments: [], policies: [], events: [], items: [] });
+    await api.listBoardIssues({ project_id: 'veasel', status: 'todo' });
+    await api.getBoardIssue('iss-1');
+    await api.createBoardIssue({ project_id: 'veasel', title: 'Wire Ops Board', priority: 'high' });
+    await api.updateBoardIssue('iss-1', { status: 'in_progress' });
+    await api.deleteBoardIssue('iss-1');
+    await api.listBoardIssueComments('iss-1');
+    await api.addBoardIssueComment('iss-1', { body: 'Ping @reviewer' });
+    await api.scheduleBoardIssueWakeup('iss-1', { wakeup_reason: 'follow_up' });
+    await api.listDueBoardWakeups({ project_id: 'veasel' });
+    await api.listGovernanceBudgets({ scope_kind: 'project', scope_id: 'veasel' });
+    await api.createGovernanceBudget({
+      scope_kind: 'project',
+      scope_id: 'veasel',
+      max_tokens: 100000,
+      max_usd_cents: 500,
+      action_on_trip: 'pause',
+    });
+    await api.updateGovernanceBudget({ id: 'pol-1', scope_kind: 'project', scope_id: 'veasel', enabled: false });
+    await api.deleteGovernanceBudget('pol-1');
+    await api.listGovernanceBreakers({ include_resolved: true });
+    await api.resolveGovernanceBreaker('brk-1');
+    await api.listProjectActivity('veasel', { event_kind: 'steer', limit: 25 });
+
+    expect(
+      calls.map((call) => `${call.init?.method} ${new URL(call.url).pathname}${new URL(call.url).search}`),
+    ).toEqual([
+      'GET /api/v1/board/issues?project_id=veasel&status=todo',
+      'GET /api/v1/board/issues/iss-1',
+      'POST /api/v1/board/issues',
+      'PATCH /api/v1/board/issues/iss-1',
+      'DELETE /api/v1/board/issues/iss-1',
+      'GET /api/v1/board/issues/iss-1/comments',
+      'POST /api/v1/board/issues/iss-1/comments',
+      'POST /api/v1/board/issues/iss-1/wakeup',
+      'GET /api/v1/board/wakeups/due?project_id=veasel',
+      'GET /api/v1/governance/budgets?scope_kind=project&scope_id=veasel',
+      'POST /api/v1/governance/budgets',
+      'PUT /api/v1/governance/budgets',
+      'DELETE /api/v1/governance/budgets?id=pol-1',
+      'GET /api/v1/governance/breakers?include_resolved=true',
+      'POST /api/v1/governance/breakers/brk-1/resolve',
+      'GET /api/v1/projects/veasel/activity?event_kind=steer&limit=25',
+    ]);
+  });
 });

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { useFocusBridge } from '../../data/focus';
 import {
   approveWorkspaceEdit,
@@ -15,8 +16,75 @@ import {
 } from '../../data/teamwork';
 import type { FocusGitChange } from '../../types/focus';
 import { Button } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
+import { tokenizeLine } from '../code/syntaxHighlight';
 import { buildSplitDiffRows, parseDiffHunks, resolveSessionFilePath } from './diffFileActions';
 import styles from './focus.module.css';
+
+function languageFromPath(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.') + 1) : '';
+  switch (ext) {
+    case 'v':
+      return 'V';
+    case 'ts':
+      return 'TypeScript';
+    case 'tsx':
+      return 'TSX';
+    case 'js':
+    case 'mjs':
+    case 'cjs':
+      return 'JavaScript';
+    case 'jsx':
+      return 'JSX';
+    case 'json':
+      return 'JSON';
+    case 'css':
+    case 'scss':
+      return 'CSS';
+    case 'md':
+    case 'mdx':
+      return 'Markdown';
+    case 'py':
+      return 'Python';
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+      return 'Shell';
+    case 'yaml':
+    case 'yml':
+      return 'YAML';
+    case 'toml':
+      return 'TOML';
+    case 'rs':
+      return 'Rust';
+    case 'go':
+      return 'Go';
+    default:
+      return 'Plain Text';
+  }
+}
+
+function HighlightedDiffText({ text, language, isDiffLine }: { text: string; language: string; isDiffLine: boolean }) {
+  if (!text) return null;
+  if (!isDiffLine || language === 'Plain Text') {
+    return <>{text}</>;
+  }
+  const hasPrefix = text.startsWith('+') || text.startsWith('-') || text.startsWith(' ');
+  const prefix = hasPrefix ? text.slice(0, 1) : '';
+  const body = hasPrefix ? text.slice(1) : text;
+  const tokens = tokenizeLine(body, language);
+  return (
+    <>
+      {prefix}
+      {tokens.map((tok, idx) => (
+        <span key={idx} className={styles.diffTok} data-tok={tok.kind}>
+          {tok.text}
+        </span>
+      ))}
+    </>
+  );
+}
 
 const STATE_LABEL: Record<string, string> = {
   M: 'modified',
@@ -128,6 +196,7 @@ export function DiffLines({
   onSelectLine?: (line: SelectedDiffLine) => void;
 }) {
   const lines = useMemo(() => buildUnifiedLineMeta(diff), [diff]);
+  const language = useMemo(() => languageFromPath(path), [path]);
   return (
     <pre className={styles.diffPreview} aria-label={`Changes to ${path}`}>
       {lines.map((entry) => {
@@ -137,6 +206,7 @@ export function DiffLines({
           selectedLine.path === path &&
           selectedLine.line === entry.lineNumber &&
           selectedLine.preview === entry.text;
+        const isCodeLine = !entry.isHeader;
         return onSelectLine ? (
           <div
             key={entry.index}
@@ -165,11 +235,13 @@ export function DiffLines({
             >
               {entry.isHeader ? '' : entry.lineNumber}
             </button>
-            <span className={styles.diffLineCode}>{entry.text}</span>
+            <span className={styles.diffLineCode}>
+              <HighlightedDiffText text={entry.text} language={language} isDiffLine={isCodeLine} />
+            </span>
           </div>
         ) : (
           <span key={entry.index} data-change={entry.change}>
-            {`${entry.text}\n`}
+            <HighlightedDiffText text={`${entry.text}\n`} language={language} isDiffLine={isCodeLine} />
           </span>
         );
       })}
@@ -190,6 +262,7 @@ function SplitDiffPreview({
 }) {
   const rows = useMemo(() => buildSplitDiffRows(diff), [diff]);
   const hunks = useMemo(() => parseDiffHunks(diff), [diff]);
+  const language = useMemo(() => languageFromPath(path), [path]);
   let currentHunk = hunks[0]?.patchText ?? diff;
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable diff region must be keyboard-reachable
@@ -239,12 +312,16 @@ function SplitDiffPreview({
                 >
                   {row.left.oldLine ?? ''}
                 </button>
-                <code>{row.left.text}</code>
+                <code>
+                  <HighlightedDiffText text={row.left.text} language={language} isDiffLine />
+                </code>
               </div>
             ) : (
               <div className={styles.splitDiffCell} data-change={row.left?.kind}>
                 <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
-                <code>{row.left?.text ?? ''}</code>
+                <code>
+                  <HighlightedDiffText text={row.left?.text ?? ''} language={language} isDiffLine />
+                </code>
               </div>
             )}
             {row.right && onSelectLine ? (
@@ -268,12 +345,16 @@ function SplitDiffPreview({
                 >
                   {row.right.newLine ?? ''}
                 </button>
-                <code>{row.right.text}</code>
+                <code>
+                  <HighlightedDiffText text={row.right.text} language={language} isDiffLine />
+                </code>
               </div>
             ) : (
               <div className={styles.splitDiffCell} data-change={row.right?.kind}>
                 <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>
-                <code>{row.right?.text ?? ''}</code>
+                <code>
+                  <HighlightedDiffText text={row.right?.text ?? ''} language={language} isDiffLine />
+                </code>
               </div>
             )}
           </div>
@@ -288,7 +369,15 @@ function SplitDiffPreview({
  * `workspace/git/changes` and `workspace/git/diff`), plus pending `WorkspaceEditProposal`s
  * awaiting user review and explicit Approve/Reject.
  */
-export function SessionChanges({ threadId, threadCwd }: { threadId: string; threadCwd?: string }) {
+export function SessionChanges({
+  threadId,
+  threadCwd,
+  projectId,
+}: {
+  threadId: string;
+  threadCwd?: string;
+  projectId?: string | null;
+}) {
   const bridge = useFocusBridge();
   const queryClient = useQueryClient();
   const baseUrl = useResolvedVeaselBackendUrl();
@@ -548,9 +637,9 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
 
   if (changes.isPending && pendingProposals.length === 0)
     return (
-      <p className={styles.quiet} role="status">
-        Reading working tree…
-      </p>
+      <div className={styles.changesSkeleton} aria-label="Reading working tree">
+        <Skeleton variant="row" lines={4} label="Reading working tree" />
+      </div>
     );
 
   if (changes.isError && pendingProposals.length === 0) {
@@ -562,9 +651,17 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
   }
 
   const gitChanges = changes.data?.changes ?? [];
+  const workbenchHeader = projectId ? (
+    <div className={styles.changesWorkbenchBar}>
+      <Link className={styles.worldToggleLink} to={`/projects/${encodeURIComponent(projectId)}`}>
+        Open in Project Workbench
+      </Link>
+    </div>
+  ) : null;
   if (gitChanges.length === 0) {
     return (
       <>
+        {workbenchHeader}
         {pendingSection}
         <p className={styles.quiet} role="status">
           No changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}.
@@ -576,20 +673,23 @@ export function SessionChanges({ threadId, threadCwd }: { threadId: string; thre
   const activeEntry = active ? gitChanges.find((entry) => entry.path === active.path) : undefined;
   return (
     <>
+      {workbenchHeader}
       {pendingSection}
       <section aria-label="Changes">
         <h2 className={styles.threadGroup}>Changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}</h2>
-        <ul>
+        <ul className={styles.changeFilesList}>
           {gitChanges.map((change) => (
             <li key={`${change.index}${change.worktree}${change.path}`}>
               <button
                 type="button"
-                className={styles.thread}
+                className={styles.changeFileRow}
                 aria-pressed={active?.path === change.path}
                 onClick={() => setSelected({ path: change.path, staged: change.worktree === ' ' })}
               >
-                <span className={styles.threadTitle}>{change.path}</span>
-                <span className={styles.threadMeta}>{describe(change)}</span>
+                <span className={styles.changeFilePath} title={change.path}>
+                  {change.path}
+                </span>
+                <span className={styles.changeFileStatus}>{describe(change)}</span>
               </button>
             </li>
           ))}

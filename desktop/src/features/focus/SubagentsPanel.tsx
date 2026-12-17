@@ -1,0 +1,216 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Link } from 'react-router';
+import { useFocusBridge } from '../../data/focus';
+import type { FocusSubagentRun } from '../../types/focus';
+import { Button, EmptyState, PixelIcon, StatusBadge, type Tone } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
+import styles from './focus.module.css';
+
+function subagentTone(status: string): Tone {
+  switch (status) {
+    case 'completed':
+      return 'ok';
+    case 'running':
+    case 'queued':
+      return 'info';
+    case 'cancelling':
+      return 'warn';
+    case 'failed':
+    case 'cancelled':
+      return 'err';
+    default:
+      return 'idle';
+  }
+}
+
+function isActiveSubagent(status: string): boolean {
+  return status === 'queued' || status === 'running' || status === 'cancelling';
+}
+
+export function SubagentsPanel({ threadId, onIntegrated }: { threadId: string; onIntegrated?: () => void }) {
+  const bridge = useFocusBridge();
+  const queryClient = useQueryClient();
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  const hasSubagentBridge = typeof bridge?.listSubagents === 'function';
+
+  const subagentsQuery = useQuery<FocusSubagentRun[]>({
+    queryKey: ['focus', 'subagents', threadId],
+    queryFn: async () => {
+      if (!bridge?.listSubagents) return [];
+      const res = await bridge.listSubagents(threadId);
+      // Fail silently on 404 / unsupported servers so E2E mocks stay clean.
+      if (!res.ok) return [];
+      return res.value;
+    },
+    enabled: hasSubagentBridge,
+    staleTime: 2_000,
+    retry: false,
+    refetchInterval: (query) => {
+      const list = query.state.data ?? [];
+      return list.some((run) => isActiveSubagent(run.status)) ? 3_000 : false;
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: async (runId: string) => {
+      if (!bridge?.cancelSubagent) throw new Error('Cancel subagent is unavailable.');
+      const res = await bridge.cancelSubagent(threadId, runId);
+      if (!res.ok) throw new Error(res.error);
+      return res.value;
+    },
+    onSuccess: async () => {
+      setActionError(null);
+      setActionSuccess('Subagent cancellation requested.');
+      await queryClient.invalidateQueries({ queryKey: ['focus', 'subagents', threadId] });
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : String(err));
+    },
+  });
+
+  const integrateMutation = useMutation({
+    mutationFn: async (runId: string) => {
+      if (!bridge?.integrateSubagent) throw new Error('Integrate subagent is unavailable.');
+      const res = await bridge.integrateSubagent(threadId, runId);
+      if (!res.ok) throw new Error(res.error);
+      return res.value;
+    },
+    onSuccess: async () => {
+      setActionError(null);
+      setActionSuccess('Changes prepared for review in Working tree.');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['focus', 'subagents', threadId] }),
+        queryClient.invalidateQueries({ queryKey: ['workspace-edits', threadId] }),
+        queryClient.invalidateQueries({ queryKey: ['focus', 'git', threadId] }),
+      ]);
+      onIntegrated?.();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : String(err));
+    },
+  });
+
+  const runs = subagentsQuery.data ?? [];
+
+  if (!hasSubagentBridge) {
+    return (
+      <EmptyState title="Subagents unavailable" icon="people">
+        Connect to the Veasel backend to inspect delegated child agent runs.
+      </EmptyState>
+    );
+  }
+
+  if (subagentsQuery.isPending) {
+    return (
+      <div className={styles.subagentsList} aria-label="Loading subagents">
+        <Skeleton variant="card" height={76} label="Loading subagents" />
+        <Skeleton variant="card" height={76} />
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.subagentsPanel}>
+      <div className={styles.subagentsHeader}>
+        <h2 className={styles.threadGroup}>Subagents ({runs.length})</h2>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => void subagentsQuery.refetch()}
+          disabled={subagentsQuery.isFetching}
+        >
+          <PixelIcon name="refresh" size={12} />
+          Refresh
+        </Button>
+      </div>
+
+      {actionError ? (
+        <p className={styles.proposalError} role="alert">
+          {actionError}
+        </p>
+      ) : null}
+      {actionSuccess ? (
+        <p className={styles.diffFeedback} role="status">
+          {actionSuccess}
+        </p>
+      ) : null}
+
+      {runs.length === 0 ? (
+        <EmptyState title="No delegated subagents yet" icon="people">
+          Child runs spawned by this session or Teamwork appear here with live status, model, and merge controls.
+        </EmptyState>
+      ) : (
+        <ul className={styles.subagentsList}>
+          {runs.map((run) => {
+            const active = isActiveSubagent(run.status);
+            const canCancel = active && !run.cancel_requested && typeof bridge?.cancelSubagent === 'function';
+            const canIntegrate =
+              run.status === 'completed' && !run.outcome_claimed && typeof bridge?.integrateSubagent === 'function';
+            const modelLabel = run.model || run.target_model || run.provider || run.target_provider;
+            return (
+              <li key={run.id} className={styles.subagentCard} data-status={run.status}>
+                <div className={styles.subagentHead}>
+                  <div className={styles.subagentTitleWrap}>
+                    <strong className={styles.subagentAgent}>{run.agent_id}</strong>
+                    {modelLabel ? <span className={styles.subagentModel}>{modelLabel}</span> : null}
+                  </div>
+                  <StatusBadge tone={subagentTone(run.status)} label={run.status} live={active} />
+                </div>
+                <p className={styles.subagentTask}>{run.task || run.requested_title || run.id}</p>
+                {run.error ? (
+                  <p className={styles.proposalError} role="alert">
+                    {run.error}
+                  </p>
+                ) : run.result ? (
+                  <p className={styles.subagentResult}>{run.result}</p>
+                ) : null}
+                <div className={styles.subagentFooter}>
+                  <span className={styles.subagentMeta}>
+                    {run.usage_reported
+                      ? `${run.input_tokens + run.output_tokens} tok`
+                      : run.workspace_ready
+                        ? 'Isolated worktree'
+                        : `Depth ${run.depth}`}
+                  </span>
+                  <div className={styles.subagentActions}>
+                    {run.child_session_id ? (
+                      <Link
+                        className={styles.worldToggleLink}
+                        to={`/focus?thread=${encodeURIComponent(run.child_session_id)}`}
+                      >
+                        Open session
+                      </Link>
+                    ) : null}
+                    {canCancel ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={cancelMutation.isPending}
+                        onClick={() => cancelMutation.mutate(run.id)}
+                      >
+                        Cancel
+                      </Button>
+                    ) : null}
+                    {canIntegrate ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={integrateMutation.isPending}
+                        onClick={() => integrateMutation.mutate(run.id)}
+                      >
+                        Integrate
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}

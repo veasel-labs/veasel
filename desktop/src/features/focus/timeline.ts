@@ -31,6 +31,8 @@ export interface ToolItem {
   state: ToolState;
   output: string;
   truncated: boolean;
+  startedAt?: string;
+  durationMs?: number | null;
   approval: {
     requestId: string;
     state: 'pending' | FocusApprovalDecision;
@@ -135,6 +137,8 @@ export function buildTimeline(
           state: 'running',
           output: '',
           truncated: false,
+          startedAt: event.at,
+          durationMs: null,
           approval: null,
           children: [],
         };
@@ -150,6 +154,13 @@ export function buildTimeline(
         item.output = event.output;
         item.truncated = event.truncated;
         item.state = item.approval?.state === 'deny' ? 'denied' : event.ok ? 'ok' : 'failed';
+        if (item.startedAt && event.at) {
+          const startMs = Date.parse(item.startedAt);
+          const endMs = Date.parse(event.at);
+          if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+            item.durationMs = endMs - startMs;
+          }
+        }
         break;
       }
       case 'approval.requested': {

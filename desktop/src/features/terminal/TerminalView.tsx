@@ -1,6 +1,7 @@
 import { useTerminalSessions } from '../../data/terminal';
 import { displayLocationName } from '../../shell/sessionContext';
-import { Button, EmptyState, LoadingState, Mono, PageHeader, Panel, StatusBadge, Table } from '../../ui';
+import { Button, EmptyState, Mono, PageHeader, Panel, Stack, StatusBadge, Table } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import { sessionState } from './sessionState';
 import styles from './terminal.module.css';
 
@@ -16,7 +17,7 @@ export default function TerminalView() {
       <>
         <PageHeader eyebrow="Terminal" title="Terminal" />
         <Panel title="Unavailable in the browser">
-          <EmptyState title="Interactive terminals need the Desktop app.">
+          <EmptyState icon="terminal" title="Interactive terminals need the Desktop app.">
             They run through the native PTY host in Veasel Desktop. Start Desktop with <code>pnpm dev:desktop</code>.
           </EmptyState>
         </Panel>
@@ -37,10 +38,24 @@ export default function TerminalView() {
         }
       />
       {loading ? (
-        <LoadingState label="Listing sessions" />
+        <Panel title="Open sessions">
+          <Stack>
+            <Skeleton variant="row" label="Listing sessions…" />
+            <Skeleton variant="row" />
+            <Skeleton variant="row" />
+          </Stack>
+        </Panel>
       ) : sessions.length === 0 ? (
         <Panel title="No sessions">
-          <EmptyState title="No terminal is open.">
+          <EmptyState
+            icon="terminal"
+            title="No terminal is open."
+            action={
+              <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
+                New session
+              </Button>
+            }
+          >
             Open a session to run a shell or an agent CLI with full interactive input.
           </EmptyState>
         </Panel>

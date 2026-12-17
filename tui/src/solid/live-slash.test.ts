@@ -220,4 +220,21 @@ describe("resolveLiveSlash", () => {
       "/teamwork --no-interview",
     ])
   })
+
+  test("routes /steer and /board commands and exposes slash suggestions", () => {
+    expect(resolveLiveSlash("/steer")).toEqual({ kind: "steer", directive: "" })
+    expect(resolveLiveSlash("/steer   focus on unit tests  ")).toEqual({
+      kind: "steer",
+      directive: "focus on unit tests",
+    })
+    expect(resolveLiveSlash("/steerer")).toEqual({ kind: "unknown", command: "/steerer" })
+
+    expect(resolveLiveSlash("/board")).toEqual({ kind: "board", projectId: undefined })
+    expect(resolveLiveSlash("/board   ")).toEqual({ kind: "board", projectId: undefined })
+    expect(resolveLiveSlash("/board veasel-core")).toEqual({ kind: "board", projectId: "veasel-core" })
+    expect(resolveLiveSlash("/boards")).toEqual({ kind: "unknown", command: "/boards" })
+
+    expect(slashSuggestions("/steer").map((item) => item.name)).toEqual(["/steer"])
+    expect(slashSuggestions("/board").map((item) => item.name)).toEqual(["/board"])
+  })
 })

@@ -1205,6 +1205,66 @@ function LiveAppShell(props: LiveAppProps) {
     }
   }
 
+  const openLiveBoard = async (projectId?: string) => {
+    setComposerFocused(false)
+    try {
+      const res = await props.api.listBoardIssues(projectId)
+      const issues = Array.isArray(res.issues) ? res.issues : []
+      if (issues.length === 0) {
+        openDialogAlert(dialog, {
+          title: projectId ? `Ops Board · ${projectId}` : "Ops Board",
+          message: projectId
+            ? `No board issues found for project "${projectId}".`
+            : "No board issues found. Create issues in Desktop Mission Control -> Ops Board or via /v1/board/issues.",
+          onConfirm: () => setComposerFocused(true),
+        })
+        return
+      }
+      openDialogSelect(dialog, {
+        title: projectId ? `Ops Board · ${projectId} (${issues.length})` : `Ops Board (${issues.length})`,
+        placeholder: "Filter issues by title, status, priority, or project…",
+        dismissOnSelect: false,
+        options: issues.map((issue) => ({
+          title: `[${issue.status}] ${issue.title}`,
+          value: issue.id,
+          category: issue.project_id || "global",
+          description: `${issue.priority.toUpperCase()}${issue.assignee_preset_id ? ` · @${issue.assignee_preset_id}` : ""}${issue.wakeup_at ? ` · wakeup ${issue.wakeup_at}` : ""}`,
+          searchText: `${issue.id} ${issue.title} ${issue.status} ${issue.priority} ${issue.project_id} ${issue.assignee_preset_id}`,
+        })),
+        onSelect: (option) => {
+          const issue = issues.find((item) => item.id === option.value)
+          if (!issue) {
+            dialog.clear()
+            setComposerFocused(true)
+            return
+          }
+          const details = [
+            `ID: ${issue.id}`,
+            `Project: ${issue.project_id || "(none)"}`,
+            `Status: ${issue.status}  ·  Priority: ${issue.priority}`,
+            issue.assignee_preset_id ? `Assignee: @${issue.assignee_preset_id}` : undefined,
+            issue.linked_session_id ? `Linked session: ${issue.linked_session_id}` : undefined,
+            issue.wakeup_at
+              ? `Wakeup: ${issue.wakeup_at}${issue.wakeup_reason ? ` (${issue.wakeup_reason})` : ""}`
+              : undefined,
+            issue.body ? `\n${issue.body}` : undefined,
+          ]
+            .filter(Boolean)
+            .join("\n")
+          openDialogAlert(dialog, {
+            title: issue.title,
+            message: details,
+            onConfirm: () => setComposerFocused(true),
+          })
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "Could not load Ops Board", "Ops Board")
+      setComposerFocused(true)
+    }
+  }
+
   const openLiveAttention = async (kindFilter = "") => {
     setComposerFocused(false)
     const dir = directory()
@@ -2634,6 +2694,48 @@ function LiveAppShell(props: LiveAppProps) {
     }
   }
 
+  const steerCurrentSession = async (rawDirective: string) => {
+    const sessionId = activeSessionId()
+    if (!sessionId) {
+      openDialogAlert(dialog, {
+        title: "Session required",
+        message: "Open a session first, then use /steer <directive>.",
+        onConfirm: () => setComposerFocused(true),
+      })
+      return
+    }
+    const directive = rawDirective.trim()
+    if (!directive) {
+      setComposerFocused(false)
+      openDialogPrompt(dialog, {
+        title: "Steer active session",
+        description: "Send a high-priority directive to guide the active or next turn.",
+        placeholder: "Focus on fixing the failing test first…",
+        confirmLabel: "Send steer",
+        onConfirm: (value) => {
+          if (value.trim()) void steerCurrentSession(value)
+          else setComposerFocused(true)
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+      return
+    }
+    try {
+      const res = await props.api.steerSession(sessionId, directive)
+      const delivery = res.supports_mid_run_steer ? "mid-run steer queued" : "queued for next turn"
+      toast.success(`Steer accepted (${delivery} · ${res.pending_count} pending)`, "Steer")
+      setComposerFocused(true)
+    } catch (error) {
+      noteError(
+        "sessions.steer",
+        `could not send steer directive  ·  ${error instanceof Error ? error.message : "request failed"}`,
+        sessionId,
+        "Steer failed",
+      )
+      setComposerFocused(true)
+    }
+  }
+
   const finishTurn = async (sessionId: string, completion: SessionTurnCompletion) => {
     const operationId = completion.operation_id
     if (!operationId || handledCompletions.has(operationId)) return
@@ -3049,6 +3151,14 @@ function LiveAppShell(props: LiveAppProps) {
       case "fork":
         dismissHomeComposer()
         void forkCurrentSession()
+        return
+      case "steer":
+        dismissHomeComposer()
+        void steerCurrentSession(action.directive)
+        return
+      case "board":
+        dismissHomeComposer()
+        void openLiveBoard(action.projectId)
         return
       case "unsupported":
         openDialogAlert(dialog, {

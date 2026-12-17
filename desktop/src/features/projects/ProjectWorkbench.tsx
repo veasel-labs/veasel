@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router';
 import { requireClient, useBackend } from '../../data/backend';
+import { useBoardIssues } from '../../data/board';
 import {
   useProjectGitCommit,
   useProjectGitDiff,
@@ -12,7 +13,12 @@ import {
   useProjectGitUnstage,
 } from '../../data/projects';
 import { useAttentionFeed, useFeedbackList, useProjectArtifacts, useProjectDetail } from '../../data/unified';
-import { type ArtifactKind, type ArtifactRecord, type FeedbackItemRecord } from '../../lib/api';
+import {
+  type ArtifactKind,
+  type ArtifactRecord,
+  type FeedbackItemRecord,
+  type ProjectActivityPage,
+} from '../../lib/api';
 import { qk } from '../../lib/query/keys';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
@@ -22,7 +28,6 @@ import {
   ErrorState,
   Field,
   KeyValue,
-  LoadingState,
   PageHeader,
   Panel,
   Select,
@@ -32,6 +37,8 @@ import {
   useReceipts,
   type Tone,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
+import { parseUnifiedDiff } from '../code/syntaxHighlight';
 import CreativeView, { isPxlSourceFile } from '../creative/CreativeView';
 import SocialView from '../social/SocialView';
 import styles from './projects.module.css';
@@ -73,6 +80,24 @@ function previewMediaKind(mime: string, relPath: string): 'image' | 'video' | 'a
   return 'other';
 }
 
+function ColoredDiffViewer({ diff }: { diff: string }) {
+  const lines = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  if (!diff.trim() || lines.length === 0) {
+    return <pre className={styles.diffPre}>(no diff output)</pre>;
+  }
+  return (
+    <div className={styles.diffSurface} role="region" aria-label="Unified diff output">
+      {lines.map((line, index) => (
+        <div key={index} className={styles.diffLine} data-kind={line.kind}>
+          <span className={styles.diffLineNum}>{line.oldLine ?? ''}</span>
+          <span className={styles.diffLineNum}>{line.newLine ?? ''}</span>
+          <span className={styles.diffLineText}>{line.text || ' '}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function ProjectWorkbench() {
   const { id = '' } = useParams();
   const projectId = decodeURIComponent(id);
@@ -90,6 +115,22 @@ export default function ProjectWorkbench() {
 
   const attentionQuery = useAttentionFeed({ project_id: projectId, status: 'pending' });
   const attentionItems = attentionQuery.data?.items ?? [];
+
+  const hasListProjectActivity = typeof client?.listProjectActivity === 'function';
+  const activityQuery = useQuery<ProjectActivityPage>({
+    queryKey: qk.projects.activity(projectId),
+    queryFn: () => requireClient(client).listProjectActivity(projectId, { limit: 10 }),
+    enabled: client !== null && hasListProjectActivity && projectId.trim().length > 0 && tab === 'overview',
+    staleTime: 5_000,
+    retry: false,
+  });
+  const activityItems = activityQuery.data?.items ?? [];
+
+  const boardIssuesQuery = useBoardIssues({
+    project_id: projectId,
+    enabled: typeof client?.listBoardIssues === 'function' && projectId.trim().length > 0 && tab === 'overview',
+  });
+  const boardIssues = boardIssuesQuery.data?.issues ?? [];
 
   // --- Engineering git tab ---
   const repositories = project?.repositories ?? [];
@@ -366,7 +407,14 @@ export default function ProjectWorkbench() {
     setNativeNotice(`Native open requires Veasel Desktop (${targetPath}).`);
   };
 
-  if (detailQuery.isPending) return <LoadingState label={`Loading project ${projectId}`} />;
+  if (detailQuery.isPending) {
+    return (
+      <div className={styles.projects}>
+        <Skeleton variant="line" width="35%" height={24} label={`Loading project ${projectId}`} />
+        <Skeleton variant="card" height={140} />
+      </div>
+    );
+  }
   if (detailQuery.isError || !project) {
     return (
       <div className={styles.projects}>
@@ -556,6 +604,76 @@ export default function ProjectWorkbench() {
               )}
             </Panel>
           </div>
+
+          <Panel
+            title="Project Activity & Board"
+            meta={`${activityItems.length} recent event(s) · ${boardIssues.length} board issue(s)`}
+            actions={
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => navigate(href('/mission-control', { tab: 'board' }))}
+              >
+                Open Ops Board
+              </Button>
+            }
+          >
+            <div className={styles.columns}>
+              <div className={styles.list}>
+                <span className={styles.meta}>Recent Activity Replay</span>
+                {activityQuery.isLoading ? (
+                  <Skeleton variant="row" />
+                ) : activityItems.length === 0 ? (
+                  <EmptyState title="No activity replay entries recorded for this project yet." />
+                ) : (
+                  <ul className={styles.list}>
+                    {activityItems.slice(0, 6).map((item) => (
+                      <li key={item.id} className={styles.card}>
+                        <div className={styles.cardHeader}>
+                          <strong>{item.title}</strong>
+                          <StatusBadge tone="info" label={item.event_kind} />
+                        </div>
+                        {item.summary ? <p className={styles.notice}>{item.summary}</p> : null}
+                        <span className={styles.meta}>{item.created_at}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className={styles.list}>
+                <span className={styles.meta}>Project Board Issues</span>
+                {boardIssuesQuery.isLoading ? (
+                  <Skeleton variant="row" />
+                ) : boardIssues.length === 0 ? (
+                  <EmptyState title="No board issues linked to this project yet." />
+                ) : (
+                  <ul className={styles.list}>
+                    {boardIssues.slice(0, 6).map((issue) => (
+                      <li key={issue.id} className={styles.card}>
+                        <div className={styles.cardHeader}>
+                          <strong>{issue.title}</strong>
+                          <ButtonRow>
+                            <StatusBadge tone={statusTone(issue.status)} label={issue.status.replace('_', ' ')} />
+                            <StatusBadge
+                              tone={issue.priority === 'urgent' || issue.priority === 'high' ? 'warn' : 'idle'}
+                              label={issue.priority}
+                            />
+                          </ButtonRow>
+                        </div>
+                        <div className={styles.splitMetaRow}>
+                          <span className={styles.meta}>
+                            {issue.assignee_preset_id ? `@${issue.assignee_preset_id}` : 'Unassigned'}
+                          </span>
+                          {issue.wakeup_at ? <StatusBadge tone="info" label="Wakeup" live /> : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </Panel>
         </Stack>
       ) : null}
 
@@ -609,7 +727,7 @@ export default function ProjectWorkbench() {
                     </Button>
                   }
                 >
-                  {gitStatusQuery.isPending ? <LoadingState label="Reading git status" /> : null}
+                  {gitStatusQuery.isPending ? <Skeleton variant="row" label="Reading git status" /> : null}
                   {gitStatusQuery.isError ? (
                     <ErrorState
                       title="Could not read git status"
@@ -703,7 +821,7 @@ export default function ProjectWorkbench() {
                   title={`Recent Commits (${selectedRepo || project.name})`}
                   meta={`${gitLogQuery.data?.commits?.length ?? 0} commits`}
                 >
-                  {gitLogQuery.isPending ? <LoadingState label="Reading git log" /> : null}
+                  {gitLogQuery.isPending ? <Skeleton variant="row" label="Reading git log" /> : null}
                   {gitLogQuery.isError ? (
                     <ErrorState
                       title="Could not read git log"
@@ -748,7 +866,7 @@ export default function ProjectWorkbench() {
               >
                 {selectedCommitHash ? (
                   gitShowQuery.isPending ? (
-                    <LoadingState label="Loading commit diff" />
+                    <Skeleton variant="card" height={120} label="Loading commit diff" />
                   ) : gitShowQuery.isError ? (
                     <ErrorState
                       title="Could not load commit diff"
@@ -756,11 +874,11 @@ export default function ProjectWorkbench() {
                       onRetry={() => void gitShowQuery.refetch()}
                     />
                   ) : (
-                    <pre className={styles.diffPre}>{gitShowQuery.data?.diff || '(no diff output)'}</pre>
+                    <ColoredDiffViewer diff={gitShowQuery.data?.diff || ''} />
                   )
                 ) : diffPath ? (
                   diffQuery.isPending ? (
-                    <LoadingState label="Loading file diff" />
+                    <Skeleton variant="card" height={120} label="Loading file diff" />
                   ) : diffQuery.isError ? (
                     <ErrorState
                       title="Could not load file diff"
@@ -768,7 +886,7 @@ export default function ProjectWorkbench() {
                       onRetry={() => void diffQuery.refetch()}
                     />
                   ) : (
-                    <pre className={styles.diffPre}>{diffQuery.data?.diff || '(no diff output)'}</pre>
+                    <ColoredDiffViewer diff={diffQuery.data?.diff || ''} />
                   )
                 ) : (
                   <EmptyState title="Select a changed file or commit to inspect diff." />
@@ -834,7 +952,7 @@ export default function ProjectWorkbench() {
                   </Field>
 
                   {projectMemoriesQuery.isPending ? (
-                    <LoadingState label="Loading project memories" />
+                    <Skeleton variant="row" label="Loading project memories" />
                   ) : (projectMemoriesQuery.data?.memories ?? []).length === 0 ? (
                     <EmptyState
                       title={

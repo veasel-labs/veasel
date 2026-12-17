@@ -1943,6 +1943,9 @@ export interface AssistantActivityEntry {
   summary: string;
   detail?: string;
   detail_json?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost_usd?: number;
   created_at: string;
 }
 
@@ -1956,6 +1959,19 @@ export interface AssistantActivityPage {
   total_in_page: number;
 }
 
+export type ProjectActivityEntry = AssistantActivityEntry;
+export type ProjectActivityPage = AssistantActivityPage;
+
+export interface ProjectActivityQuery {
+  session_id?: string;
+  person_id?: string;
+  issue_id?: string;
+  event_kind?: string;
+  after?: number;
+  before?: number;
+  limit?: number;
+}
+
 export interface AssistantSessionOperation {
   id: string;
   session_id: string;
@@ -1967,4 +1983,175 @@ export interface AssistantSessionOperation {
   outcome_summary?: string;
   created_at?: string;
   updated_at?: string;
+}
+
+// --- Ops Kanban Board (/api/v1/board/*) ---
+
+export type BoardIssueStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled';
+
+export type BoardIssuePriority = 'low' | 'medium' | 'high' | 'urgent' | 'p0' | 'p1' | 'p2' | 'p3';
+
+export type BoardIssueAuthorKind = 'human' | 'agent' | 'system';
+
+export interface BoardIssue {
+  id: string;
+  project_id: string;
+  title: string;
+  body: string;
+  status: BoardIssueStatus | string;
+  priority: BoardIssuePriority | string;
+  assignee_preset_id: string;
+  linked_session_id: string;
+  wakeup_at: string;
+  wakeup_reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BoardIssueComment {
+  id: string;
+  issue_id: string;
+  author_kind: BoardIssueAuthorKind | string;
+  author_id: string;
+  body: string;
+  mentions: string[];
+  created_at: string;
+}
+
+export interface CreateBoardIssueInput {
+  project_id: string;
+  title: string;
+  body?: string;
+  status?: BoardIssueStatus | string;
+  priority?: BoardIssuePriority | string;
+  assignee_preset_id?: string;
+  linked_session_id?: string;
+  wakeup_at?: string;
+  wakeup_reason?: string;
+}
+
+export interface BoardIssuePatch {
+  project_id?: string;
+  title?: string;
+  body?: string;
+  status?: BoardIssueStatus | string;
+  priority?: BoardIssuePriority | string;
+  assignee_preset_id?: string;
+  linked_session_id?: string;
+  wakeup_at?: string;
+  wakeup_reason?: string;
+}
+
+export interface CreateBoardIssueCommentInput {
+  author_kind?: BoardIssueAuthorKind | string;
+  author_id?: string;
+  body: string;
+}
+
+export interface ScheduleBoardIssueWakeupInput {
+  wakeup_at?: string;
+  wakeup_reason?: string;
+}
+
+export interface BoardIssuesResponse {
+  ok: boolean;
+  issues: BoardIssue[];
+}
+
+export interface BoardIssueResponse {
+  ok: boolean;
+  issue: BoardIssue;
+  wakeup_triggered?: boolean;
+}
+
+export interface BoardIssueDeleteResponse {
+  ok: boolean;
+  deleted: boolean;
+  id: string;
+}
+
+export interface BoardIssueCommentsResponse {
+  ok: boolean;
+  issue_id: string;
+  comments: BoardIssueComment[];
+}
+
+export interface BoardIssueCommentResponse {
+  ok: boolean;
+  comment: BoardIssueComment;
+  wakeup_triggered?: boolean;
+}
+
+export interface BoardWakeupsResponse {
+  ok: boolean;
+  wakeups: BoardIssue[];
+}
+
+// --- Governance Budgets & Behavioral Circuit Breakers (/api/v1/governance/*) ---
+
+export type BudgetScopeKind = 'global' | 'project' | 'preset' | 'session';
+
+export type BreakerActionOnTrip = 'escalate_ask' | 'pause' | 'abort';
+
+export interface BudgetPolicy {
+  id: string;
+  scope_kind: BudgetScopeKind | string;
+  scope_id: string;
+  max_tokens: number;
+  max_usd_cents: number;
+  max_consecutive_errors: number;
+  max_identical_tool_calls: number;
+  action_on_trip: BreakerActionOnTrip | string;
+  enabled: boolean;
+  updated_at: string;
+}
+
+export interface BudgetPolicyInput {
+  id?: string;
+  scope_kind: BudgetScopeKind | string;
+  scope_id?: string;
+  max_tokens?: number;
+  max_usd_cents?: number;
+  max_consecutive_errors?: number;
+  max_identical_tool_calls?: number;
+  action_on_trip?: BreakerActionOnTrip | string;
+  enabled?: boolean;
+}
+
+export interface CircuitBreakerEvent {
+  id: string;
+  session_id: string;
+  project_id: string;
+  preset_id: string;
+  reason: string;
+  detail: string;
+  action_taken: BreakerActionOnTrip | string;
+  resolved: boolean;
+  created_at: string;
+}
+
+export interface GovernanceBudgetsResponse {
+  ok: boolean;
+  policies: BudgetPolicy[];
+}
+
+export interface GovernanceBudgetResponse {
+  ok: boolean;
+  policy: BudgetPolicy;
+}
+
+export interface GovernanceBudgetDeleteResponse {
+  ok: boolean;
+  deleted: boolean;
+  id: string;
+}
+
+export interface GovernanceBreakersResponse {
+  ok: boolean;
+  events: CircuitBreakerEvent[];
+}
+
+export interface GovernanceBreakerEventResponse {
+  ok: boolean;
+  event: CircuitBreakerEvent;
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Button, StatusBadge } from '../../ui';
+import { Skeleton, Stack } from '../../ui/primitives';
 import styles from './code.module.css';
 
 export interface ParsedDiffLine {
@@ -396,8 +397,15 @@ export function HunkStagingPanel({
 
   if (loading) {
     return (
-      <div className={styles.diffEmpty} role="status">
-        Loading {staged ? 'staged' : 'working-tree'} hunks for {path}…
+      <div className={styles.diffEmpty}>
+        <Stack>
+          <Skeleton
+            variant="card"
+            width="28rem"
+            label={`Loading ${staged ? 'staged' : 'working-tree'} hunks for ${path}…`}
+          />
+          <Skeleton variant="card" width="28rem" />
+        </Stack>
       </div>
     );
   }

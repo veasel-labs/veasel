@@ -1,6 +1,7 @@
 import { DESTINATIONS, type DestinationPath } from './destinations';
 
 export type CommandGroup = 'Go' | 'Session' | 'Appearance' | 'Help';
+export type CommandMode = 'all' | 'actions' | 'threads';
 
 export type PaletteAction =
   | { type: 'navigate'; path: DestinationPath }
@@ -16,6 +17,12 @@ export type PaletteAction =
       type: 'session';
       intent: 'new-terminal' | 'start-teamwork' | 'find-in-thread' | 'restart-backend' | 'open-studio-wizard';
     }
+  | { type: 'code-quick-open' }
+  | { type: 'toggle-focus-rail' }
+  | { type: 'cycle-chat-width' }
+  | { type: 'toggle-diff-scheme' }
+  | { type: 'toggle-contrast' }
+  | { type: 'toggle-sound' }
   | { type: 'theme'; theme: 'meadow' | 'dusk' | 'system' }
   | { type: 'help'; intent: 'shortcuts' };
 
@@ -29,18 +36,51 @@ export interface PaletteCommand {
   action: PaletteAction;
 }
 
+export interface ChordDestination {
+  key: string;
+  path: DestinationPath;
+  label: string;
+}
+
+export const CHORD_DESTINATIONS: readonly ChordDestination[] = [
+  { key: 'f', path: '/focus', label: 'Focus' },
+  { key: 'p', path: '/projects', label: 'Projects' },
+  { key: 'a', path: '/assistant', label: 'Assistant' },
+  { key: 'c', path: '/code', label: 'Code' },
+  { key: 'm', path: '/mission-control', label: 'Mission Control' },
+  { key: 'w', path: '/world', label: 'World' },
+  { key: 's', path: '/studios', label: 'Studios' },
+  { key: 'e', path: '/people', label: 'People' },
+  { key: 'r', path: '/providers', label: 'Providers' },
+  { key: 'l', path: '/library', label: 'Library' },
+  { key: 't', path: '/terminal', label: 'Terminal' },
+];
+
 export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
-  ...DESTINATIONS.map<PaletteCommand>((destination) => ({
-    id: `go:${destination.path}`,
-    group: 'Go' as const,
-    title: destination.path === '/assistant' ? 'Go to Veasel Assistant' : `Go to ${destination.label}`,
-    hint: destination.question,
-    keywords:
-      destination.path === '/assistant'
-        ? [destination.label, destination.path.slice(1), 'veasel', 'manage', 'management']
-        : [destination.label, destination.path.slice(1)],
-    action: { type: 'navigate', path: destination.path },
-  })),
+  ...DESTINATIONS.map<PaletteCommand>((destination) => {
+    const chord = CHORD_DESTINATIONS.find((item) => item.path === destination.path);
+    return {
+      id: `go:${destination.path}`,
+      group: 'Go' as const,
+      title: destination.path === '/assistant' ? 'Go to Veasel Assistant' : `Go to ${destination.label}`,
+      hint: destination.question,
+      keys: chord ? ['g', chord.key] : undefined,
+      keywords:
+        destination.path === '/assistant'
+          ? [destination.label, destination.path.slice(1), 'veasel', 'manage', 'management']
+          : [destination.label, destination.path.slice(1)],
+      action: { type: 'navigate', path: destination.path },
+    };
+  }),
+  {
+    id: 'code:quick-open',
+    group: 'Go',
+    title: 'Go to file in Code Quick-Open',
+    hint: 'Open Code Workbench and jump directly to a workspace file',
+    keys: ['Ctrl', 'P'],
+    keywords: ['code', 'file', 'quick', 'open', 'fuzzy', 'search'],
+    action: { type: 'code-quick-open' },
+  },
   {
     id: 'assistant:toggle',
     group: 'Session',
@@ -58,6 +98,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     keys: ['Alt', 'W'],
     keywords: ['world', 'focus', 'toggle', 'switch'],
     action: { type: 'toggle-world-focus' },
+  },
+  {
+    id: 'focus:toggle-rail',
+    group: 'Session',
+    title: 'Toggle Focus thread rail',
+    hint: 'Show or collapse the Focus sessions sidebar',
+    keys: ['Ctrl', 'B'],
+    keywords: ['focus', 'sidebar', 'rail', 'threads', 'collapse'],
+    action: { type: 'toggle-focus-rail' },
   },
   {
     id: 'go:world-memory',
@@ -135,15 +184,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
   {
     id: 'appearance:meadow',
     group: 'Appearance',
-    title: 'Use Meadow theme',
-    keywords: ['light', 'theme'],
+    title: 'Use Meadow (Daylight) theme',
+    keywords: ['light', 'theme', 'daylight', 'meadow'],
     action: { type: 'theme', theme: 'meadow' },
   },
   {
     id: 'appearance:dusk',
     group: 'Appearance',
-    title: 'Use Dusk theme',
-    keywords: ['dark', 'theme'],
+    title: 'Use Dusk (Obsidian) theme',
+    keywords: ['dark', 'theme', 'obsidian', 'dusk'],
     action: { type: 'theme', theme: 'dusk' },
   },
   {
@@ -152,6 +201,39 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     title: 'Use System theme',
     keywords: ['auto', 'theme'],
     action: { type: 'theme', theme: 'system' },
+  },
+  {
+    id: 'appearance:chat-width-cycle',
+    group: 'Appearance',
+    title: 'Cycle Focus reading width',
+    hint: 'Rotate between Standard (50rem), Wide (72rem), and Full width',
+    keys: ['Alt', 'Shift', 'W'],
+    keywords: ['width', 'reading', 'wide', 'full', 'standard', 'focus'],
+    action: { type: 'cycle-chat-width' },
+  },
+  {
+    id: 'appearance:diff-blue-orange',
+    group: 'Appearance',
+    title: 'Toggle colorblind diff palette (Blue / Orange)',
+    hint: 'Switch added/removed diff colors for deuteranopia/protanopia accessibility',
+    keywords: ['diff', 'colorblind', 'blue', 'orange', 'accessibility'],
+    action: { type: 'toggle-diff-scheme' },
+  },
+  {
+    id: 'appearance:contrast-high',
+    group: 'Appearance',
+    title: 'Toggle high contrast mode',
+    hint: 'Boost text and hairline border contrast across Obsidian and Daylight',
+    keywords: ['contrast', 'accessibility', 'borders'],
+    action: { type: 'toggle-contrast' },
+  },
+  {
+    id: 'appearance:sound-toggle',
+    group: 'Appearance',
+    title: 'Toggle attention notification chime',
+    hint: 'Opt in or out of subtle audio chime when background Focus threads need you',
+    keywords: ['sound', 'audio', 'notification', 'chime'],
+    action: { type: 'toggle-sound' },
   },
   {
     id: 'help:shortcuts',
@@ -167,6 +249,9 @@ export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string 
   { keys: ['Ctrl', 'K'], action: 'Open the command palette' },
   { keys: ['Ctrl', 'Shift', 'A'], action: 'Toggle Veasel Management Assistant' },
   { keys: ['Alt', 'W'], action: 'Toggle between World and Focus' },
+  { keys: ['Alt', 'Shift', 'W'], action: 'Cycle Focus reading width (Standard / Wide / Full)' },
+  { keys: ['Ctrl', 'B'], action: 'Toggle Focus thread rail' },
+  { keys: ['Alt', '1..9'], action: 'Jump to active Focus thread 1–9' },
   { keys: ['Ctrl', 'Shift', 'T'], action: 'Toggle Chat / Editor and integrated PTY terminal' },
   { keys: ['Ctrl', 'P'], action: 'Go to file in Code Workbench' },
   { keys: ['Ctrl', 'S'], action: 'Save active file in Code Workbench' },
@@ -179,13 +264,195 @@ export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string 
   { keys: ['?'], action: 'Show this shortcut map' },
 ];
 
-export function filterCommands(commands: readonly PaletteCommand[], query: string): PaletteCommand[] {
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return [...commands];
-  return commands.filter((command) => {
-    const haystack = [command.title, command.hint ?? '', command.group, ...(command.keywords ?? [])]
-      .join(' ')
-      .toLowerCase();
-    return terms.every((term) => haystack.includes(term));
-  });
+export interface FrecencyEntry {
+  count: number;
+  lastUsed: number;
+}
+
+export type FrecencyMap = Record<string, FrecencyEntry>;
+
+const FRECENCY_STORAGE_KEY = 'atk.palette.frecency';
+const MAX_FRECENCY_ENTRIES = 100;
+const FRECENCY_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function readCommandFrecency(): FrecencyMap {
+  try {
+    if (typeof window === 'undefined') return {};
+    const raw = window.localStorage.getItem(FRECENCY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: FrecencyMap = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (
+        value &&
+        typeof value === 'object' &&
+        typeof (value as FrecencyEntry).count === 'number' &&
+        typeof (value as FrecencyEntry).lastUsed === 'number'
+      ) {
+        clean[key] = { count: (value as FrecencyEntry).count, lastUsed: (value as FrecencyEntry).lastUsed };
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function recordCommandUsage(id: string, now = Date.now()): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const current = readCommandFrecency();
+    const prev = current[id];
+    current[id] = {
+      count: (prev?.count ?? 0) + 1,
+      lastUsed: now,
+    };
+    const entries = Object.entries(current);
+    if (entries.length > MAX_FRECENCY_ENTRIES) {
+      entries.sort((a, b) => computeFrecencyScore(b[1], now) - computeFrecencyScore(a[1], now));
+      const trimmed: FrecencyMap = {};
+      for (const [key, entry] of entries.slice(0, MAX_FRECENCY_ENTRIES)) {
+        trimmed[key] = entry;
+      }
+      window.localStorage.setItem(FRECENCY_STORAGE_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    window.localStorage.setItem(FRECENCY_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+export function clearCommandFrecency(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.removeItem(FRECENCY_STORAGE_KEY);
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+export function computeFrecencyScore(entry: FrecencyEntry | undefined, now = Date.now()): number {
+  if (!entry || entry.count <= 0) return 0;
+  const ageMs = Math.max(0, now - entry.lastUsed);
+  const recency = Math.exp(-ageMs / FRECENCY_HALF_LIFE_MS);
+  return Math.log2(entry.count + 1) * (0.5 + recency);
+}
+
+export function parsePaletteQuery(
+  rawQuery: string,
+  explicitMode: CommandMode = 'all',
+): { mode: CommandMode; text: string; terms: string[] } {
+  const trimmedStart = rawQuery.trimStart();
+  let mode: CommandMode = explicitMode;
+  let body = rawQuery;
+  if (trimmedStart.startsWith('>')) {
+    mode = 'actions';
+    body = trimmedStart.slice(1);
+  } else if (trimmedStart.startsWith('#')) {
+    mode = 'threads';
+    body = trimmedStart.slice(1);
+  }
+  const text = body.trim();
+  const terms = text ? text.toLowerCase().split(/\s+/).filter(Boolean) : [];
+  return { mode, text, terms };
+}
+
+function matchesMode(command: PaletteCommand, mode: CommandMode): boolean {
+  if (mode === 'threads') return command.action.type === 'focus-thread';
+  if (mode === 'actions') return command.action.type !== 'focus-thread';
+  return true;
+}
+
+export function filterCommands(
+  commands: readonly PaletteCommand[],
+  query: string,
+  options?: {
+    mode?: CommandMode;
+    frecency?: FrecencyMap;
+    now?: number;
+  },
+): PaletteCommand[] {
+  const { mode, terms } = parsePaletteQuery(query, options?.mode ?? 'all');
+  const frecency = options?.frecency;
+  const now = options?.now ?? Date.now();
+
+  const scoped = commands.filter((command) => matchesMode(command, mode));
+  const matched =
+    terms.length === 0
+      ? scoped
+      : scoped.filter((command) => {
+          const haystack = [command.title, command.hint ?? '', command.group, ...(command.keywords ?? [])]
+            .join(' ')
+            .toLowerCase();
+          return terms.every((term) => haystack.includes(term));
+        });
+
+  if (terms.length === 0 && !frecency) {
+    return [...matched];
+  }
+
+  return matched
+    .map((command, index) => {
+      const titleLower = command.title.toLowerCase();
+      let score = 0;
+      if (terms.length > 0) {
+        const fullTerm = terms.join(' ');
+        if (titleLower.startsWith(fullTerm)) score += 40;
+        else if (terms.every((t) => titleLower.includes(t))) score += 20;
+        else score += 5;
+      }
+      if (frecency) {
+        score += computeFrecencyScore(frecency[command.id], now) * 15;
+      }
+      return { command, index, score };
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((item) => item.command);
+}
+
+export interface TextSegment {
+  text: string;
+  match: boolean;
+}
+
+export function splitMatchSegments(text: string, terms: readonly string[]): TextSegment[] {
+  const cleanTerms = terms.map((t) => t.toLowerCase()).filter(Boolean);
+  if (!text || cleanTerms.length === 0) {
+    return text ? [{ text, match: false }] : [];
+  }
+  const lower = text.toLowerCase();
+  const ranges: Array<[number, number]> = [];
+  for (const term of cleanTerms) {
+    let from = 0;
+    while (from < lower.length) {
+      const idx = lower.indexOf(term, from);
+      if (idx === -1) break;
+      ranges.push([idx, idx + term.length]);
+      from = idx + term.length;
+    }
+  }
+  if (ranges.length === 0) return [{ text, match: false }];
+
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of ranges) {
+    const prev = merged[merged.length - 1];
+    if (prev && start <= prev[1]) {
+      prev[1] = Math.max(prev[1], end);
+    } else {
+      merged.push([start, end]);
+    }
+  }
+
+  const segments: TextSegment[] = [];
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) segments.push({ text: text.slice(cursor, start), match: false });
+    segments.push({ text: text.slice(start, end), match: true });
+    cursor = end;
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), match: false });
+  return segments;
 }

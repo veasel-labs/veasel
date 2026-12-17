@@ -5,6 +5,24 @@ import type {
   AttentionDecideInput,
   AttentionDecideResponse,
   AttentionListResponse,
+  BoardIssueCommentResponse,
+  BoardIssueCommentsResponse,
+  BoardIssueDeleteResponse,
+  BoardIssuePatch,
+  BoardIssueResponse,
+  BoardIssuesResponse,
+  BoardWakeupsResponse,
+  BudgetPolicyInput,
+  CreateBoardIssueCommentInput,
+  CreateBoardIssueInput,
+  GovernanceBreakerEventResponse,
+  GovernanceBreakersResponse,
+  GovernanceBudgetDeleteResponse,
+  GovernanceBudgetResponse,
+  GovernanceBudgetsResponse,
+  ProjectActivityPage,
+  ProjectActivityQuery,
+  ScheduleBoardIssueWakeupInput,
   ConfiguredMcpCatalog,
   ContinuousLoopRecord,
   CopilotProjectInstallResponse,
@@ -1647,5 +1665,111 @@ export class ApiClient {
         operation_id: operationId,
       }),
     );
+  }
+
+  // --- Ops Kanban Board (/api/v1/board/*) ---
+
+  listBoardIssues(params: { project_id?: string; status?: string } = {}): Promise<BoardIssuesResponse> {
+    const query: Record<string, string> = {};
+    if (params.project_id) query['project_id'] = params.project_id;
+    if (params.status) query['status'] = params.status;
+    return this.json('GET', '/api/v1/board/issues', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  getBoardIssue(id: string): Promise<BoardIssueResponse> {
+    return this.json('GET', fillPath('/api/v1/board/issues/{id}', { id }));
+  }
+
+  createBoardIssue(input: CreateBoardIssueInput): Promise<BoardIssueResponse> {
+    return this.json('POST', '/api/v1/board/issues', { body: input });
+  }
+
+  updateBoardIssue(id: string, patch: BoardIssuePatch): Promise<BoardIssueResponse> {
+    return this.json('PATCH', fillPath('/api/v1/board/issues/{id}', { id }), { body: patch });
+  }
+
+  deleteBoardIssue(id: string): Promise<BoardIssueDeleteResponse> {
+    return this.json('DELETE', fillPath('/api/v1/board/issues/{id}', { id }));
+  }
+
+  listBoardIssueComments(id: string): Promise<BoardIssueCommentsResponse> {
+    return this.json('GET', fillPath('/api/v1/board/issues/{id}/comments', { id }));
+  }
+
+  addBoardIssueComment(id: string, input: CreateBoardIssueCommentInput): Promise<BoardIssueCommentResponse> {
+    return this.json('POST', fillPath('/api/v1/board/issues/{id}/comments', { id }), { body: input });
+  }
+
+  scheduleBoardIssueWakeup(id: string, input: ScheduleBoardIssueWakeupInput = {}): Promise<BoardIssueResponse> {
+    return this.json('POST', fillPath('/api/v1/board/issues/{id}/wakeup', { id }), { body: input });
+  }
+
+  listDueBoardWakeups(params: { project_id?: string; as_of?: string } = {}): Promise<BoardWakeupsResponse> {
+    const query: Record<string, string> = {};
+    if (params.project_id) query['project_id'] = params.project_id;
+    if (params.as_of) query['as_of'] = params.as_of;
+    return this.json('GET', '/api/v1/board/wakeups/due', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  // --- Governance Budgets & Behavioral Circuit Breakers (/api/v1/governance/*) ---
+
+  listGovernanceBudgets(params: { scope_kind?: string; scope_id?: string } = {}): Promise<GovernanceBudgetsResponse> {
+    const query: Record<string, string> = {};
+    if (params.scope_kind) query['scope_kind'] = params.scope_kind;
+    if (params.scope_id) query['scope_id'] = params.scope_id;
+    return this.json('GET', '/api/v1/governance/budgets', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  createGovernanceBudget(input: BudgetPolicyInput): Promise<GovernanceBudgetResponse> {
+    return this.json('POST', '/api/v1/governance/budgets', { body: input });
+  }
+
+  updateGovernanceBudget(input: BudgetPolicyInput): Promise<GovernanceBudgetResponse> {
+    return this.json('PUT', '/api/v1/governance/budgets', { body: input });
+  }
+
+  deleteGovernanceBudget(id: string): Promise<GovernanceBudgetDeleteResponse> {
+    return this.json('DELETE', '/api/v1/governance/budgets', {
+      query: { id },
+    });
+  }
+
+  listGovernanceBreakers(
+    params: { session_id?: string; include_resolved?: boolean } = {},
+  ): Promise<GovernanceBreakersResponse> {
+    const query: Record<string, string> = {};
+    if (params.session_id) query['session_id'] = params.session_id;
+    if (params.include_resolved !== undefined) {
+      query['include_resolved'] = params.include_resolved ? 'true' : 'false';
+    }
+    return this.json('GET', '/api/v1/governance/breakers', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  resolveGovernanceBreaker(id: string): Promise<GovernanceBreakerEventResponse> {
+    return this.json('POST', fillPath('/api/v1/governance/breakers/{id}/resolve', { id }), { body: {} });
+  }
+
+  // --- Project Activity Replay (/api/v1/projects/:id/activity) ---
+
+  listProjectActivity(projectId: string, params: ProjectActivityQuery = {}): Promise<ProjectActivityPage> {
+    const query: Record<string, string> = {};
+    if (params.session_id) query['session_id'] = params.session_id;
+    if (params.person_id) query['person_id'] = params.person_id;
+    if (params.issue_id) query['issue_id'] = params.issue_id;
+    if (params.event_kind) query['event_kind'] = params.event_kind;
+    if (params.after !== undefined) query['after'] = String(params.after);
+    if (params.before !== undefined) query['before'] = String(params.before);
+    if (params.limit !== undefined) query['limit'] = String(params.limit);
+    return this.json('GET', fillPath('/api/v1/projects/{id}/activity', { id: projectId }), {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
   }
 }

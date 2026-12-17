@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { ResolvedPersonNpcAppearance } from '../people/avatar';
 import type { NpcFacing, NpcVisualState } from './npcMovement';
+import type { NpcEmote } from './worldPhysicsEngine';
 import styles from './worldDiorama.module.css';
 
 export interface WorldNpcCharacterProps {
@@ -9,6 +10,9 @@ export interface WorldNpcCharacterProps {
   facing?: NpcFacing;
   standby?: boolean;
   size?: 'map' | 'preview';
+  jumpZ?: number;
+  shadowScale?: number;
+  emote?: NpcEmote;
   className?: string;
 }
 
@@ -151,12 +155,24 @@ function renderAccessory(accessory: string, accent: string) {
   }
 }
 
+const EMOTE_GLYPHS: Record<Exclude<NpcEmote, null>, string> = {
+  wave: '👋',
+  spark: '✦',
+  idea: '💡',
+  heart: '♥',
+  music: '♪',
+  alert: '!',
+};
+
 export function WorldNpcCharacter({
   appearance,
   state,
   facing = 'right',
   standby = false,
   size = 'map',
+  jumpZ = 0,
+  shadowScale = 1,
+  emote = null,
   className,
 }: WorldNpcCharacterProps) {
   const character = appearance.character ?? 'maker';
@@ -169,6 +185,8 @@ export function WorldNpcCharacter({
   const outfitPalette = OUTFIT_PALETTES[outfit] ?? OUTFIT_PALETTES['tinker-apron']!;
   const width = size === 'preview' ? 54 : 44;
   const height = size === 'preview' ? 68 : 56;
+  const clampedJump = Math.max(0, Math.min(28, jumpZ));
+  const clampedShadow = Math.max(0.5, Math.min(1.1, shadowScale));
 
   return (
     <span
@@ -176,10 +194,16 @@ export function WorldNpcCharacter({
       data-npc-state={state}
       data-facing={facing}
       data-standby={standby ? 'true' : undefined}
+      data-jumping={clampedJump > 0.2 ? 'true' : undefined}
       data-sprite={appearance.sprite ?? 'implementer'}
       data-testid="world-npc-sprite"
       style={{ '--npc-accent': accent } as CSSProperties}
     >
+      {emote ? (
+        <span className={styles.npcEmoteBadge} data-testid="npc-emote-badge" aria-hidden="true">
+          {EMOTE_GLYPHS[emote]}
+        </span>
+      ) : null}
       <svg
         width={width}
         height={height}
@@ -189,103 +213,113 @@ export function WorldNpcCharacter({
         aria-hidden="true"
         focusable="false"
       >
-        {/* Ground shadow & role aura */}
-        <ellipse cx="16" cy="38" rx="9" ry="2.6" fill="rgba(5, 8, 14, 0.72)" className={styles.npcShadow} />
-        <ellipse
-          cx="16"
-          cy="37.5"
-          rx="10.5"
-          ry="3"
-          fill="none"
-          stroke={accent}
-          strokeWidth="1"
-          className={styles.npcAuraRing}
-        />
+        {/* Ground shadow & role aura — scales dynamically with jump height */}
+        <g
+          style={{
+            transform: `scale(${clampedShadow.toFixed(3)})`,
+            transformOrigin: '16px 38px',
+          }}
+        >
+          <ellipse cx="16" cy="38" rx="9" ry="2.6" fill="rgba(5, 8, 14, 0.72)" className={styles.npcShadow} />
+          <ellipse
+            cx="16"
+            cy="37.5"
+            rx="10.5"
+            ry="3"
+            fill="none"
+            stroke={accent}
+            strokeWidth="1"
+            className={styles.npcAuraRing}
+          />
+        </g>
 
-        {/* Attention pulse beacon */}
-        {state === 'attention' ? (
-          <g className={styles.npcAttentionBeacon}>
-            <rect x="14" y="0" width="4" height="4" fill="#fbbf24" />
-            <rect x="15" y="1" width="2" height="2" fill="#0b0e14" />
-          </g>
-        ) : null}
-
-        {/* Working spark accents */}
-        {state === 'working' ? (
-          <g className={styles.npcWorkSparks}>
-            <rect x="3" y="17" width="2" height="2" fill={accent} className={styles.npcSparkA} />
-            <rect x="27" y="9" width="2" height="2" fill="#fde68a" className={styles.npcSparkB} />
-          </g>
-        ) : null}
-
-        <g className={styles.npcBodyBob}>
-          <g className={styles.npcFacingGroup}>
-            {/* Left & Right Legs + Boots */}
-            <g className={styles.npcLegLeft}>
-              <rect x="11" y="27" width="4" height="6" fill={outfitPalette.secondary} />
-              <rect x="10" y="33" width="5" height="4" fill={charPalette.boots} />
+        {/* Physics vertical hop wrapper */}
+        <g transform={clampedJump > 0.05 ? `translate(0, ${(-clampedJump * 0.45).toFixed(2)})` : undefined}>
+          {/* Attention pulse beacon */}
+          {state === 'attention' ? (
+            <g className={styles.npcAttentionBeacon}>
+              <rect x="14" y="0" width="4" height="4" fill="#fbbf24" />
+              <rect x="15" y="1" width="2" height="2" fill="#0b0e14" />
             </g>
-            <g className={styles.npcLegRight}>
-              <rect x="17" y="27" width="4" height="6" fill={outfitPalette.secondary} />
-              <rect x="17" y="33" width="5" height="4" fill={charPalette.boots} />
-            </g>
+          ) : null}
 
-            {/* Back/Left Arm */}
-            <g className={styles.npcArmLeft}>
-              <rect x="7" y="16" width="3" height="8" fill={outfitPalette.primary} />
-              <rect x="7" y="23" width="3" height="2" fill={charPalette.skin} />
+          {/* Working spark accents */}
+          {state === 'working' ? (
+            <g className={styles.npcWorkSparks}>
+              <rect x="3" y="17" width="2" height="2" fill={accent} className={styles.npcSparkA} />
+              <rect x="27" y="9" width="2" height="2" fill="#fde68a" className={styles.npcSparkB} />
             </g>
+          ) : null}
 
-            {/* Torso / Outfit */}
-            <g className={styles.npcTorso}>
-              <rect x="10" y="15" width="12" height="12" fill={outfitPalette.primary} />
-              {outfit === 'hearth-robe' ? (
-                <>
-                  <rect x="10" y="25" width="12" height="4" fill={outfitPalette.secondary} />
-                  <rect x="15" y="15" width="2" height="13" fill={outfitPalette.trim} />
-                </>
-              ) : outfit === 'sentinel-plate' ? (
-                <>
-                  <rect x="9" y="15" width="3" height="3" fill="#94a3b8" />
-                  <rect x="20" y="15" width="3" height="3" fill="#94a3b8" />
-                  <rect x="13" y="17" width="6" height="5" fill={outfitPalette.secondary} />
-                  <rect x="15" y="18" width="2" height="3" fill={accent} />
-                </>
-              ) : outfit === 'studio-jacket' ? (
-                <>
-                  <rect x="12" y="15" width="8" height="3" fill={outfitPalette.secondary} />
-                  <rect x="11" y="15" width="2" height="8" fill={accent} />
-                  <rect x="19" y="15" width="2" height="8" fill={accent} />
-                </>
-              ) : (
-                <>
-                  <rect x="11" y="17" width="10" height="9" fill={outfitPalette.secondary} />
-                  <rect x="14" y="15" width="4" height="2" fill={accent} />
-                </>
-              )}
-              {/* Belt */}
-              <rect x="10" y="24" width="12" height="2" fill="#1e1b18" />
-              <rect x="15" y="24" width="2" height="2" fill={outfitPalette.trim} />
-            </g>
+          <g className={styles.npcBodyBob}>
+            <g className={styles.npcFacingGroup}>
+              {/* Left & Right Legs + Boots */}
+              <g className={styles.npcLegLeft}>
+                <rect x="11" y="27" width="4" height="6" fill={outfitPalette.secondary} />
+                <rect x="10" y="33" width="5" height="4" fill={charPalette.boots} />
+              </g>
+              <g className={styles.npcLegRight}>
+                <rect x="17" y="27" width="4" height="6" fill={outfitPalette.secondary} />
+                <rect x="17" y="33" width="5" height="4" fill={charPalette.boots} />
+              </g>
 
-            {/* Head & Face */}
-            <g className={styles.npcHead}>
-              <rect x="10" y="6" width="12" height="9" fill={charPalette.skin} />
-              <rect x="10" y="13" width="12" height="2" fill={charPalette.skinShade} />
-              {/* Eyes */}
-              <rect x="12" y="10" width="2" height="2" fill="#111827" />
-              <rect x="18" y="10" width="2" height="2" fill="#111827" />
-              <rect x="12" y="10" width="1" height="1" fill="#f8fafc" />
-              <rect x="18" y="10" width="1" height="1" fill="#f8fafc" />
-              {renderHair(character, charPalette.hair, hat)}
-              {renderHat(hat, accent)}
-            </g>
+              {/* Back/Left Arm */}
+              <g className={styles.npcArmLeft}>
+                <rect x="7" y="16" width="3" height="8" fill={outfitPalette.primary} />
+                <rect x="7" y="23" width="3" height="2" fill={charPalette.skin} />
+              </g>
 
-            {/* Front/Right Arm + Role Accessory */}
-            <g className={styles.npcArmRight}>
-              <rect x="22" y="16" width="3" height="8" fill={outfitPalette.primary} />
-              <rect x="22" y="23" width="3" height="2" fill={charPalette.skin} />
-              {renderAccessory(accessory, accent)}
+              {/* Torso / Outfit */}
+              <g className={styles.npcTorso}>
+                <rect x="10" y="15" width="12" height="12" fill={outfitPalette.primary} />
+                {outfit === 'hearth-robe' ? (
+                  <>
+                    <rect x="10" y="25" width="12" height="4" fill={outfitPalette.secondary} />
+                    <rect x="15" y="15" width="2" height="13" fill={outfitPalette.trim} />
+                  </>
+                ) : outfit === 'sentinel-plate' ? (
+                  <>
+                    <rect x="9" y="15" width="3" height="3" fill="#94a3b8" />
+                    <rect x="20" y="15" width="3" height="3" fill="#94a3b8" />
+                    <rect x="13" y="17" width="6" height="5" fill={outfitPalette.secondary} />
+                    <rect x="15" y="18" width="2" height="3" fill={accent} />
+                  </>
+                ) : outfit === 'studio-jacket' ? (
+                  <>
+                    <rect x="12" y="15" width="8" height="3" fill={outfitPalette.secondary} />
+                    <rect x="11" y="15" width="2" height="8" fill={accent} />
+                    <rect x="19" y="15" width="2" height="8" fill={accent} />
+                  </>
+                ) : (
+                  <>
+                    <rect x="11" y="17" width="10" height="9" fill={outfitPalette.secondary} />
+                    <rect x="14" y="15" width="4" height="2" fill={accent} />
+                  </>
+                )}
+                {/* Belt */}
+                <rect x="10" y="24" width="12" height="2" fill="#1e1b18" />
+                <rect x="15" y="24" width="2" height="2" fill={outfitPalette.trim} />
+              </g>
+
+              {/* Head & Face */}
+              <g className={styles.npcHead}>
+                <rect x="10" y="6" width="12" height="9" fill={charPalette.skin} />
+                <rect x="10" y="13" width="12" height="2" fill={charPalette.skinShade} />
+                {/* Eyes */}
+                <rect x="12" y="10" width="2" height="2" fill="#111827" />
+                <rect x="18" y="10" width="2" height="2" fill="#111827" />
+                <rect x="12" y="10" width="1" height="1" fill="#f8fafc" />
+                <rect x="18" y="10" width="1" height="1" fill="#f8fafc" />
+                {renderHair(character, charPalette.hair, hat)}
+                {renderHat(hat, accent)}
+              </g>
+
+              {/* Front/Right Arm + Role Accessory */}
+              <g className={styles.npcArmRight}>
+                <rect x="22" y="16" width="3" height="8" fill={outfitPalette.primary} />
+                <rect x="22" y="23" width="3" height="2" fill={charPalette.skin} />
+                {renderAccessory(accessory, accent)}
+              </g>
             </g>
           </g>
         </g>

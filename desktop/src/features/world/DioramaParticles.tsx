@@ -44,7 +44,38 @@ function spawnParticle(scene: DioramaSceneId, width: number, height: number): Pa
     };
   }
 
-  if (scene === 'studio' || scene === 'creative-studio') {
+  if (scene === 'creative-studio') {
+    const roll = Math.random();
+    if (roll < 0.45) {
+      // Soft studio key-light bokeh motes near the Video & Color Bay and Broadcast Deck
+      return {
+        x: (0.28 + Math.random() * 0.44) * width,
+        y: (0.26 + Math.random() * 0.5) * height,
+        vx: (Math.random() - 0.5) * 0.16,
+        vy: -(0.12 + Math.random() * 0.2),
+        radius: 1.4 + Math.random() * 1.8,
+        alpha: 0.45 + Math.random() * 0.3,
+        life: 0,
+        maxLife: 130 + Math.random() * 120,
+        kind: 'firefly',
+        phase: Math.random() * Math.PI * 2,
+      };
+    }
+    return {
+      x: (0.32 + Math.random() * 0.36) * width,
+      y: (0.3 + Math.random() * 0.46) * height,
+      vx: (Math.random() - 0.5) * 0.14,
+      vy: (Math.random() - 0.5) * 0.12,
+      radius: 1.1 + Math.random() * 1.4,
+      alpha: 0.4 + Math.random() * 0.3,
+      life: 0,
+      maxLife: 150 + Math.random() * 130,
+      kind: 'firefly',
+      phase: Math.random() * Math.PI * 2,
+    };
+  }
+
+  if (scene === 'studio') {
     const isHearth = Math.random() < 0.65;
     if (isHearth) {
       return {

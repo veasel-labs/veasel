@@ -10,6 +10,7 @@ api_auth_acl_test.v
 atif_trace_test.v
 attention_artifacts_test.v
 ci_remediation_test.v
+clean_slate_core_test.v
 configured_mcp_test.v
 context_handoff_runtime_test.v
 context_handoff_test.v

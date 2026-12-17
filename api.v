@@ -392,6 +392,9 @@ pub fn (mut ctx Context) before_request() {
 	if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url) {
 		return
 	}
+	if is_autopilot_webhook_request(ctx.req.method, ctx.req.url) {
+		return
+	}
 	if mobile.is_pairing_exempt_request(ctx.req.method, ctx.req.url) {
 		return
 	}
@@ -4413,5 +4416,193 @@ pub fn (app &App) world_create_event(mut ctx Context) veb.Result {
 	return ctx.json(WorldSpatialEventResponse{
 		ok:    true
 		event: ev
+	})
+}
+
+@['/v1/autopilots'; get]
+pub fn (app &App) list_autopilots_route(mut ctx Context) veb.Result {
+	project_id := ctx.query['project_id'] or { '' }
+	trigger_kind := ctx.query['trigger_kind'] or { '' }
+	enabled := ctx.query['enabled'] or { '' }
+	mut store := app.store
+	list := store.list_autopilots(project_id, trigger_kind, enabled) or {
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(AutopilotListResponse{
+		autopilots: list
+	})
+}
+
+@['/v1/autopilots'; post]
+pub fn (app &App) create_autopilot_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_autopilot_prompt_bytes + 8192 {
+		return json_request_error(mut ctx, 'request body too large')
+	}
+	input := decode_autopilot_create_input(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut store := app.store
+	def, signing_key := store.create_autopilot(input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.set_status(.created)
+	return ctx.json(AutopilotCreateResponse{
+		autopilot:           def
+		webhook_signing_key: signing_key
+	})
+}
+
+@['/v1/autopilots/:id'; get]
+pub fn (app &App) get_autopilot_route(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	def := store.get_autopilot(id) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(def)
+}
+
+@['/v1/autopilots/:id'; put]
+pub fn (app &App) update_autopilot_route(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > max_autopilot_prompt_bytes + 8192 {
+		return json_request_error(mut ctx, 'request body too large')
+	}
+	input := decode_autopilot_update_input(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	mut store := app.store
+	def, signing_key := store.update_autopilot(id, input) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(AutopilotCreateResponse{
+		autopilot:           def
+		webhook_signing_key: signing_key
+	})
+}
+
+@['/v1/autopilots/:id'; delete]
+pub fn (app &App) delete_autopilot_route(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	store.delete_autopilot(id) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(AutopilotDeleteResponse{
+		deleted: true
+		id:      id
+	})
+}
+
+@['/v1/autopilots/:id/trigger'; post]
+pub fn (app &App) trigger_autopilot_route(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > max_autopilot_webhook_payload_bytes + 4096 {
+		return json_request_error(mut ctx, 'request body too large')
+	}
+	mut input := AutopilotTriggerInput{}
+	if ctx.req.data.trim_space().len > 0 {
+		input = json2.decode[AutopilotTriggerInput](ctx.req.data) or {
+			return json_request_error(mut ctx, 'invalid JSON request body')
+		}
+	}
+	source := if input.trigger_source.trim_space().len > 0 {
+		input.trigger_source.trim_space()
+	} else {
+		'manual'
+	}
+	res := app.execute_autopilot_trigger(id, source, input.payload, input.session_id) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		if err.msg().starts_with('autopilot_disabled:') {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	if res.rate_limited {
+		ctx.res.set_status(.too_many_requests)
+	}
+	return ctx.json(res)
+}
+
+@['/v1/autopilots/:id/webhook'; post]
+pub fn (app &App) webhook_autopilot_route(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > max_autopilot_webhook_payload_bytes {
+		ctx.res.set_status(.request_entity_too_large)
+		return ctx.json(APIError{
+			error: 'webhook payload exceeds maximum allowed size (${max_autopilot_webhook_payload_bytes} bytes)'
+		})
+	}
+	mut store := app.store
+	def := store.get_autopilot(id) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	if def.webhook_secret_hash.len == 0 {
+		ctx.res.set_status(.unauthorized)
+		return ctx.json(APIError{
+			error: 'webhook authentication is not configured for this autopilot'
+		})
+	}
+	sig_header := ctx.req.header.get_custom(autopilot_webhook_signature_header, exact: false) or {
+		''
+	}
+	if !verify_autopilot_webhook_signature(def.webhook_secret_hash, ctx.req.data, sig_header) {
+		ctx.res.set_status(.unauthorized)
+		return ctx.json(APIError{
+			error: 'invalid or missing ${autopilot_webhook_signature_header} signature'
+		})
+	}
+	res := app.execute_autopilot_trigger(id, 'webhook', ctx.req.data, '') or {
+		if err.msg().starts_with('autopilot_disabled:') {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	if res.rate_limited {
+		ctx.res.set_status(.too_many_requests)
+	}
+	return ctx.json(res)
+}
+
+@['/v1/autopilots/:id/runs'; get]
+pub fn (app &App) list_autopilot_runs_route(mut ctx Context, id string) veb.Result {
+	limit := (ctx.query['limit'] or { '50' }).int()
+	mut store := app.store
+	runs := store.list_autopilot_runs(id, limit) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(AutopilotRunsResponse{
+		autopilot_id: id
+		runs:         runs
 	})
 }

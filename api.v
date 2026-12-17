@@ -393,7 +393,12 @@ pub fn (mut ctx Context) before_request() {
 		return
 	}
 	if is_autopilot_webhook_request(ctx.req.method, ctx.req.url) {
-		return
+		webhook_sig := ctx.req.header.get_custom(autopilot_webhook_signature_header, exact: false) or {
+			''
+		}
+		if webhook_sig.trim_space().len > 0 {
+			return
+		}
 	}
 	if mobile.is_pairing_exempt_request(ctx.req.method, ctx.req.url) {
 		return

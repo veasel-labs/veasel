@@ -86,3 +86,39 @@ export function personNpcAppearance(person: Person): ResolvedPersonNpcAppearance
     accessory,
   };
 }
+
+const PORTRAIT_BASE = typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : './';
+
+/** Resolves a BASE_URL-safe HD-2D portrait asset (works in Vite dev and embedded Vulpi builds). */
+export function personPortraitUrl(person: Person): string {
+  const prefix = PORTRAIT_BASE.endsWith('/') ? PORTRAIT_BASE : `${PORTRAIT_BASE}/`;
+  const appearance = personNpcAppearance(person);
+  const role = `${person.id} ${person.role} ${person.name}`.toLowerCase();
+  let file = 'portrait-implementer.webp';
+  if (
+    appearance.sprite === 'architect' ||
+    appearance.sprite === 'director' ||
+    role.includes('director') ||
+    role.includes('architect') ||
+    role.includes('plan') ||
+    role.includes('audio')
+  ) {
+    file = 'portrait-architect.webp';
+  } else if (
+    appearance.sprite === 'reviewer' ||
+    role.includes('review') ||
+    role.includes('qa') ||
+    role.includes('community') ||
+    role.includes('social')
+  ) {
+    file = 'portrait-reviewer.webp';
+  } else if (
+    appearance.sprite === 'security' ||
+    role.includes('sec') ||
+    role.includes('sentinel') ||
+    role.includes('guard')
+  ) {
+    file = 'portrait-security.webp';
+  }
+  return `${prefix}world-art/${file}`;
+}

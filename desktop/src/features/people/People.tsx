@@ -49,7 +49,7 @@ import {
   PERSON_HATS,
   PERSON_OUTFITS,
   PERSON_SPRITES,
-  personCharacter,
+  personPortraitUrl,
 } from './avatar';
 import { personSessionStatusLabel } from '../../data/personSessionStatus';
 import { activePersonSessionsForWorkspace, selectActivePersonSession } from '../../data/personSessionScope';
@@ -857,17 +857,26 @@ export default function People() {
     queryKey: qk.people.list(workspace),
     queryFn: () => requireClient(client).people(workspace),
     enabled: client !== null && Boolean(workspace),
+    staleTime: 30_000,
+    gcTime: 5 * 60_000,
+    placeholderData: (previous) => previous,
+    retry: 1,
   });
   const sessionHistory = useQuery({
     queryKey: qk.people.sessions(workspace),
     queryFn: () => requireClient(client).personSessions(workspace),
     enabled: client !== null && Boolean(workspace),
+    staleTime: 10_000,
+    placeholderData: (previous) => previous,
     refetchInterval: 10_000,
+    retry: 1,
   });
   const bindingsQuery = useQuery({
     queryKey: qk.people.bindings(workspace),
     queryFn: () => requireClient(client).personBindings(workspace),
     enabled: client !== null && Boolean(workspace),
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: false,
   });
 
@@ -1153,11 +1162,20 @@ export default function People() {
                               style={
                                 {
                                   '--person-accent': person.avatar?.accent ?? '#56a6a0',
-                                  '--person-sprite': `url(/world/char-${personCharacter(person)}.png)`,
                                 } as React.CSSProperties
                               }
                               aria-hidden="true"
-                            />
+                            >
+                              <img
+                                className={styles.avatarImg}
+                                src={personPortraitUrl(person)}
+                                alt=""
+                                width={42}
+                                height={42}
+                                loading="eager"
+                                decoding="async"
+                              />
+                            </span>
                             <span className={styles.cardText}>
                               <strong>{person.name}</strong>
                               <small>{person.role}</small>

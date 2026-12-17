@@ -333,7 +333,7 @@ fn test_people_migration_64_strict_disk_json_and_config_merge() {
 
 	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
 	defer { store.close() or {} }
-	assert latest_schema_version == 64
+	assert latest_schema_version >= 64
 
 	person := Person{
 		spec:             person_spec_id

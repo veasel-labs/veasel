@@ -2595,6 +2595,26 @@ pub fn (app &App) get_session_history_events(mut ctx Context, id string) veb.Res
 	return ctx.json(events)
 }
 
+@['/v1/sessions/:id/steer'; post]
+pub fn (app &App) post_session_steer(mut ctx Context, id string) veb.Result {
+	return handle_post_session_steer(app, mut ctx, id)
+}
+
+@['/v1/sessions/:id/steer'; get]
+pub fn (app &App) get_session_steer(mut ctx Context, id string) veb.Result {
+	return handle_get_session_steer(app, mut ctx, id)
+}
+
+@['/v1/activity'; get]
+pub fn (app &App) get_activity_replay(mut ctx Context) veb.Result {
+	return handle_get_activity_replay(app, mut ctx, '')
+}
+
+@['/v1/projects/:id/activity'; get]
+pub fn (app &App) get_project_activity_replay(mut ctx Context, id string) veb.Result {
+	return handle_get_activity_replay(app, mut ctx, id)
+}
+
 fn parse_session_history_query(query map[string]string) !(int, int) {
 	mut limit := max_session_history_page_size
 	if raw_limit := query['limit'] {

@@ -1439,6 +1439,8 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
 		}
+		app.inject_pending_session_steering(session_id, operation_id, round > 0, mut messages,
+			mut trace_steps)
 		app.apply_session_compaction_if_due(mut turn_ctx, mut messages, session_id, operation_id,
 			request_deadline, provider_pool, model_config_override)!
 		if agent_context_bytes(messages) > agent_context_byte_limit() {
@@ -1822,6 +1824,7 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 			session_id, operation_id, output.tool_calls, mut skill_context, mcp_bindings,
 			mut mcp_connections, mut mcp_catalog, policy, mut read_paths,
 			mut inspected_edit_paths, loop_skip_notes)!
+		app.record_tool_batch_activity(session_id, operation_id, output.tool_calls, tool_results)
 		for index, call in output.tool_calls {
 			if index < tool_results.len {
 				tool_result := tool_results[index]

@@ -29,6 +29,7 @@ pub:
 	supports_session_resume bool
 	supports_mcp            bool
 	supports_approvals      bool
+	supports_mid_run_steer  bool
 	status                  string // verified|experimental|blocked
 	usage_reporting         string // adapter-reported|not-published|unknown
 	launch_blocked_reason   string // non-empty until protocol prerequisites are verified
@@ -53,6 +54,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			supports_session_resume: true
 			supports_mcp:            true
 			supports_approvals:      true
+			supports_mid_run_steer:  true
 			status:                  'verified'
 			usage_reporting:         'adapter-reported' // result frame usage + total_cost_usd (session-cumulative)
 		},
@@ -73,6 +75,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			supports_session_resume: true
 			supports_mcp:            true
 			supports_approvals:      true
+			supports_mid_run_steer:  true
 			status:                  'verified'
 			usage_reporting:         'not-published' // tokenUsage last/total are not per-turn spend
 		},
@@ -90,6 +93,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			supports_session_resume: true
 			supports_mcp:            true
 			supports_approvals:      true
+			supports_mid_run_steer:  true
 			status:                  'verified'
 			usage_reporting:         'adapter-reported' // prompt result input/output tokens; cost never reported
 		},
@@ -107,6 +111,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			supports_session_resume: false
 			supports_mcp:            true
 			supports_approvals:      true
+			supports_mid_run_steer:  true
 			status:                  'verified'
 			usage_reporting:         'unknown' // prompt-result usage not yet measured for Muse
 		},

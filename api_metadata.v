@@ -62,7 +62,7 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'sessions.usage.reasoning', 'session_tree', 'agent.acp.v2', 'agent.a2a.agent_card',
 		'mcp.protocol.2026_07_28', 'editor', 'lsp', 'structural_search', 'extensions.host', 'studios',
 		'people', 'intents', 'creative', 'social', 'loops', 'projects', 'attention', 'artifacts',
-		'feedback', 'youtube']
+		'feedback', 'youtube', 'assistant.global']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}

@@ -24,10 +24,20 @@ pub:
 	kind              string
 	group_id          string @[json: 'group_id'; omitempty]
 	public_visibility string @[json: 'public_visibility']
+	social_enabled    bool   @[json: 'social_enabled'; omitempty]
 	memory_enabled    bool   @[json: 'memory_enabled']
 	memory_file_sync  bool   @[json: 'memory_file_sync']
 	repositories      []ProjectRepositorySpec
 	directories       []string
+	websites          []string @[omitempty]
+	brand_id          string   @[json: 'brand_id'; omitempty]
+	social_accounts   []string @[json: 'social_accounts'; omitempty]
+	knowledge_paths   []string @[json: 'knowledge_paths'; omitempty]
+	goal_ids          []string @[json: 'goal_ids'; omitempty]
+	intent_ids        []string @[json: 'intent_ids'; omitempty]
+	person_ids        []string @[json: 'person_ids'; omitempty]
+	permission_scope  []string @[json: 'permission_scope'; omitempty]
+	denied_patterns   []string @[json: 'denied_patterns'; omitempty]
 }
 
 pub struct ManifestPreset {
@@ -139,10 +149,20 @@ fn (mut store Store) export_clean_slate_manifest() !CleanSlateManifest {
 			kind:              p.kind
 			group_id:          p.group_id
 			public_visibility: p.public_visibility
+			social_enabled:    p.social_enabled
 			memory_enabled:    p.memory_enabled
 			memory_file_sync:  p.memory_file_sync
 			repositories:      p.repositories
 			directories:       p.directories
+			websites:          p.websites
+			brand_id:          p.brand_id
+			social_accounts:   p.social_accounts
+			knowledge_paths:   p.knowledge_paths
+			goal_ids:          p.goal_ids
+			intent_ids:        p.intent_ids
+			person_ids:        p.person_ids
+			permission_scope:  p.permission_scope
+			denied_patterns:   p.denied_patterns
 		}
 	}
 
@@ -235,10 +255,40 @@ fn encode_clean_slate_manifest_yaml(m CleanSlateManifest) string {
 				lines << '    group_id: ${yaml_quote_str(p.group_id)}'
 			}
 			lines << '    public_visibility: ${yaml_quote_str(p.public_visibility)}'
+			if p.social_enabled {
+				lines << '    social_enabled: true'
+			}
 			lines << '    memory_enabled: ${p.memory_enabled}'
 			lines << '    memory_file_sync: ${p.memory_file_sync}'
 			if p.directories.len > 0 {
 				lines << '    directories: ${yaml_inline_string_list(p.directories)}'
+			}
+			if p.websites.len > 0 {
+				lines << '    websites: ${yaml_inline_string_list(p.websites)}'
+			}
+			if p.brand_id.len > 0 {
+				lines << '    brand_id: ${yaml_quote_str(p.brand_id)}'
+			}
+			if p.social_accounts.len > 0 {
+				lines << '    social_accounts: ${yaml_inline_string_list(p.social_accounts)}'
+			}
+			if p.knowledge_paths.len > 0 {
+				lines << '    knowledge_paths: ${yaml_inline_string_list(p.knowledge_paths)}'
+			}
+			if p.goal_ids.len > 0 {
+				lines << '    goal_ids: ${yaml_inline_string_list(p.goal_ids)}'
+			}
+			if p.intent_ids.len > 0 {
+				lines << '    intent_ids: ${yaml_inline_string_list(p.intent_ids)}'
+			}
+			if p.person_ids.len > 0 {
+				lines << '    person_ids: ${yaml_inline_string_list(p.person_ids)}'
+			}
+			if p.permission_scope.len > 0 {
+				lines << '    permission_scope: ${yaml_inline_string_list(p.permission_scope)}'
+			}
+			if p.denied_patterns.len > 0 {
+				lines << '    denied_patterns: ${yaml_inline_string_list(p.denied_patterns)}'
 			}
 		}
 	}
@@ -319,10 +369,20 @@ fn (mut store Store) apply_clean_slate_manifest(manifest CleanSlateManifest) !Ma
 			kind:              p.kind
 			group_id:          p.group_id
 			public_visibility: p.public_visibility
+			social_enabled:    p.social_enabled
 			memory_enabled:    p.memory_enabled
 			memory_file_sync:  p.memory_file_sync
 			repositories:      p.repositories
 			directories:       p.directories
+			websites:          p.websites
+			brand_id:          p.brand_id
+			social_accounts:   p.social_accounts
+			knowledge_paths:   p.knowledge_paths
+			goal_ids:          p.goal_ids
+			intent_ids:        p.intent_ids
+			person_ids:        p.person_ids
+			permission_scope:  p.permission_scope
+			denied_patterns:   p.denied_patterns
 		})!
 		p_count++
 	}

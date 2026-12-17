@@ -1,8 +1,11 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import type { VectorIconName } from '../ui';
 
 export interface Destination {
+  id?: string;
   path: DestinationPath;
   label: string;
+  icon?: VectorIconName;
   /** The question the destination answers (docs/desktop/UX_ARCHITECTURE.md). */
   question: string;
   component: LazyExoticComponent<ComponentType>;
@@ -13,6 +16,7 @@ export interface Destination {
 export type DestinationPath =
   | '/focus'
   | '/projects'
+  | '/assistant'
   | '/code'
   | '/mission-control'
   | '/world'
@@ -36,6 +40,14 @@ export const DESTINATIONS: readonly Destination[] = [
     label: 'Projects',
     question: 'Manage unified engineering, research, creative, and social projects.',
     component: lazy(() => import('../features/projects/ProjectsView')),
+  },
+  {
+    id: 'assistant',
+    path: '/assistant',
+    label: 'Assistant',
+    icon: 'assistant',
+    question: 'Query and manage projects, repositories, sessions, and configuration across Veasel.',
+    component: lazy(() => import('../features/assistant/AssistantView')),
   },
   {
     path: '/code',

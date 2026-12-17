@@ -1,0 +1,289 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReceiptsProvider } from '../../ui';
+import ProjectWorkbench from './ProjectWorkbench';
+
+const workbenchMocks = vi.hoisted(() => {
+  const projects = [
+    {
+      id: 'hornero-os',
+      name: 'HorneroOS',
+      target: '/repos/HorneroOS/hornero',
+      status: 'active',
+      kind: 'multidisciplinary',
+      repositories: [
+        { name: 'hornero', path: '/repos/HorneroOS/hornero', default_branch: 'main' },
+        { name: 'shell', path: '/repos/HorneroOS/shell', default_branch: 'main' },
+      ],
+      directories: ['/home/ulisesjcf/Videos/hornero-flagship-trailer', '/home/ulisesjcf/Videos/hornero-flagship'],
+      websites: ['https://www.horneroos.com'],
+      brand_id: 'ulises',
+      social_accounts: ['x:@ulisesjcf'],
+      knowledge_paths: [],
+      goal_ids: [],
+      intent_ids: [],
+      person_ids: [],
+      public_visibility: 'public',
+      social_enabled: true,
+      permission_scope: ['repository.read', 'repository.write'],
+      updated_at: '2026-12-17T00:00:00Z',
+    },
+    {
+      id: 'veasel',
+      name: 'Veasel Labs',
+      target: '/repos/veasel-labs/veasel',
+      status: 'active',
+      kind: 'multidisciplinary',
+      repositories: [
+        { name: 'veasel', path: '/repos/veasel-labs/veasel', default_branch: 'main' },
+        { name: 'website', path: '/repos/veasel-labs/website', default_branch: 'main' },
+      ],
+      directories: ['/home/ulisesjcf/.ai-workspace'],
+      websites: ['https://www.veasel.dev'],
+      brand_id: 'ulises',
+      social_accounts: [],
+      knowledge_paths: [],
+      goal_ids: [],
+      intent_ids: [],
+      person_ids: [],
+      public_visibility: 'public',
+      social_enabled: true,
+      permission_scope: ['repository.read', 'repository.write'],
+      updated_at: '2026-12-17T00:00:00Z',
+    },
+  ];
+
+  const projectGitStatus = vi.fn(async (_workspace: string, projectId: string, repo?: string) => ({
+    ok: true,
+    project: projectId,
+    branch: 'main',
+    staged: [],
+    unstaged:
+      repo === 'shell'
+        ? [{ path: 'shell.v', code: 'M' }]
+        : repo === 'veasel'
+          ? [{ path: 'main.v', code: 'M' }]
+          : [{ path: 'kernel.v', code: 'M' }],
+    untracked: [],
+    detail: '',
+  }));
+
+  const projectGitDiff = vi.fn(
+    async (_workspace: string, projectId: string, path: string, staged: boolean, repo?: string) => ({
+      ok: true,
+      project: projectId,
+      path,
+      staged,
+      diff: `diff --git a/${path} b/${path}\n--- repo=${repo ?? 'default'}`,
+      truncated: false,
+      detail: '',
+    }),
+  );
+
+  const projectGitLog = vi.fn(async (_workspace: string, projectId: string, _limit = 25, repo?: string) => ({
+    ok: true,
+    project: projectId,
+    commits: [
+      {
+        hash: `${projectId}-${repo ?? 'default'}-abc1234`,
+        short: 'abc1234',
+        subject: `commit in ${repo ?? 'default'}`,
+        author: 'Ulises',
+        date: '2026-12-17T00:00:00Z',
+      },
+    ],
+    detail: '',
+  }));
+
+  const projectGitShow = vi.fn(async (_workspace: string, projectId: string, hash: string) => ({
+    ok: true,
+    project: projectId,
+    hash,
+    diff: `commit ${hash}`,
+    truncated: false,
+    detail: '',
+  }));
+
+  const projectGitStage = vi.fn(async (_workspace: string, projectId: string, paths: string[]) => ({
+    ok: true,
+    project: projectId,
+    branch: 'main',
+    staged: paths.map((p) => ({ path: p, code: 'M' })),
+    unstaged: [],
+    untracked: [],
+    detail: '',
+  }));
+
+  const projectGitUnstage = vi.fn(async (_workspace: string, projectId: string) => ({
+    ok: true,
+    project: projectId,
+    branch: 'main',
+    staged: [],
+    unstaged: [],
+    untracked: [],
+    detail: '',
+  }));
+
+  const projectGitCommit = vi.fn(async (_workspace: string, projectId: string) => ({
+    ok: true,
+    project: projectId,
+    branch: 'main',
+    staged: [],
+    unstaged: [],
+    untracked: [],
+    detail: '',
+  }));
+
+  return {
+    projects,
+    projectGitStatus,
+    projectGitDiff,
+    projectGitLog,
+    projectGitShow,
+    projectGitStage,
+    projectGitUnstage,
+    projectGitCommit,
+  };
+});
+
+vi.mock('../../data/backend', () => ({
+  requireClient: (c: unknown) => c,
+  useBackend: () => ({
+    client: {
+      projects: async () => ({ ok: true, projects: workbenchMocks.projects }),
+      getProject: async (id: string) => ({
+        ok: true,
+        project: workbenchMocks.projects.find((p) => p.id === id) ?? workbenchMocks.projects[0]!,
+      }),
+      listAttention: async () => ({ ok: true, items: [] }),
+      listProjectArtifacts: async (id: string) => ({ ok: true, project_id: id, artifacts: [] }),
+      listFeedback: async () => ({ ok: true, items: [] }),
+      listIntents: async () => ({ ok: true, intents: [] }),
+      projectGitStatus: workbenchMocks.projectGitStatus,
+      projectGitDiff: workbenchMocks.projectGitDiff,
+      projectGitLog: workbenchMocks.projectGitLog,
+      projectGitShow: workbenchMocks.projectGitShow,
+      projectGitStage: workbenchMocks.projectGitStage,
+      projectGitUnstage: workbenchMocks.projectGitUnstage,
+      projectGitCommit: workbenchMocks.projectGitCommit,
+    },
+    backend: { harness: { path: '/ws', source: 'env' } },
+  }),
+}));
+
+function ProjectSwitcherHarness() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate('/projects/veasel?workspace=%2Fws')}>
+        Switch to Veasel
+      </button>
+      <ProjectWorkbench />
+    </>
+  );
+}
+
+function renderWorkbench(initialEntry = '/projects/hornero-os?workspace=%2Fws') {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <ReceiptsProvider>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <Routes>
+            <Route path="/projects/:id" element={<ProjectSwitcherHarness />} />
+          </Routes>
+        </MemoryRouter>
+      </ReceiptsProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('ProjectWorkbench multi-repo support', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('passes projectId (not repositories[0].name) to git hooks and renders Overview repos and directories', async () => {
+    renderWorkbench('/projects/hornero-os?workspace=%2Fws');
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'HorneroOS' })).toBeInTheDocument();
+
+    // Overview lists all linked repositories and directories
+    const reposPanel = screen.getByRole('heading', { name: 'Linked Repositories' }).closest('section')!;
+    expect(within(reposPanel).getByText('/repos/HorneroOS/hornero')).toBeInTheDocument();
+    expect(within(reposPanel).getByText('/repos/HorneroOS/shell')).toBeInTheDocument();
+
+    const dirsPanel = screen.getByRole('heading', { name: 'Linked Directories' }).closest('section')!;
+    expect(within(dirsPanel).getByText('/home/ulisesjcf/Videos/hornero-flagship-trailer')).toBeInTheDocument();
+    expect(within(dirsPanel).getByText('/home/ulisesjcf/Videos/hornero-flagship')).toBeInTheDocument();
+
+    // Git status query receives projectId ('hornero-os') and default repo ('hornero')
+    await waitFor(() => {
+      expect(workbenchMocks.projectGitStatus).toHaveBeenCalledWith('/ws', 'hornero-os', 'hornero');
+    });
+    expect(workbenchMocks.projectGitStatus).not.toHaveBeenCalledWith('/ws', 'hornero', expect.anything());
+  });
+
+  it('renders Repository Selector when repositories.length > 1 and scopes git queries/mutations to selected repo', async () => {
+    const user = userEvent.setup();
+    renderWorkbench('/projects/hornero-os?workspace=%2Fws');
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'HorneroOS' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Engineering \(2\)/i }));
+
+    const repoSelect = await screen.findByLabelText('Repository');
+    expect(repoSelect).toHaveValue('hornero');
+    expect(await screen.findByText(/kernel\.v/)).toBeInTheDocument();
+
+    await user.selectOptions(repoSelect, 'shell');
+
+    await waitFor(() => {
+      expect(workbenchMocks.projectGitStatus).toHaveBeenCalledWith('/ws', 'hornero-os', 'shell');
+      expect(workbenchMocks.projectGitLog).toHaveBeenCalledWith('/ws', 'hornero-os', 25, 'shell');
+    });
+    expect(await screen.findByText(/shell\.v/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /M shell\.v/i }));
+    await waitFor(() => {
+      expect(workbenchMocks.projectGitDiff).toHaveBeenCalledWith('/ws', 'hornero-os', 'shell.v', false, 'shell');
+    });
+    expect(await screen.findByText(/--- repo=shell/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Stage' }));
+    await waitFor(() => {
+      expect(workbenchMocks.projectGitStage).toHaveBeenCalledWith('/ws', 'hornero-os', ['shell.v'], 'shell');
+    });
+
+    await user.type(screen.getByLabelText('Commit message'), 'chore: update shell');
+    await user.click(screen.getByRole('button', { name: 'Commit Staged' }));
+    await waitFor(() => {
+      expect(workbenchMocks.projectGitCommit).toHaveBeenCalledWith('/ws', 'hornero-os', 'chore: update shell', 'shell');
+    });
+  });
+
+  it('resets selectedRepo to the new project default when switching projectId', async () => {
+    const user = userEvent.setup();
+    renderWorkbench('/projects/hornero-os?workspace=%2Fws');
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'HorneroOS' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Engineering \(2\)/i }));
+
+    const repoSelect = await screen.findByLabelText('Repository');
+    await user.selectOptions(repoSelect, 'shell');
+    expect(repoSelect).toHaveValue('shell');
+
+    await user.click(screen.getByRole('button', { name: 'Switch to Veasel' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Veasel Labs' })).toBeInTheDocument();
+
+    const nextSelect = await screen.findByLabelText('Repository');
+    expect(nextSelect).toHaveValue('veasel');
+
+    await waitFor(() => {
+      expect(workbenchMocks.projectGitStatus).toHaveBeenCalledWith('/ws', 'veasel', 'veasel');
+      expect(workbenchMocks.projectGitLog).toHaveBeenCalledWith('/ws', 'veasel', 25, 'veasel');
+    });
+  });
+});

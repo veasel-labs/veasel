@@ -124,6 +124,12 @@ export const slashCommands: SlashCommand[] = [
   { name: "/projects", category: "session", description: "Browse unified engineering, creative, and research projects (0-repo supported)", usage: "/projects [filter]" },
   { name: "/attention", category: "approvals", description: "Review unified Attention inbox: edits, CLI, MCP, QA, and social (/v1/attention)", usage: "/attention [kind]" },
   { name: "/people", category: "agents", description: "Inspect durable People collaborators and start active sessions" },
+  { name: "/assistant", category: "session", description: "Open or focus the global Veasel Management Assistant" },
+  { name: "/veasel", category: "session", description: "Alias for /assistant (global Veasel Management Assistant)" },
+  { name: "/overview", category: "session", description: "Show Veasel live overview (assistant mode)" },
+  { name: "/config", category: "setup", description: "Show redacted Veasel configuration (assistant mode)" },
+  { name: "/sync-manifest", category: "session", description: "Export SQLite state to veasel.manifest.json (assistant mode)" },
+  { name: "/reset", category: "session", description: "Reset the Veasel Management Assistant session (assistant mode)" },
 ]
 
 export const maxSlashSuggestions = 6

@@ -210,10 +210,13 @@ fn (mut store Store) fork_session_at_turn_with_checkpoint(session_id string, tur
 	}
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	source_rows := store.db.exec_param('SELECT title, directory, preferred_provider, preferred_model FROM sessions WHERE id = ?',
+	source_rows := store.db.exec_param('SELECT title, directory, preferred_provider, preferred_model, session_kind FROM sessions WHERE id = ?',
 		session_id)!
 	if source_rows.len != 1 {
 		return error('session not found')
+	}
+	if source_rows[0].val(4) == session_kind_veasel_assistant {
+		return error('cannot fork veasel_assistant session')
 	}
 	count_rows := store.db.exec_param('SELECT COUNT(*) FROM messages WHERE session_id = ?',
 		session_id)!

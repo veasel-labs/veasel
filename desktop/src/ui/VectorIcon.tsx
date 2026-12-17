@@ -24,7 +24,8 @@ export type VectorIconName =
   | 'projects'
   | 'people'
   | 'creative'
-  | 'social';
+  | 'social'
+  | 'assistant';
 
 const ICONS: Record<VectorIconName, ReactNode> = {
   focus: (
@@ -165,6 +166,12 @@ const ICONS: Record<VectorIconName, ReactNode> = {
       <circle cx="12" cy="4" r="1.75" />
       <circle cx="12" cy="12" r="1.75" />
       <path d="M5.6 7.2 10.4 4.8M5.6 8.8l4.8 2.4" />
+    </>
+  ),
+  assistant: (
+    <>
+      <path d="M2.5 4.25A1.75 1.75 0 0 1 4.25 2.5h7.5a1.75 1.75 0 0 1 1.75 1.75v5.5a1.75 1.75 0 0 1-1.75 1.75H6.5L3.5 14v-2.5h-.25A1.75 1.75 0 0 1 2.5 9.75v-5.5Z" />
+      <path d="M8 4.75 8.65 6.35 10.25 7 8.65 7.65 8 9.25 7.35 7.65 5.75 7 7.35 6.35 8 4.75Z" />
     </>
   ),
 };

@@ -1819,3 +1819,152 @@ export interface ArtifactGCResult {
   deleted_files: number;
   reclaimed_bytes: number;
 }
+
+// --- Global Veasel Management Assistant (/api/v1/assistant/*) ---
+
+export interface ExecutionPolicySettingsView {
+  allow_auto_edit: boolean;
+  allow_autonomous: boolean;
+  default_policy: string;
+  effective_allow_auto_edit: boolean;
+  effective_allow_autonomous: boolean;
+  env_allow_auto_edit: boolean;
+  env_allow_autonomous: boolean;
+}
+
+export interface VeaselAssistantState {
+  version: string;
+  data_dir: string;
+  manifest_path: string;
+  manifest_exists: boolean;
+  manifest_in_sync: boolean;
+  project_count: number;
+  repo_count: number;
+  session_count: number;
+  group_count: number;
+  preset_count: number;
+  automation_count: number;
+  attention_count: number;
+  active_provider: string;
+  active_model: string;
+  model_ready: boolean;
+  execution_policy: ExecutionPolicySettingsView;
+  studios: StudioProfile[];
+}
+
+export interface AssistantSession {
+  id: string;
+  title: string;
+  directory: string;
+  created_at: string;
+  preferred_provider: string;
+  preferred_model: string;
+  permission_mode: 'ask' | 'accept-edits' | 'plan' | 'bypass' | string;
+  prefs_version: number;
+  last_provider: string;
+  last_model: string;
+  session_kind: 'workspace' | 'veasel_assistant' | string;
+}
+
+export interface AssistantChatTurn {
+  id: number;
+  session_id: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  created_at: string;
+}
+
+export interface AssistantSendMessageInput {
+  content: string;
+  provider?: string;
+  model?: string;
+  permission_mode?: string;
+  collect_trace?: boolean;
+}
+
+export interface AssistantChatExchange {
+  messages: AssistantChatTurn[];
+  provider: string;
+  model: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  usage_reported?: boolean;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
+  cache_reported?: boolean;
+}
+
+export interface AssistantTurnAccepted {
+  operation_id: string;
+  status: 'queued' | 'running' | string;
+}
+
+export type AssistantSendMessageResponse = AssistantChatExchange | AssistantTurnAccepted;
+
+export function isAssistantTurnAccepted(value: AssistantSendMessageResponse): value is AssistantTurnAccepted {
+  return 'operation_id' in value && typeof value.operation_id === 'string';
+}
+
+export interface AssistantSessionResponse {
+  ok: boolean;
+  session: AssistantSession;
+  messages: AssistantChatTurn[];
+  state: VeaselAssistantState;
+}
+
+export interface AssistantResetResponse {
+  ok: boolean;
+  session: AssistantSession;
+}
+
+export interface AssistantStateResponse {
+  ok: boolean;
+  state: VeaselAssistantState;
+}
+
+export interface AssistantManifestSyncResponse {
+  ok: boolean;
+  path: string;
+  project_groups: number;
+  projects: number;
+  presets: number;
+  automations: number;
+}
+
+export interface AssistantActivityEntry {
+  id: number;
+  project_id?: string;
+  session_id?: string;
+  operation_id?: string;
+  person_id?: string;
+  issue_id?: string;
+  event_kind: string;
+  title: string;
+  summary: string;
+  detail?: string;
+  detail_json?: string;
+  created_at: string;
+}
+
+export interface AssistantActivityPage {
+  ok: boolean;
+  project_id?: string;
+  session_id?: string;
+  items: AssistantActivityEntry[];
+  next_before?: number;
+  has_more: boolean;
+  total_in_page: number;
+}
+
+export interface AssistantSessionOperation {
+  id: string;
+  session_id: string;
+  status: 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'uncertain' | string;
+  provider: string;
+  model: string;
+  error?: string;
+  outcome?: string;
+  outcome_summary?: string;
+  created_at?: string;
+  updated_at?: string;
+}

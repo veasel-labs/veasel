@@ -300,11 +300,20 @@ pub fn (app &App) delete_project_route(mut ctx Context, id string) veb.Result {
 
 // --- Project Git Workbench Routes (Desktop Client Contract) ---
 
+fn extract_project_git_repo(ctx &Context, fields map[string]json2.Any) string {
+	q_repo := (ctx.query['repo'] or { '' }).trim_space()
+	if q_repo.len > 0 {
+		return q_repo
+	}
+	return json_string_field(fields, 'repo').trim_space()
+}
+
 @['/v1/projects/:id/git/status'; get]
 pub fn (app &App) project_git_status_route(mut ctx Context, id string) veb.Result {
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
+	repo := (ctx.query['repo'] or { '' }).trim_space()
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	status := project_git_status_snapshot(root, id) or {
@@ -316,13 +325,14 @@ pub fn (app &App) project_git_status_route(mut ctx Context, id string) veb.Resul
 @['/v1/projects/:id/git/diff'; get]
 pub fn (app &App) project_git_diff_route(mut ctx Context, id string) veb.Result {
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
+	repo := (ctx.query['repo'] or { '' }).trim_space()
 	path := ctx.query['path'] or { '' }
 	staged := (ctx.query['staged'] or { '0' }) in ['1', 'true']
 	if !valid_goal_relative_path(path) {
 		return json_request_error(mut ctx, 'invalid relative path')
 	}
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	workspace_git_refuse_command_config(root) or {
@@ -354,6 +364,7 @@ pub fn (app &App) project_git_stage_route(mut ctx Context, id string) veb.Result
 		return json_request_error(mut ctx, 'Expected JSON with paths')
 	}
 	ws := extract_workspace_from_query_or_body(ctx, ctx.req.data)
+	repo := extract_project_git_repo(ctx, fields)
 	mut paths := []string{}
 	if p_any := fields['paths'] {
 		if p_any is []json2.Any {
@@ -372,7 +383,7 @@ pub fn (app &App) project_git_stage_route(mut ctx Context, id string) veb.Result
 		return json_request_error(mut ctx, 'paths is required')
 	}
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	workspace_git_refuse_command_config(root) or {
@@ -395,6 +406,7 @@ pub fn (app &App) project_git_unstage_route(mut ctx Context, id string) veb.Resu
 		return json_request_error(mut ctx, 'Expected JSON with paths')
 	}
 	ws := extract_workspace_from_query_or_body(ctx, ctx.req.data)
+	repo := extract_project_git_repo(ctx, fields)
 	mut paths := []string{}
 	if p_any := fields['paths'] {
 		if p_any is []json2.Any {
@@ -413,7 +425,7 @@ pub fn (app &App) project_git_unstage_route(mut ctx Context, id string) veb.Resu
 		return json_request_error(mut ctx, 'paths is required')
 	}
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	workspace_git_refuse_command_config(root) or {
@@ -433,10 +445,11 @@ pub fn (app &App) project_git_unstage_route(mut ctx Context, id string) veb.Resu
 @['/v1/projects/:id/git/log'; get]
 pub fn (app &App) project_git_log_route(mut ctx Context, id string) veb.Result {
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
+	repo := (ctx.query['repo'] or { '' }).trim_space()
 	raw_limit := (ctx.query['limit'] or { '50' }).int()
 	limit := if raw_limit > 0 && raw_limit <= 200 { raw_limit } else { 50 }
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	workspace_git_refuse_command_config(root) or {
@@ -474,6 +487,7 @@ pub fn (app &App) project_git_log_route(mut ctx Context, id string) veb.Result {
 @['/v1/projects/:id/git/show'; get]
 pub fn (app &App) project_git_show_route(mut ctx Context, id string) veb.Result {
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
+	repo := (ctx.query['repo'] or { '' }).trim_space()
 	hash := (ctx.query['hash'] or { '' }).trim_space()
 	if !valid_goal_sha(hash) && (hash.len < 7 || hash.len > 64) {
 		return json_request_error(mut ctx, 'invalid commit hash')
@@ -484,7 +498,7 @@ pub fn (app &App) project_git_show_route(mut ctx Context, id string) veb.Result 
 		}
 	}
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	workspace_git_refuse_command_config(root) or {
@@ -509,6 +523,7 @@ pub fn (app &App) project_git_stage_hunk_route(mut ctx Context, id string) veb.R
 		return json_request_error(mut ctx, 'Expected JSON with path, staged, and hunk')
 	}
 	ws := extract_workspace_from_query_or_body(ctx, ctx.req.data)
+	repo := extract_project_git_repo(ctx, fields)
 	path := json_string_field(fields, 'path')
 	if !valid_goal_relative_path(path) {
 		return json_request_error(mut ctx, 'invalid relative path')
@@ -529,7 +544,7 @@ pub fn (app &App) project_git_stage_hunk_route(mut ctx Context, id string) veb.R
 		0
 	}
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	workspace_git_refuse_command_config(root) or {
@@ -566,12 +581,13 @@ pub fn (app &App) project_git_commit_route(mut ctx Context, id string) veb.Resul
 		return json_request_error(mut ctx, 'Expected JSON with message')
 	}
 	ws := extract_workspace_from_query_or_body(ctx, ctx.req.data)
+	repo := extract_project_git_repo(ctx, fields)
 	msg := json_string_field(fields, 'message').trim_space()
 	if msg.len == 0 || msg.len > 4096 || msg.contains('\0') {
 		return json_request_error(mut ctx, 'commit message must be 1 to 4096 characters')
 	}
 	mut store := app.store
-	root := store.resolve_project_repo_root(ws, id) or {
+	root := store.resolve_project_repo_root_for_repo(ws, id, repo) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	workspace_git_refuse_command_config(root) or {

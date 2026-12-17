@@ -16,24 +16,43 @@ export function useProjects(workspace: string, options: { enabled?: boolean } = 
 }
 
 /** Working-tree state for one registered project repository. */
-export function useProjectGitStatus(workspace: string, project: string) {
+export function useProjectGitStatus(
+  workspace: string,
+  project: string,
+  repo?: string,
+  options: { enabled?: boolean } = {},
+) {
   const { client } = useBackend();
+  const repoKey = repo?.trim() ?? '';
   return useQuery<ProjectGitStatusResponse>({
-    queryKey: qk.projects.gitStatus(workspace, project),
-    queryFn: () => requireClient(client).projectGitStatus(workspace, project),
-    enabled: client !== null && workspace.trim().length > 0 && project.length > 0,
+    queryKey: [...qk.projects.gitStatus(workspace, project), repoKey],
+    queryFn: () => requireClient(client).projectGitStatus(workspace, project, repoKey || undefined),
+    enabled: client !== null && workspace.trim().length > 0 && project.length > 0 && (options.enabled ?? true),
     staleTime: 0,
     refetchOnMount: 'always',
   });
 }
 
 /** Unified diff for one changed file; staged=false reads working tree vs index. */
-export function useProjectGitDiff(workspace: string, project: string, path: string, staged: boolean) {
+export function useProjectGitDiff(
+  workspace: string,
+  project: string,
+  path: string,
+  staged: boolean,
+  repo?: string,
+  options: { enabled?: boolean } = {},
+) {
   const { client } = useBackend();
+  const repoKey = repo?.trim() ?? '';
   return useQuery<ProjectGitDiffResponse>({
-    queryKey: qk.projects.gitDiff(workspace, project, path, staged),
-    queryFn: () => requireClient(client).projectGitDiff(workspace, project, path, staged),
-    enabled: client !== null && workspace.trim().length > 0 && project.length > 0 && path.length > 0,
+    queryKey: [...qk.projects.gitDiff(workspace, project, path, staged), repoKey],
+    queryFn: () => requireClient(client).projectGitDiff(workspace, project, path, staged, repoKey || undefined),
+    enabled:
+      client !== null &&
+      workspace.trim().length > 0 &&
+      project.length > 0 &&
+      path.length > 0 &&
+      (options.enabled ?? true),
     staleTime: 0,
   });
 }
@@ -41,21 +60,23 @@ export function useProjectGitDiff(workspace: string, project: string, path: stri
 function useProjectGitMutation<I>(
   workspace: string,
   project: string,
+  repo: string | undefined,
   fn: (client: ApiClient, input: I) => Promise<ProjectGitStatusResponse>,
 ) {
   const { client } = useBackend();
   const queryClient = useQueryClient();
+  const repoKey = repo?.trim() ?? '';
   return useMutation({
     // TanStack Query serializes mutations with the same scope across hook instances.
     // Stage, unstage, hunk and commit operations must not publish out-of-order snapshots.
-    scope: { id: JSON.stringify(['project-git', workspace, project]) },
+    scope: { id: JSON.stringify(['project-git', workspace, project, repoKey]) },
     mutationFn: (input: I) => fn(requireClient(client), input),
     // The V git mutation returns the authoritative post-operation index.
     // Publish it directly: an older in-flight status read must not overwrite
     // the result and leave the Changes panel showing a stale staged count.
     onSuccess: async (result) => {
       if (!result.ok) return;
-      const key = qk.projects.gitStatus(workspace, project);
+      const key = [...qk.projects.gitStatus(workspace, project), repoKey];
       await queryClient.cancelQueries({ queryKey: key });
       queryClient.setQueryData<ProjectGitStatusResponse>(key, result);
     },
@@ -68,45 +89,66 @@ function useProjectGitMutation<I>(
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['projects', 'git-diff', workspace, project] }),
         ...(error || !result?.ok
-          ? [queryClient.invalidateQueries({ queryKey: qk.projects.gitStatus(workspace, project) })]
+          ? [queryClient.invalidateQueries({ queryKey: [...qk.projects.gitStatus(workspace, project), repoKey] })]
           : []),
-        queryClient.invalidateQueries({ queryKey: ['projects', 'git-log', workspace, project] }),
+        queryClient.invalidateQueries({ queryKey: ['projects', 'git-log', workspace, project, repoKey] }),
       ]).catch(() => undefined);
     },
   });
 }
 
-export function useProjectGitStage(workspace: string, project: string) {
-  return useProjectGitMutation(workspace, project, (client, paths: string[]) =>
-    client.projectGitStage(workspace, project, paths),
+export function useProjectGitStage(workspace: string, project: string, repo?: string) {
+  const normalizedRepo = repo?.trim() || undefined;
+  return useProjectGitMutation(workspace, project, normalizedRepo, (client, paths: string[]) =>
+    client.projectGitStage(workspace, project, paths, normalizedRepo),
   );
 }
 
-export function useProjectGitUnstage(workspace: string, project: string) {
-  return useProjectGitMutation(workspace, project, (client, paths: string[]) =>
-    client.projectGitUnstage(workspace, project, paths),
+export function useProjectGitUnstage(workspace: string, project: string, repo?: string) {
+  const normalizedRepo = repo?.trim() || undefined;
+  return useProjectGitMutation(workspace, project, normalizedRepo, (client, paths: string[]) =>
+    client.projectGitUnstage(workspace, project, paths, normalizedRepo),
   );
 }
 
 /** Recent commits of one registered project repository. */
-export function useProjectGitLog(workspace: string, project: string) {
+export function useProjectGitLog(
+  workspace: string,
+  project: string,
+  repo?: string,
+  limit = 50,
+  options: { enabled?: boolean } = {},
+) {
   const { client } = useBackend();
+  const repoKey = repo?.trim() ?? '';
   return useQuery({
-    queryKey: ['projects', 'git-log', workspace, project],
-    queryFn: () => requireClient(client).projectGitLog(workspace, project),
-    enabled: client !== null && workspace.trim().length > 0 && project.length > 0,
+    queryKey: ['projects', 'git-log', workspace, project, repoKey, limit],
+    queryFn: () => requireClient(client).projectGitLog(workspace, project, limit, repoKey || undefined),
+    enabled: client !== null && workspace.trim().length > 0 && project.length > 0 && (options.enabled ?? true),
     staleTime: 0,
     refetchOnMount: 'always' as const,
   });
 }
 
 /** Full diff of one commit in the project repository. */
-export function useProjectGitShow(workspace: string, project: string, hash: string) {
+export function useProjectGitShow(
+  workspace: string,
+  project: string,
+  hash: string,
+  repo?: string,
+  options: { enabled?: boolean } = {},
+) {
   const { client } = useBackend();
+  const repoKey = repo?.trim() ?? '';
   return useQuery({
-    queryKey: ['projects', 'git-show', workspace, project, hash],
-    queryFn: () => requireClient(client).projectGitShow(workspace, project, hash),
-    enabled: client !== null && workspace.trim().length > 0 && project.length > 0 && hash.length > 0,
+    queryKey: ['projects', 'git-show', workspace, project, hash, repoKey],
+    queryFn: () => requireClient(client).projectGitShow(workspace, project, hash, repoKey || undefined),
+    enabled:
+      client !== null &&
+      workspace.trim().length > 0 &&
+      project.length > 0 &&
+      hash.length > 0 &&
+      (options.enabled ?? true),
     staleTime: 0,
   });
 }
@@ -117,15 +159,17 @@ export interface GitHunkSelection {
   hunk: number;
 }
 
-export function useProjectGitStageHunk(workspace: string, project: string) {
-  return useProjectGitMutation(workspace, project, (client, input: GitHunkSelection) =>
-    client.projectGitStageHunk(workspace, project, input.path, input.staged, input.hunk),
+export function useProjectGitStageHunk(workspace: string, project: string, repo?: string) {
+  const normalizedRepo = repo?.trim() || undefined;
+  return useProjectGitMutation(workspace, project, normalizedRepo, (client, input: GitHunkSelection) =>
+    client.projectGitStageHunk(workspace, project, input.path, input.staged, input.hunk, normalizedRepo),
   );
 }
 
-export function useProjectGitCommit(workspace: string, project: string) {
-  return useProjectGitMutation(workspace, project, (client, message: string) =>
-    client.projectGitCommit(workspace, project, message),
+export function useProjectGitCommit(workspace: string, project: string, repo?: string) {
+  const normalizedRepo = repo?.trim() || undefined;
+  return useProjectGitMutation(workspace, project, normalizedRepo, (client, message: string) =>
+    client.projectGitCommit(workspace, project, message, normalizedRepo),
   );
 }
 

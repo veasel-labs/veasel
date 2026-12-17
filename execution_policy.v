@@ -25,6 +25,7 @@ struct ExecutionPolicyTurn {
 	sandbox_edit bool
 	allow_mcp    bool
 	isolated     bool
+	plan_mode    bool
 }
 
 struct ExecutionToolRule {
@@ -139,7 +140,8 @@ fn execution_policy_turn_for_session(session Session, input ChatMessageInput) Ex
 			}
 		}
 	}
-	if eff_perm_mode == 'plan' {
+	plan_mode := eff_perm_mode == 'plan'
+	if plan_mode {
 		mode = .ask
 		sandbox_edit = false
 		allow_mcp = false
@@ -153,6 +155,7 @@ fn execution_policy_turn_for_session(session Session, input ChatMessageInput) Ex
 		sandbox_edit: sandbox_edit
 		allow_mcp:    allow_mcp
 		isolated:     base.isolated
+		plan_mode:    plan_mode
 	}
 }
 
@@ -165,6 +168,12 @@ fn execution_policy_mode_label(mode ExecutionPolicyMode) string {
 }
 
 fn execution_tool_class(name string) string {
+	if is_veasel_assistant_readonly_tool(name) {
+		return 'read'
+	}
+	if is_veasel_assistant_write_tool(name) {
+		return 'veasel_manage'
+	}
 	return match name {
 		'workspace_list_files', 'workspace_read_file', 'workspace_read_batch', 'batch_read_tools',
 		'workspace_search', 'workspace_structural_search', 'workspace_diagnostics',
@@ -376,6 +385,9 @@ fn execution_tool_allowed_in_policy_visibility(tool_name string, policy Executio
 			return false
 		}
 	}
+	if tool_class == 'veasel_manage' {
+		return !policy.plan_mode
+	}
 	if !policy.interactive && policy.mode in [.ask, .auto_edit] {
 		if tool_class == 'read' {
 			return true
@@ -476,7 +488,7 @@ fn fail_closed_shell_sandbox_ready() bool {
 fn decide_execution_permission(mode ExecutionPolicyMode, tool_class string, interactive bool,
 	sandbox_ready bool) PermissionDecision {
 	match tool_class {
-		'read' {
+		'read', 'veasel_manage' {
 			return .allow
 		}
 		'edit' {

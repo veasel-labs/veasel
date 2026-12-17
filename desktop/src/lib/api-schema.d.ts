@@ -887,6 +887,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/assistant/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Idempotently returns or creates the global veasel_assistant session along with its chat history and live Veasel state snapshot. */
+        get: operations["getAssistantSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assistant/session/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Creates a fresh veasel_assistant session so history starts clean without breaking prior traces. Returns 409 if the current assistant session has an active turn. */
+        post: operations["resetAssistantSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assistant/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Sends a user prompt or deterministic offline slash command (/overview, /projects, /project <id>, /sessions, /config, /sync-manifest, /help) to the global veasel_assistant session. Supports synchronous ChatExchange and Prefer respond-async (202 Accepted). */
+        post: operations["sendAssistantMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assistant/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Returns a live non-secret snapshot of Veasel state (version, counts, manifest sync status, active provider/model, execution policy, and studios). */
+        get: operations["getAssistantState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assistant/manifest/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Exports the SQLite clean-slate manifest atomically to VEASEL_MANIFEST_PATH or ~/.config/veasel/veasel.manifest.json. */
+        post: operations["syncAssistantManifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assistant/tools/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Executes a single scoped veasel_* assistant tool against the active veasel_assistant session (used by the veasel assistant-mcp stdio bridge). */
+        post: operations["executeAssistantTool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sessions/{id}/events": {
         parameters: {
             query?: never;
@@ -3691,6 +3793,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assistant/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Idempotently returns or creates the global veasel_assistant session along with its chat history and live Veasel state snapshot. */
+        get: operations["getAssistantSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/session/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Creates a fresh veasel_assistant session so history starts clean without breaking prior traces. Returns 409 if the current assistant session has an active turn. */
+        post: operations["resetAssistantSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Sends a user prompt or deterministic offline slash command (/overview, /projects, /project <id>, /sessions, /config, /sync-manifest, /help) to the global veasel_assistant session. Supports synchronous ChatExchange and Prefer respond-async (202 Accepted). */
+        post: operations["sendAssistantMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Returns a live non-secret snapshot of Veasel state (version, counts, manifest sync status, active provider/model, execution policy, and studios). */
+        get: operations["getAssistantState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/manifest/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Exports the SQLite clean-slate manifest atomically to VEASEL_MANIFEST_PATH or ~/.config/veasel/veasel.manifest.json. */
+        post: operations["syncAssistantManifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/tools/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Executes a single scoped veasel_* assistant tool against the active veasel_assistant session (used by the veasel assistant-mcp stdio bridge). */
+        post: operations["executeAssistantTool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{id}/events": {
         parameters: {
             query?: never;
@@ -6453,6 +6657,11 @@ export interface components {
             skills?: string[];
             mcp_servers?: string[];
             budget?: components["schemas"]["PersonBudget"];
+            /**
+             * @default workspace
+             * @enum {string}
+             */
+            session_kind: "workspace" | "veasel_assistant";
         };
         ProviderCliStatus: {
             id: string;
@@ -7221,6 +7430,11 @@ export interface components {
             skills?: string[];
             mcp_servers?: string[];
             budget?: components["schemas"]["PersonBudget"];
+            /**
+             * @default workspace
+             * @enum {string}
+             */
+            session_kind: "workspace" | "veasel_assistant";
             confirm_bypass?: boolean;
             pty_id?: string;
         };
@@ -7407,6 +7621,67 @@ export interface components {
             status: string;
             linked_goal_id?: string;
             follow_up_draft_id?: string;
+        };
+        ExecutionPolicySettingsView: {
+            allow_auto_edit: boolean;
+            allow_autonomous: boolean;
+            default_policy: string;
+            effective_allow_auto_edit: boolean;
+            effective_allow_autonomous: boolean;
+            env_allow_auto_edit: boolean;
+            env_allow_autonomous: boolean;
+        };
+        VeaselAssistantState: {
+            version: string;
+            data_dir: string;
+            manifest_path: string;
+            manifest_exists: boolean;
+            manifest_in_sync: boolean;
+            project_count: number;
+            repo_count: number;
+            session_count: number;
+            group_count: number;
+            preset_count: number;
+            automation_count: number;
+            attention_count: number;
+            active_provider: string;
+            active_model: string;
+            model_ready: boolean;
+            execution_policy: components["schemas"]["ExecutionPolicySettingsView"];
+            studios: components["schemas"]["StudioProfile"][];
+        };
+        AssistantSessionResponse: {
+            ok: boolean;
+            session: components["schemas"]["Session"];
+            messages: components["schemas"]["ChatTurn"][];
+            state: components["schemas"]["VeaselAssistantState"];
+        };
+        AssistantResetResponse: {
+            ok: boolean;
+            session: components["schemas"]["Session"];
+        };
+        AssistantStateResponse: {
+            ok: boolean;
+            state: components["schemas"]["VeaselAssistantState"];
+        };
+        AssistantManifestSyncResponse: {
+            ok: boolean;
+            path: string;
+            project_groups: number;
+            projects: number;
+            presets: number;
+            automations: number;
+        };
+        AssistantToolExecuteInput: {
+            name: string;
+            arguments?: Record<string, never> | string;
+            /** Format: uuid */
+            session_id?: string;
+        };
+        AssistantToolExecuteResponse: {
+            ok: boolean;
+            name: string;
+            result: string;
         };
     };
     responses: never;
@@ -8685,7 +8960,10 @@ export interface operations {
     };
     listSessions: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter sessions by session_kind (workspace by default, veasel_assistant, or all). */
+                kind?: "workspace" | "veasel_assistant" | "all";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -8699,6 +8977,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Session"][];
+                };
+            };
+            /** @description Invalid kind query parameter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };
@@ -9015,6 +9302,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Invalid fork request or veasel_assistant sessions cannot be forked. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description Session not found. */
@@ -9970,6 +10266,302 @@ export interface operations {
             };
             /** @description The two-minute turn deadline expired. */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getAssistantSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Global assistant session, recent messages, and live Veasel state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantSessionResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unable to load assistant session. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    resetAssistantSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fresh assistant session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantResetResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active assistant turn is queued, running, or cancelling. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unable to reset assistant session. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    sendAssistantMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional caller-generated UUID for cancellation. */
+                "X-Veasel-Operation-ID"?: string;
+                /** @description Use respond-async to return 202 immediately with an operation_id. */
+                Prefer?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendMessage"];
+            };
+        };
+        responses: {
+            /** @description Persisted exchange from synchronous model turn or deterministic slash command. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatExchange"];
+                };
+            };
+            /** @description Turn queued for asynchronous execution. */
+            202: {
+                headers: {
+                    "Preference-Applied"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTurnAccepted"];
+                };
+            };
+            /** @description Invalid or oversized message. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Execution policy forbids the requested mode. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Operation cancelled or operation ID already in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Model provider request failed. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Provider not configured or busy. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Turn deadline exceeded. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getAssistantState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live Veasel assistant state snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantStateResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    syncAssistantManifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Manifest synced successfully. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantManifestSyncResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unable to write manifest file. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    executeAssistantTool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantToolExecuteInput"];
+            };
+        };
+        responses: {
+            /** @description Tool execution output. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantToolExecuteResponse"];
+                };
+            };
+            /** @description Invalid or unknown assistant tool request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Write tool disabled in plan mode or invalid session_kind. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13212,6 +13804,8 @@ export interface operations {
         parameters: {
             query?: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
             };
             header?: never;
             path: {
@@ -13236,6 +13830,8 @@ export interface operations {
         parameters: {
             query: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
                 path: string;
                 staged?: string;
             };
@@ -13260,7 +13856,10 @@ export interface operations {
     };
     stageProjectGitPaths: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -13269,7 +13868,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    paths: string[];
+                };
             };
         };
         responses: {
@@ -13284,7 +13887,10 @@ export interface operations {
     };
     unstageProjectGitPaths: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -13293,7 +13899,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    paths: string[];
+                };
             };
         };
         responses: {
@@ -13310,6 +13920,8 @@ export interface operations {
         parameters: {
             query?: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
                 limit?: number;
             };
             header?: never;
@@ -13333,6 +13945,8 @@ export interface operations {
         parameters: {
             query: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
                 hash: string;
             };
             header?: never;
@@ -13354,7 +13968,10 @@ export interface operations {
     };
     stageProjectGitHunk: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -13363,7 +13980,13 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    path: string;
+                    staged: boolean;
+                    hunk: number;
+                };
             };
         };
         responses: {
@@ -13378,7 +14001,10 @@ export interface operations {
     };
     commitProjectGit: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -13387,7 +14013,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    message: string;
+                };
             };
         };
         responses: {
@@ -15022,7 +15652,10 @@ export interface operations {
     };
     listSessions: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter sessions by session_kind (workspace by default, veasel_assistant, or all). */
+                kind?: "workspace" | "veasel_assistant" | "all";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -15036,6 +15669,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Session"][];
+                };
+            };
+            /** @description Invalid kind query parameter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };
@@ -15352,6 +15994,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Invalid fork request or veasel_assistant sessions cannot be forked. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description Session not found. */
@@ -16307,6 +16958,302 @@ export interface operations {
             };
             /** @description The two-minute turn deadline expired. */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getAssistantSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Global assistant session, recent messages, and live Veasel state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantSessionResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unable to load assistant session. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    resetAssistantSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fresh assistant session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantResetResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active assistant turn is queued, running, or cancelling. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unable to reset assistant session. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    sendAssistantMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional caller-generated UUID for cancellation. */
+                "X-Veasel-Operation-ID"?: string;
+                /** @description Use respond-async to return 202 immediately with an operation_id. */
+                Prefer?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendMessage"];
+            };
+        };
+        responses: {
+            /** @description Persisted exchange from synchronous model turn or deterministic slash command. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatExchange"];
+                };
+            };
+            /** @description Turn queued for asynchronous execution. */
+            202: {
+                headers: {
+                    "Preference-Applied"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTurnAccepted"];
+                };
+            };
+            /** @description Invalid or oversized message. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Execution policy forbids the requested mode. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Operation cancelled or operation ID already in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Model provider request failed. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Provider not configured or busy. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Turn deadline exceeded. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getAssistantState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live Veasel assistant state snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantStateResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    syncAssistantManifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Manifest synced successfully. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantManifestSyncResponse"];
+                };
+            };
+            /** @description Authentication is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unable to write manifest file. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    executeAssistantTool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantToolExecuteInput"];
+            };
+        };
+        responses: {
+            /** @description Tool execution output. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantToolExecuteResponse"];
+                };
+            };
+            /** @description Invalid or unknown assistant tool request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Write tool disabled in plan mode or invalid session_kind. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19549,6 +20496,8 @@ export interface operations {
         parameters: {
             query?: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
             };
             header?: never;
             path: {
@@ -19573,6 +20522,8 @@ export interface operations {
         parameters: {
             query: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
                 path: string;
                 staged?: string;
             };
@@ -19597,7 +20548,10 @@ export interface operations {
     };
     stageProjectGitPaths: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -19606,7 +20560,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    paths: string[];
+                };
             };
         };
         responses: {
@@ -19621,7 +20579,10 @@ export interface operations {
     };
     unstageProjectGitPaths: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -19630,7 +20591,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    paths: string[];
+                };
             };
         };
         responses: {
@@ -19647,6 +20612,8 @@ export interface operations {
         parameters: {
             query?: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
                 limit?: number;
             };
             header?: never;
@@ -19670,6 +20637,8 @@ export interface operations {
         parameters: {
             query: {
                 workspace?: string;
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
                 hash: string;
             };
             header?: never;
@@ -19691,7 +20660,10 @@ export interface operations {
     };
     stageProjectGitHunk: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -19700,7 +20672,13 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    path: string;
+                    staged: boolean;
+                    hunk: number;
+                };
             };
         };
         responses: {
@@ -19715,7 +20693,10 @@ export interface operations {
     };
     commitProjectGit: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional repository name or directory basename within a multi-repo project. */
+                repo?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -19724,7 +20705,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    workspace?: string;
+                    repo?: string;
+                    message: string;
+                };
             };
         };
         responses: {

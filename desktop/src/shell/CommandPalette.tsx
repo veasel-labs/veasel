@@ -5,6 +5,7 @@ import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/
 import { threadTitle } from '../features/focus/labels';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import { useBackend } from '../data/backend';
+import { toggleAssistantDrawer } from '../data/assistant';
 import { useProjects } from '../data/projects';
 import { useEnabledStudioSurfaces } from '../data/studios';
 import { requestOpenTeamwork } from '../data/teamwork';
@@ -184,6 +185,9 @@ export function CommandPalette() {
     switch (action.type) {
       case 'navigate':
         navigate(href(action.path));
+        return;
+      case 'toggle-assistant':
+        toggleAssistantDrawer();
         return;
       case 'focus-thread':
         saveLastFocusThreadId(action.threadId);

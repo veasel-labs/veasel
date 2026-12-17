@@ -333,17 +333,80 @@ pub fn complete_cli_provider_turn_with_approvals(messages []ChatMessage,
 // resume failure clears the stale id and retries once with the full
 // flattened canonical transcript. Veasel's history stays canonical;
 // resume is only a continuation optimization.
+pub struct CliAssistantContext {
+pub:
+	assistant_mode  bool
+	veasel_data_dir string
+	veasel_port     int
+	snapshot_prompt string
+}
+
+fn assistant_claude_mcp_config_json(veasel_exec string, data_dir string, port int) string {
+	exec_cmd := if veasel_exec.trim_space().len > 0 {
+		veasel_exec.trim_space()
+	} else {
+		os.executable()
+	}
+	mut env_obj := map[string]json2.Any{}
+	if data_dir.trim_space().len > 0 {
+		env_obj['VEASEL_DATA_DIR'] = json2.Any(data_dir.trim_space())
+	}
+	if port > 0 {
+		env_obj['VEASEL_PORT'] = json2.Any(port.str())
+	}
+	mut args_arr := []json2.Any{}
+	args_arr << json2.Any('assistant-mcp')
+	mut srv := map[string]json2.Any{}
+	srv['command'] = json2.Any(exec_cmd)
+	srv['args'] = json2.Any(args_arr)
+	srv['env'] = json2.Any(env_obj)
+	mut servers := map[string]json2.Any{}
+	servers['veasel-assistant'] = json2.Any(srv)
+	mut root := map[string]json2.Any{}
+	root['mcpServers'] = json2.Any(servers)
+	return json2.encode(root)
+}
+
+fn write_assistant_claude_mcp_config_file(veasel_exec string, data_dir string, port int) !string {
+	payload := assistant_claude_mcp_config_json(veasel_exec, data_dir, port)
+	path := os.join_path(os.temp_dir(), 'veasel-assistant-mcp-${os.getpid()}-${time.now().unix_nano()}.json')
+	create_private_file_exclusive(path, payload + '\n')!
+	return path
+}
+
+fn assistant_inject_snapshot_prompt(prompt string, snapshot_prompt string) string {
+	snap := snapshot_prompt.trim_space()
+	if snap.len == 0 {
+		return prompt
+	}
+	if prompt.contains('<veasel_state_snapshot>') {
+		return prompt
+	}
+	if prompt.trim_space().len == 0 {
+		return snap
+	}
+	return snap + '\n\n' + prompt
+}
+
 pub fn complete_cli_provider_turn_with_resume(mut store Store, session_id string,
 	messages []ChatMessage, config ModelConfig, cwd string,
 	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn) !CompletionOutput {
+	return complete_cli_provider_turn_with_resume_and_context(mut store, session_id,
+		messages, config, cwd, on_text_delta, decide, CliAssistantContext{})
+}
+
+pub fn complete_cli_provider_turn_with_resume_and_context(mut store Store, session_id string,
+	messages []ChatMessage, config ModelConfig, cwd string,
+	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn,
+	assistant_ctx CliAssistantContext) !CompletionOutput {
 	resume_id := store.get_cli_resume_id(session_id, config.provider)
 	mut streamed := &StreamedFlag{}
 	wrapped := fn [mut streamed, on_text_delta] (delta string) ! {
 		streamed.value = true
 		on_text_delta(delta)!
 	}
-	output := complete_cli_provider_turn_resumable(messages, config, cwd, wrapped,
-		decide, resume_id) or {
+	output := complete_cli_provider_turn_resumable_with_context(messages, config, cwd, wrapped,
+		decide, resume_id, assistant_ctx) or {
 		if resume_id.len == 0 || !err.msg().starts_with('CLI resume failed') {
 			return err
 		}
@@ -354,8 +417,8 @@ pub fn complete_cli_provider_turn_with_resume(mut store Store, session_id string
 		if streamed.value {
 			return err
 		}
-		fresh := complete_cli_provider_turn_resumable(messages, config, cwd,
-			on_text_delta, decide, '')!
+		fresh := complete_cli_provider_turn_resumable_with_context(messages, config, cwd,
+			on_text_delta, decide, '', assistant_ctx)!
 		if fresh.cli_session_id.len > 0 {
 			store.set_cli_resume_id(session_id, config.provider, fresh.cli_session_id) or {}
 		}
@@ -375,6 +438,14 @@ pub mut:
 fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 	config ModelConfig, cwd string, on_text_delta ProviderTextDeltaFn,
 	decide CliApprovalDecisionFn, resume_id string) !CompletionOutput {
+	return complete_cli_provider_turn_resumable_with_context(messages, config, cwd,
+		on_text_delta, decide, resume_id, CliAssistantContext{})
+}
+
+fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
+	config ModelConfig, cwd string, on_text_delta ProviderTextDeltaFn,
+	decide CliApprovalDecisionFn, resume_id string,
+	assistant_ctx CliAssistantContext) !CompletionOutput {
 	// Permission mode is the user's explicit session-level approval
 	// choice (default 'ask': every tool approval is denied in-band by
 	// the runner). 'accept-edits' means the user explicitly opted into
@@ -397,28 +468,58 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 				timeout_ms = remaining
 			}
 		}
-		prompt := cli_transcript_prompt(messages)
-		if prompt.trim_space().len == 0 {
+		mut custom_prompt := cli_transcript_prompt(messages)
+		if assistant_ctx.assistant_mode {
+			custom_prompt = assistant_inject_snapshot_prompt(custom_prompt, assistant_ctx.snapshot_prompt)
+		}
+		if custom_prompt.trim_space().len == 0 {
 			return error('custom harness turn requires a non-empty conversation')
 		}
-		custom_env := worker_cli_child_env(map[string]string{}, config.worker_token)
+		custom_perm := if assistant_ctx.assistant_mode && permission_mode == 'bypass' {
+			'ask'
+		} else {
+			permission_mode
+		}
+		mut custom_base_env := map[string]string{}
+		if assistant_ctx.assistant_mode {
+			if assistant_ctx.veasel_data_dir.trim_space().len > 0 {
+				custom_base_env['VEASEL_DATA_DIR'] = assistant_ctx.veasel_data_dir.trim_space()
+			}
+			if assistant_ctx.veasel_port > 0 {
+				custom_base_env['VEASEL_PORT'] = assistant_ctx.veasel_port.str()
+			}
+		}
+		custom_env := worker_cli_child_env(custom_base_env, config.worker_token)
 		return run_custom_cli_turn_observed_with_env(config.custom_command, config.cli_flags,
-			cwd, permission_mode, prompt, timeout_ms, on_text_delta, config.cli_cancel,
+			cwd, custom_perm, custom_prompt, timeout_ms, on_text_delta, config.cli_cancel,
 			custom_env)
 	}
-	spec := validate_provider_cli_launch(config.provider, permission_mode)!
+	effective_permission_mode := if assistant_ctx.assistant_mode && permission_mode == 'bypass' {
+		'ask'
+	} else {
+		permission_mode
+	}
+	spec := validate_provider_cli_launch(config.provider, effective_permission_mode)!
 	if !provider_cli_protocol_wired(spec.protocol) {
 		return error('installed-CLI protocol ${spec.protocol} is not yet wired for session turns')
 	}
-	safe_flags := validate_cli_flags(config.cli_flags, permission_mode, permission_mode == 'bypass')!
+	mut safe_flags := validate_cli_flags(config.cli_flags, effective_permission_mode,
+		effective_permission_mode == 'bypass' && !assistant_ctx.assistant_mode)!
+	if assistant_ctx.assistant_mode {
+		safe_flags = safe_flags.filter(it !in ['--dangerously-skip-permissions',
+			'--dangerously-bypass-approvals-and-sandbox', '--yolo', '--allow-all-tools', '-f'])
+	}
 	// Resuming sends only the latest user message (the CLI holds the
 	// earlier context); a fresh turn sends the full flattened canonical
 	// transcript. An unsafe stored id is treated as no resume.
 	safe_resume_id := if is_safe_cli_session_id(resume_id) { resume_id } else { '' }
-	prompt := if safe_resume_id.len > 0 {
+	mut prompt := if safe_resume_id.len > 0 {
 		cli_resume_prompt(messages)
 	} else {
 		cli_transcript_prompt(messages)
+	}
+	if assistant_ctx.assistant_mode && assistant_ctx.snapshot_prompt.trim_space().len > 0 {
+		prompt = assistant_inject_snapshot_prompt(prompt, assistant_ctx.snapshot_prompt)
 	}
 	if prompt.trim_space().len == 0 {
 		return error('installed-CLI turn requires a non-empty conversation')
@@ -453,7 +554,8 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		}
 	}
 	if spec.protocol == 'acp'
-		&& !(spec.id == 'agy' && permission_mode in ['plan', 'accept-edits']) {
+		&& (assistant_ctx.assistant_mode
+			|| !(spec.id == 'agy' && effective_permission_mode in ['plan', 'accept-edits'])) {
 		// OpenCode decides for itself whether to ask: without enforced ask
 		// permissions in its own config it applies edits silently, so a
 		// Veasel 'ask' turn must inject them (fail closed on bad config).
@@ -462,13 +564,27 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		} else {
 			map[string]string{}
 		}
+		if assistant_ctx.assistant_mode {
+			if assistant_ctx.veasel_data_dir.trim_space().len > 0 {
+				acp_env['VEASEL_DATA_DIR'] = assistant_ctx.veasel_data_dir.trim_space()
+			}
+			if assistant_ctx.veasel_port > 0 {
+				acp_env['VEASEL_PORT'] = assistant_ctx.veasel_port.str()
+			}
+		}
 		acp_env = worker_cli_child_env(acp_env, config.worker_token)
 		mut acp_spawn_args := provider_cli_acp_args(spec).clone()
-		if spec.id == 'agy' && permission_mode == 'bypass' {
+		if spec.id == 'agy' && effective_permission_mode == 'bypass' && !assistant_ctx.assistant_mode {
 			acp_spawn_args << '--dangerously-skip-permissions'
 		}
 		if safe_flags.len > 0 {
 			acp_spawn_args << safe_flags
+		}
+		mcp_servers_json := if assistant_ctx.assistant_mode {
+			assistant_acp_mcp_servers_json(os.executable(), assistant_ctx.veasel_data_dir,
+				assistant_ctx.veasel_port)
+		} else {
+			'[]'
 		}
 		if spec.id == 'copilot-cli' {
 			bin_name, bin_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
@@ -481,9 +597,9 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 					acp_streamed.value = true
 					on_text_delta(delta)!
 				}
-				if acp_turn := run_acp_cli_turn_cancellable_with_env(exec_cmd, acp_spawn_args,
+				if acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp(exec_cmd, acp_spawn_args,
 					cwd, acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,
-					timeout_ms, acp_delta, decide, config.cli_cancel, acp_env) {
+					timeout_ms, acp_delta, decide, config.cli_cancel, acp_env, mcp_servers_json) {
 					if acp_turn.outcome != 'completed' {
 						return error('installed CLI ${spec.name} turn ${acp_turn.outcome}')
 					}
@@ -504,12 +620,12 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 			}
 			headless_bin := if bin_name.len > 0 { bin_name } else { spec.exec }
 			return run_external_harness_turn_observed_with_env(spec, headless_bin, exec_cmd,
-				prompt, permission_mode, cli_model, safe_resume_id, safe_flags, cwd, timeout_ms,
-				on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
+				prompt, effective_permission_mode, cli_model, safe_resume_id, safe_flags, cwd,
+				timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
 		}
-		acp_turn := run_acp_cli_turn_cancellable_with_env(spec.exec, acp_spawn_args, cwd,
+		acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp(spec.exec, acp_spawn_args, cwd,
 			acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,
-			timeout_ms, on_text_delta, decide, config.cli_cancel, acp_env)!
+			timeout_ms, on_text_delta, decide, config.cli_cancel, acp_env, mcp_servers_json)!
 		if acp_turn.outcome != 'completed' {
 			return error('installed CLI ${spec.name} turn ${acp_turn.outcome}')
 		}
@@ -522,7 +638,8 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 			provider_attempts: 1
 		}
 	}
-	if (spec.id == 'agy' && permission_mode in ['plan', 'accept-edits'])
+	if (!assistant_ctx.assistant_mode && spec.id == 'agy'
+		&& effective_permission_mode in ['plan', 'accept-edits'])
 		|| spec.protocol in ['cursor-stream-json', 'agy-stream-json', 'copilot-headless', 'pi-json',
 			'goose-headless', 'aider-headless', 'qwen-stream-json'] {
 		bin_name, bin_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
@@ -531,13 +648,23 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		headless_bin := if bin_name.len > 0 { bin_name } else { spec.exec }
 		exec_cmd := if bin_path.len > 0 { bin_path } else { spec.exec }
 		return run_external_harness_turn_observed_with_env(spec, headless_bin, exec_cmd,
-			prompt, permission_mode, cli_model, safe_resume_id, safe_flags, cwd, timeout_ms,
-			on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
+			prompt, effective_permission_mode, cli_model, safe_resume_id, safe_flags, cwd,
+			timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
 	}
 	if spec.protocol == 'app-server' {
-		codex_env := worker_cli_child_env(map[string]string{}, config.worker_token)
+		mut codex_base_env := map[string]string{}
+		if assistant_ctx.assistant_mode {
+			if assistant_ctx.veasel_data_dir.trim_space().len > 0 {
+				codex_base_env['VEASEL_DATA_DIR'] = assistant_ctx.veasel_data_dir.trim_space()
+			}
+			if assistant_ctx.veasel_port > 0 {
+				codex_base_env['VEASEL_PORT'] = assistant_ctx.veasel_port.str()
+			}
+		}
+		codex_env := worker_cli_child_env(codex_base_env, config.worker_token)
+		codex_perm := if assistant_ctx.assistant_mode { 'plan' } else { effective_permission_mode }
 		codex_turn := run_codex_cli_turn_cancellable_observed_with_env_and_flags(spec.exec,
-			cwd, permission_mode, cli_model, safe_resume_id, prompt, timeout_ms, on_text_delta,
+			cwd, codex_perm, cli_model, safe_resume_id, prompt, timeout_ms, on_text_delta,
 			decide, config.cli_cancel, config.turn_facts, codex_env, safe_flags)!
 		if codex_turn.outcome != 'completed' {
 			return error(codex_cli_turn_error(spec.name, codex_turn.outcome))
@@ -554,10 +681,30 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 			provider_attempts: 1
 		}
 	}
-	claude_env := worker_cli_child_env(map[string]string{}, config.worker_token)
-	turn := run_claude_cli_turn_observed_with_env_and_flags(spec.exec, cwd, permission_mode,
+	mut claude_base_env := map[string]string{}
+	mut claude_flags := safe_flags.clone()
+	mut claude_mcp_tmp := ''
+	if assistant_ctx.assistant_mode {
+		if assistant_ctx.veasel_data_dir.trim_space().len > 0 {
+			claude_base_env['VEASEL_DATA_DIR'] = assistant_ctx.veasel_data_dir.trim_space()
+		}
+		if assistant_ctx.veasel_port > 0 {
+			claude_base_env['VEASEL_PORT'] = assistant_ctx.veasel_port.str()
+		}
+		claude_mcp_tmp = write_assistant_claude_mcp_config_file(os.executable(),
+			assistant_ctx.veasel_data_dir, assistant_ctx.veasel_port)!
+		claude_flags << ['--mcp-config', claude_mcp_tmp, '--strict-mcp-config', '--disallowedTools',
+			'Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch']
+	}
+	defer {
+		if claude_mcp_tmp.len > 0 {
+			os.rm(claude_mcp_tmp) or {}
+		}
+	}
+	claude_env := worker_cli_child_env(claude_base_env, config.worker_token)
+	turn := run_claude_cli_turn_observed_with_env_and_flags(spec.exec, cwd, effective_permission_mode,
 		safe_resume_id, prompt, timeout_ms, on_text_delta, decide, config.turn_facts,
-		config.cli_cancel, claude_env, safe_flags)!
+		config.cli_cancel, claude_env, claude_flags)!
 	if turn.outcome != 'completed' {
 		return error('installed CLI ${spec.name} turn ${turn.outcome}')
 	}

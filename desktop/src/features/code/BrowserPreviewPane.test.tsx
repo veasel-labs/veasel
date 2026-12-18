@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,26 @@ const SAMPLE_THREAD: FocusThread = {
   turns: 0,
   lastError: null,
   usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null },
+};
+
+const SAMPLE_PROVIDER: FocusProviderStatus = {
+  id: 'claude',
+  label: 'Claude Code',
+  installed: true,
+  binary: 'claude',
+  version: '1.0.0',
+  auth: 'ready',
+  authDetail: 'Ready',
+  signInHint: null,
+  models: [],
+  capabilities: {
+    sessions: true,
+    approvals: true,
+    interrupt: true,
+    resume: true,
+    modelSwitch: false,
+  },
+  checkedAt: '2026-12-15T00:00:00.000Z',
 };
 
 function makeBridge(): FocusBridge {
@@ -177,20 +198,19 @@ describe('BrowserPreviewPane', () => {
     const user = userEvent.setup();
     const onSendToPrompt = vi.fn();
     const store = new FocusStore(makeBridge());
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     render(
-      <FocusProvider store={store}>
-        <Conversation
-          thread={SAMPLE_THREAD}
-          provider={{ id: 'claude', label: 'Claude Code' } as FocusProviderStatus}
-          onError={vi.fn()}
-        />
-        <BrowserPreviewPane
-          initialUrl="http://localhost:5173"
-          threadId={SAMPLE_THREAD.id}
-          onSendToPrompt={onSendToPrompt}
-        />
-      </FocusProvider>,
+      <QueryClientProvider client={queryClient}>
+        <FocusProvider store={store}>
+          <Conversation thread={SAMPLE_THREAD} provider={SAMPLE_PROVIDER} onError={vi.fn()} />
+          <BrowserPreviewPane
+            initialUrl="http://localhost:5173"
+            threadId={SAMPLE_THREAD.id}
+            onSendToPrompt={onSendToPrompt}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
     );
 
     const inspectBtn = screen.getByRole('button', { name: 'Click-to-Prompt' });

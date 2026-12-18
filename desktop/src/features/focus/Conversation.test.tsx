@@ -421,4 +421,326 @@ describe('Conversation', () => {
     await user.click(screen.getByRole('button', { name: 'Restore' }));
     expect(screen.getByLabelText('Message')).toHaveValue('Half-written prompt');
   });
+
+  it('opens @, /, and $ trigger popovers and inserts selected items into #focus-composer', async () => {
+    const api = {
+      listThreads: vi.fn(async () => [thread()]),
+      readThread: vi.fn(async () => ({ thread: thread(), events: [] })),
+      send: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondApproval: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondUserInput: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      interrupt: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      listWorkspaceFiles: vi.fn(async () => ({ ok: true as const, value: ['src/auth.ts', 'src/math.ts'] })),
+      listSkills: vi.fn(async () => ({
+        ok: true as const,
+        value: [
+          { key: 'user/tdd', name: 'tdd', description: 'Test-driven loop', source: 'user', scope: 'user', root: '/' },
+        ],
+      })),
+      onUpdate: vi.fn(() => () => undefined),
+    };
+    const store = new FocusStore(api as unknown as FocusBridge);
+    const user = userEvent.setup();
+    render(
+      <FocusProvider store={store}>
+        <Conversation thread={thread()} provider={provider} onError={vi.fn()} />
+      </FocusProvider>,
+    );
+
+    const box = await screen.findByLabelText('Message');
+    await user.type(box, 'Inspect @math');
+    const listbox = await screen.findByRole('listbox', { name: 'Composer suggestions' });
+    expect(listbox).toHaveTextContent('src/math.ts');
+    await user.keyboard('{Enter}');
+    expect(box).toHaveValue('Inspect @src/math.ts ');
+
+    await user.type(box, '$td');
+    expect(await screen.findByRole('listbox', { name: 'Composer suggestions' })).toHaveTextContent('tdd');
+    await user.keyboard('{Tab}');
+    expect(box).toHaveValue('Inspect @src/math.ts $tdd ');
+
+    await user.clear(box);
+    await user.type(box, '/fo');
+    expect(await screen.findByRole('listbox', { name: 'Composer suggestions' })).toHaveTextContent('/fork');
+  });
+
+  it('keeps #focus-composer enabled while running for mid-run steering and renders steer receipts', async () => {
+    const steer = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        ok: true,
+        session_id: 'th_test000001',
+        supports_mid_run_steer: true,
+        pending_count: 1,
+        directive: {
+          id: 'st-1',
+          session_id: 'th_test000001',
+          author: 'operator',
+          priority: 'high',
+          directive: 'Check edge cases first',
+          status: 'queued',
+          delivery_channel: 'v_native',
+          created_at: '2026-12-17T00:00:00Z',
+        },
+      },
+    }));
+    const api = {
+      listThreads: vi.fn(async () => [thread({ status: 'running' })]),
+      readThread: vi.fn(async () => ({
+        thread: thread({ status: 'running' }),
+        events: journal([
+          { type: 'user', text: 'go' },
+          { type: 'turn.started', model: null },
+        ]),
+      })),
+      send: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      steer,
+      listSteer: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          ok: true,
+          session_id: 'th_test000001',
+          supports_mid_run_steer: true,
+          directives: [],
+          pending_count: 0,
+        },
+      })),
+      respondApproval: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondUserInput: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      interrupt: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      onUpdate: vi.fn(() => () => undefined),
+    };
+    const store = new FocusStore(api as unknown as FocusBridge);
+    const user = userEvent.setup();
+    render(
+      <FocusProvider store={store}>
+        <Conversation thread={thread({ status: 'running' })} provider={provider} onError={vi.fn()} />
+      </FocusProvider>,
+    );
+
+    const box = await screen.findByLabelText('Message');
+    expect(box).toBeEnabled();
+    await user.type(box, 'Check edge cases first');
+    await user.click(screen.getByRole('button', { name: 'Steer now' }));
+
+    await waitFor(() => expect(steer).toHaveBeenCalledWith('th_test000001', 'Check edge cases first'));
+    expect(await screen.findByLabelText('Steering directives')).toHaveTextContent('Check edge cases first');
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+  });
+
+  it('supports turn Fork and Rewind with checkpoint fallback on HTTP 400 and hides Fork on veasel_assistant', async () => {
+    const forkThread = vi.fn(async () => ({
+      ok: true as const,
+      value: thread({ id: 'th_forked_1', title: 'Fix add [turn-1]' }),
+    }));
+    const rewindThread = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false as const,
+        status: 400,
+        error: 'no shadow checkpoint recorded for turn_index 2',
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        value: {
+          session_id: 'th_test000001',
+          previous_turn_count: 2,
+          rewound_turn_count: 2,
+          removed_messages: 0,
+          checkpoint_restored: false,
+          restored_checkpoint_id: '',
+          safety_checkpoint_id: '',
+        },
+      });
+    const onSelectThread = vi.fn();
+
+    const api = {
+      listThreads: vi.fn(async () => [thread()]),
+      readThread: vi.fn(async () => ({
+        thread: thread(),
+        events: journal([
+          { type: 'user', text: 'initial prompt to restore' },
+          { type: 'assistant', itemId: 'a1', text: 'done' },
+        ]),
+      })),
+      getThreadTree: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          root_session_id: 'th_test000001',
+          current_session_id: 'th_test000001',
+          total_nodes: 1,
+          ancestors: [],
+          root: {
+            id: 'th_test000001',
+            title: 'Fix add',
+            directory: '/ws/demo',
+            created_at: '2026-12-17',
+            parent_session_id: '',
+            parent_turn_index: 0,
+            branch_label: '',
+            turn_count: 2,
+            status: 'idle',
+            checkpoint_id: '',
+            checkpoint_ids: [],
+            checkpoints: [{ turn_index: 2, checkpoint_id: 'cp-2', label: 't1', created_at: '2026-12-17' }],
+            depth: 0,
+            is_current: true,
+            children: [],
+          },
+        },
+      })),
+      forkThread,
+      rewindThread,
+      send: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondApproval: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondUserInput: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      interrupt: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      onUpdate: vi.fn(() => () => undefined),
+    };
+
+    const store = new FocusStore(api as unknown as FocusBridge);
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <FocusProvider store={store}>
+        <Conversation thread={thread()} provider={provider} onError={vi.fn()} onSelectThread={onSelectThread} />
+      </FocusProvider>,
+    );
+
+    await screen.findByText('initial prompt to restore');
+    await user.click(screen.getByRole('button', { name: 'Fork from turn 1' }));
+    await waitFor(() => expect(forkThread).toHaveBeenCalledWith('th_test000001', { turn_index: 2, label: 'turn-1' }));
+    expect(onSelectThread).toHaveBeenCalledWith('th_forked_1');
+
+    // Open Rewind dialog -> triggers 400 -> offers "Rewind conversation only" -> restores prompt
+    await user.click(screen.getByRole('button', { name: 'Rewind to turn 1' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Rewind to Turn 1?' });
+    await user.click(screen.getByRole('button', { name: 'Rewind' }));
+    expect(await screen.findByText(/no shadow checkpoint recorded/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Rewind conversation only' }));
+    await waitFor(() =>
+      expect(rewindThread).toHaveBeenLastCalledWith('th_test000001', {
+        turn_index: 2,
+        restore_checkpoint: false,
+      }),
+    );
+    await waitFor(() => expect(dialog).not.toHaveAttribute('open'));
+    expect(screen.getByLabelText('Message')).toHaveValue('initial prompt to restore');
+
+    // veasel_assistant hides Fork button
+    rerender(
+      <FocusProvider store={store}>
+        <Conversation thread={thread({ sessionKind: 'veasel_assistant' })} provider={provider} onError={vi.fn()} />
+      </FocusProvider>,
+    );
+    expect(screen.queryByRole('button', { name: 'Fork from turn 1' })).toBeNull();
+  });
+
+  it('supports 1..9 number hotkeys in UserInputBar while ignoring digits typed in notes', async () => {
+    const { api, user } = setup(
+      thread({ provider: 'opencode', status: 'awaiting-input' }),
+      journal([
+        { type: 'user', text: 'pick' },
+        { type: 'turn.started', model: null },
+        {
+          type: 'userInput.requested',
+          requestId: 'q-hotkey',
+          questions: [
+            {
+              id: 'choice',
+              header: 'Choice',
+              question: 'Pick one',
+              isOther: false,
+              isSecret: false,
+              options: [
+                { label: 'Alpha', description: 'First' },
+                { label: 'Beta', description: 'Second' },
+              ],
+            },
+          ],
+        },
+      ]),
+      { id: 'opencode', label: 'OpenCode' } as FocusProviderStatus,
+    );
+
+    await screen.findByRole('form', { name: 'OpenCode asks a question' });
+    await user.keyboard('2');
+    expect(screen.getByRole('radio', { name: /Beta/ })).toBeChecked();
+
+    await user.type(screen.getByLabelText('Notes (optional)'), '1');
+    expect(screen.getByRole('radio', { name: /Beta/ })).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await waitFor(() =>
+      expect(api.respondUserInput).toHaveBeenCalledWith('th_test000001', 'q-hotkey', {
+        choice: ['Beta', 'user_note: 1'],
+      }),
+    );
+  });
+
+  it('ignores in-flight steer responses after switching to another thread', async () => {
+    let resolveSteer: ((value: unknown) => void) | undefined;
+    const steer = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSteer = resolve;
+        }),
+    );
+    const listSteer = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true, session_id: 'th_two', supports_mid_run_steer: true, directives: [], pending_count: 0 },
+    }));
+    const api = {
+      listThreads: vi.fn(async () => [thread({ status: 'running' }), thread({ id: 'th_two', status: 'running' })]),
+      readThread: vi.fn(async (id: string) => ({ thread: thread({ id, status: 'running' }), events: [] })),
+      send: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      steer,
+      listSteer,
+      respondApproval: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondUserInput: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      interrupt: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      onUpdate: vi.fn(() => () => undefined),
+    };
+    const store = new FocusStore(api as unknown as FocusBridge);
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <FocusProvider store={store}>
+        <Conversation thread={thread({ id: 'th_one', status: 'running' })} provider={provider} onError={vi.fn()} />
+      </FocusProvider>,
+    );
+
+    const box = await screen.findByLabelText('Message');
+    await user.type(box, 'steer thread one');
+    await user.click(screen.getByRole('button', { name: 'Steer now' }));
+
+    // Switch to th_two while th_one steer is still in flight
+    rerender(
+      <FocusProvider store={store}>
+        <Conversation thread={thread({ id: 'th_two', status: 'running' })} provider={provider} onError={vi.fn()} />
+      </FocusProvider>,
+    );
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''));
+
+    resolveSteer?.({
+      ok: true,
+      value: {
+        ok: true,
+        session_id: 'th_one',
+        supports_mid_run_steer: true,
+        pending_count: 1,
+        directive: {
+          id: 'st-stale',
+          session_id: 'th_one',
+          author: 'operator',
+          priority: 'high',
+          directive: 'steer thread one',
+          status: 'queued',
+          delivery_channel: 'v_native',
+          created_at: '2026-12-17T00:00:00Z',
+        },
+      },
+    });
+    await Promise.resolve();
+    expect(screen.queryByLabelText('Steering directives')).toBeNull();
+  });
 });

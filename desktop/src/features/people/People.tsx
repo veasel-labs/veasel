@@ -33,13 +33,13 @@ import {
   Field,
   PageHeader,
   Panel,
-  QueryView,
   Select,
   Stack,
   StatusBadge,
   TextInput,
   useReceipts,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import styles from './people.module.css';
 import { reviewMunderHire, type MunderReview } from './importMunder';
 import { PersonStartDialog } from './PersonStartDialog';
@@ -1124,7 +1124,7 @@ export default function People() {
         </p>
       </Dialog>
       {!workspace ? (
-        <EmptyState title="Choose a workspace first.">
+        <EmptyState icon="people" title="Choose a workspace first.">
           People belong to a workspace. Select or configure a workspace, then return here.
         </EmptyState>
       ) : (
@@ -1138,67 +1138,71 @@ export default function People() {
               title="Roster"
               meta={list.isSuccess ? `${people.length} configured · ${activePersonIds.size} active` : undefined}
             >
-              <QueryView query={list} loading="Loading People" errorTitle="Could not load People">
-                {() =>
-                  people.length === 0 ? (
-                    <EmptyState title="No People yet.">
-                      Create a reusable collaborator or add the Creative & Social Team template. Idle People do not
-                      appear as active workers in the World.
-                    </EmptyState>
-                  ) : (
-                    <div className={styles.roster}>
-                      {people.map((person) => {
-                        const isActive = activePersonIds.has(person.id);
-                        return (
-                          <button
-                            key={person.id}
-                            type="button"
-                            className={styles.personCard}
-                            data-selected={person.id === selected?.id}
-                            onClick={() => setSelectedId(person.id)}
-                          >
-                            <span
-                              className={styles.avatar}
-                              style={
-                                {
-                                  '--person-accent': person.avatar?.accent ?? '#56a6a0',
-                                } as React.CSSProperties
-                              }
-                              aria-hidden="true"
-                            >
-                              <img
-                                className={styles.avatarImg}
-                                src={personPortraitUrl(person)}
-                                alt=""
-                                width={42}
-                                height={42}
-                                loading="eager"
-                                decoding="async"
-                              />
-                            </span>
-                            <span className={styles.cardText}>
-                              <strong>{person.name}</strong>
-                              <small>{person.role}</small>
-                            </span>
-                            <StatusBadge
-                              tone={isActive ? 'ok' : person.archived ? 'idle' : 'idle'}
-                              label={
-                                isActive
-                                  ? person.archived
-                                    ? 'Archived · active'
-                                    : 'Active session'
-                                  : person.archived
-                                    ? 'Archived'
-                                    : 'Idle'
-                              }
-                            />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )
-                }
-              </QueryView>
+              {list.isPending ? (
+                <div className={styles.roster}>
+                  <Skeleton variant="row" label="Loading People…" />
+                  <Skeleton variant="row" />
+                  <Skeleton variant="row" />
+                </div>
+              ) : list.isError ? (
+                <ErrorState title="Could not load People" error={list.error} onRetry={() => void list.refetch()} />
+              ) : people.length === 0 ? (
+                <EmptyState icon="people" title="No People yet.">
+                  Create a reusable collaborator or add the Creative & Social Team template. Idle People do not appear
+                  as active workers in the World.
+                </EmptyState>
+              ) : (
+                <div className={styles.roster}>
+                  {people.map((person) => {
+                    const isActive = activePersonIds.has(person.id);
+                    return (
+                      <button
+                        key={person.id}
+                        type="button"
+                        className={styles.personCard}
+                        data-selected={person.id === selected?.id}
+                        onClick={() => setSelectedId(person.id)}
+                      >
+                        <span
+                          className={styles.avatar}
+                          style={
+                            {
+                              '--person-accent': person.avatar?.accent ?? '#56a6a0',
+                            } as React.CSSProperties
+                          }
+                          aria-hidden="true"
+                        >
+                          <img
+                            className={styles.avatarImg}
+                            src={personPortraitUrl(person)}
+                            alt=""
+                            width={42}
+                            height={42}
+                            loading="eager"
+                            decoding="async"
+                          />
+                        </span>
+                        <span className={styles.cardText}>
+                          <strong>{person.name}</strong>
+                          <small>{person.role}</small>
+                        </span>
+                        <StatusBadge
+                          tone={isActive ? 'ok' : person.archived ? 'idle' : 'idle'}
+                          label={
+                            isActive
+                              ? person.archived
+                                ? 'Archived · active'
+                                : 'Active session'
+                              : person.archived
+                                ? 'Archived'
+                                : 'Idle'
+                          }
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </Panel>
             {selected ? (
               <Panel

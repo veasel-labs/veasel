@@ -885,3 +885,96 @@ describe("VeaselApiClient plugin library", () => {
     ])
   })
 })
+
+describe("VeaselApiClient steerSession and listBoardIssues", () => {
+  const originalFetch = globalThis.fetch
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  test("steerSession POSTs /v1/sessions/:id/steer with directive and rejects empty directives", async () => {
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: String(init?.method ?? "GET"),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      })
+      return Response.json(
+        {
+          ok: true,
+          session_id: "sess/1",
+          supports_mid_run_steer: true,
+          pending_count: 1,
+          directive: {
+            id: "steer-1",
+            session_id: "sess/1",
+            author: "tui-operator",
+            priority: "urgent",
+            directive: "check auth edge cases",
+            status: "queued",
+            delivery_channel: "v_native",
+            created_at: "2026-12-17T00:00:00Z",
+          },
+        },
+        { status: 202 },
+      )
+    }) as typeof fetch
+
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    await expect(client.steerSession("sess/1", "   ")).rejects.toThrow("Steering directive cannot be empty")
+    const res = await client.steerSession("sess/1", "  check auth edge cases  ", { priority: "urgent" })
+    expect(res.ok).toBe(true)
+    expect(res.supports_mid_run_steer).toBe(true)
+    expect(res.pending_count).toBe(1)
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4097/v1/sessions/sess%2F1/steer",
+        method: "POST",
+        body: {
+          directive: "check auth edge cases",
+          message: "check auth edge cases",
+          author: "tui-operator",
+          priority: "urgent",
+        },
+      },
+    ])
+  })
+
+  test("listBoardIssues GETs /v1/board/issues with optional project_id and status filters", async () => {
+    const urls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return Response.json({
+        ok: true,
+        issues: [
+          {
+            id: "iss-1",
+            project_id: "veasel",
+            title: "Verify TUI board parity",
+            body: "",
+            status: "in_progress",
+            priority: "high",
+            assignee_preset_id: "",
+            linked_session_id: "",
+            wakeup_at: "",
+            wakeup_reason: "",
+            created_at: "2026-12-17T00:00:00Z",
+            updated_at: "2026-12-17T00:00:00Z",
+          },
+        ],
+      })
+    }) as typeof fetch
+
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const all = await client.listBoardIssues()
+    const filtered = await client.listBoardIssues("veasel", "in_progress")
+    expect(all.issues).toHaveLength(1)
+    expect(filtered.issues[0]?.title).toBe("Verify TUI board parity")
+    expect(urls).toEqual([
+      "http://127.0.0.1:4097/v1/board/issues",
+      "http://127.0.0.1:4097/v1/board/issues?project_id=veasel&status=in_progress",
+    ])
+  })
+})

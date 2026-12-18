@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FocusProvider, FocusStore } from '../../data/focus';
 import type { FocusBridge, FocusThread } from '../../types/focus';
-import { BranchToolbar, resolveBranchEnvironment } from './BranchToolbar';
+import { BranchToolbar, defaultWorktreePath, resolveBranchEnvironment, validateGitBranchName } from './BranchToolbar';
 
 const makeThread = (patch: Partial<FocusThread> = {}): FocusThread => ({
   id: 'th_branch_1',
@@ -178,5 +178,80 @@ describe('BranchToolbar', () => {
     expect(region).toHaveTextContent('plain');
     expect(region).toHaveTextContent('Local');
     await waitFor(() => expect(region).toHaveTextContent('Folder'));
+  });
+
+  it('computes deterministic sibling worktree paths and validates git branch names', () => {
+    expect(defaultWorktreePath('/ws/veasel', 'feat/m2-steer')).toBe('/ws/veasel-feat-m2-steer');
+    expect(validateGitBranchName('')).toBe('Branch name is required.');
+    expect(validateGitBranchName('bad branch')).toBe('Invalid git branch name.');
+    expect(validateGitBranchName('feat/valid-1.0')).toBeNull();
+  });
+
+  it('creates a new worktree from the Worktrees popover and opens a Focus session in it', async () => {
+    const worktrees = [
+      { path: '/ws/repo', branch: 'main', locked: false, missing: false, is_main: true },
+      { path: '/ws/repo-feat-existing', branch: 'feat/existing', locked: false, missing: false, is_main: false },
+    ];
+    const createWorktree = vi.fn(async (_id: string, input: { path: string; new_branch?: string }) => {
+      const created = {
+        path: input.path,
+        branch: input.new_branch ?? '',
+        locked: false,
+        missing: false,
+        is_main: false,
+      };
+      worktrees.push(created);
+      return { ok: true as const, value: created };
+    });
+    const createThread = vi.fn(async () => ({
+      ok: true as const,
+      value: makeThread({ id: 'th_wt_new', cwd: '/ws/repo-feat-auth' }),
+    }));
+    const onSelectThread = vi.fn();
+
+    const bridge = makeBridge({
+      gitWorktrees: async () => ({
+        ok: true,
+        value: { worktrees: [...worktrees] },
+      }),
+      createWorktree,
+      createThread,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <BranchToolbar
+            thread={makeThread({ cwd: '/ws/repo' })}
+            onOpenChanges={vi.fn()}
+            onOpenFind={vi.fn()}
+            onSelectThread={onSelectThread}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: /Worktrees \(2\)/ }));
+    await user.click(screen.getByRole('button', { name: '+ New Worktree' }));
+
+    await user.type(screen.getByLabelText('Branch name'), 'feat/auth');
+    expect(screen.getByLabelText('Worktree path')).toHaveValue('/ws/repo-feat-auth');
+    await user.click(screen.getByRole('button', { name: 'Create worktree' }));
+
+    await waitFor(() =>
+      expect(createWorktree).toHaveBeenCalledWith('th_branch_1', {
+        path: '/ws/repo-feat-auth',
+        new_branch: 'feat/auth',
+      }),
+    );
+
+    await screen.findByText('/ws/repo-feat-auth');
+    const openButtons = screen.getAllByRole('button', { name: 'Open' });
+    await user.click(openButtons.at(-1)!);
+    await waitFor(() =>
+      expect(createThread).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/ws/repo-feat-auth' })),
+    );
+    expect(onSelectThread).toHaveBeenCalledWith('th_wt_new');
   });
 });

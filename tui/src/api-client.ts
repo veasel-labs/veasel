@@ -1986,6 +1986,41 @@ export class VeaselApiClient {
       model: exchange.model,
     }
   }
+
+  async steerSession(
+    sessionId: string,
+    content: string,
+    options?: { priority?: "normal" | "high" | "urgent"; author?: string },
+  ): Promise<ApiSteeringQueueResponse> {
+    const directive = content.trim()
+    if (!directive) throw new Error("Steering directive cannot be empty")
+    const response = await fetch(`${this.base}/v1/sessions/${encodeURIComponent(sessionId)}/steer`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        directive,
+        message: directive,
+        author: options?.author ?? "tui-operator",
+        priority: options?.priority ?? "high",
+      }),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiSteeringQueueResponse
+  }
+
+  async listBoardIssues(
+    projectId?: string,
+    status?: string,
+  ): Promise<{ ok: boolean; issues: ApiBoardIssue[] }> {
+    const params = new URLSearchParams()
+    if (projectId?.trim()) params.set("project_id", projectId.trim())
+    if (status?.trim()) params.set("status", status.trim())
+    const query = params.toString() ? `?${params.toString()}` : ""
+    const response = await fetch(`${this.base}/v1/board/issues${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; issues: ApiBoardIssue[] }
+  }
 }
 
 export type ApiStudioProfile = {
@@ -2230,6 +2265,46 @@ export type ApiAttentionDecideInput = {
   workspace?: string
   note?: string
   linked_goal_id?: string
+}
+
+export type ApiSteeringDirective = {
+  id: string
+  session_id: string
+  operation_id?: string
+  project_id?: string
+  person_id?: string
+  issue_id?: string
+  author: string
+  priority: string
+  directive: string
+  status: string
+  delivery_channel: string
+  created_at: string
+  applied_at?: string
+}
+
+export type ApiSteeringQueueResponse = {
+  ok: boolean
+  session_id: string
+  supports_mid_run_steer: boolean
+  directive?: ApiSteeringDirective
+  directives?: ApiSteeringDirective[]
+  pending_count: number
+}
+
+export type ApiBoardIssue = {
+  id: string
+  project_id: string
+  title: string
+  body: string
+  status: string
+  priority: string
+  assignee_preset_id: string
+  linked_session_id: string
+  wakeup_at: string
+  wakeup_reason: string
+  created_at: string
+  updated_at: string
 }
 
 export function mergeIncomingMessages(existing: ChatTurn[], incoming: ChatTurn[]): ChatTurn[] {

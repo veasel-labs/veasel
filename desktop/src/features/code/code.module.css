@@ -114,8 +114,9 @@
 }
 
 .explorerTitle {
-  font-family: var(--font-display);
+  font-family: var(--font-sans);
   font-size: var(--text-2xs);
+  font-weight: 600;
   letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-secondary);
@@ -173,6 +174,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-1) 0;
 }
 
@@ -489,6 +491,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   background: var(--surface-terminal);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -536,7 +539,7 @@
 
 .diffNum {
   padding: 0 var(--space-2);
-  color: var(--text-muted);
+  color: var(--diff-line-num);
   text-align: right;
   font-variant-numeric: tabular-nums;
   border-right: 1px solid var(--border-subtle);
@@ -604,9 +607,11 @@
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-family: var(--font-display);
-  font-size: 10px;
-  letter-spacing: 0.04em;
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
   cursor: pointer;
 }
 
@@ -619,6 +624,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   background: var(--surface-terminal);
 }
 
@@ -748,6 +754,7 @@
   justify-content: center;
   padding-top: 10vh;
   background: var(--surface-overlay);
+  backdrop-filter: blur(6px);
 }
 
 .quickOpenDismiss {
@@ -767,8 +774,11 @@
   display: flex;
   flex-direction: column;
   background: var(--surface-panel);
-  border: 2px solid var(--accent-gold);
+  border: 1px solid var(--hearth-border-strong);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
   box-shadow: var(--shadow-raised);
+  animation: dialogScaleIn var(--duration-base) var(--ease-standard);
 }
 
 .quickOpenInput {
@@ -777,7 +787,7 @@
   background: var(--surface-sunken);
   color: var(--text-primary);
   border: none;
-  border-bottom: 2px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   outline: none;
@@ -785,6 +795,7 @@
 
 .quickOpenList {
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-1);
   display: flex;
   flex-direction: column;
@@ -1065,6 +1076,7 @@
   flex-direction: column;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   background: var(--surface-sunken);
   color: var(--text-primary);
   outline: none;
@@ -1222,11 +1234,11 @@
 }
 
 .hunkDeltaAdd {
-  color: var(--status-ok-fg);
+  color: var(--diff-added-fg);
 }
 
 .hunkDeltaDel {
-  color: var(--status-err-fg);
+  color: var(--diff-removed-fg);
 }
 
 .hunkCardActions {

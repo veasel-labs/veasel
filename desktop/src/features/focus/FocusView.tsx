@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useBackend } from '../../data/backend';
@@ -26,9 +26,10 @@ import {
   type TeamworkRunSnapshot,
 } from '../../data/teamwork';
 import { useTerminalSessions } from '../../data/terminal';
-import { OPEN_TERMINAL_DOCK_EVENT } from '../../shell/events';
+import { OPEN_TERMINAL_DOCK_EVENT, SELECT_FOCUS_THREAD_INDEX_EVENT, TOGGLE_FOCUS_RAIL_EVENT } from '../../shell/events';
 import type { FocusPermissionMode, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { AgentPortrait, Button, ConfirmAction, PixelIcon, type AgentPortraitStatus } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import { BrowserPreviewPane } from '../code/BrowserPreviewPane';
 import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
@@ -38,6 +39,7 @@ import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels'
 import { NewSession, type StartProject } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import { SessionChanges } from './SessionChanges';
+import { SubagentsPanel } from './SubagentsPanel';
 import {
   ATTENTION_FILTERS,
   ATTENTION_LABEL,
@@ -55,7 +57,7 @@ import styles from './focus.module.css';
 
 const WIDE_WINDOW = '(min-width: 78.0625rem)';
 
-type InspectorTab = 'changes' | 'teamwork';
+type InspectorTab = 'changes' | 'teamwork' | 'subagents';
 
 function threadPortraitStatus(
   threadStatus: FocusThread['status'],
@@ -75,18 +77,25 @@ function threadPortraitStatus(
 
 function ThreadList({
   threads,
+  loaded,
+  collapsed,
   activeId,
   attentionByThreadId,
   onSelect,
   onNew,
+  onToggleRail,
 }: {
   threads: readonly FocusThread[];
+  loaded: boolean;
+  collapsed: boolean;
   activeId: string | null;
   attentionByThreadId: ReadonlyMap<string, FleetAttentionSummary>;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onToggleRail: () => void;
 }) {
   const [filter, setFilter] = useState<FleetAttentionFilter>('all');
+  const [search, setSearch] = useState('');
   const counts = useMemo(
     () =>
       summarizeFleetAttention(
@@ -96,14 +105,16 @@ function ThreadList({
       ),
     [attentionByThreadId, threads],
   );
-  const visibleThreads = useMemo(
-    () =>
-      threads.filter((thread) => {
-        const summary = attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
-        return matchesAttentionFilter(summary, filter);
-      }),
-    [attentionByThreadId, filter, threads],
-  );
+  const visibleThreads = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return threads.filter((thread) => {
+      const summary = attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
+      if (!matchesAttentionFilter(summary, filter)) return false;
+      if (!query) return true;
+      const hay = `${thread.title} ${thread.projectName ?? ''} ${thread.cwd}`.toLowerCase();
+      return hay.includes(query);
+    });
+  }, [attentionByThreadId, filter, search, threads]);
   const groups = useMemo(() => {
     const byProject = new Map<string, FocusThread[]>();
     for (const thread of visibleThreads) {
@@ -114,41 +125,103 @@ function ThreadList({
     }
     return [...byProject.entries()];
   }, [visibleThreads]);
+
+  if (collapsed) {
+    return (
+      <nav className={styles.threadsCollapsed} aria-label="Sessions">
+        <button
+          type="button"
+          className={styles.railCollapseButton}
+          onClick={onToggleRail}
+          title="Expand sessions rail (Ctrl+B)"
+          aria-label="Expand sessions rail"
+        >
+          <PixelIcon name="chevron" size={12} />
+        </button>
+        <button
+          type="button"
+          className={styles.railNewCompact}
+          onClick={onNew}
+          title="New session"
+          aria-label="New session"
+        >
+          <PixelIcon name="plus" size={12} />
+        </button>
+      </nav>
+    );
+  }
+
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable session rail must be keyboard-reachable
     <nav className={styles.threads} aria-label="Sessions" tabIndex={0}>
-      <Button variant="secondary" onClick={onNew} aria-current={activeId === null ? 'page' : undefined}>
-        <PixelIcon name="plus" size={12} />
-        New session
-      </Button>
+      <div className={styles.threadsTopRow}>
+        <Button variant="secondary" onClick={onNew} aria-current={activeId === null ? 'page' : undefined}>
+          <PixelIcon name="plus" size={12} />
+          New session
+        </Button>
+        <button
+          type="button"
+          className={styles.railCollapseButton}
+          onClick={onToggleRail}
+          title="Collapse sessions rail (Ctrl+B)"
+          aria-label="Collapse sessions rail"
+        >
+          <PixelIcon name="chevron" size={12} />
+        </button>
+      </div>
       {threads.length > 0 ? (
-        <div className={styles.triageFilters} role="group" aria-label="Session attention filter">
-          {ATTENTION_FILTERS.map((item) => {
-            const count = counts[item.id];
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={styles.triageFilter}
-                data-filter={item.id}
-                aria-pressed={filter === item.id}
-                onClick={() => setFilter(item.id)}
-              >
-                <span>{item.label}</span>
-                {count > 0 ? <span className={styles.triageFilterCount}>{count}</span> : null}
-              </button>
-            );
-          })}
-        </div>
+        <>
+          <div className={styles.threadSearchWrap}>
+            <input
+              type="search"
+              className={styles.threadSearchInput}
+              aria-label="Filter sessions"
+              placeholder="Search sessions…"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </div>
+          <div className={styles.triageFilters} role="group" aria-label="Session attention filter">
+            {ATTENTION_FILTERS.map((item) => {
+              const count = counts[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={styles.triageFilter}
+                  data-filter={item.id}
+                  aria-pressed={filter === item.id}
+                  onClick={() => setFilter(item.id)}
+                >
+                  <span>{item.label}</span>
+                  {count > 0 ? <span className={styles.triageFilterCount}>{count}</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        </>
       ) : null}
-      {threads.length === 0 ? (
+      {!loaded ? (
+        <div className={styles.threadsSkeleton} aria-label="Loading sessions">
+          <Skeleton variant="row" lines={4} label="Loading sessions" />
+        </div>
+      ) : threads.length === 0 ? (
         <p className={styles.quiet}>Sessions you start appear here and stay after a restart.</p>
       ) : groups.length === 0 ? (
         <div className={styles.triageEmpty}>
-          <p
-            className={styles.quiet}
-          >{`No ${ATTENTION_LABEL[filter === 'all' ? 'idle' : filter].toLowerCase()} sessions.`}</p>
-          <button type="button" className={styles.linkButton} onClick={() => setFilter('all')}>
+          <p className={styles.quiet}>
+            {search.trim()
+              ? `No sessions match “${search.trim()}”.`
+              : `No ${ATTENTION_LABEL[filter === 'all' ? 'idle' : filter].toLowerCase()} sessions.`}
+          </p>
+          <button
+            type="button"
+            className={styles.linkButton}
+            onClick={() => {
+              setFilter('all');
+              setSearch('');
+            }}
+          >
             Show all
           </button>
         </div>
@@ -415,6 +488,7 @@ function Header({
 
 function Inspector({
   thread,
+  projectId,
   tab,
   onTabChange,
   onClose,
@@ -427,6 +501,7 @@ function Inspector({
   onIntegrated,
 }: {
   thread: FocusThread;
+  projectId?: string | null;
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   onClose: () => void;
@@ -445,17 +520,27 @@ function Inspector({
   const teamworkActive = isTeamworkActive(teamworkSnapshot?.run.status);
   const changesTabRef = useRef<HTMLButtonElement>(null);
   const teamworkTabRef = useRef<HTMLButtonElement>(null);
+  const subagentsTabRef = useRef<HTMLButtonElement>(null);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') {
       return;
     }
     event.preventDefault();
+    const order: readonly InspectorTab[] = ['changes', 'teamwork', 'subagents'];
+    const currentIndex = order.indexOf(tab);
     const nextTab: InspectorTab =
-      event.key === 'Home' ? 'changes' : event.key === 'End' ? 'teamwork' : tab === 'changes' ? 'teamwork' : 'changes';
+      event.key === 'Home'
+        ? 'changes'
+        : event.key === 'End'
+          ? 'subagents'
+          : event.key === 'ArrowRight'
+            ? order[(currentIndex + 1) % order.length]!
+            : order[(currentIndex - 1 + order.length) % order.length]!;
     onTabChange(nextTab);
     if (nextTab === 'changes') changesTabRef.current?.focus();
-    else teamworkTabRef.current?.focus();
+    else if (nextTab === 'teamwork') teamworkTabRef.current?.focus();
+    else subagentsTabRef.current?.focus();
   };
 
   // The working tree changes when a tool finishes or a turn ends: re-read Git then, not on a timer.
@@ -495,6 +580,19 @@ function Inspector({
             Teamwork
             {teamworkActive ? <span className={styles.teamworkLiveDot} aria-hidden="true" /> : null}
           </button>
+          <button
+            ref={subagentsTabRef}
+            id="inspector-tab-subagents"
+            type="button"
+            role="tab"
+            tabIndex={tab === 'subagents' ? 0 : -1}
+            aria-selected={tab === 'subagents'}
+            aria-controls="inspector-panel-subagents"
+            onClick={() => onTabChange('subagents')}
+            onKeyDown={onTabKeyDown}
+          >
+            Subagents
+          </button>
         </div>
         <span className={styles.tabsClose}>
           <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close inspector">
@@ -505,12 +603,24 @@ function Inspector({
       <div
         className={styles.inspectorBody}
         role="tabpanel"
-        id={tab === 'changes' ? 'inspector-panel-changes' : 'inspector-panel-teamwork'}
-        aria-labelledby={tab === 'changes' ? 'inspector-tab-changes' : 'inspector-tab-teamwork'}
+        id={
+          tab === 'changes'
+            ? 'inspector-panel-changes'
+            : tab === 'teamwork'
+              ? 'inspector-panel-teamwork'
+              : 'inspector-panel-subagents'
+        }
+        aria-labelledby={
+          tab === 'changes'
+            ? 'inspector-tab-changes'
+            : tab === 'teamwork'
+              ? 'inspector-tab-teamwork'
+              : 'inspector-tab-subagents'
+        }
       >
         {tab === 'changes' ? (
-          <SessionChanges key={thread.id} threadId={thread.id} threadCwd={thread.cwd} />
-        ) : (
+          <SessionChanges key={thread.id} threadId={thread.id} threadCwd={thread.cwd} projectId={projectId} />
+        ) : tab === 'teamwork' ? (
           <TeamworkPanel
             key={`${thread.id}:${teamworkSnapshot?.run.id ?? 'none'}`}
             threadId={thread.id}
@@ -522,6 +632,8 @@ function Inspector({
             onResumeInterview={onResumeInterview}
             onIntegrated={onIntegrated}
           />
+        ) : (
+          <SubagentsPanel key={thread.id} threadId={thread.id} onIntegrated={() => onTabChange('changes')} />
         )}
       </div>
     </aside>
@@ -599,6 +711,19 @@ export default function FocusView() {
   const [findOpenRequestId, setFindOpenRequestId] = useState(0);
   const [ptyByThread, setPtyByThread] = useState<Record<string, boolean>>({});
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(false);
+
+  const peopleQuery = useQuery({
+    queryKey: ['focus', 'people', workspaceScope],
+    queryFn: async () => {
+      if (!client || typeof client.people !== 'function') return [];
+      const res = await client.people(workspaceScope, false).catch(() => null);
+      return (res?.people ?? []).map((p) => ({ id: p.id, name: p.name, role: p.role }));
+    },
+    enabled: Boolean(client && typeof client.people === 'function' && workspaceScope),
+    staleTime: 60_000,
+    retry: false,
+  });
 
   useEffect(() => {
     const query = window.matchMedia(WIDE_WINDOW);
@@ -688,6 +813,27 @@ export default function FocusView() {
     },
     [setParams],
   );
+
+  useEffect(() => {
+    const onToggleRail = () => setRailCollapsed((collapsed) => !collapsed);
+    const onSelectThreadIndex = (event: Event) => {
+      const detail = (event as CustomEvent<{ index?: number; threadId?: string } | undefined>).detail;
+      const targetId =
+        typeof detail?.threadId === 'string' && detail.threadId.length > 0
+          ? detail.threadId
+          : typeof detail?.index === 'number' && detail.index >= 0
+            ? threads[detail.index]?.id
+            : undefined;
+      if (!targetId || targetId === active?.id) return;
+      select(targetId);
+    };
+    window.addEventListener(TOGGLE_FOCUS_RAIL_EVENT, onToggleRail);
+    window.addEventListener(SELECT_FOCUS_THREAD_INDEX_EVENT, onSelectThreadIndex);
+    return () => {
+      window.removeEventListener(TOGGLE_FOCUS_RAIL_EVENT, onToggleRail);
+      window.removeEventListener(SELECT_FOCUS_THREAD_INDEX_EVENT, onSelectThreadIndex);
+    };
+  }, [active?.id, select, threads]);
 
   const showError = useCallback((message: string) => {
     setError(message);
@@ -797,19 +943,38 @@ export default function FocusView() {
   );
 
   const provider = providers.data?.find((entry) => entry.id === active?.provider);
+  const matchedProjectId = useMemo(() => {
+    if (!active) return null;
+    const normCwd = active.cwd.replaceAll('\\', '/').replace(/\/+$/, '');
+    for (const proj of universalProjectsQuery.data?.projects ?? []) {
+      const id = proj.id || proj.name;
+      const targets = [proj.target, ...(proj.directories ?? []), ...(proj.repositories ?? []).map((r) => r.path)];
+      if (targets.some((t) => t && t.replaceAll('\\', '/').replace(/\/+$/, '') === normCwd)) {
+        return id;
+      }
+      if (active.projectName && (proj.name === active.projectName || proj.id === active.projectName)) {
+        return id;
+      }
+    }
+    return null;
+  }, [active, universalProjectsQuery.data?.projects]);
 
   return (
     <div
       className={styles.focus}
+      data-rail={railCollapsed ? 'collapsed' : 'open'}
       data-inspector={active && inspectorOpen ? 'open' : 'closed'}
       data-preview={active && previewOpen ? 'open' : 'closed'}
     >
       <ThreadList
         threads={threads}
+        loaded={loaded}
+        collapsed={railCollapsed}
         activeId={active?.id ?? null}
         attentionByThreadId={attentionByThreadId}
         onSelect={select}
         onNew={() => select(null)}
+        onToggleRail={() => setRailCollapsed((c) => !c)}
       />
       <div className={styles.stage}>
         {backendDown ? (
@@ -872,13 +1037,22 @@ export default function FocusView() {
                 setInspectorOpen(true);
               }}
               onOpenFind={() => setFindOpenRequestId((id) => id + 1)}
+              onSelectThread={select}
             />
             <div className={styles.conversationStageHost} hidden={ptyMode}>
               <Conversation
                 thread={active}
                 provider={provider}
+                projects={startProjects}
+                threads={threads}
+                people={peopleQuery.data ?? []}
                 onError={showError}
                 onTeamworkCommand={(cmd) => void handleTeamworkCommand(cmd)}
+                onSelectThread={select}
+                onOpenSubagents={() => {
+                  setInspectorTab('subagents');
+                  setInspectorOpen(true);
+                }}
                 findOpenRequestId={findOpenRequestId}
               />
             </div>
@@ -921,7 +1095,10 @@ export default function FocusView() {
             ) : null}
           </>
         ) : requested && !loaded ? (
-          <p className={styles.quiet}>Loading sessions…</p>
+          <div className={styles.stageSkeleton} aria-label="Loading sessions">
+            <Skeleton variant="line" lines={3} label="Loading sessions" />
+            <Skeleton variant="card" height={96} />
+          </div>
         ) : requested ? (
           <div className={styles.quiet} role="status">
             <p>This saved session is no longer available in this workspace.</p>
@@ -958,6 +1135,7 @@ export default function FocusView() {
       {active && inspectorOpen ? (
         <Inspector
           thread={active}
+          projectId={matchedProjectId}
           tab={inspectorTab}
           onTabChange={setInspectorTab}
           onClose={() => setInspectorOpen(false)}

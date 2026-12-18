@@ -1,5 +1,5 @@
 import { QueryClientContext } from '@tanstack/react-query';
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
 import { threadTitle } from '../features/focus/labels';
@@ -10,12 +10,36 @@ import { useProjects } from '../data/projects';
 import { useEnabledStudioSurfaces } from '../data/studios';
 import { requestOpenTeamwork } from '../data/teamwork';
 import { useTerminalSessions } from '../data/terminal';
-import { setThemePreference } from '../design/theme';
+import {
+  getChatWidth,
+  getContrastMode,
+  getDiffColorScheme,
+  getNotificationSound,
+  nextChatWidth,
+  setChatWidth,
+  setContrastMode,
+  setDiffColorScheme,
+  setNotificationSound,
+  setThemePreference,
+} from '../design/theme';
 import { OPEN_THREAD_FIND_EVENT } from '../features/focus/Conversation';
 import { projectWorldCommands, resolveProjectWorldJump, resolveWorldJump } from '../features/world/worldJumps';
 import { Button, Dialog, Kbd, TextInput, VisuallyHidden } from '../ui';
-import { PALETTE_COMMANDS, filterCommands, SHORTCUTS, type PaletteCommand } from './commands';
+import {
+  CHORD_DESTINATIONS,
+  PALETTE_COMMANDS,
+  SHORTCUTS,
+  filterCommands,
+  parsePaletteQuery,
+  readCommandFrecency,
+  recordCommandUsage,
+  splitMatchSegments,
+  type CommandMode,
+  type FrecencyMap,
+  type PaletteCommand,
+} from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
+import { requestOpenCodeQuickOpen, toggleFocusRail } from './events';
 import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
 
@@ -27,6 +51,23 @@ export function openCommandPalette(): void {
 
 function isPaletteChord(event: KeyboardEvent): boolean {
   return (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !event.altKey;
+}
+
+function HighlightedText({ text, terms }: { text: string; terms: readonly string[] }) {
+  const segments = useMemo(() => splitMatchSegments(text, terms), [terms, text]);
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.match ? (
+          <mark key={index} className={styles.paletteMark}>
+            {segment.text}
+          </mark>
+        ) : (
+          <Fragment key={index}>{segment.text}</Fragment>
+        ),
+      )}
+    </>
+  );
 }
 
 function CommandPaletteProjects({
@@ -66,15 +107,23 @@ function CommandPaletteStudioSurfaces({
   return null;
 }
 
+const MODE_TABS: ReadonlyArray<{ id: CommandMode; label: string; prefix?: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'actions', label: 'Actions', prefix: '>' },
+  { id: 'threads', label: 'Threads', prefix: '#' },
+];
+
 /**
- * Global command palette (Ctrl/Cmd+K). Runs navigation and a few session
- * actions; destination-specific work stays on those screens.
+ * Global command palette (Ctrl/Cmd+K). Supports mode tabs (`All`, `>` Actions,
+ * `#` Threads), frecency boosting, match highlighting, and Code Quick-Open.
  */
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [mode, setMode] = useState<CommandMode>('all');
   const [selected, setSelected] = useState(0);
   const [shortcuts, setShortcuts] = useState(false);
+  const [frecency, setFrecency] = useState<FrecencyMap>({});
   const [projectCommands, setProjectCommands] = useState<readonly PaletteCommand[]>([]);
   const [studioSurfaces, setStudioSurfaces] = useState({ creativeEnabled: false, socialEnabled: false });
   const inputRef = useRef<HTMLInputElement>(null);
@@ -97,10 +146,19 @@ export function CommandPalette() {
         return;
       }
       if (event.key === '?' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
         const target = event.target;
-        if (target instanceof HTMLElement) {
+        if (target instanceof Element) {
           const tag = target.tagName;
-          if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return;
+          if (
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            (target instanceof HTMLElement && target.isContentEditable) ||
+            target.closest('.xterm')
+          ) {
+            return;
+          }
         }
         event.preventDefault();
         setOpen(true);
@@ -121,8 +179,11 @@ export function CommandPalette() {
   }, []);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setFrecency(readCommandFrecency());
+    } else {
       setQuery('');
+      setMode('all');
       setSelected(0);
       setShortcuts(false);
     }
@@ -140,17 +201,18 @@ export function CommandPalette() {
         action: { type: 'focus-thread', threadId: fleet.nextUrgentThread.id },
       });
     }
-    for (const entry of fleet.items.slice(0, 6)) {
+    fleet.items.slice(0, 9).forEach((entry, index) => {
       const prefix = entry.summary.state === 'idle' ? 'Session' : entry.summary.label;
       items.push({
         id: `session:focus:${entry.thread.id}`,
         group: 'Session',
         title: `${prefix}: ${threadTitle(entry.thread)}`,
         hint: `${entry.thread.projectName ?? entry.thread.cwd} · ${entry.summary.reason}`,
+        keys: index < 9 ? ['Alt', String(index + 1)] : undefined,
         keywords: ['focus', 'session', entry.summary.label, entry.thread.projectName ?? ''],
         action: { type: 'focus-thread', threadId: entry.thread.id },
       });
-    }
+    });
     return items;
   }, [fleet.items, fleet.nextUrgentThread]);
 
@@ -167,15 +229,33 @@ export function CommandPalette() {
     () => [...visiblePaletteCommands, ...sessionCommands, ...projectCommands],
     [projectCommands, sessionCommands, visiblePaletteCommands],
   );
-  const matches = useMemo(() => filterCommands(catalog, query), [catalog, query]);
+  const parsedQuery = useMemo(() => parsePaletteQuery(query, mode), [mode, query]);
+  const matches = useMemo(() => filterCommands(catalog, query, { mode, frecency }), [catalog, frecency, mode, query]);
   const active = matches[Math.min(selected, Math.max(matches.length - 1, 0))];
 
   useEffect(() => {
     setSelected(0);
-  }, [query]);
+  }, [query, mode]);
+
+  const handleSelectMode = (nextMode: CommandMode) => {
+    setMode(nextMode);
+    const trimmed = query.trimStart();
+    if (trimmed.startsWith('>') || trimmed.startsWith('#')) {
+      setQuery(trimmed.slice(1).trimStart());
+    }
+    inputRef.current?.focus();
+  };
+
+  const handleJumpCodeQuickOpen = () => {
+    recordCommandUsage('code:quick-open');
+    setOpen(false);
+    navigate(href('/code'));
+    requestOpenCodeQuickOpen();
+  };
 
   const run = (command: PaletteCommand | undefined) => {
     if (!command) return;
+    recordCommandUsage(command.id);
     const action = command.action;
     if (action.type === 'help') {
       setShortcuts(true);
@@ -186,8 +266,27 @@ export function CommandPalette() {
       case 'navigate':
         navigate(href(action.path));
         return;
+      case 'code-quick-open':
+        navigate(href('/code'));
+        requestOpenCodeQuickOpen();
+        return;
       case 'toggle-assistant':
         toggleAssistantDrawer();
+        return;
+      case 'toggle-focus-rail':
+        toggleFocusRail();
+        return;
+      case 'cycle-chat-width':
+        setChatWidth(nextChatWidth(getChatWidth()));
+        return;
+      case 'toggle-diff-scheme':
+        setDiffColorScheme(getDiffColorScheme() === 'blue-orange' ? 'default' : 'blue-orange');
+        return;
+      case 'toggle-contrast':
+        setContrastMode(getContrastMode() === 'high' ? 'standard' : 'high');
+        return;
+      case 'toggle-sound':
+        setNotificationSound(getNotificationSound() === 'on' ? 'off' : 'on');
         return;
       case 'focus-thread':
         saveLastFocusThreadId(action.threadId);
@@ -262,8 +361,8 @@ export function CommandPalette() {
         title={shortcuts ? 'Keyboard shortcuts' : 'Commands'}
         description={
           shortcuts
-            ? 'Bindings that work anywhere in the shell. Destination-specific shortcuts stay on those screens.'
-            : 'Go to a destination or run a session action. Type to filter.'
+            ? 'Global chords, g-navigation sequences, and workbench shortcuts.'
+            : 'Jump to a destination, thread, or action. Prefix with > for actions or # for threads.'
         }
         initialFocus={inputRef}
         size="wide"
@@ -274,38 +373,73 @@ export function CommandPalette() {
             </p>
           ) : (
             <p className={styles.paletteHint}>
-              <Kbd keys={['↑']} /> <Kbd keys={['↓']} /> move · <Kbd keys={['Enter']} /> run · <Kbd keys={['Esc']} />{' '}
-              close
+              <Kbd keys={['↑']} /> <Kbd keys={['↓']} /> move · <Kbd keys={['Enter']} /> run · <Kbd keys={['>']} />{' '}
+              actions · <Kbd keys={['#']} /> threads · <Kbd keys={['Esc']} /> close
             </p>
           )
         }
       >
         {shortcuts ? (
-          <table className={styles.shortcutTable}>
-            <caption>
-              <VisuallyHidden>Shortcut map</VisuallyHidden>
-            </caption>
-            <tbody>
-              {SHORTCUTS.map((row) => (
-                <tr key={row.action}>
-                  <th scope="row">{row.action}</th>
-                  <td>
-                    <Kbd keys={row.keys} />
-                  </td>
-                </tr>
-              ))}
-              {DESTINATIONS.map((destination) => (
-                <tr key={destination.path}>
-                  <th scope="row">Go to {destination.label}</th>
-                  <td>
-                    <Kbd keys={['Ctrl', 'K']} /> then type {destination.label}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className={styles.shortcutSections}>
+            <table className={styles.shortcutTable}>
+              <caption>
+                <VisuallyHidden>Shortcut map</VisuallyHidden>
+              </caption>
+              <tbody>
+                {SHORTCUTS.map((row) => (
+                  <tr key={row.action}>
+                    <th scope="row">{row.action}</th>
+                    <td>
+                      <Kbd keys={row.keys} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className={styles.shortcutChordSection}>
+              <h3 className={styles.shortcutSectionTitle}>Two-key navigation chords (g then key)</h3>
+              <div className={styles.shortcutChordGrid}>
+                {CHORD_DESTINATIONS.map((dest) => (
+                  <div key={dest.key} className={styles.shortcutChordRow}>
+                    <span>Go to {dest.label}</span>
+                    <Kbd keys={['g', dest.key]} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         ) : (
           <div className={styles.palette}>
+            <div className={styles.paletteToolbar}>
+              <div className={styles.paletteModes} role="tablist" aria-label="Command palette mode">
+                {MODE_TABS.map((tab) => {
+                  const isActive = parsedQuery.mode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className={styles.paletteModeTab}
+                      data-active={isActive || undefined}
+                      onClick={() => handleSelectMode(tab.id)}
+                    >
+                      {tab.prefix ? <span className={styles.paletteModePrefix}>{tab.prefix}</span> : null}
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className={styles.paletteQuickOpen}
+                onClick={handleJumpCodeQuickOpen}
+                title="Open file in Code Quick-Open (Ctrl+P)"
+              >
+                <span>Code Quick-Open</span>
+                <Kbd keys={['Ctrl', 'P']} />
+              </button>
+            </div>
             <TextInput
               ref={inputRef}
               value={query}
@@ -313,7 +447,7 @@ export function CommandPalette() {
               onKeyDown={(event) => {
                 if (event.key === 'ArrowDown') {
                   event.preventDefault();
-                  setSelected((index) => Math.min(index + 1, matches.length - 1));
+                  setSelected((index) => Math.min(index + 1, Math.max(matches.length - 1, 0)));
                 } else if (event.key === 'ArrowUp') {
                   event.preventDefault();
                   setSelected((index) => Math.max(index - 1, 0));
@@ -322,7 +456,7 @@ export function CommandPalette() {
                   run(active);
                 }
               }}
-              placeholder="Go to… or start a session"
+              placeholder="Filter commands, > actions, or # threads…"
               aria-label="Filter commands"
               aria-controls="command-palette-list"
               aria-activedescendant={active ? `command-${active.id}` : undefined}
@@ -343,8 +477,14 @@ export function CommandPalette() {
                       onClick={() => run(item)}
                     >
                       <span className={styles.paletteGroup}>{item.group}</span>
-                      <span className={styles.paletteTitle}>{item.title}</span>
-                      {item.hint ? <span className={styles.paletteItemHint}>{item.hint}</span> : null}
+                      <span className={styles.paletteTitle}>
+                        <HighlightedText text={item.title} terms={parsedQuery.terms} />
+                      </span>
+                      {item.hint ? (
+                        <span className={styles.paletteItemHint}>
+                          <HighlightedText text={item.hint} terms={parsedQuery.terms} />
+                        </span>
+                      ) : null}
                       {item.keys ? <Kbd keys={item.keys} /> : null}
                     </button>
                   </li>

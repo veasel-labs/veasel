@@ -100,6 +100,10 @@ export interface FocusThread {
   turns: number;
   lastError: string | null;
   usage: FocusUsage;
+  sessionKind?: string;
+  parentSessionId?: string;
+  parentTurnIndex?: number;
+  branchLabel?: string;
 }
 
 /** Canonical persisted operation state for a session, used by activity views. */
@@ -216,7 +220,7 @@ export interface FocusThreadPatch {
   permissionMode?: FocusPermissionMode;
 }
 
-export type FocusResult<T> = { ok: true; value: T } | { ok: false; error: string };
+export type FocusResult<T> = { ok: true; value: T } | { ok: false; error: string; status?: number };
 
 export interface FocusGitChange {
   path: string;
@@ -253,6 +257,132 @@ export interface FocusGitWorktreeCatalog {
   worktrees: FocusGitWorktree[];
 }
 
+export interface FocusCreateWorktreeInput {
+  path: string;
+  branch?: string;
+  new_branch?: string;
+}
+
+export interface FocusSteeringDirective {
+  id: string;
+  session_id: string;
+  operation_id?: string;
+  project_id?: string;
+  person_id?: string;
+  issue_id?: string;
+  author: string;
+  priority: 'normal' | 'high' | 'urgent' | string;
+  directive: string;
+  status: 'queued' | 'injected_mid_turn' | 'delivered_next_turn' | 'cancelled' | string;
+  delivery_channel: string;
+  created_at: string;
+  applied_at?: string;
+}
+
+export interface FocusSteerResult {
+  ok: boolean;
+  session_id: string;
+  supports_mid_run_steer: boolean;
+  directive?: FocusSteeringDirective;
+  directives?: FocusSteeringDirective[];
+  pending_count: number;
+}
+
+export interface FocusSessionTreeCheckpoint {
+  turn_index: number;
+  checkpoint_id: string;
+  label: string;
+  created_at: string;
+}
+
+export interface FocusSessionTreeNode {
+  id: string;
+  title: string;
+  directory: string;
+  created_at: string;
+  parent_session_id: string;
+  parent_turn_index: number;
+  branch_label: string;
+  turn_count: number;
+  status: string;
+  checkpoint_id: string;
+  checkpoint_ids: string[];
+  checkpoints: FocusSessionTreeCheckpoint[];
+  depth: number;
+  is_current: boolean;
+  children: FocusSessionTreeNode[];
+}
+
+export interface FocusSessionTree {
+  root_session_id: string;
+  current_session_id: string;
+  total_nodes: number;
+  ancestors: string[];
+  root: FocusSessionTreeNode;
+}
+
+export interface FocusSessionForkInput {
+  turn_index?: number;
+  label?: string;
+  checkpoint_id?: string;
+}
+
+export interface FocusSessionRewindInput {
+  turn_index: number;
+  checkpoint_id?: string;
+  restore_checkpoint?: boolean;
+}
+
+export interface FocusSessionRewindResult {
+  session_id: string;
+  previous_turn_count: number;
+  rewound_turn_count: number;
+  removed_messages: number;
+  checkpoint_restored: boolean;
+  restored_checkpoint_id: string;
+  safety_checkpoint_id: string;
+}
+
+export interface FocusSubagentRun {
+  id: string;
+  request_id: string;
+  parent_session_id: string;
+  parent_operation_id: string;
+  child_session_id: string;
+  child_operation_id: string;
+  agent_id: string;
+  requested_title: string;
+  task: string;
+  target_provider: string;
+  target_model: string;
+  provider: string;
+  model: string;
+  depth: number;
+  status: string;
+  result: string;
+  error: string;
+  cancel_requested: boolean;
+  outcome_claimed: boolean;
+  workspace_ready: boolean;
+  workspace_started: boolean;
+  workspace_base_commit: string;
+  input_tokens: number;
+  output_tokens: number;
+  usage_reported: boolean;
+  reported_cost_usd?: number | null;
+}
+
+export interface FocusSkillSummary {
+  key: string;
+  name: string;
+  description: string;
+  source: string;
+  scope: string;
+  root: string;
+  allowed_tools_declared?: boolean;
+  allowed_tools?: string[];
+}
+
 export interface FocusBridge {
   providers: (options?: { refresh?: boolean }) => Promise<FocusProviderStatus[]>;
   listThreads: () => Promise<FocusThread[]>;
@@ -269,5 +399,20 @@ export interface FocusBridge {
   gitChanges: (id: string) => Promise<FocusResult<FocusGitChanges>>;
   gitDiff: (id: string, path: string, staged: boolean) => Promise<FocusResult<FocusGitDiff>>;
   gitWorktrees?: (id: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
+  createWorktree?: (id: string, input: FocusCreateWorktreeInput) => Promise<FocusResult<FocusGitWorktree>>;
+  steer?: (
+    id: string,
+    text: string,
+    options?: { priority?: 'normal' | 'high' | 'urgent' },
+  ) => Promise<FocusResult<FocusSteerResult>>;
+  listSteer?: (id: string) => Promise<FocusResult<FocusSteerResult>>;
+  forkThread?: (id: string, input?: FocusSessionForkInput) => Promise<FocusResult<FocusThread>>;
+  rewindThread?: (id: string, input: FocusSessionRewindInput) => Promise<FocusResult<FocusSessionRewindResult>>;
+  getThreadTree?: (id: string) => Promise<FocusResult<FocusSessionTree>>;
+  listSubagents?: (id: string) => Promise<FocusResult<FocusSubagentRun[]>>;
+  cancelSubagent?: (id: string, runId: string) => Promise<FocusResult<FocusSubagentRun>>;
+  integrateSubagent?: (id: string, runId: string) => Promise<FocusResult<Record<string, unknown>>>;
+  listSkills?: (directory?: string) => Promise<FocusResult<FocusSkillSummary[]>>;
+  listWorkspaceFiles?: (id: string) => Promise<FocusResult<string[]>>;
   onUpdate: (listener: (update: FocusLiveUpdate) => void) => () => void;
 }

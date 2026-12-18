@@ -26,6 +26,9 @@ export type Domain =
   | 'intents'
   | 'creative'
   | 'social'
+  | 'board'
+  | 'automations'
+  | 'governance'
   | SubFamily;
 
 export const qk = {
@@ -59,9 +62,29 @@ export const qk = {
   projects: {
     list: (workspace = '') => ['projects', 'list', workspace] as const,
     detail: (id: string, workspace = '') => ['projects', 'detail', id, workspace] as const,
+    activity: (id: string, eventKind = '') => ['projects', 'activity', id, eventKind] as const,
     gitStatus: (workspace = '', project = '') => ['projects', 'git-status', workspace, project] as const,
     gitDiff: (workspace = '', project = '', path = '', staged = false) =>
       ['projects', 'git-diff', workspace, project, path, staged] as const,
+  },
+
+  board: {
+    issues: (projectId = '', status = '') => ['board', 'issues', projectId, status] as const,
+    issue: (id: string) => ['board', 'issue', id] as const,
+    comments: (issueId: string) => ['board', 'comments', issueId] as const,
+    wakeups: (projectId = '') => ['board', 'wakeups', projectId] as const,
+  },
+
+  automations: {
+    list: () => ['automations', 'list'] as const,
+    detail: (id: string) => ['automations', 'detail', id] as const,
+    runs: (id: string) => ['automations', 'runs', id] as const,
+  },
+
+  governance: {
+    budgets: (scopeKind = '', scopeId = '') => ['governance', 'budgets', scopeKind, scopeId] as const,
+    breakers: (sessionId = '', includeResolved = false) =>
+      ['governance', 'breakers', sessionId, includeResolved] as const,
   },
 
   artifacts: {

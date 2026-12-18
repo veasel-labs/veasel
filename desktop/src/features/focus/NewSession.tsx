@@ -30,6 +30,25 @@ export function titleFromTask(task: string): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line || 'New session';
 }
 
+const STARTER_CHIPS: ReadonlyArray<{ label: string; prompt: string }> = [
+  { label: 'Fix failing tests', prompt: 'Find and fix the failing tests, then re-run the test suite.' },
+  {
+    label: 'Review working tree changes',
+    prompt: 'Review the current git diff for bugs, edge cases, and regressions.',
+  },
+  {
+    label: 'Plan a multi-file refactor',
+    prompt: 'Inspect the architecture and propose a clean multi-file refactor plan.',
+  },
+];
+
+const SHORT_MODE_LABEL: Record<FocusPermissionMode, string> = {
+  ask: 'Ask',
+  'accept-edits': 'Auto-edit',
+  plan: 'Plan',
+  bypass: 'Bypass',
+};
+
 /** The start of every session: where, with whom, how careful, and the task itself. */
 export function NewSession({
   projects,
@@ -198,9 +217,14 @@ export function NewSession({
 
   return (
     <form className={styles.start} onSubmit={(event) => void submit(event)} aria-labelledby="focus-start-title">
-      <h1 id="focus-start-title" className={styles.startTitle}>
-        What should we work on?
-      </h1>
+      <div className={styles.startHeroHeader}>
+        <h1 id="focus-start-title" className={styles.startTitle}>
+          What should we work on?
+        </h1>
+        <p className={styles.startSubtitle}>
+          Describe a task or choose a starter. Veasel picks the right repository context automatically.
+        </p>
+      </div>
 
       <label className={styles.srOnly} htmlFor="focus-start-task">
         Task
@@ -217,6 +241,22 @@ export function NewSession({
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) void submit(event);
         }}
       />
+
+      <div className={styles.starterChips} role="group" aria-label="Task starters">
+        {STARTER_CHIPS.map((chip) => (
+          <button
+            key={chip.label}
+            type="button"
+            className={styles.starterChip}
+            onClick={() => {
+              setTask(chip.prompt);
+              taskRef.current?.focus();
+            }}
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
 
       <div className={styles.startRow}>
         <div className={styles.startField}>
@@ -305,8 +345,30 @@ export function NewSession({
 
         <div className={styles.startField}>
           <label htmlFor="focus-start-mode">Permissions</label>
+          <div className={styles.segmentedPills} role="group" aria-label="Permission presets">
+            {MODE_OPTIONS.map((option) => {
+              const disabled = activeProvider ? !permissionModeSupported(activeProvider, option.id) : false;
+              const active = mode === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={styles.segmentedPill}
+                  data-active={active || undefined}
+                  data-danger={option.id === 'bypass' || undefined}
+                  aria-pressed={active}
+                  disabled={disabled}
+                  title={option.hint}
+                  onClick={() => permissionGuard.choose(option.id)}
+                >
+                  {SHORT_MODE_LABEL[option.id]}
+                </button>
+              );
+            })}
+          </div>
           <select
             id="focus-start-mode"
+            className={styles.srOnlySelect}
             value={mode}
             onChange={(event) => permissionGuard.choose(event.target.value as FocusPermissionMode)}
           >
@@ -346,44 +408,50 @@ export function NewSession({
             Checking installed agents…
           </p>
         ) : null}
-        {providers.map((provider) => {
-          const blocker = providerBlocker(provider);
-          const selected = activeProvider?.id === provider.id;
-          return (
-            <label
-              key={provider.id}
-              className={styles.provider}
-              data-selected={selected || undefined}
-              data-blocked={blocker ? true : undefined}
-            >
-              <input
-                type="radio"
-                name="focus-provider"
-                value={provider.id}
-                checked={selected}
-                disabled={blocker !== null}
-                onChange={() => {
-                  setProviderId(provider.id);
-                  setModel('');
-                }}
-              />
-              <span className={styles.providerName}>
-                {provider.label}
-                {provider.version ? (
-                  <span className={styles.providerVersion}>{provider.version}</span>
-                ) : provider.category === 'http' ? (
-                  <span className={styles.providerVersion}>HTTP API</span>
-                ) : null}
-              </span>
-              <span className={styles.providerState}>{blocker ?? provider.authDetail}</span>
-            </label>
-          );
-        })}
+        {providers.length > 0 ? (
+          <div className={styles.providerChipGrid}>
+            {providers.map((provider) => {
+              const blocker = providerBlocker(provider);
+              const selected = activeProvider?.id === provider.id;
+              const dotTone = blocker ? 'blocked' : provider.auth;
+              return (
+                <label
+                  key={provider.id}
+                  className={styles.provider}
+                  data-selected={selected || undefined}
+                  data-blocked={blocker ? true : undefined}
+                >
+                  <input
+                    type="radio"
+                    name="focus-provider"
+                    value={provider.id}
+                    checked={selected}
+                    disabled={blocker !== null}
+                    onChange={() => {
+                      setProviderId(provider.id);
+                      setModel('');
+                    }}
+                  />
+                  <span className={styles.providerName}>
+                    <span className={styles.providerStatusDot} data-auth={dotTone} aria-hidden="true" />
+                    <span>{provider.label}</span>
+                    {provider.version ? (
+                      <span className={styles.providerVersion}>{provider.version}</span>
+                    ) : provider.category === 'http' ? (
+                      <span className={styles.providerVersion}>HTTP API</span>
+                    ) : null}
+                  </span>
+                  <span className={styles.providerState}>{blocker ?? provider.authDetail}</span>
+                </label>
+              );
+            })}
+          </div>
+        ) : null}
       </fieldset>
 
       {activeProvider
         ? (() => {
-            const selectableModels = activeProvider.models.filter((option) => option.id !== 'default');
+            const selectableModels = (activeProvider.models ?? []).filter((option) => option.id !== 'default');
             const matchesSelectOption = selectableModels.some((option) => option.id === model);
             return (
               <div className={styles.startField}>
@@ -448,7 +516,7 @@ export function NewSession({
           onClick={() =>
             onStartTeamwork?.({
               initialPrompt: task.trim() || undefined,
-              project: activeProject?.name,
+              project: isAutoMode ? AUTO_CONTEXT_VALUE : (pinnedProject?.name ?? activeProject?.name),
               providerId: activeProvider?.id ?? '',
               model,
               mode,

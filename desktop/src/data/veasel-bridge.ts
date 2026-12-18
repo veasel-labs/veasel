@@ -17,8 +17,10 @@ import type {
   FocusApprovalDecision,
   FocusBridge,
   FocusCreateThreadInput,
+  FocusCreateWorktreeInput,
   FocusGitChanges,
   FocusGitDiff,
+  FocusGitWorktree,
   FocusGitWorktreeCatalog,
   FocusEvent,
   FocusLiveUpdate,
@@ -27,6 +29,13 @@ import type {
   FocusThreadProviderId,
   FocusProviderStatus,
   FocusResult,
+  FocusSessionForkInput,
+  FocusSessionRewindInput,
+  FocusSessionRewindResult,
+  FocusSessionTree,
+  FocusSkillSummary,
+  FocusSteerResult,
+  FocusSubagentRun,
   FocusThread,
   FocusThreadPatch,
   FocusThreadSnapshot,
@@ -48,6 +57,10 @@ export interface VeaselSession {
   /** Provider/model of the latest completed turn: what actually ran. */
   last_provider?: string;
   last_model?: string;
+  session_kind?: string;
+  parent_session_id?: string;
+  parent_turn_index?: number;
+  branch_label?: string;
 }
 
 export interface VeaselMessage {
@@ -514,6 +527,10 @@ export function sessionToThread(
     turns: options.turns ?? 0,
     lastError: null,
     usage: options.usage ?? { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null },
+    ...(session.session_kind ? { sessionKind: session.session_kind } : {}),
+    ...(session.parent_session_id ? { parentSessionId: session.parent_session_id } : {}),
+    ...(session.parent_turn_index !== undefined ? { parentTurnIndex: session.parent_turn_index } : {}),
+    ...(session.branch_label ? { branchLabel: session.branch_label } : {}),
   };
 }
 
@@ -740,6 +757,15 @@ export interface VeaselLibraryBridge {
   removePluginLink: (name: string) => Promise<VeaselPluginLinkRemoval>;
 }
 
+class VeaselHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 function createVeaselRequest(baseUrl: string, fetchImpl?: FetchLike) {
   const base = baseUrl.replace(/\/$/, '');
   const doFetch: FetchLike = fetchImpl ?? ((input, init) => fetch(input, init));
@@ -750,7 +776,10 @@ function createVeaselRequest(baseUrl: string, fetchImpl?: FetchLike) {
     });
     const payload = (await response.json().catch(() => ({}))) as Record<string, unknown> | null;
     if (!response.ok) {
-      throw new Error(payload && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`);
+      throw new VeaselHttpError(
+        payload && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`,
+        response.status,
+      );
     }
     return payload as T;
   }
@@ -807,6 +836,7 @@ export function createVeaselFocusBridge(options: {
       .catch((error: unknown): FocusResult<T> => ({
         ok: false,
         error: error instanceof Error ? error.message : String(error),
+        ...(error instanceof VeaselHttpError ? { status: error.status } : {}),
       }));
   }
 
@@ -1238,6 +1268,137 @@ export function createVeaselFocusBridge(options: {
           `/v1/sessions/${encodeURIComponent(id)}/workspace/git/worktrees`,
         );
         return { worktrees: Array.isArray(raw.worktrees) ? raw.worktrees : [] };
+      });
+    },
+
+    createWorktree(id: string, input: FocusCreateWorktreeInput): Promise<FocusResult<FocusGitWorktree>> {
+      return result(() =>
+        request<FocusGitWorktree>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/worktrees`, {
+          method: 'POST',
+          body: JSON.stringify({
+            path: input.path,
+            ...(input.new_branch ? { new_branch: input.new_branch } : {}),
+            ...(input.branch ? { branch: input.branch } : {}),
+          }),
+        }),
+      );
+    },
+
+    steer(
+      id: string,
+      text: string,
+      options?: { priority?: 'normal' | 'high' | 'urgent' },
+    ): Promise<FocusResult<FocusSteerResult>> {
+      return result(async () => {
+        const raw = await request<Partial<FocusSteerResult> | null>(`/v1/sessions/${encodeURIComponent(id)}/steer`, {
+          method: 'POST',
+          body: JSON.stringify({
+            directive: text,
+            priority: options?.priority ?? 'high',
+          }),
+        });
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('Invalid steering response from server.');
+        }
+        return {
+          ok: typeof raw.ok === 'boolean' ? raw.ok : true,
+          session_id: typeof raw.session_id === 'string' ? raw.session_id : id,
+          supports_mid_run_steer: Boolean(raw.supports_mid_run_steer),
+          ...(raw.directive && typeof raw.directive === 'object' ? { directive: raw.directive } : {}),
+          ...(Array.isArray(raw.directives) ? { directives: raw.directives } : {}),
+          pending_count: typeof raw.pending_count === 'number' ? raw.pending_count : 0,
+        };
+      });
+    },
+
+    listSteer(id: string): Promise<FocusResult<FocusSteerResult>> {
+      return result(async () => {
+        const raw = await request<Partial<FocusSteerResult> | null>(`/v1/sessions/${encodeURIComponent(id)}/steer`);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('Invalid steering queue response from server.');
+        }
+        return {
+          ok: typeof raw.ok === 'boolean' ? raw.ok : true,
+          session_id: typeof raw.session_id === 'string' ? raw.session_id : id,
+          supports_mid_run_steer: Boolean(raw.supports_mid_run_steer),
+          directives: Array.isArray(raw.directives) ? raw.directives : [],
+          pending_count: typeof raw.pending_count === 'number' ? raw.pending_count : 0,
+        };
+      });
+    },
+
+    forkThread(id: string, input?: FocusSessionForkInput): Promise<FocusResult<FocusThread>> {
+      return result(async () => {
+        const body =
+          input && (input.turn_index !== undefined || input.label || input.checkpoint_id)
+            ? JSON.stringify({
+                ...(input.turn_index !== undefined ? { turn_index: input.turn_index } : {}),
+                ...(input.label ? { label: input.label } : {}),
+                ...(input.checkpoint_id ? { checkpoint_id: input.checkpoint_id } : {}),
+              })
+            : '';
+        const session = await request<VeaselSession>(`/v1/sessions/${encodeURIComponent(id)}/fork`, {
+          method: 'POST',
+          body,
+        });
+        return sessionToThread(session, { provider });
+      });
+    },
+
+    rewindThread(id: string, input: FocusSessionRewindInput): Promise<FocusResult<FocusSessionRewindResult>> {
+      return result(() =>
+        request<FocusSessionRewindResult>(`/v1/sessions/${encodeURIComponent(id)}/rewind`, {
+          method: 'POST',
+          body: JSON.stringify({
+            turn_index: input.turn_index,
+            ...(input.checkpoint_id ? { checkpoint_id: input.checkpoint_id } : {}),
+            ...(input.restore_checkpoint !== undefined ? { restore_checkpoint: input.restore_checkpoint } : {}),
+          }),
+        }),
+      );
+    },
+
+    getThreadTree(id: string): Promise<FocusResult<FocusSessionTree>> {
+      return result(() => request<FocusSessionTree>(`/v1/sessions/${encodeURIComponent(id)}/tree`));
+    },
+
+    listSubagents(id: string): Promise<FocusResult<FocusSubagentRun[]>> {
+      return result(async () => {
+        const raw = await request<unknown>(`/v1/sessions/${encodeURIComponent(id)}/subagents`);
+        return Array.isArray(raw) ? (raw as FocusSubagentRun[]) : [];
+      });
+    },
+
+    cancelSubagent(id: string, runId: string): Promise<FocusResult<FocusSubagentRun>> {
+      return result(() =>
+        request<FocusSubagentRun>(
+          `/v1/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(runId)}/cancel`,
+          { method: 'POST', body: '{}' },
+        ),
+      );
+    },
+
+    integrateSubagent(id: string, runId: string): Promise<FocusResult<Record<string, unknown>>> {
+      return result(() =>
+        request<Record<string, unknown>>(
+          `/v1/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(runId)}/integrate`,
+          { method: 'POST', body: '{}' },
+        ),
+      );
+    },
+
+    listSkills(directory?: string): Promise<FocusResult<FocusSkillSummary[]>> {
+      return result(async () => {
+        const query = directory?.trim() ? `?directory=${encodeURIComponent(directory.trim())}` : '';
+        const raw = await request<{ skills?: FocusSkillSummary[] }>(`/v1/skills${query}`);
+        return Array.isArray(raw.skills) ? raw.skills : [];
+      });
+    },
+
+    listWorkspaceFiles(id: string): Promise<FocusResult<string[]>> {
+      return result(async () => {
+        const raw = await request<{ files?: string[] }>(`/v1/sessions/${encodeURIComponent(id)}/workspace/files`);
+        return Array.isArray(raw.files) ? raw.files : [];
       });
     },
 

@@ -11,6 +11,7 @@ import { useUniversalProjects } from '../../data/unified';
 import { errorMessage } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { Button, ButtonRow, KeyValue, PageHeader, Panel, StatusBadge } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import { AssistantWorkspace } from './GlobalAssistantDrawer';
 import styles from './assistant.module.css';
 
@@ -123,7 +124,7 @@ export default function AssistantView() {
                 ]}
               />
             ) : (
-              <p className={styles.emptyHint}>Loading provider &amp; policy state…</p>
+              <Skeleton variant="row" label="Loading provider & policy state" />
             )}
           </Panel>
 
@@ -150,7 +151,7 @@ export default function AssistantView() {
                 ]}
               />
             ) : (
-              <p className={styles.emptyHint}>Loading manifest sync status…</p>
+              <Skeleton variant="row" label="Loading manifest sync status" />
             )}
           </Panel>
 

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FocusThread } from '../../types/focus';
@@ -11,6 +12,7 @@ const viewMocks = vi.hoisted(() => ({
   threads: [] as FocusThread[],
   loopsRes: { data: { ok: true, loops: [] } },
   mobileDevicesRes: { data: [] },
+  client: {} as Record<string, unknown>,
   attentionFeed: {
     data: {
       ok: true,
@@ -50,14 +52,14 @@ vi.mock('../../data/studios', () => ({
 vi.mock('../../data/unified', () => ({
   useAttentionFeed: () => viewMocks.attentionFeed,
   useMobileDevices: () => viewMocks.mobileDevicesRes,
+  useUniversalProjects: () => ({ data: { ok: true, projects: [] } }),
 }));
 
 vi.mock('../../data/backend', () => {
-  const client = {};
   const backend = { harness: { path: '/ws', source: 'env' } };
   return {
     requireClient: (c: unknown) => c,
-    useBackend: () => ({ client, backend }),
+    useBackend: () => ({ client: viewMocks.client, backend }),
   };
 });
 
@@ -266,6 +268,7 @@ describe('Mission Control live API aggregation', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    viewMocks.client = {};
   });
 
   it('refreshes MissionControlView on same-count SSE updates (TOCTOU invalidation / 1-for-1 swap)', async () => {
@@ -345,5 +348,438 @@ describe('Mission Control live API aggregation', () => {
       expect(attentionFetchCount).toBeGreaterThan(beforeCount);
     });
     expect(await screen.findByText(/Approval invalidated \(body_changed\)/i)).toBeInTheDocument();
+  });
+});
+
+describe('Mission Control 2.0: Ops Board, Autopilots & Governance', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    viewMocks.client = {};
+  });
+
+  function stubIdleFetch() {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/health')) {
+          return new Response(JSON.stringify({ status: 'ok', version: '0.145.0' }), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+  }
+
+  it('supports Ops Board Kanban + List view, issue creation, status transitions, comments, and wakeups', async () => {
+    stubIdleFetch();
+    const user = userEvent.setup();
+    const issues = [
+      {
+        id: 'iss-1',
+        project_id: 'veasel',
+        title: 'Harden SSE reconnect',
+        body: 'Ensure backoff resets cleanly.',
+        status: 'todo',
+        priority: 'high',
+        assignee_preset_id: 'reviewer',
+        linked_session_id: '',
+        wakeup_at: '',
+        wakeup_reason: '',
+        created_at: '2026-12-17T10:00:00Z',
+        updated_at: '2026-12-17T10:00:00Z',
+      },
+    ];
+    const comments: Array<Record<string, unknown>> = [];
+
+    const createBoardIssue = vi.fn(async (input: Record<string, unknown>) => {
+      const created = {
+        id: 'iss-2',
+        project_id: String(input.project_id),
+        title: String(input.title),
+        body: String(input.body ?? ''),
+        status: String(input.status ?? 'todo'),
+        priority: String(input.priority ?? 'medium'),
+        assignee_preset_id: String(input.assignee_preset_id ?? ''),
+        linked_session_id: '',
+        wakeup_at: '',
+        wakeup_reason: '',
+        created_at: '2026-12-17T11:00:00Z',
+        updated_at: '2026-12-17T11:00:00Z',
+      };
+      issues.push(created);
+      return { ok: true, issue: created };
+    });
+    const updateBoardIssue = vi.fn(async (id: string, patch: Record<string, unknown>) => {
+      const target = issues.find((i) => i.id === id)!;
+      Object.assign(target, patch);
+      return { ok: true, issue: target, wakeup_triggered: false };
+    });
+    const addBoardIssueComment = vi.fn(async (id: string, input: Record<string, unknown>) => {
+      const c = {
+        id: 'cmt-1',
+        issue_id: id,
+        author_kind: 'human',
+        author_id: 'operator',
+        body: String(input.body),
+        mentions: ['reviewer'],
+        created_at: '2026-12-17T11:05:00Z',
+      };
+      comments.push(c);
+      return { ok: true, comment: c, wakeup_triggered: true };
+    });
+    const scheduleBoardIssueWakeup = vi.fn(async (id: string, input: Record<string, unknown> = {}) => {
+      const target = issues.find((i) => i.id === id)!;
+      target.wakeup_at = '2026-12-17T12:00:00Z';
+      target.wakeup_reason = String(input.wakeup_reason ?? 'manual_wakeup');
+      return { ok: true, issue: target, wakeup_triggered: true };
+    });
+
+    viewMocks.client = {
+      projects: async () => ({ ok: true, projects: [{ id: 'veasel', name: 'Veasel Labs', repositories: [] }] }),
+      listBoardIssues: async () => ({ ok: true, issues: [...issues] }),
+      listBoardIssueComments: async (id: string) => ({ ok: true, issue_id: id, comments: [...comments] }),
+      createBoardIssue,
+      updateBoardIssue,
+      deleteBoardIssue: async (id: string) => ({ ok: true, deleted: true, id }),
+      addBoardIssueComment,
+      scheduleBoardIssueWakeup,
+      listAutomations: async () => ({ ok: true, automations: [] }),
+      listGovernanceBreakers: async () => ({ ok: true, events: [] }),
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=board']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Harden SSE reconnect')).toBeInTheDocument();
+
+    // Transition status from Kanban card select
+    await user.selectOptions(screen.getByLabelText('Move Harden SSE reconnect status'), 'in_progress');
+    await waitFor(() => {
+      expect(updateBoardIssue).toHaveBeenCalledWith('iss-1', { status: 'in_progress' });
+    });
+
+    // Open Issue Detail Drawer, post @mention comment, and schedule wakeup
+    await user.click(screen.getByRole('button', { name: 'Harden SSE reconnect' }));
+    const drawer = await screen.findByRole('dialog', { name: /Issue details: Harden SSE reconnect/i });
+    await user.type(within(drawer).getByLabelText('Add comment'), 'Check with @reviewer');
+    await user.click(within(drawer).getByRole('button', { name: 'Post Comment' }));
+    await waitFor(() => {
+      expect(addBoardIssueComment).toHaveBeenCalledWith(
+        'iss-1',
+        expect.objectContaining({ body: 'Check with @reviewer' }),
+      );
+    });
+    expect(await within(drawer).findByText('@reviewer')).toBeInTheDocument();
+
+    await user.type(within(drawer).getByLabelText('Wakeup reason'), 'nightly_check');
+    await user.click(within(drawer).getByRole('button', { name: 'Schedule Wakeup' }));
+    await waitFor(() => {
+      expect(scheduleBoardIssueWakeup).toHaveBeenCalledWith(
+        'iss-1',
+        expect.objectContaining({ wakeup_reason: 'nightly_check' }),
+      );
+    });
+    await user.click(within(drawer).getByRole('button', { name: 'Close' }));
+
+    // Create new issue via dialog
+    await user.click(screen.getByRole('button', { name: '+ New Issue' }));
+    await user.type(screen.getByLabelText('Title'), 'Verify Windows packaging');
+    await user.click(screen.getByRole('button', { name: 'Create Issue' }));
+    await waitFor(() => {
+      expect(createBoardIssue).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Verify Windows packaging', project_id: 'veasel' }),
+      );
+    });
+
+    // Switch to List view
+    await user.click(screen.getByRole('button', { name: 'List' }));
+    expect(await screen.findByRole('heading', { name: 'Ops Board Issues' })).toBeInTheDocument();
+  });
+
+  it('supports Autopilots tab with Run Now, creation, and Run History inspection', async () => {
+    stubIdleFetch();
+    const user = userEvent.setup();
+    const automations = [
+      {
+        id: 'nightly-triage',
+        project_id: 'veasel',
+        name: 'Nightly Triage',
+        schedule: '0 2 * * *',
+        trigger_kind: 'cron',
+        prompt: 'Inspect CI failures.',
+        preset_id: 'reviewer',
+        enabled: true,
+        last_run_at: 1765972800,
+        updated_at: 1765972800,
+      },
+    ];
+    const runs = [
+      {
+        id: 'run-1',
+        automation_id: 'nightly-triage',
+        project_id: 'veasel',
+        status: 'completed',
+        summary: 'All 42 checks passed',
+        artifact_path: 'reports/nightly.md',
+        started_at: 1765972800,
+        finished_at: 1765972860,
+      },
+    ];
+
+    const runAutomation = vi.fn(async (id: string) => {
+      const nextRun = {
+        id: 'run-2',
+        automation_id: id,
+        project_id: 'veasel',
+        status: 'queued',
+        summary: 'Triggered automation "Nightly Triage" (cron)',
+        artifact_path: '',
+        started_at: 1765976400,
+        finished_at: 0,
+      };
+      runs.unshift(nextRun);
+      return { ok: true, automation: automations[0]!, run: nextRun };
+    });
+    const createAutomation = vi.fn(async (input: Record<string, unknown>) => {
+      const created = {
+        id: 'pr-guard',
+        project_id: String(input.project_id ?? ''),
+        name: String(input.name),
+        schedule: String(input.schedule ?? ''),
+        trigger_kind: String(input.trigger_kind ?? 'manual'),
+        prompt: String(input.prompt ?? ''),
+        preset_id: String(input.preset_id ?? ''),
+        enabled: input.enabled !== false,
+        last_run_at: 0,
+        updated_at: 1765976400,
+      };
+      automations.push(created);
+      return { ok: true, automation: created };
+    });
+
+    viewMocks.client = {
+      listBoardIssues: async () => ({ ok: true, issues: [] }),
+      listGovernanceBreakers: async () => ({ ok: true, events: [] }),
+      listAutomations: async () => ({ ok: true, automations: [...automations] }),
+      listAutomationRuns: async () => ({ ok: true, runs: [...runs] }),
+      runAutomation,
+      createAutomation,
+      updateAutomation: async (_id: string, input: Record<string, unknown>) => ({ ok: true, automation: input }),
+      deleteAutomation: async (id: string) => ({ ok: true, deleted: id }),
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=autopilots']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('All 42 checks passed')).toBeInTheDocument();
+    expect(screen.getByText(/reports\/nightly\.md/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Run Now' }));
+    await waitFor(() => {
+      expect(runAutomation).toHaveBeenCalledWith('nightly-triage');
+    });
+
+    await user.click(screen.getByRole('button', { name: '+ New Autopilot' }));
+    await user.type(screen.getByLabelText('Autopilot name'), 'PR Guard');
+    await user.selectOptions(screen.getByLabelText('Trigger kind'), 'pr');
+    await user.click(screen.getByRole('button', { name: 'Create Autopilot' }));
+    await waitFor(() => {
+      expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({ name: 'PR Guard', trigger_kind: 'pr' }));
+    });
+  });
+
+  it('supports Governance tab with budget policy creation and one-click circuit breaker resolution', async () => {
+    stubIdleFetch();
+    const user = userEvent.setup();
+    const policies = [
+      {
+        id: 'pol-global',
+        scope_kind: 'global',
+        scope_id: '',
+        max_tokens: 500000,
+        max_usd_cents: 1000,
+        max_consecutive_errors: 5,
+        max_identical_tool_calls: 6,
+        action_on_trip: 'escalate_ask',
+        enabled: true,
+        updated_at: '2026-12-17T10:00:00Z',
+      },
+    ];
+    const events = [
+      {
+        id: 'brk-1',
+        session_id: 'sess-9',
+        project_id: 'veasel',
+        preset_id: 'coder',
+        reason: 'identical_tool_loop',
+        detail: 'Repeated shell call 6 times',
+        action_taken: 'pause',
+        resolved: false,
+        created_at: '2026-12-17T10:30:00Z',
+      },
+    ];
+
+    const createGovernanceBudget = vi.fn(async (input: Record<string, unknown>) => {
+      const created = {
+        id: 'pol-proj',
+        scope_kind: String(input.scope_kind),
+        scope_id: String(input.scope_id ?? ''),
+        max_tokens: Number(input.max_tokens ?? 0),
+        max_usd_cents: Number(input.max_usd_cents ?? 0),
+        max_consecutive_errors: Number(input.max_consecutive_errors ?? 0),
+        max_identical_tool_calls: Number(input.max_identical_tool_calls ?? 0),
+        action_on_trip: String(input.action_on_trip ?? 'escalate_ask'),
+        enabled: true,
+        updated_at: '2026-12-17T11:00:00Z',
+      };
+      policies.push(created);
+      return { ok: true, policy: created };
+    });
+    const resolveGovernanceBreaker = vi.fn(async (id: string) => {
+      const evt = events.find((e) => e.id === id)!;
+      evt.resolved = true;
+      return { ok: true, event: evt };
+    });
+
+    viewMocks.client = {
+      listBoardIssues: async () => ({ ok: true, issues: [] }),
+      listAutomations: async () => ({ ok: true, automations: [] }),
+      listGovernanceBudgets: async () => ({ ok: true, policies: [...policies] }),
+      listGovernanceBreakers: async (params: { include_resolved?: boolean } = {}) => ({
+        ok: true,
+        events: params.include_resolved ? [...events] : events.filter((e) => !e.resolved),
+      }),
+      createGovernanceBudget,
+      updateGovernanceBudget: async (input: Record<string, unknown>) => ({ ok: true, policy: input }),
+      deleteGovernanceBudget: async (id: string) => ({ ok: true, deleted: true, id }),
+      resolveGovernanceBreaker,
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=governance']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Global workspace')).toBeInTheDocument();
+    expect(await screen.findByText('identical_tool_loop')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Resolve Breaker' }));
+    await waitFor(() => {
+      expect(resolveGovernanceBreaker).toHaveBeenCalledWith('brk-1');
+    });
+
+    await user.click(screen.getByRole('button', { name: '+ New Budget Policy' }));
+    await user.type(screen.getByLabelText('Scope ID (required unless global)'), 'veasel');
+    await user.click(screen.getByRole('button', { name: 'Save Policy' }));
+    await waitFor(() => {
+      expect(createGovernanceBudget).toHaveBeenCalledWith(
+        expect.objectContaining({ scope_kind: 'project', scope_id: 'veasel' }),
+      );
+    });
+  });
+
+  it('renders clean empty states instead of infinite skeletons when optional client methods are absent', async () => {
+    stubIdleFetch();
+    const user = userEvent.setup();
+    viewMocks.client = {};
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=board']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByLabelText('Loading Ops Board')).not.toBeInTheDocument();
+    expect(await screen.findByText('0 issues')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Autopilots' }));
+    expect(await screen.findByText('No autopilots configured yet.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Governance' }));
+    expect(await screen.findByText('No governance budget policies configured.')).toBeInTheDocument();
+    expect(screen.getByText('No tripped circuit breakers.')).toBeInTheDocument();
+  });
+
+  it('supports p0-p3 priorities and handles priority update rejections gracefully in Issue Detail Drawer', async () => {
+    stubIdleFetch();
+    const user = userEvent.setup();
+    const updateBoardIssue = vi.fn(async () => {
+      throw new Error('priority update rejected');
+    });
+
+    viewMocks.client = {
+      listBoardIssues: async () => ({
+        ok: true,
+        issues: [
+          {
+            id: 'iss-p0',
+            project_id: 'veasel',
+            title: 'Critical kernel panic',
+            body: 'Investigate panic.',
+            status: 'todo',
+            priority: 'p0',
+            assignee_preset_id: '',
+            linked_session_id: '',
+            wakeup_at: '',
+            wakeup_reason: '',
+            created_at: '2026-12-17T10:00:00Z',
+            updated_at: '2026-12-17T10:00:00Z',
+          },
+        ],
+      }),
+      listBoardIssueComments: async () => ({ ok: true, issue_id: 'iss-p0', comments: [] }),
+      updateBoardIssue,
+      listAutomations: async () => ({ ok: true, automations: [] }),
+      listGovernanceBreakers: async () => ({ ok: true, events: [] }),
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=board']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Critical kernel panic' }));
+    const drawer = await screen.findByRole('dialog', { name: /Issue details: Critical kernel panic/i });
+    const prioritySelect = within(drawer).getByLabelText('Priority');
+    expect(prioritySelect).toHaveValue('p0');
+
+    await user.selectOptions(prioritySelect, 'p1');
+    await waitFor(() => {
+      expect(updateBoardIssue).toHaveBeenCalledWith('iss-p0', { priority: 'p1' });
+    });
+    expect(await screen.findByText('Failed to update issue priority')).toBeInTheDocument();
   });
 });

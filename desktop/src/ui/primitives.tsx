@@ -8,6 +8,7 @@ import {
   type TextareaHTMLAttributes,
 } from 'react';
 import { errorMessage, recoveryHint } from '../lib/api';
+import { VectorIcon, type VectorIconName } from './VectorIcon';
 import styles from './ui.module.css';
 
 export type Tone = 'ok' | 'warn' | 'err' | 'info' | 'idle';
@@ -257,6 +258,66 @@ export function FormRow({ children }: { children: ReactNode }) {
 
 // ---------- States ----------
 
+export type SkeletonVariant = 'line' | 'card' | 'row';
+
+export interface SkeletonProps {
+  variant?: SkeletonVariant;
+  width?: string | number;
+  height?: string | number;
+  lines?: number;
+  className?: string;
+  label?: string;
+}
+
+/**
+ * Geometry-matched placeholder with a 200ms visibility hold so instant cache
+ * hits never flash skeletons.
+ */
+export function Skeleton({ variant = 'line', width, height, lines = 1, className, label }: SkeletonProps) {
+  const inlineStyle = {
+    ...(width !== undefined ? { width: typeof width === 'number' ? `${width}px` : width } : null),
+    ...(height !== undefined ? { height: typeof height === 'number' ? `${height}px` : height } : null),
+  };
+
+  if (lines > 1) {
+    return (
+      <div
+        className={[styles.skeletonGroup, className].filter(Boolean).join(' ')}
+        role={label ? 'status' : undefined}
+        aria-live={label ? 'polite' : undefined}
+        aria-hidden={label ? undefined : true}
+      >
+        {label ? <span className={styles.srOnly}>{label}</span> : null}
+        {Array.from({ length: lines }, (_, index) => (
+          <div
+            key={index}
+            className={styles.skeleton}
+            data-variant={variant}
+            style={
+              variant === 'line' && index === lines - 1 && width === undefined
+                ? { ...inlineStyle, width: '72%' }
+                : inlineStyle
+            }
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={[styles.skeleton, className].filter(Boolean).join(' ')}
+      data-variant={variant}
+      style={inlineStyle}
+      role={label ? 'status' : undefined}
+      aria-live={label ? 'polite' : undefined}
+      aria-hidden={label ? undefined : true}
+    >
+      {label ? <span className={styles.srOnly}>{label}</span> : null}
+    </div>
+  );
+}
+
 export function LoadingState({ label }: { label: string }) {
   return (
     <p className={styles.muted} role="status" aria-live="polite">
@@ -265,11 +326,28 @@ export function LoadingState({ label }: { label: string }) {
   );
 }
 
-export function EmptyState({ title, children }: { title: string; children?: ReactNode }) {
+export function EmptyState({
+  title,
+  icon,
+  action,
+  children,
+}: {
+  title: string;
+  icon?: VectorIconName;
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
+  const isRich = Boolean(icon || action);
   return (
-    <div className={styles.state}>
+    <div className={styles.state} data-rich={isRich ? 'true' : undefined}>
+      {icon ? (
+        <span className={styles.stateIcon} aria-hidden="true">
+          <VectorIcon name={icon} size={18} />
+        </span>
+      ) : null}
       <p className={styles.stateTitle}>{title}</p>
       {children ? <div className={styles.stateHint}>{children}</div> : null}
+      {action ? <div className={styles.stateAction}>{action}</div> : null}
     </div>
   );
 }

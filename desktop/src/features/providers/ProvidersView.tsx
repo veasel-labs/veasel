@@ -9,7 +9,6 @@ import {
   Field,
   Grid,
   KeyValue,
-  LoadingState,
   Mono,
   PageHeader,
   Panel,
@@ -19,6 +18,7 @@ import {
   Table,
   TextInput,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
 import type { ArtifactGCResult, ManifestApplyResult } from '../../lib/api/contracts';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -181,7 +181,12 @@ export default function ProvidersView() {
           title="Execution Policy & Autonomy"
           meta="Configured live without restarting Veasel or setting environment variables"
         >
-          {executionPolicy.isPending ? <LoadingState label="Loading execution policy settings" /> : null}
+          {executionPolicy.isPending ? (
+            <div className={styles.policyCards}>
+              <Skeleton variant="card" label="Loading execution policy settings…" />
+              <Skeleton variant="card" />
+            </div>
+          ) : null}
           {executionPolicy.isError ? (
             <div className={styles.connectionState}>
               <ErrorState
@@ -344,7 +349,13 @@ export default function ProvidersView() {
         <ModelCatalogPanel cliProviders={providers.data} />
 
         <Panel title="Coding providers" meta="Detected on this machine through their supported CLI status contracts">
-          {providers.isPending ? <LoadingState label="Checking installed provider CLIs" /> : null}
+          {providers.isPending ? (
+            <div className={styles.providerGrid}>
+              <Skeleton variant="card" label="Checking installed provider CLIs…" />
+              <Skeleton variant="card" />
+              <Skeleton variant="card" />
+            </div>
+          ) : null}
           {providers.isError ? (
             <div className={styles.connectionState}>
               <ErrorState
@@ -358,7 +369,7 @@ export default function ProvidersView() {
           ) : null}
           {providers.data ? (
             providers.data.length === 0 ? (
-              <EmptyState title="No provider adapters are registered." />
+              <EmptyState icon="providers" title="No provider adapters are registered." />
             ) : (
               <div className={styles.providerGrid}>
                 {providers.data.map((provider) => (
@@ -454,7 +465,13 @@ export default function ProvidersView() {
 
         <Grid>
           <Panel title="Workspace skills" meta={context.workspace || 'User-level skill roots'}>
-            {skills.isPending ? <LoadingState label="Discovering skills" /> : null}
+            {skills.isPending ? (
+              <Stack>
+                <Skeleton variant="row" label="Discovering skills…" />
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+              </Stack>
+            ) : null}
             {skills.isError ? (
               <div className={styles.connectionState}>
                 <ErrorState
@@ -510,7 +527,7 @@ export default function ProvidersView() {
                     </tbody>
                   </Table>
                 ) : (
-                  <EmptyState title="No skills discovered for this workspace." />
+                  <EmptyState icon="library" title="No skills discovered for this workspace." />
                 )}
                 {skills.data.diagnostics.length > 0 ? (
                   <p className={styles.notice} role="status">
@@ -523,7 +540,13 @@ export default function ProvidersView() {
           </Panel>
 
           <Panel title="MCP servers" meta="Configuration is shown without secret values or command arguments">
-            {mcp.isPending ? <LoadingState label="Discovering MCP servers" /> : null}
+            {mcp.isPending ? (
+              <Stack>
+                <Skeleton variant="row" label="Discovering MCP servers…" />
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+              </Stack>
+            ) : null}
             {mcp.isError ? (
               <div className={styles.connectionState}>
                 <ErrorState
@@ -608,7 +631,7 @@ export default function ProvidersView() {
                   </tbody>
                 </Table>
               ) : (
-                <EmptyState title="No MCP servers were discovered." />
+                <EmptyState icon="settings" title="No MCP servers were discovered." />
               )
             ) : null}
             {mcp.data?.import_paths?.length ? (

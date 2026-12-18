@@ -1247,3 +1247,236 @@ describe('veasel Library bridge HTTP behavior', () => {
     await expect(bridge.listLibrary()).rejects.toThrow('no library catalog is configured or bundled');
   });
 });
+
+describe('veasel Focus bridge M2 steering, tree, fork, rewind, worktree, subagents, skills & files', () => {
+  it('supports steer, listSteer, forkThread, rewindThread (including 400/409 status), and getThreadTree', async () => {
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        const path = input.replace('http://veasel.test', '');
+        const method = init?.method ?? 'GET';
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        calls.push({ method, path, body });
+        if (path === '/v1/sessions/s1/steer' && method === 'POST') {
+          return {
+            ok: true,
+            status: 202,
+            json: async () => ({
+              ok: true,
+              session_id: 's1',
+              supports_mid_run_steer: true,
+              pending_count: 1,
+              directive: {
+                id: 'st-1',
+                session_id: 's1',
+                author: 'operator',
+                priority: 'high',
+                directive: body.directive,
+                status: 'queued',
+                delivery_channel: 'v_native',
+                created_at: '2026-12-17T00:00:00Z',
+              },
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1/steer' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              session_id: 's1',
+              supports_mid_run_steer: true,
+              directives: [],
+              pending_count: 0,
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1/fork' && method === 'POST') {
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({
+              id: 's1-fork',
+              title: 'T [turn-1]',
+              directory: '/ws',
+              created_at: '2026-12-17T00:01:00Z',
+              parent_session_id: 's1',
+              parent_turn_index: body.turn_index,
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1/tree' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              root_session_id: 's1',
+              current_session_id: 's1',
+              total_nodes: 1,
+              ancestors: [],
+              root: {
+                id: 's1',
+                title: 'T',
+                directory: '/ws',
+                created_at: '2026-12-17T00:00:00Z',
+                parent_session_id: '',
+                parent_turn_index: 0,
+                branch_label: '',
+                turn_count: 2,
+                status: 'idle',
+                checkpoint_id: '',
+                checkpoint_ids: ['cp-1'],
+                checkpoints: [{ turn_index: 2, checkpoint_id: 'cp-1', label: 't1', created_at: '2026-12-17' }],
+                depth: 0,
+                is_current: true,
+                children: [],
+              },
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1/rewind' && method === 'POST') {
+          if (body.restore_checkpoint && body.turn_index === 99) {
+            return {
+              ok: false,
+              status: 400,
+              json: async () => ({ error: 'no shadow checkpoint recorded for turn_index 99' }),
+            };
+          }
+          if (body.turn_index === 88) {
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({ error: 'cannot rewind session while an operation is active' }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              session_id: 's1',
+              previous_turn_count: 4,
+              rewound_turn_count: body.turn_index,
+              removed_messages: 2,
+              checkpoint_restored: Boolean(body.restore_checkpoint),
+              restored_checkpoint_id: 'cp-1',
+              safety_checkpoint_id: 'cp-safety',
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+      }) as FetchLike,
+    });
+
+    const steerRes = await bridge.steer?.('s1', 'Focus on unit tests');
+    expect(steerRes).toMatchObject({ ok: true, value: { pending_count: 1, supports_mid_run_steer: true } });
+
+    const listRes = await bridge.listSteer?.('s1');
+    expect(listRes).toMatchObject({ ok: true, value: { session_id: 's1' } });
+
+    const treeRes = await bridge.getThreadTree?.('s1');
+    expect(treeRes).toMatchObject({ ok: true, value: { root_session_id: 's1', root: { turn_count: 2 } } });
+
+    const forkRes = await bridge.forkThread?.('s1', { turn_index: 2, label: 'turn-1' });
+    expect(forkRes).toMatchObject({ ok: true, value: { id: 's1-fork', parentSessionId: 's1', parentTurnIndex: 2 } });
+
+    const rewindMissingCp = await bridge.rewindThread?.('s1', { turn_index: 99, restore_checkpoint: true });
+    expect(rewindMissingCp).toEqual({
+      ok: false,
+      status: 400,
+      error: 'no shadow checkpoint recorded for turn_index 99',
+    });
+
+    const rewindConflict = await bridge.rewindThread?.('s1', { turn_index: 88, restore_checkpoint: false });
+    expect(rewindConflict).toEqual({
+      ok: false,
+      status: 409,
+      error: 'cannot rewind session while an operation is active',
+    });
+
+    const rewindOk = await bridge.rewindThread?.('s1', {
+      turn_index: 2,
+      checkpoint_id: 'cp-1',
+      restore_checkpoint: true,
+    });
+    expect(rewindOk).toMatchObject({ ok: true, value: { rewound_turn_count: 2, checkpoint_restored: true } });
+    expect(calls.some((c) => c.path === '/v1/sessions/s1/steer' && c.method === 'POST')).toBe(true);
+  });
+
+  it('supports createWorktree, subagents, listSkills, and listWorkspaceFiles', async () => {
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        const path = input.replace('http://veasel.test', '');
+        const method = init?.method ?? 'GET';
+        if (path === '/v1/sessions/s1/workspace/git/worktrees' && method === 'POST') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              path: '/ws/repo-feat',
+              branch: 'feat/x',
+              locked: false,
+              missing: false,
+              is_main: false,
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1/subagents' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ id: 'run-1', agent_id: 'explorer', status: 'running' }],
+          };
+        }
+        if (path === '/v1/sessions/s1/subagents/run-1/cancel' && method === 'POST') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ id: 'run-1', agent_id: 'explorer', status: 'cancelling' }),
+          };
+        }
+        if (path === '/v1/sessions/s1/subagents/run-1/integrate' && method === 'POST') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, proposals: 1 }) };
+        }
+        if (path.startsWith('/v1/skills') && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ skills: [{ key: 'user/tdd', name: 'tdd', description: 'TDD' }] }),
+          };
+        }
+        if (path === '/v1/sessions/s1/workspace/files' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ files: ['src/app.ts', 'README.md'], truncated: false }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+      }) as FetchLike,
+    });
+
+    expect(await bridge.createWorktree?.('s1', { path: '/ws/repo-feat', new_branch: 'feat/x' })).toMatchObject({
+      ok: true,
+      value: { path: '/ws/repo-feat', branch: 'feat/x' },
+    });
+    expect(await bridge.listSubagents?.('s1')).toMatchObject({ ok: true, value: [{ id: 'run-1' }] });
+    expect(await bridge.cancelSubagent?.('s1', 'run-1')).toMatchObject({ ok: true, value: { status: 'cancelling' } });
+    expect(await bridge.integrateSubagent?.('s1', 'run-1')).toMatchObject({ ok: true, value: { proposals: 1 } });
+    expect(await bridge.listSkills?.('/ws/repo')).toMatchObject({ ok: true, value: [{ name: 'tdd' }] });
+    expect(await bridge.listWorkspaceFiles?.('s1')).toMatchObject({ ok: true, value: ['src/app.ts', 'README.md'] });
+  });
+
+  it('rejects null or non-object JSON payloads in steer and listSteer', async () => {
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async () => ({ ok: true, status: 200, json: async () => null })) as FetchLike,
+    });
+    const steerNull = await bridge.steer?.('s1', 'do work');
+    expect(steerNull).toMatchObject({ ok: false, error: 'Invalid steering response from server.' });
+    const listNull = await bridge.listSteer?.('s1');
+    expect(listNull).toMatchObject({ ok: false, error: 'Invalid steering queue response from server.' });
+  });
+});

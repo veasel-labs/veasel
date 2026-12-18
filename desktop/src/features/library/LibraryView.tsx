@@ -20,7 +20,6 @@ import {
   Field,
   Grid,
   KeyValue,
-  LoadingState,
   Mono,
   PageHeader,
   Panel,
@@ -31,6 +30,7 @@ import {
   useActionReceipt,
   type Tone,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import styles from './libraryView.module.css';
 
 type CatalogFilter = 'all' | 'installable' | 'installed';
@@ -388,7 +388,13 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
               : 'GET /v1/plugins/library'
           }
         >
-          {bridge === null || libraryQuery.isPending ? <LoadingState label="Loading plugin library catalog" /> : null}
+          {bridge === null || libraryQuery.isPending ? (
+            <div className={styles.catalogGrid}>
+              <Skeleton variant="card" label="Loading plugin library catalog…" />
+              <Skeleton variant="card" />
+              <Skeleton variant="card" />
+            </div>
+          ) : null}
           {libraryQuery.isError ? (
             <div className={styles.connectionState}>
               <ErrorState
@@ -401,13 +407,13 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
             </div>
           ) : null}
           {libraryQuery.data && entries.length === 0 ? (
-            <EmptyState title="No plugins are listed in the Library catalog.">
+            <EmptyState icon="library" title="No plugins are listed in the Library catalog.">
               The configured catalog contains zero entries. Link a local plugin directory if you want to load one
               manually.
             </EmptyState>
           ) : null}
           {libraryQuery.data && entries.length > 0 && filteredEntries.length === 0 ? (
-            <EmptyState title="No catalog plugins match the current filter.">
+            <EmptyState icon="search" title="No catalog plugins match the current filter.">
               Clear the search query or switch back to All to inspect every entry.
             </EmptyState>
           ) : null}
@@ -552,7 +558,12 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
             title="Managed plugin links"
             meta={linksQuery.data ? `${linksQuery.data.links.length} linked packages` : 'GET /v1/plugins/links'}
           >
-            {bridge === null || linksQuery.isPending ? <LoadingState label="Reading managed plugin links" /> : null}
+            {bridge === null || linksQuery.isPending ? (
+              <Stack>
+                <Skeleton variant="row" label="Reading managed plugin links…" />
+                <Skeleton variant="row" />
+              </Stack>
+            ) : null}
             {linksQuery.isError ? (
               <div className={styles.connectionState}>
                 <ErrorState
@@ -566,7 +577,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
             {linksQuery.data ? (
               <>
                 {linksQuery.data.links.length === 0 ? (
-                  <EmptyState title="No operator-linked plugins yet.">
+                  <EmptyState icon="library" title="No operator-linked plugins yet.">
                     Install a plugin from the curated catalog above or link a local Agent Plugin directory.
                   </EmptyState>
                 ) : (
@@ -642,7 +653,12 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                 : context.workspace || 'GET /v1/plugins'
             }
           >
-            {bridge === null || pluginsQuery.isPending ? <LoadingState label="Inspecting runtime plugins" /> : null}
+            {bridge === null || pluginsQuery.isPending ? (
+              <Stack>
+                <Skeleton variant="row" label="Inspecting runtime plugins…" />
+                <Skeleton variant="row" />
+              </Stack>
+            ) : null}
             {pluginsQuery.isError ? (
               <div className={styles.connectionState}>
                 <ErrorState
@@ -656,7 +672,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
             {pluginsQuery.data ? (
               <>
                 {pluginsQuery.data.plugins.length === 0 ? (
-                  <EmptyState title="No active plugins discovered in the runtime." />
+                  <EmptyState icon="library" title="No active plugins discovered in the runtime." />
                 ) : (
                   <Table caption="Discovered plugins and standalone skills exposed to sessions">
                     <thead>

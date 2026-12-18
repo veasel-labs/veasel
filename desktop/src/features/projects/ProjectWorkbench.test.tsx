@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReceiptsProvider } from '../../ui';
 import ProjectWorkbench from './ProjectWorkbench';
@@ -77,7 +77,7 @@ const workbenchMocks = vi.hoisted(() => {
       project: projectId,
       path,
       staged,
-      diff: `diff --git a/${path} b/${path}\n--- repo=${repo ?? 'default'}`,
+      diff: `diff --git a/${path} b/${path}\n--- repo=${repo ?? 'default'}\n@@ -1,2 +1,2 @@\n-old line\n+new line`,
       truncated: false,
       detail: '',
     }),
@@ -137,6 +137,43 @@ const workbenchMocks = vi.hoisted(() => {
     detail: '',
   }));
 
+  const listProjectActivity = vi.fn(async (projectId: string) => ({
+    ok: true,
+    project_id: projectId,
+    items: [
+      {
+        id: 1,
+        project_id: projectId,
+        event_kind: 'steer',
+        title: 'Steering directive queued',
+        summary: 'Focus on shell tests',
+        created_at: '2026-12-17T12:00:00Z',
+      },
+    ],
+    has_more: false,
+    total_in_page: 1,
+  }));
+
+  const listBoardIssues = vi.fn(async ({ project_id }: { project_id?: string } = {}) => ({
+    ok: true,
+    issues: [
+      {
+        id: 'iss-proj-1',
+        project_id: project_id ?? 'hornero-os',
+        title: 'Ship shell refactor',
+        body: '',
+        status: 'in_progress',
+        priority: 'urgent',
+        assignee_preset_id: 'coder',
+        linked_session_id: '',
+        wakeup_at: '2026-12-17T14:00:00Z',
+        wakeup_reason: 'follow_up',
+        created_at: '2026-12-17T12:00:00Z',
+        updated_at: '2026-12-17T12:00:00Z',
+      },
+    ],
+  }));
+
   return {
     projects,
     projectGitStatus,
@@ -146,6 +183,8 @@ const workbenchMocks = vi.hoisted(() => {
     projectGitStage,
     projectGitUnstage,
     projectGitCommit,
+    listProjectActivity,
+    listBoardIssues,
   };
 });
 
@@ -169,6 +208,8 @@ vi.mock('../../data/backend', () => ({
       projectGitStage: workbenchMocks.projectGitStage,
       projectGitUnstage: workbenchMocks.projectGitUnstage,
       projectGitCommit: workbenchMocks.projectGitCommit,
+      listProjectActivity: workbenchMocks.listProjectActivity,
+      listBoardIssues: workbenchMocks.listBoardIssues,
     },
     backend: { harness: { path: '/ws', source: 'env' } },
   }),
@@ -186,6 +227,11 @@ function ProjectSwitcherHarness() {
   );
 }
 
+function LocationSpy() {
+  const loc = useLocation();
+  return <div data-testid="navigated-location">{`${loc.pathname}${loc.search}`}</div>;
+}
+
 function renderWorkbench(initialEntry = '/projects/hornero-os?workspace=%2Fws') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -194,6 +240,7 @@ function renderWorkbench(initialEntry = '/projects/hornero-os?workspace=%2Fws') 
         <MemoryRouter initialEntries={[initialEntry]}>
           <Routes>
             <Route path="/projects/:id" element={<ProjectSwitcherHarness />} />
+            <Route path="/mission-control" element={<LocationSpy />} />
           </Routes>
         </MemoryRouter>
       </ReceiptsProvider>
@@ -285,5 +332,29 @@ describe('ProjectWorkbench multi-repo support', () => {
       expect(workbenchMocks.projectGitStatus).toHaveBeenCalledWith('/ws', 'veasel', 'veasel');
       expect(workbenchMocks.projectGitLog).toHaveBeenCalledWith('/ws', 'veasel', 25, 'veasel');
     });
+  });
+
+  it('renders Project Activity & Board in Overview and line-colored unified diffs in Engineering', async () => {
+    const user = userEvent.setup();
+    renderWorkbench('/projects/hornero-os?workspace=%2Fws');
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'HorneroOS' })).toBeInTheDocument();
+    const activityPanel = screen.getByRole('heading', { name: 'Project Activity & Board' }).closest('section')!;
+    expect(await within(activityPanel).findByText('Steering directive queued')).toBeInTheDocument();
+    expect(await within(activityPanel).findByText('Ship shell refactor')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Engineering \(2\)/i }));
+    await user.click(await screen.findByRole('button', { name: /M kernel\.v/i }));
+
+    const diffRegion = await screen.findByRole('region', { name: 'Unified diff output' });
+    expect(within(diffRegion).getByText('-old line').closest('[data-kind="del"]')).toBeInTheDocument();
+    expect(within(diffRegion).getByText('+new line').closest('[data-kind="add"]')).toBeInTheDocument();
+
+    // Verify Open Ops Board merges ?tab=board cleanly without a double '?'
+    await user.click(screen.getByRole('tab', { name: 'Overview' }));
+    await user.click(await screen.findByRole('button', { name: 'Open Ops Board' }));
+    const navTarget = await screen.findByTestId('navigated-location');
+    expect(navTarget.textContent).toBe('/mission-control?workspace=%2Fws&tab=board');
+    expect(navTarget.textContent?.match(/\?/g)).toHaveLength(1);
   });
 });

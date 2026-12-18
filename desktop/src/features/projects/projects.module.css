@@ -25,6 +25,14 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface-raised);
+  box-shadow: var(--shadow-chip);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.card:hover {
+  border-color: var(--hearth-border);
 }
 
 .cardHeader {
@@ -97,6 +105,10 @@
   gap: var(--space-4);
 }
 
+.columns > * {
+  min-width: 0;
+}
+
 @media (max-width: 60rem) {
   .columns {
     grid-template-columns: 1fr;
@@ -137,13 +149,82 @@
 
 .diffPre {
   margin: 0;
-  padding: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
-  max-height: 22rem;
+  max-height: 24rem;
+  scrollbar-gutter: stable;
+}
+
+.diffSurface {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow: auto;
+  overflow-x: auto;
+  padding-right: var(--space-3);
+  max-height: 24rem;
+  scrollbar-gutter: stable;
+}
+
+.diffLine {
+  display: grid;
+  grid-template-columns: 2.75rem 2.75rem max-content;
+  gap: var(--space-2);
+  min-width: max-content;
+  padding: 0 var(--space-3) 0 var(--space-2);
+  white-space: pre;
+}
+
+.diffLine[data-kind='add'] {
+  background: var(--diff-added-bg);
+  color: var(--diff-added-fg);
+}
+
+.diffLine[data-kind='del'] {
+  background: var(--diff-removed-bg);
+  color: var(--diff-removed-fg);
+}
+
+.diffLine[data-kind='hunk'] {
+  background: var(--accent-cyan-subtle);
+  color: var(--accent-cyan);
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.diffLine[data-kind='meta'] {
+  color: var(--text-muted);
+}
+
+.diffLineNum {
+  color: var(--diff-line-num);
+  text-align: right;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.diffLineText {
+  min-width: 0;
+}
+
+.splitMetaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .sanitizedBox {

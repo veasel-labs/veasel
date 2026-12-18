@@ -13,10 +13,10 @@ import {
   ButtonRow,
   ConfirmAction,
   Dialog,
+  EmptyState,
   ErrorState,
   Field,
   KeyValue,
-  LoadingState,
   Mono,
   PageHeader,
   Panel,
@@ -27,6 +27,7 @@ import {
   useReceipts,
   type Tone,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import styles from './studios.module.css';
 
 function readinessTone(readiness: string | undefined, enabled: boolean): Tone {
@@ -237,13 +238,22 @@ export default function StudiosView() {
         }
       />
 
-      {studiosQuery.isPending ? <LoadingState label="Loading studio profiles" /> : null}
+      {studiosQuery.isPending ? (
+        <div className={styles.profileGrid}>
+          <Skeleton variant="card" label="Loading studio profiles…" />
+          <Skeleton variant="card" />
+          <Skeleton variant="card" />
+        </div>
+      ) : null}
       {studiosQuery.isError ? (
         <ErrorState
           title="Could not load studio profiles"
           error={studiosQuery.error}
           onRetry={() => void studiosQuery.refetch()}
         />
+      ) : null}
+      {!studiosQuery.isPending && !studiosQuery.isError && studios.length === 0 ? (
+        <EmptyState icon="studios" title="No studio profiles configured." />
       ) : null}
 
       {studios.length > 0 ? (
@@ -490,7 +500,13 @@ export default function StudiosView() {
               </Button>
             }
           >
-            {doctorQuery.isPending ? <LoadingState label="Probing host environment & HorneroOS" /> : null}
+            {doctorQuery.isPending ? (
+              <Stack>
+                <Skeleton variant="row" label="Probing host environment & HorneroOS…" />
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+              </Stack>
+            ) : null}
             {doctorQuery.isError ? (
               <ErrorState
                 title="Studio Doctor probe failed"

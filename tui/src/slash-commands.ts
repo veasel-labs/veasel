@@ -118,6 +118,8 @@ export const slashCommands: SlashCommand[] = [
   { name: "/status", category: "session", description: "Show session, model, and connection status" },
   { name: "/map", category: "session", description: "Show the extractive workspace repository map; add text to hint ranking" },
   { name: "/fork", category: "session", description: "Fork this session: copy its history into a new session and switch to it" },
+  { name: "/steer", category: "session", description: "Send a live mid-run steering directive to the active session", usage: "/steer <directive>", run: true },
+  { name: "/board", category: "session", description: "Browse Ops Board issues (/v1/board/issues); optional project filter", usage: "/board [project-id]", run: true },
   { name: "/studios", category: "setup", description: "Toggle Studio profiles (Creative, Social, Research) and start People sessions" },
   { name: "/doctor", category: "setup", description: "Inspect Studio Doctor checks (horneroctl, Kdenlive, Blender, FFmpeg, PXL)", usage: "/doctor [studio-id]", run: true },
   { name: "/intents", category: "session", description: "Inspect Persistent Intent Stack, pause/resume, or apply NL intent diffs", usage: "/intents [instruction]", run: true },

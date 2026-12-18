@@ -296,6 +296,7 @@
   gap: var(--space-1);
   max-height: 28rem;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-1);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);

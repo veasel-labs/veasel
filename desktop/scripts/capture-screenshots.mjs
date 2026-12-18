@@ -369,6 +369,42 @@ function buildFixtures() {
       ].join('\n'),
       created_at: '2026-12-15T03:12:18.000Z',
     },
+    {
+      id: 3,
+      role: 'user',
+      content: 'Also check `src/agent_runtime.v` so turn dispatch surfaces a clear error when isolation is missing.',
+      created_at: '2026-12-15T03:13:00.000Z',
+    },
+    {
+      id: 4,
+      role: 'assistant',
+      content: 'Updated `dispatch_turn()` in `src/agent_runtime.v` to fail closed with an explicit actionable hint.',
+      created_at: '2026-12-15T03:13:14.000Z',
+    },
+    {
+      id: 5,
+      role: 'user',
+      content: 'Add checkpoint metadata and verify `desktop/src/features/focus/` tests pass cleanly.',
+      created_at: '2026-12-15T03:14:00.000Z',
+    },
+    {
+      id: 6,
+      role: 'assistant',
+      content: 'Recorded turn checkpoints and confirmed all Focus ergonomics Vitest specs pass.',
+      created_at: '2026-12-15T03:14:19.000Z',
+    },
+    {
+      id: 7,
+      role: 'user',
+      content: 'Summarize remaining diff hunks for Gate 1 review.',
+      created_at: '2026-12-15T03:15:00.000Z',
+    },
+    {
+      id: 8,
+      role: 'assistant',
+      content: 'All 3 modified files (`src/sandbox_policy.v`, `src/sandbox_policy_test.v`, `src/agent_runtime.v`) are ready in Working tree.',
+      created_at: '2026-12-15T03:15:12.000Z',
+    },
   ];
 
   const primaryJournal = [
@@ -387,6 +423,61 @@ function buildFixtures() {
         output_tokens: 1840,
         cache_read_tokens: 4100,
       },
+    },
+    { id: 104, type: 'message.created', session_id: SESSION_PRIMARY, created_at: '2026-12-15T03:13:00.000Z', data: {} },
+    { id: 105, type: 'message.created', session_id: SESSION_PRIMARY, created_at: '2026-12-15T03:13:14.000Z', data: {} },
+    {
+      id: 106,
+      type: 'session.turn_completed',
+      session_id: SESSION_PRIMARY,
+      created_at: '2026-12-15T03:13:14.000Z',
+      data: { operation_id: 'op-sandbox-2', status: 'completed', usage_reported: true, input_tokens: 2100, output_tokens: 640 },
+    },
+    { id: 107, type: 'message.created', session_id: SESSION_PRIMARY, created_at: '2026-12-15T03:14:00.000Z', data: {} },
+    { id: 108, type: 'message.created', session_id: SESSION_PRIMARY, created_at: '2026-12-15T03:14:19.000Z', data: {} },
+    {
+      id: 109,
+      type: 'session.turn_completed',
+      session_id: SESSION_PRIMARY,
+      created_at: '2026-12-15T03:14:19.000Z',
+      data: { operation_id: 'op-sandbox-3', status: 'completed', usage_reported: true, input_tokens: 1850, output_tokens: 520 },
+    },
+    { id: 110, type: 'message.created', session_id: SESSION_PRIMARY, created_at: '2026-12-15T03:15:00.000Z', data: {} },
+    { id: 111, type: 'message.created', session_id: SESSION_PRIMARY, created_at: '2026-12-15T03:15:12.000Z', data: {} },
+    {
+      id: 112,
+      type: 'session.turn_completed',
+      session_id: SESSION_PRIMARY,
+      created_at: '2026-12-15T03:15:12.000Z',
+      data: { operation_id: 'op-sandbox-4', status: 'completed', usage_reported: true, input_tokens: 1200, output_tokens: 390 },
+    },
+  ];
+
+  const gatewayMessages = [
+    {
+      id: 21,
+      role: 'user',
+      content: 'Audit `src/sandbox_policy.v` and run the V test suite to confirm fail-closed runtime refusal.',
+      created_at: '2026-12-15T03:06:00.000Z',
+    },
+    {
+      id: 22,
+      role: 'assistant',
+      content:
+        'Inspected `evaluate_sandbox_policy()`. Preparing the fail-closed patch on `src/sandbox_policy.v` and verification command in `src/sandbox_policy_test.v`.',
+      created_at: '2026-12-15T03:06:22.000Z',
+    },
+  ];
+
+  const gatewayJournal = [
+    { id: 201, type: 'message.created', session_id: SESSION_GATEWAY, created_at: '2026-12-15T03:06:00.000Z', data: {} },
+    { id: 202, type: 'message.created', session_id: SESSION_GATEWAY, created_at: '2026-12-15T03:06:22.000Z', data: {} },
+    {
+      id: 203,
+      type: 'session.turn_completed',
+      session_id: SESSION_GATEWAY,
+      created_at: '2026-12-15T03:06:22.000Z',
+      data: { operation_id: 'op-gateway-1', status: 'completed', usage_reported: true, input_tokens: 3180, output_tokens: 740 },
     },
   ];
 
@@ -522,12 +613,342 @@ function buildFixtures() {
     ],
   };
 
+  const projects = [
+    {
+      id: 'veasel',
+      name: 'Veasel Core & Desktop',
+      kind: 'engineering',
+      workspace: '/ws/veasel',
+      target: '/ws/veasel',
+      status: 'ok',
+      public_visibility: 'public',
+      social_enabled: false,
+      brand_id: 'veasel-labs',
+      repositories: [
+        { id: 'veasel-core', name: 'veasel-core', path: '/ws/veasel', default_branch: 'main', vcs: 'git' },
+        { id: 'veasel-desktop', name: 'veasel-desktop', path: '/ws/veasel/desktop', default_branch: 'main', vcs: 'git' },
+      ],
+      directories: ['/ws/veasel', '/ws/veasel/desktop', '/ws/veasel/tui'],
+      websites: [],
+      social_accounts: [],
+      knowledge_paths: ['/ws/veasel/docs'],
+      goal_ids: ['goal-obsidian'],
+      intent_ids: ['intent-1'],
+      person_ids: ['reviewer', 'tester'],
+      permission_scope: ['read', 'write'],
+      updated_at: '2026-12-15T03:12:00.000Z',
+    },
+    {
+      id: 'api-gateway',
+      name: 'Edge API Gateway',
+      kind: 'engineering',
+      workspace: '/ws/veasel',
+      target: '/ws/api-gateway',
+      status: 'ok',
+      public_visibility: 'private',
+      social_enabled: false,
+      repositories: [{ id: 'gateway', name: 'api-gateway', path: '/ws/api-gateway', default_branch: 'main', vcs: 'git' }],
+      directories: ['/ws/api-gateway'],
+      websites: [],
+      social_accounts: [],
+      knowledge_paths: [],
+      goal_ids: [],
+      intent_ids: [],
+      person_ids: [],
+      permission_scope: ['read', 'write'],
+      updated_at: '2026-12-15T01:55:00.000Z',
+    },
+    {
+      id: 'obsidian-launch',
+      name: 'Obsidian Launch Film',
+      kind: 'creative',
+      workspace: '/ws/veasel',
+      target: '/ws/obsidian-launch',
+      status: 'ok',
+      public_visibility: 'public',
+      social_enabled: true,
+      brand_id: 'veasel-labs',
+      repositories: [],
+      directories: ['/ws/obsidian-launch'],
+      websites: [],
+      social_accounts: [],
+      knowledge_paths: [],
+      goal_ids: [],
+      intent_ids: [],
+      person_ids: [],
+      permission_scope: ['read', 'write'],
+      updated_at: '2026-12-14T22:10:00.000Z',
+    },
+  ];
+
+  const boardIssues = [
+    {
+      id: 'iss-101',
+      project_id: 'veasel',
+      title: 'Harden bubblewrap fail-closed policy on Linux stdio MCP',
+      body: 'Require explicit allow_unsandboxed opt-in whenever bwrap is unavailable.',
+      status: 'in_progress',
+      priority: 'urgent',
+      assignee_preset_id: 'security-auditor',
+      linked_session_id: SESSION_PRIMARY,
+      wakeup_at: '2026-12-15T04:00:00.000Z',
+      wakeup_reason: 'verify_gate_2',
+      created_at: '2026-12-15T01:00:00.000Z',
+      updated_at: '2026-12-15T03:12:00.000Z',
+    },
+    {
+      id: 'iss-102',
+      project_id: 'veasel',
+      title: 'Ship Ops Kanban Board & Governance Breakers in Mission Control',
+      body: 'Wire /api/v1/board/issues* and /api/v1/governance/* into Mission Control tabs.',
+      status: 'in_review',
+      priority: 'high',
+      assignee_preset_id: 'desktop-lead',
+      linked_session_id: SESSION_REFINERY,
+      wakeup_at: '',
+      wakeup_reason: '',
+      created_at: '2026-12-15T01:20:00.000Z',
+      updated_at: '2026-12-15T03:10:00.000Z',
+    },
+    {
+      id: 'iss-103',
+      project_id: 'api-gateway',
+      title: 'Add sliding-window SSE rate limiter for /v1/events',
+      body: 'Prevent burst reconnect storms from saturating worker threads.',
+      status: 'todo',
+      priority: 'medium',
+      assignee_preset_id: 'gateway-bot',
+      linked_session_id: SESSION_GATEWAY,
+      wakeup_at: '',
+      wakeup_reason: '',
+      created_at: '2026-12-15T02:00:00.000Z',
+      updated_at: '2026-12-15T02:00:00.000Z',
+    },
+    {
+      id: 'iss-104',
+      project_id: 'veasel',
+      title: 'Document /steer and /board TUI slash commands',
+      body: 'Add usage examples to the onboarding guide.',
+      status: 'backlog',
+      priority: 'low',
+      assignee_preset_id: '',
+      linked_session_id: '',
+      wakeup_at: '',
+      wakeup_reason: '',
+      created_at: '2026-12-14T20:00:00.000Z',
+      updated_at: '2026-12-14T20:00:00.000Z',
+    },
+    {
+      id: 'iss-105',
+      project_id: 'veasel',
+      title: 'Default Focus & Teamwork to Auto working context',
+      body: 'Live-route task descriptions across multi-repo projects.',
+      status: 'done',
+      priority: 'high',
+      assignee_preset_id: 'desktop-lead',
+      linked_session_id: SESSION_PRIMARY,
+      wakeup_at: '',
+      wakeup_reason: '',
+      created_at: '2026-12-14T18:00:00.000Z',
+      updated_at: '2026-12-15T00:30:00.000Z',
+    },
+  ];
+
+  const boardComments = {
+    'iss-101': [
+      {
+        id: 'cmt-1',
+        issue_id: 'iss-101',
+        author_kind: 'agent',
+        author_id: 'security-auditor',
+        body: 'Confirmed `resolve_bwrap_binary()` returns `.refused_missing_runtime` when bwrap is absent. @desktop-lead ready for Gate 2 verification.',
+        mentions: ['desktop-lead'],
+        created_at: '2026-12-15T03:11:00.000Z',
+      },
+    ],
+  };
+
+  const automations = [
+    {
+      id: 'auto-ci-triage',
+      project_id: 'veasel',
+      name: 'Nightly Regression & Screenshot Audit',
+      schedule: '0 3 * * *',
+      trigger_kind: 'cron',
+      prompt: 'Run desktop type-check, vitest, and Playwright visual audit.',
+      preset_id: 'qa-verifier',
+      enabled: true,
+      last_run_at: 1765768320,
+      updated_at: 1765768320,
+    },
+    {
+      id: 'auto-pr-gate',
+      project_id: 'veasel',
+      name: 'PR Gate 2 Security Sweep',
+      schedule: 'on:pull_request',
+      trigger_kind: 'ci',
+      prompt: 'Audit sandbox policy, PTY FD flags, and bearer token isolation.',
+      preset_id: 'security-auditor',
+      enabled: true,
+      last_run_at: 1765764000,
+      updated_at: 1765764000,
+    },
+    {
+      id: 'auto-webhook-release',
+      project_id: 'api-gateway',
+      name: 'Release Tag Verification Hook',
+      schedule: 'hmac-sha256:/hooks/release',
+      trigger_kind: 'webhook',
+      prompt: 'Verify checksums and publish immutable release manifest.',
+      preset_id: 'release-bot',
+      enabled: false,
+      last_run_at: 0,
+      updated_at: 1765750000,
+    },
+  ];
+
+  const automationRuns = {
+    'auto-ci-triage': [
+      {
+        id: 'arun-1',
+        automation_id: 'auto-ci-triage',
+        project_id: 'veasel',
+        status: 'completed',
+        summary: '624/624 unit tests passed; 15/15 Retina screenshots verified with 0 console errors.',
+        artifact_path: 'dist/screenshots/screenshots-manifest.json',
+        started_at: 1765768260,
+        finished_at: 1765768320,
+      },
+    ],
+  };
+
+  const budgetPolicies = [
+    {
+      id: 'bud-global',
+      scope_kind: 'global',
+      scope_id: '',
+      max_tokens: 2000000,
+      max_usd_cents: 2500,
+      max_consecutive_errors: 5,
+      max_identical_tool_calls: 8,
+      action_on_trip: 'escalate_ask',
+      enabled: true,
+      updated_at: '2026-12-15T01:00:00.000Z',
+    },
+    {
+      id: 'bud-veasel',
+      scope_kind: 'project',
+      scope_id: 'veasel',
+      max_tokens: 500000,
+      max_usd_cents: 800,
+      max_consecutive_errors: 3,
+      max_identical_tool_calls: 5,
+      action_on_trip: 'pause',
+      enabled: true,
+      updated_at: '2026-12-15T02:00:00.000Z',
+    },
+  ];
+
+  const breakerEvents = [
+    {
+      id: 'brk-1',
+      session_id: SESSION_GATEWAY,
+      project_id: 'api-gateway',
+      preset_id: 'gateway-bot',
+      reason: 'identical_tool_call_limit',
+      detail: 'Repeated GET /v1/health check 6 consecutive times without state change.',
+      action_taken: 'pause',
+      resolved: false,
+      created_at: '2026-12-15T02:55:00.000Z',
+    },
+  ];
+
+  const assistantState = {
+    version: '0.145.0-unified',
+    data_dir: '/ws/.veasel',
+    manifest_path: '/ws/.veasel/veasel.manifest.json',
+    manifest_exists: true,
+    manifest_in_sync: true,
+    project_count: projects.length,
+    repo_count: 3,
+    session_count: sessions.length,
+    group_count: 1,
+    preset_count: 3,
+    automation_count: automations.length,
+    attention_count: 2,
+    active_provider: 'claude-code',
+    active_model: 'claude-sonnet-4-6',
+    model_ready: true,
+    execution_policy: {
+      allow_auto_edit: true,
+      allow_autonomous: false,
+      default_policy: 'ask',
+      effective_allow_auto_edit: true,
+      effective_allow_autonomous: false,
+      env_allow_auto_edit: false,
+      env_allow_autonomous: false,
+    },
+    studios: [],
+  };
+
+  const assistantSession = {
+    id: 'sess-veasel-assistant',
+    title: 'Veasel Management Assistant',
+    directory: '/ws/veasel',
+    created_at: '2026-12-15T01:00:00.000Z',
+    preferred_provider: 'claude-code',
+    preferred_model: 'claude-sonnet-4-6',
+    permission_mode: 'ask',
+    prefs_version: 1,
+    last_provider: 'claude-code',
+    last_model: 'claude-sonnet-4-6',
+    session_kind: 'veasel_assistant',
+  };
+
+  const assistantMessages = [
+    {
+      id: 1,
+      session_id: 'sess-veasel-assistant',
+      role: 'user',
+      content: '/overview',
+      created_at: '2026-12-15T03:00:00.000Z',
+    },
+    {
+      id: 2,
+      session_id: 'sess-veasel-assistant',
+      role: 'assistant',
+      content: [
+        '### Workspace Overview',
+        '- **Projects**: `Veasel Core & Desktop` (2 repos), `Edge API Gateway` (1 repo), `Obsidian Launch Film` (0 repos · creative)',
+        '- **Sessions**: 4 active workspace sessions · 2 pending approvals',
+        '- **Autopilots & Governance**: 2/3 autopilots enabled · 1 active circuit breaker on `api-gateway`',
+        '',
+        '```json',
+        '{"manifest_in_sync": true, "projects": 3, "automations": 3}',
+        '```',
+      ].join('\n'),
+      created_at: '2026-12-15T03:00:02.000Z',
+    },
+  ];
+
   return {
     sessions,
     cliProviders,
     primaryMessages,
     primaryJournal,
+    gatewayMessages,
+    gatewayJournal,
     teamworkSnapshot,
+    projects,
+    boardIssues,
+    boardComments,
+    automations,
+    automationRuns,
+    budgetPolicies,
+    breakerEvents,
+    assistantState,
+    assistantSession,
+    assistantMessages,
   };
 }
 
@@ -792,11 +1213,17 @@ async function installMockVeaselApi(page) {
         return;
       }
       if (sub === 'messages') {
-        await fulfillJson(route, sid === SESSION_PRIMARY ? fx.primaryMessages : []);
+        await fulfillJson(
+          route,
+          sid === SESSION_PRIMARY ? fx.primaryMessages : sid === SESSION_GATEWAY ? fx.gatewayMessages : [],
+        );
         return;
       }
       if (sub === 'events') {
-        await fulfillJson(route, sid === SESSION_PRIMARY ? fx.primaryJournal : []);
+        await fulfillJson(
+          route,
+          sid === SESSION_PRIMARY ? fx.primaryJournal : sid === SESSION_GATEWAY ? fx.gatewayJournal : [],
+        );
         return;
       }
       if (sub === 'operations') {
@@ -811,17 +1238,28 @@ async function installMockVeaselApi(page) {
       if (sub === 'cli-approvals') {
         await fulfillJson(
           route,
-          sid === SESSION_PRIMARY
+          sid === SESSION_GATEWAY
             ? [
                 {
                   id: 'app-sandbox-1',
-                  tool_name: 'edit_file',
+                  tool_name: 'Edit',
                   input_json: JSON.stringify({
-                    path: 'src/sandbox_policy.v',
-                    summary: 'Enforce fail-closed bubblewrap check when runtime is missing',
+                    file_path: 'src/sandbox_policy.v',
+                    old_string: 'return .unsandboxed_override',
+                    new_string: 'if policy.allow_unsandboxed {\n\treturn .unsandboxed_override\n}\nreturn .refused_missing_runtime',
                   }),
                   status: 'pending',
                   created_at: '2026-12-15T03:12:19.000Z',
+                },
+                {
+                  id: 'app-sandbox-2',
+                  tool_name: 'Bash',
+                  input_json: JSON.stringify({
+                    command: 'v -cc clang test src/sandbox_policy_test.v',
+                    reason: 'Verify fail-closed sandbox policy assertions',
+                  }),
+                  status: 'pending',
+                  created_at: '2026-12-15T03:12:25.000Z',
                 },
               ]
             : [],
@@ -894,6 +1332,110 @@ async function installMockVeaselApi(page) {
       }
       if (sub.includes('/remediate-ci')) {
         await fulfillJson(route, { runs: fx.teamworkSnapshot.ci_remediations });
+        return;
+      }
+      if (sub === 'tree') {
+        await fulfillJson(route, {
+          root_session_id: sid,
+          current_session_id: sid,
+          total_nodes: 2,
+          ancestors: [],
+          root: {
+            id: sid,
+            title: 'Sandbox policy & PTY',
+            directory: '/ws/veasel',
+            created_at: '2026-12-15T03:12:00.000Z',
+            parent_session_id: '',
+            parent_turn_index: 0,
+            branch_label: 'main',
+            turn_count: 4,
+            status: 'completed',
+            checkpoint_id: 'cp-4',
+            checkpoint_ids: ['cp-1', 'cp-2', 'cp-3', 'cp-4'],
+            checkpoints: [
+              { turn_index: 1, checkpoint_id: 'cp-1', label: 'Initial audit', created_at: '2026-12-15T03:12:18.000Z' },
+              { turn_index: 2, checkpoint_id: 'cp-2', label: 'Agent runtime guard', created_at: '2026-12-15T03:13:14.000Z' },
+              { turn_index: 3, checkpoint_id: 'cp-3', label: 'Focus tests pass', created_at: '2026-12-15T03:14:19.000Z' },
+            ],
+            depth: 0,
+            is_current: true,
+            children: [],
+          },
+        });
+        return;
+      }
+      if (sub === 'subagents') {
+        await fulfillJson(
+          route,
+          sid === SESSION_PRIMARY
+            ? [
+                {
+                  id: 'sub-audit-1',
+                  request_id: 'req-sub-1',
+                  parent_session_id: SESSION_PRIMARY,
+                  parent_operation_id: 'op-sandbox-1',
+                  child_session_id: SESSION_REFINERY,
+                  child_operation_id: 'op-refinery-1',
+                  agent_id: 'reviewer',
+                  requested_title: 'Audit PTY FD inheritance',
+                  task: 'Verify O_CLOEXEC on lock files and Windows ConPTY path',
+                  target_provider: 'codex',
+                  target_model: 'gpt-5.4',
+                  provider: 'codex',
+                  model: 'gpt-5.4',
+                  depth: 1,
+                  status: 'completed',
+                  result: 'Verified zero leaked file descriptors across child spawns.',
+                  error: '',
+                  cancel_requested: false,
+                  outcome_claimed: false,
+                  workspace_ready: true,
+                  workspace_started: true,
+                  workspace_base_commit: 'c4322415',
+                  input_tokens: 2400,
+                  output_tokens: 820,
+                  usage_reported: true,
+                },
+                {
+                  id: 'sub-test-2',
+                  request_id: 'req-sub-2',
+                  parent_session_id: SESSION_PRIMARY,
+                  parent_operation_id: 'op-sandbox-2',
+                  child_session_id: '',
+                  child_operation_id: '',
+                  agent_id: 'tester',
+                  requested_title: 'Bubblewrap refusal check',
+                  task: 'Confirm stdio MCP refuses startup when bwrap binary is absent',
+                  target_provider: 'claude-code',
+                  target_model: 'claude-sonnet-4-6',
+                  provider: 'claude-code',
+                  model: 'claude-sonnet-4-6',
+                  depth: 1,
+                  status: 'running',
+                  result: '',
+                  error: '',
+                  cancel_requested: false,
+                  outcome_claimed: false,
+                  workspace_ready: true,
+                  workspace_started: true,
+                  workspace_base_commit: 'c4322415',
+                  input_tokens: 900,
+                  output_tokens: 210,
+                  usage_reported: true,
+                },
+              ]
+            : [],
+        );
+        return;
+      }
+      if (sub === 'steer') {
+        await fulfillJson(route, {
+          ok: true,
+          session_id: sid,
+          supports_mid_run_steer: true,
+          directives: [],
+          pending_count: 0,
+        });
         return;
       }
       if (sub === 'workspace/files') {
@@ -1042,6 +1584,307 @@ async function installMockVeaselApi(page) {
       });
       return;
     }
+    if (pathname === '/api/v1/projects') {
+      await fulfillJson(route, { ok: true, workspace: '/ws/veasel', projects: fx.projects });
+      return;
+    }
+    if (pathname.startsWith('/api/v1/projects/')) {
+      const rest = pathname.slice('/api/v1/projects/'.length);
+      const [rawPid, ...parts] = rest.split('/');
+      const pid = decodeURIComponent(rawPid ?? '');
+      const sub = parts.join('/');
+      const project = fx.projects.find((p) => p.id === pid) ?? fx.projects[0];
+
+      if (!sub) {
+        await fulfillJson(route, { ok: true, project });
+        return;
+      }
+      if (sub === 'activity') {
+        await fulfillJson(route, {
+          ok: true,
+          project_id: pid,
+          items: [
+            {
+              id: 1,
+              project_id: pid,
+              session_id: SESSION_PRIMARY,
+              event_kind: 'turn.completed',
+              title: 'Hardened fail-closed bubblewrap policy',
+              summary: '14/14 assertions pass in src/sandbox_policy_test.v',
+              created_at: '2026-12-15T03:12:18.000Z',
+            },
+            {
+              id: 2,
+              project_id: pid,
+              issue_id: 'iss-102',
+              event_kind: 'board.transition',
+              title: 'Moved Ops Board issue iss-102 to In Review',
+              summary: 'Kanban + Governance tabs verified in Mission Control',
+              created_at: '2026-12-15T03:10:00.000Z',
+            },
+          ],
+          has_more: false,
+          total_in_page: 2,
+        });
+        return;
+      }
+      if (sub === 'git/status') {
+        await fulfillJson(route, {
+          ok: true,
+          project: pid,
+          branch: 'feat/sandbox-fail-closed',
+          staged: [{ path: 'src/sandbox_policy.v', code: 'M' }],
+          unstaged: [{ path: 'src/agent_runtime.v', code: 'M' }],
+          untracked: [{ path: 'src/sandbox_policy_test.v', code: '?' }],
+          detail: '',
+        });
+        return;
+      }
+      if (sub === 'git/diff') {
+        await fulfillJson(route, {
+          ok: true,
+          project: pid,
+          path: url.searchParams.get('path') ?? 'src/sandbox_policy.v',
+          staged: url.searchParams.get('staged') === '1',
+          diff: SAMPLE_SANDBOX_DIFF,
+          truncated: false,
+          detail: '',
+        });
+        return;
+      }
+      if (sub === 'git/log') {
+        await fulfillJson(route, {
+          ok: true,
+          project: pid,
+          commits: [
+            {
+              hash: 'c4322415a8b01234',
+              short: 'c4322415',
+              author: 'ulises-jeremias',
+              date: '2026-12-15T03:12:00Z',
+              subject: 'feat(sandbox): fail closed when bubblewrap binary is missing',
+            },
+            {
+              hash: '50fabc54f0195678',
+              short: '50fabc54',
+              author: 'ulises-jeremias',
+              date: '2026-12-15T02:40:00Z',
+              subject: 'feat(desktop): wire Ops Board, Autopilots & Governance tabs',
+            },
+          ],
+          detail: '',
+        });
+        return;
+      }
+      if (sub === 'git/show') {
+        await fulfillJson(route, { ok: true, hash: 'c4322415', diff: SAMPLE_SANDBOX_DIFF });
+        return;
+      }
+      if (sub === 'artifacts') {
+        await fulfillJson(route, { ok: true, artifacts: [] });
+        return;
+      }
+      if (sub === 'memories') {
+        await fulfillJson(route, { ok: true, memories: [] });
+        return;
+      }
+      await fulfillJson(route, { ok: true });
+      return;
+    }
+
+    if (pathname === '/api/v1/board/issues' || pathname === '/v1/board/issues') {
+      const pid = url.searchParams.get('project_id');
+      const issues = pid ? fx.boardIssues.filter((i) => i.project_id === pid) : fx.boardIssues;
+      await fulfillJson(route, { ok: true, issues });
+      return;
+    }
+    if (pathname === '/api/v1/board/wakeups/due' || pathname === '/v1/board/wakeups/due') {
+      await fulfillJson(route, { ok: true, wakeups: fx.boardIssues.filter((i) => Boolean(i.wakeup_at)) });
+      return;
+    }
+    if (pathname.startsWith('/api/v1/board/issues/') || pathname.startsWith('/v1/board/issues/')) {
+      const prefix = pathname.startsWith('/api/v1/') ? '/api/v1/board/issues/' : '/v1/board/issues/';
+      const rest = pathname.slice(prefix.length);
+      const [rawId, ...parts] = rest.split('/');
+      const issId = decodeURIComponent(rawId ?? '');
+      const sub = parts.join('/');
+      const issue = fx.boardIssues.find((i) => i.id === issId) ?? fx.boardIssues[0];
+      if (sub === 'comments') {
+        if (method === 'POST') {
+          const body = request.postDataJSON() ?? {};
+          const created = {
+            id: `cmt-${Date.now()}`,
+            issue_id: issId,
+            author_kind: 'human',
+            author_id: 'operator',
+            body: body.body ?? '',
+            mentions: [],
+            created_at: '2026-12-15T03:16:00.000Z',
+          };
+          await fulfillJson(route, { ok: true, comment: created, wakeup_triggered: false });
+          return;
+        }
+        await fulfillJson(route, { ok: true, issue_id: issId, comments: fx.boardComments[issId] ?? [] });
+        return;
+      }
+      if (sub === 'wakeup') {
+        await fulfillJson(route, { ok: true, issue, wakeup_triggered: true });
+        return;
+      }
+      await fulfillJson(route, { ok: true, issue });
+      return;
+    }
+
+    if (pathname === '/api/v1/automations' || pathname === '/v1/automations') {
+      await fulfillJson(route, { ok: true, automations: fx.automations });
+      return;
+    }
+    if (pathname.startsWith('/api/v1/automations/') || pathname.startsWith('/v1/automations/')) {
+      const prefix = pathname.startsWith('/api/v1/') ? '/api/v1/automations/' : '/v1/automations/';
+      const rest = pathname.slice(prefix.length);
+      const [rawId, ...parts] = rest.split('/');
+      const autoId = decodeURIComponent(rawId ?? '');
+      const sub = parts.join('/');
+      const automation = fx.automations.find((a) => a.id === autoId) ?? fx.automations[0];
+      if (sub === 'runs') {
+        await fulfillJson(route, { ok: true, runs: fx.automationRuns[autoId] ?? [] });
+        return;
+      }
+      if (sub === 'run') {
+        await fulfillJson(route, {
+          ok: true,
+          automation,
+          run: fx.automationRuns[autoId]?.[0] ?? {
+            id: 'arun-now',
+            automation_id: autoId,
+            project_id: automation.project_id,
+            status: 'running',
+            summary: 'Triggered manually from Mission Control',
+            artifact_path: '',
+            started_at: 1765768400,
+            finished_at: 0,
+          },
+        });
+        return;
+      }
+      await fulfillJson(route, { ok: true, automation });
+      return;
+    }
+
+    if (pathname === '/api/v1/governance/budgets' || pathname === '/v1/governance/budgets') {
+      await fulfillJson(route, { ok: true, policies: fx.budgetPolicies });
+      return;
+    }
+    if (pathname === '/api/v1/governance/breakers' || pathname === '/v1/governance/breakers') {
+      await fulfillJson(route, { ok: true, events: fx.breakerEvents });
+      return;
+    }
+    if (pathname.startsWith('/api/v1/governance/breakers/') || pathname.startsWith('/v1/governance/breakers/')) {
+      await fulfillJson(route, { ok: true, event: { ...fx.breakerEvents[0], resolved: true } });
+      return;
+    }
+
+    if (pathname === '/api/v1/assistant/session') {
+      await fulfillJson(route, {
+        ok: true,
+        session: fx.assistantSession,
+        messages: fx.assistantMessages,
+        state: fx.assistantState,
+      });
+      return;
+    }
+    if (pathname === '/api/v1/assistant/state') {
+      await fulfillJson(route, { ok: true, state: fx.assistantState });
+      return;
+    }
+    if (pathname === '/api/v1/assistant/manifest/sync') {
+      await fulfillJson(route, {
+        ok: true,
+        path: fx.assistantState.manifest_path,
+        project_groups: 1,
+        projects: fx.projects.length,
+        presets: 3,
+        automations: fx.automations.length,
+      });
+      return;
+    }
+    if (pathname === '/api/v1/manifest/export') {
+      await fulfillJson(route, {
+        schema_version: 1,
+        project_groups: [{ id: 'grp-veasel', name: 'Veasel Labs', description: 'Core repositories & productions' }],
+        projects: fx.projects,
+        presets: [],
+        automations: fx.automations,
+      });
+      return;
+    }
+    if (pathname === '/api/v1/activity') {
+      await fulfillJson(route, {
+        ok: true,
+        session_id: fx.assistantSession.id,
+        items: [
+          {
+            id: 1,
+            session_id: fx.assistantSession.id,
+            event_kind: 'tool.call',
+            title: 'Tool call: veasel_overview',
+            summary: 'Inspected 3 projects, 4 sessions, and 3 autopilots',
+            created_at: '2026-12-15T03:00:01.000Z',
+          },
+        ],
+        has_more: false,
+        total_in_page: 1,
+      });
+      return;
+    }
+
+    if (pathname === '/api/v1/files') {
+      await fulfillJson(route, {
+        ok: true,
+        files: [
+          'src/sandbox_policy.v',
+          'src/sandbox_policy_test.v',
+          'src/agent_runtime.v',
+          'desktop/src/features/focus/NewSession.tsx',
+          'desktop/src/features/mission-control/OpsBoardTab.tsx',
+        ],
+      });
+      return;
+    }
+    if (pathname === '/api/v1/attention') {
+      await fulfillJson(route, { ok: true, items: [] });
+      return;
+    }
+    if (pathname === '/api/v1/loops') {
+      await fulfillJson(route, { ok: true, loops: [] });
+      return;
+    }
+    if (pathname === '/api/v1/mobile/devices') {
+      await fulfillJson(route, []);
+      return;
+    }
+    if (pathname === '/api/v1/feedback') {
+      await fulfillJson(route, { ok: true, items: [] });
+      return;
+    }
+    if (pathname === '/api/v1/intents') {
+      await fulfillJson(route, { ok: true, intents: [] });
+      return;
+    }
+    if (pathname === '/api/v1/people') {
+      await fulfillJson(route, {
+        ok: true,
+        people: [
+          { id: 'reviewer', name: 'Security Reviewer', role: 'reviewer' },
+          { id: 'tester', name: 'QA Verifier', role: 'tester' },
+        ],
+      });
+      return;
+    }
+    if (pathname === '/api/v1/terminal/sessions') {
+      await fulfillJson(route, { ok: true, sessions: [] });
+      return;
+    }
     if (pathname === '/api/v1/memory') {
       await fulfillJson(route, {
         ok: true,
@@ -1070,6 +1913,33 @@ async function waitForPageSettled(page) {
   await page.waitForTimeout(350);
 }
 
+async function verifyNoOverflow(page, label) {
+  const metrics = await page.evaluate(() => ({
+    scrollWidth: globalThis.document.documentElement.scrollWidth,
+    innerWidth: globalThis.window.innerWidth,
+  }));
+  if (metrics.scrollWidth > metrics.innerWidth) {
+    throw new Error(
+      `Horizontal overflow detected in ${label}: scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth}`,
+    );
+  }
+}
+
+async function snap(page, outDir, filename, label) {
+  await waitForPageSettled(page);
+  await verifyNoOverflow(page, label ?? filename);
+  await page.screenshot({ path: path.join(outDir, filename), type: 'png' });
+  console.log(`Captured ${filename}`);
+}
+
+async function setTheme(page, targetTheme) {
+  const label = targetTheme === 'meadow' ? 'Switch to Daylight light theme' : 'Switch to Obsidian dark theme';
+  const current = await page.evaluate(() => globalThis.document.documentElement.dataset.theme);
+  if (current === targetTheme) return;
+  await page.getByRole('button', { name: label }).click();
+  await page.waitForFunction((expected) => globalThis.document.documentElement.dataset.theme === expected, targetTheme);
+}
+
 async function captureShots(baseUrl, outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const browser = await chromium.launch({ headless: true });
@@ -1088,73 +1958,174 @@ async function captureShots(baseUrl, outDir) {
     });
 
     const pageErrors = [];
+    const consoleErrors = [];
+    const failedResponses = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400) {
+        failedResponses.push(`${res.status()} ${res.url()}`);
+      }
+    });
 
     await installMockVeaselApi(page);
 
-    // 1. Focus (Obsidian dark)
+    // 01 & 02. Focus New Session (Dark & Light) showing Auto context, starter chips, segmented permissions
+    await page.goto(`${baseUrl}/#/focus`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: 'What should we work on?' }).waitFor({ timeout: 20_000 });
+    await page.getByRole('button', { name: 'Fix failing tests' }).waitFor({ timeout: 10_000 });
+    await snap(page, outDir, '01-focus-new-session-dark.png', '01-focus-new-session-dark');
+
+    await setTheme(page, 'meadow');
+    await snap(page, outDir, '02-focus-new-session-light.png', '02-focus-new-session-light');
+    await setTheme(page, 'dusk');
+
+    // 03 & 04. Focus Active Thread (Dark & Light) with @ trigger popover, TimelineMinimap, BranchToolbar, Subagents
     await page.goto(`${baseUrl}/#/focus?thread=${SESSION_PRIMARY}`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { level: 1, name: /Sandbox policy/ }).waitFor({ timeout: 20_000 });
     await page.getByText('Audited').waitFor({ timeout: 10_000 });
     await page.getByText('src/sandbox_policy.v').first().waitFor({ timeout: 10_000 });
-    await waitForPageSettled(page);
-    await page.screenshot({ path: path.join(outDir, 'desktop-focus-obsidian.png'), type: 'png' });
-    console.log('Captured desktop-focus-obsidian.png');
+    await page.getByRole('navigation', { name: 'Conversation minimap' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('tab', { name: 'Subagents' }).click();
+    await page.getByText('reviewer').first().waitFor({ timeout: 10_000 });
+    const composer = page.locator('#focus-composer');
+    await composer.click();
+    await composer.fill('@sand');
+    await page.getByRole('listbox', { name: 'Composer suggestions' }).waitFor({ timeout: 10_000 });
+    await snap(page, outDir, '03-focus-thread-dark.png', '03-focus-thread-dark');
+    await snap(page, outDir, 'desktop-focus-obsidian.png', 'desktop-focus-obsidian');
 
-    // 2. Focus (Daylight light)
-    await page.getByRole('button', { name: 'Switch to Daylight light theme' }).click();
-    await page.waitForFunction(() => globalThis.document.documentElement.dataset.theme === 'meadow');
-    await waitForPageSettled(page);
-    await page.screenshot({ path: path.join(outDir, 'desktop-focus-daylight.png'), type: 'png' });
-    console.log('Captured desktop-focus-daylight.png');
+    // Dismiss popover and switch to tool-call turn thread so ToolRow cards + Working tree are inspected in Dark & Light
+    await composer.press('Escape');
+    await composer.fill('');
+    await page.goto(`${baseUrl}/#/focus?thread=${SESSION_GATEWAY}`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: /SSE rate limiter/ }).waitFor({ timeout: 20_000 });
+    const editToolBtn = page.getByRole('button', { name: /Editing\s+Edit/i }).first();
+    await editToolBtn.waitFor({ timeout: 10_000 });
+    await editToolBtn.click();
+    await page.getByLabel('Change preview').first().waitFor({ timeout: 10_000 });
+    await page.getByRole('tab', { name: 'Working tree' }).click();
+    await snap(page, outDir, '03b-focus-thread-tool-dark.png', '03b-focus-thread-tool-dark');
 
-    // Switch back to Obsidian dark for remaining Obsidian surfaces
-    await page.getByRole('button', { name: 'Switch to Obsidian dark theme' }).click();
-    await page.waitForFunction(() => globalThis.document.documentElement.dataset.theme === 'dusk');
+    await setTheme(page, 'meadow');
+    await snap(page, outDir, '04-focus-thread-light.png', '04-focus-thread-light');
+    await snap(page, outDir, 'desktop-focus-daylight.png', 'desktop-focus-daylight');
+    await setTheme(page, 'dusk');
 
-    // 3. Code Workbench (/code)
-    await page.goto(`${baseUrl}/#/code?session=${SESSION_PRIMARY}`, { waitUntil: 'networkidle' });
-    await page.getByRole('tree', { name: 'Files' }).waitFor({ timeout: 20_000 });
-    await page.getByRole('button', { name: /agent_runtime\.v/ }).click();
-    await page.getByRole('button', { name: /sandbox_policy\.v/ }).first().click();
-    await page.getByText('evaluate_sandbox_policy').first().waitFor({ timeout: 10_000 });
-    await page.getByRole('button', { name: 'Terminal / Diagnostics' }).click();
-    await waitForPageSettled(page);
-    await page.screenshot({ path: path.join(outDir, 'desktop-code-obsidian.png'), type: 'png' });
-    console.log('Captured desktop-code-obsidian.png');
+    // 05. Focus Thread Tablet (768x900)
+    await page.goto(`${baseUrl}/#/focus?thread=${SESSION_PRIMARY}`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: /Sandbox policy/ }).waitFor({ timeout: 20_000 });
+    await page.setViewportSize({ width: 768, height: 900 });
+    await snap(page, outDir, '05-focus-thread-tablet.png', '05-focus-thread-tablet');
+    await page.setViewportSize(VIEWPORT);
 
-    // 4. Mission Control (/mission-control)
+    // 06. Global Assistant Drawer over Focus
+    await page.getByRole('button', { name: /Assistant/i }).first().click();
+    await page.getByRole('dialog', { name: 'Veasel Management Assistant' }).waitFor({ timeout: 10_000 });
+    await page.getByText('Workspace Overview').waitFor({ timeout: 10_000 });
+    await snap(page, outDir, '06-assistant-drawer-dark.png', '06-assistant-drawer-dark');
+    await page.getByRole('button', { name: 'Close assistant' }).click();
+
+    // 07. Full /assistant View
+    await page.goto(`${baseUrl}/#/assistant`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: 'Veasel Management Assistant' }).waitFor({ timeout: 20_000 });
+    await page.getByText('Workspace Overview').waitFor({ timeout: 10_000 });
+    await snap(page, outDir, '07-assistant-view-dark.png', '07-assistant-view-dark');
+
+    // 08 & 09. Multi-Repo Project Workbench (/projects/veasel)
+    await page.goto(`${baseUrl}/#/projects/veasel?workspace=%2Fws%2Fveasel`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: 'Veasel Core & Desktop' }).waitFor({ timeout: 20_000 });
+    await page.getByRole('tab', { name: /Engineering \(2\)/ }).click();
+    await page.getByText(/feat\(sandbox\): fail closed/).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: /M src\/sandbox_policy\.v/ }).click();
+    await snap(page, outDir, '08-projects-workbench-dark.png', '08-projects-workbench-dark');
+
+    await page.getByRole('tab', { name: 'Overview' }).click();
+    await page.getByText('Project Activity & Board').waitFor({ timeout: 10_000 });
+    await setTheme(page, 'meadow');
+    await snap(page, outDir, '09-projects-workbench-light.png', '09-projects-workbench-light');
+    await setTheme(page, 'dusk');
+
+    // 10, 11, 12 & Legacy Mission Control
     await page.goto(`${baseUrl}/#/mission-control`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { level: 1, name: 'Mission Control' }).waitFor({ timeout: 20_000 });
     await page.getByText('Backend online').waitFor({ timeout: 15_000 });
     await page.getByText('Verify Gate 2 M1/M2 & merge Refinery queue').waitFor({ timeout: 10_000 });
-    await waitForPageSettled(page);
-    await page.screenshot({ path: path.join(outDir, 'desktop-mission-control-obsidian.png'), type: 'png' });
-    console.log('Captured desktop-mission-control-obsidian.png');
+    await snap(page, outDir, 'desktop-mission-control-obsidian.png', 'desktop-mission-control-obsidian');
 
-    // 5. World (/world)
+    // Ops Board: 10 unobstructed Dark Kanban, 10b Dark + Issue Detail Drawer, 11 Light + Drawer
+    await page.getByRole('tab', { name: /Ops Board/ }).click();
+    await page.getByRole('button', { name: /Harden bubblewrap fail-closed policy/ }).waitFor({ timeout: 10_000 });
+    await snap(page, outDir, '10-mission-control-board-dark.png', '10-mission-control-board-dark');
+
+    await page.getByRole('button', { name: /Harden bubblewrap fail-closed policy/ }).click();
+    await page.getByRole('dialog', { name: /Issue details:/ }).waitFor({ timeout: 10_000 });
+    await snap(page, outDir, '10b-mission-control-board-drawer-dark.png', '10b-mission-control-board-drawer-dark');
+
+    await setTheme(page, 'meadow');
+    await snap(page, outDir, '11-mission-control-board-light.png', '11-mission-control-board-light');
+    await setTheme(page, 'dusk');
+    await page.getByRole('dialog', { name: /Issue details:/ }).getByRole('button', { name: 'Close' }).click();
+
+    // Autopilots + Governance verification
+    await page.getByRole('tab', { name: /Autopilots/ }).click();
+    await page.getByText('Nightly Regression & Screenshot Audit').first().waitFor({ timeout: 10_000 });
+    await snap(page, outDir, '12-mission-control-autopilots-dark.png', '12-mission-control-autopilots-dark');
+
+    await page.getByRole('tab', { name: /Governance/ }).click();
+    await page.getByText('identical_tool_call_limit').waitFor({ timeout: 10_000 });
+    await verifyNoOverflow(page, 'mission-control-governance');
+
+    // 13 & Legacy Code Workbench (/code + Ctrl+K Command Palette)
+    await page.goto(`${baseUrl}/#/code?session=${SESSION_PRIMARY}`, { waitUntil: 'networkidle' });
+    await page.getByRole('tree', { name: 'Files' }).waitFor({ timeout: 20_000 });
+    const srcDirItem = page.getByRole('treeitem', { name: /^src$/ }).first();
+    if ((await srcDirItem.count()) > 0 && (await srcDirItem.getAttribute('aria-expanded')) === 'false') {
+      await srcDirItem.click();
+    }
+    await page.getByRole('treeitem', { name: /agent_runtime\.v/ }).click();
+    await page.getByRole('treeitem', { name: /sandbox_policy\.v/ }).first().click();
+    await page.getByText('evaluate_sandbox_policy').first().waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Terminal / Diagnostics' }).click();
+    await snap(page, outDir, 'desktop-code-obsidian.png', 'desktop-code-obsidian');
+
+    await page.keyboard.press('Control+k');
+    await page.getByRole('dialog', { name: 'Commands' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('textbox', { name: 'Filter commands' }).fill('board');
+    await snap(page, outDir, '13-code-palette-dark.png', '13-code-palette-dark');
+    await page.keyboard.press('Escape');
+
+    // Legacy World (/world) & Providers (/providers)
     await page.goto(`${baseUrl}/#/world`, { waitUntil: 'networkidle' });
-    await page.getByRole('application', { name: 'Semantic workspace world' }).waitFor({ timeout: 20_000 });
-    await page.waitForFunction(() => {
-      const canvas = globalThis.document.querySelector('canvas');
-      const entities = globalThis.document.querySelectorAll('[data-entity-id]');
-      return Boolean(canvas && canvas.width > 0 && canvas.height > 0 && entities.length > 0);
-    });
-    await waitForPageSettled(page);
-    await page.screenshot({ path: path.join(outDir, 'desktop-world-obsidian.png'), type: 'png' });
-    console.log('Captured desktop-world-obsidian.png');
+    await page.getByTestId('diorama-scene-open-world').waitFor({ timeout: 20_000 });
+    await snap(page, outDir, 'desktop-world-obsidian.png', 'desktop-world-obsidian');
 
-    // 6. Providers (/providers)
     await page.goto(`${baseUrl}/#/providers`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { level: 1, name: 'What Veasel can use' }).waitFor({ timeout: 20_000 });
     await page.getByRole('heading', { level: 3, name: 'Claude Code' }).waitFor({ timeout: 10_000 });
     await page.getByText('deep-review').waitFor({ timeout: 10_000 });
-    await waitForPageSettled(page);
-    await page.screenshot({ path: path.join(outDir, 'desktop-providers-obsidian.png'), type: 'png' });
-    console.log('Captured desktop-providers-obsidian.png');
+    await snap(page, outDir, 'desktop-providers-obsidian.png', 'desktop-providers-obsidian');
+
+    // 14 & 15. Mobile Responsive Viewports (390x844)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${baseUrl}/#/focus?thread=${SESSION_PRIMARY}`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: /Sandbox policy/ }).waitFor({ timeout: 20_000 });
+    await snap(page, outDir, '14-mobile-focus-dark.png', '14-mobile-focus-dark');
+
+    await page.goto(`${baseUrl}/#/mission-control?tab=board`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: 'Mission Control' }).waitFor({ timeout: 20_000 });
+    await snap(page, outDir, '15-mobile-board-dark.png', '15-mobile-board-dark');
 
     if (pageErrors.length > 0) {
       throw new Error(`Desktop renderer emitted page errors:\n${pageErrors.join('\n')}`);
+    }
+    if (consoleErrors.length > 0) {
+      throw new Error(`Desktop renderer emitted console errors:\n${consoleErrors.join('\n')}`);
+    }
+    if (failedResponses.length > 0) {
+      throw new Error(`Desktop renderer had failed HTTP responses:\n${failedResponses.join('\n')}`);
     }
   } finally {
     await browser.close();

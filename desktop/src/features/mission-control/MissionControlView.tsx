@@ -1,8 +1,11 @@
 import { QueryClientContext, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
+import { useAutomations } from '../../data/automations';
 import { useBackend } from '../../data/backend';
+import { useBoardIssues } from '../../data/board';
 import { useFocusThreads } from '../../data/focus';
+import { useGovernanceBreakers } from '../../data/governance';
 import { useContinuousLoops } from '../../data/studios';
 import { useAttentionFeed, useMobileDevices } from '../../data/unified';
 import type { ContinuousLoopRecord, MobilePairCreateResponse, PairedDevice } from '../../lib/api/contracts';
@@ -10,9 +13,13 @@ import { qk } from '../../lib/query/keys';
 import { authStatusLabel, providerAuthTone } from '../../data/workspace-capabilities';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { AgentPortrait, Button, Panel, StatusBadge, useReceipts, type AgentPortraitStatus, type Tone } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import { ATTENTION_FILTERS, type FleetAttentionFilter } from '../focus/attentionState';
 import { useOptionalFleetAttention } from '../focus/useOptionalFleetAttention';
 import { processRefineryQueue } from '../../data/teamwork';
+import { AutopilotsTab } from './AutopilotsTab';
+import { GovernanceTab } from './GovernanceTab';
+import { OpsBoardTab } from './OpsBoardTab';
 import {
   decideMissionApproval,
   fetchMissionControlSnapshot,
@@ -20,6 +27,20 @@ import {
   type PendingApprovalItem,
 } from './missionControlApi';
 import styles from './missionControl.module.css';
+
+export type MissionControlTab = 'fleet' | 'board' | 'autopilots' | 'governance';
+
+const MISSION_TABS: ReadonlyArray<{ id: MissionControlTab; label: string }> = [
+  { id: 'fleet', label: 'Live Fleet' },
+  { id: 'board', label: 'Ops Board' },
+  { id: 'autopilots', label: 'Autopilots' },
+  { id: 'governance', label: 'Governance' },
+];
+
+function parseMissionTab(raw: string | null): MissionControlTab {
+  if (raw === 'board' || raw === 'autopilots' || raw === 'governance' || raw === 'fleet') return raw;
+  return 'fleet';
+}
 
 function goalTone(status: string): Tone {
   const s = status.toLowerCase();
@@ -126,8 +147,27 @@ export default function MissionControlView() {
   const queryClientWrite = useQueryClient();
   const fleet = useOptionalFleetAttention();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { context, href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
+
+  const activeTab = parseMissionTab(searchParams.get('tab'));
+  const setActiveTab = useCallback(
+    (next: MissionControlTab) => {
+      const updated = new URLSearchParams(searchParams);
+      if (next === 'fleet') {
+        updated.delete('tab');
+      } else {
+        updated.set('tab', next);
+      }
+      setSearchParams(updated, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const boardIssuesSummary = useBoardIssues();
+  const automationsSummary = useAutomations();
+  const breakersSummary = useGovernanceBreakers({ include_resolved: false });
 
   const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
   const [continuousLoops, setContinuousLoops] = useState<readonly ContinuousLoopRecord[]>([]);
@@ -288,8 +328,8 @@ export default function MissionControlView() {
           <span className={styles.eyebrow}>Live SSE runtime telemetry</span>
           <h1 className={styles.title}>Mission Control</h1>
           <p className={styles.subtitle}>
-            Unified Attention &amp; Approvals inbox (`/v1/attention`), adaptive teamwork topology, continuous loops,
-            goals, worktrees, mobile companion pairing, and consolidated fleet usage.
+            Unified Attention &amp; Approvals inbox, Ops Kanban Board, Autopilots, Governance Budgets &amp; Circuit
+            Breakers, and consolidated fleet telemetry.
           </p>
         </div>
         <div className={styles.headerActions}>
@@ -319,518 +359,575 @@ export default function MissionControlView() {
         </div>
       </header>
 
-      {error ? (
-        <Panel title="Backend sync warning" tone="notice">
-          <p className={styles.emptyNote}>{error}</p>
-        </Panel>
-      ) : null}
+      <div className={styles.subNav} role="tablist" aria-label="Mission Control sections">
+        {MISSION_TABS.map((tabDef) => {
+          const count =
+            tabDef.id === 'board'
+              ? boardIssuesSummary.data?.issues?.length
+              : tabDef.id === 'autopilots'
+                ? automationsSummary.data?.automations?.length
+                : tabDef.id === 'governance'
+                  ? breakersSummary.data?.events?.filter((e) => !e.resolved).length
+                  : undefined;
+          return (
+            <button
+              key={tabDef.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tabDef.id}
+              className={styles.subNavTab}
+              data-active={activeTab === tabDef.id}
+              onClick={() => setActiveTab(tabDef.id)}
+            >
+              <span>{tabDef.label}</span>
+              {typeof count === 'number' ? <span className={styles.subNavCount}>{count}</span> : null}
+            </button>
+          );
+        })}
+      </div>
 
-      {/* Strictly live telemetry strip — zero hardcoded numbers */}
-      <section className={styles.telemetryStrip} aria-label="Live operational counts">
-        <div className={styles.metricCell}>
-          <span className={styles.metricLabel}>Sessions</span>
-          <span className={styles.metricValue}>{threads.length}</span>
-          <span className={styles.metricSub}>
-            {fleet.counts.working} working · {fleet.counts.idle} idle
-          </span>
-        </div>
-        <div
-          className={styles.metricCell}
-          data-tone={pendingApprovals.length > 0 || fleet.counts.needs_you > 0 ? 'warn' : undefined}
-        >
-          <span className={styles.metricLabel}>Approvals</span>
-          <span className={styles.metricValue}>{pendingApprovals.length}</span>
-          <span className={styles.metricSub}>{fleet.counts.needs_you} sessions need you</span>
-        </div>
-        <div className={styles.metricCell}>
-          <span className={styles.metricLabel}>Teamwork</span>
-          <span className={styles.metricValue}>{activeTeamwork.length}</span>
-          <span className={styles.metricSub}>
-            {activeTeamwork.filter((t) => t.snapshot.run.status === 'running').length} active runs
-          </span>
-        </div>
-        <div className={styles.metricCell}>
-          <span className={styles.metricLabel}>Goals</span>
-          <span className={styles.metricValue}>{goals.length}</span>
-          <span className={styles.metricSub}>{goals.reduce((acc, g) => acc + g.taskCount, 0)} tasks tracked</span>
-        </div>
-        <div className={styles.metricCell}>
-          <span className={styles.metricLabel}>Worktrees</span>
-          <span className={styles.metricValue}>{worktrees.length}</span>
-          <span className={styles.metricSub}>
-            {worktrees.filter((w) => w.locked).length} locked · {worktrees.filter((w) => w.missing).length} missing
-          </span>
-        </div>
-        <div className={styles.metricCell}>
-          <span className={styles.metricLabel}>Providers</span>
-          <span className={styles.metricValue}>{readyCliCount + configuredDirectCount}</span>
-          <span className={styles.metricSub}>
-            {readyCliCount} CLI · {configuredDirectCount} API ready
-          </span>
-        </div>
-        {snapshot?.usage.reported ? (
-          <div className={styles.metricCell}>
-            <span className={styles.metricLabel}>Reported Usage</span>
-            <span className={styles.metricValue}>
-              {(snapshot.usage.inputTokens + snapshot.usage.outputTokens).toLocaleString()} tok
-            </span>
-            <span className={styles.metricSub}>
-              {snapshot.usage.costUsd > 0 ? `$${snapshot.usage.costUsd.toFixed(4)}` : 'Backend reported'}
-            </span>
-          </div>
-        ) : null}
-      </section>
+      {activeTab === 'board' ? <OpsBoardTab /> : null}
+      {activeTab === 'autopilots' ? <AutopilotsTab /> : null}
+      {activeTab === 'governance' ? <GovernanceTab /> : null}
 
-      <div className={styles.columns}>
-        {/* Primary left column: Approvals, Sessions, Teamwork */}
-        <div className={styles.column}>
-          <Panel
-            title="Pending Approvals"
-            tone={pendingApprovals.length > 0 ? 'notice' : 'menu'}
-            meta={
-              pendingApprovals.length > 0
-                ? `${pendingApprovals.length} request${pendingApprovals.length === 1 ? '' : 's'} awaiting your decision`
-                : 'CLI, workspace edit, shell command, and MCP approval queues'
-            }
-          >
-            {pendingApprovals.length === 0 ? (
-              <p className={styles.emptyNote}>No pending approval requests across active sessions.</p>
-            ) : (
-              <div className={styles.list}>
-                {pendingApprovals.map((approval) => {
-                  const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
-                  const busy = busyApprovalKey === key;
-                  return (
-                    <div key={key} className={styles.rowCard} data-kind="approval">
-                      <AgentPortrait
-                        seed={`${approval.sessionTitle} ${approval.kind} ${approval.sessionId}`}
-                        size={28}
-                        status="needs_you"
-                      />
-                      <div className={styles.rowMain}>
-                        <div className={styles.rowTitleLine}>
-                          <StatusBadge tone="warn" label={approvalKindLabel(approval.kind)} />
-                          <span className={styles.rowTitle}>{approval.title}</span>
-                          <span className={styles.mono}>{approval.sessionTitle}</span>
-                          {approval.revisionHash ? (
-                            <span className={styles.mono}>rev:{approval.revisionHash.slice(0, 8)}</span>
-                          ) : null}
-                        </div>
-                        {approval.invalidatedReason ? (
-                          <span className={styles.rowDetail} role="alert">
-                            Approval invalidated ({approval.invalidatedReason}) — review updated payload before
-                            approving.
-                          </span>
-                        ) : null}
-                        {approval.detail ? (
-                          <span className={styles.rowDetail} title={approval.detail}>
-                            {approval.detail}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className={styles.rowActions}>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          busy={busy}
-                          busyLabel="…"
-                          onClick={() => void handleApproval(approval, 'approve')}
-                        >
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabled={busy}
-                          onClick={() => void handleApproval(approval, 'reject')}
-                        >
-                          Deny
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => navigate(href('/focus', { thread: approval.sessionId }))}
-                        >
-                          Focus
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
+      {activeTab === 'fleet' ? (
+        <>
+          {error ? (
+            <Panel title="Backend sync warning" tone="notice">
+              <p className={styles.emptyNote}>{error}</p>
+            </Panel>
+          ) : null}
 
-          <Panel
-            title="Agent Sessions"
-            meta={`${filteredSessions.length} of ${fleet.items.length} sessions · sorted by attention priority`}
-          >
-            <div className={styles.filterBar} role="group" aria-label="Filter sessions by attention">
-              {ATTENTION_FILTERS.map((f) => {
-                const count = f.id === 'all' ? fleet.counts.all : fleet.counts[f.id];
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className={styles.filterBtn}
-                    data-active={sessionFilter === f.id}
-                    onClick={() => setSessionFilter(f.id)}
-                  >
-                    {f.label} ({count})
-                  </button>
-                );
-              })}
-            </div>
-
-            {filteredSessions.length === 0 ? (
-              <p className={styles.emptyNote}>No sessions match this filter.</p>
-            ) : (
-              <div className={styles.list}>
-                {filteredSessions.map(({ thread, summary }) => (
-                  <div key={thread.id} className={styles.rowCard} data-attention={summary.state}>
-                    <AgentPortrait
-                      seed={`${thread.title} ${thread.provider} ${thread.id}`}
-                      size={28}
-                      status={attentionPortraitStatus(summary.state)}
-                    />
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge tone={summary.tone} label={summary.label} />
-                        <span className={styles.rowTitle} title={thread.title || thread.id}>
-                          {thread.title || thread.id}
-                        </span>
-                        {thread.provider ? <StatusBadge tone="idle" label={thread.provider} /> : null}
-                        {thread.model ? <span className={styles.mono}>{thread.model}</span> : null}
-                      </div>
-                      <span className={styles.rowDetail} title={thread.cwd}>
-                        {summary.reason} · {thread.cwd || 'No workspace'} · updated {formatShortTime(thread.updatedAt)}
-                      </span>
-                    </div>
-                    <div className={styles.rowActions}>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => navigate(href('/focus', { thread: thread.id }))}
-                      >
-                        Focus
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => navigate(href('/code', { session: thread.id }))}>
-                        Code
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            title="Teamwork & Swarms"
-            meta="Live multi-agent /teamwork runs, verification gates, and Refinery queue"
-          >
-            {activeTeamwork.length === 0 ? (
-              <p className={styles.emptyNote}>No active or recent teamwork runs reported by the backend.</p>
-            ) : (
-              <div className={styles.list}>
-                {activeTeamwork.map(({ sessionId, sessionTitle, snapshot: snap, mergeQueue, ciRemediations }) => {
-                  const totalTasks = snap.tasks.length;
-                  const doneTasks = snap.tasks.filter((t) => t.status === 'completed').length;
-                  const specStatus = snap.run.spec_review_status || 'pending';
-                  const qualityStatus = snap.run.quality_review_status || 'pending';
-                  const queuedCount = mergeQueue.filter((q) => q.status === 'queued').length;
-                  const conflictCount = mergeQueue.filter(
-                    (q) => q.status === 'conflict' || q.status === 'failed',
-                  ).length;
-                  const latestCi = ciRemediations[ciRemediations.length - 1];
-                  return (
-                    <div key={`${sessionId}:${snap.run.id}`} className={styles.rowCard} data-kind="teamwork">
-                      <AgentPortrait
-                        seed={`${snap.run.goal || sessionTitle} architect ${snap.run.id}`}
-                        size={28}
-                        status={teamworkPortraitStatus(snap.run.status)}
-                      />
-                      <div className={styles.rowMain}>
-                        <div className={styles.rowTitleLine}>
-                          <StatusBadge tone={teamworkTone(snap.run.status)} label={snap.run.status} />
-                          <span className={styles.rowTitle}>{snap.run.goal || snap.run.id}</span>
-                          {snap.run.topology ? <StatusBadge tone="info" label={snap.run.topology} /> : null}
-                          <StatusBadge
-                            tone={specStatus === 'passed' ? 'ok' : specStatus === 'failed' ? 'err' : 'idle'}
-                            label={`spec:${specStatus}`}
-                          />
-                          <StatusBadge
-                            tone={qualityStatus === 'passed' ? 'ok' : qualityStatus === 'failed' ? 'err' : 'idle'}
-                            label={`quality:${qualityStatus}`}
-                          />
-                        </div>
-                        <span className={styles.rowDetail}>
-                          {sessionTitle} · {snap.members.length} members (
-                          {snap.members
-                            .map(
-                              (m) => `${m.name}:${m.ephemeral !== false && !m.person_id ? 'Ephemeral' : 'Persistent'}`,
-                            )
-                            .join(', ') || 'none'}
-                          ) · {doneTasks}/{totalTasks} tasks complete
-                          {mergeQueue.length > 0
-                            ? ` · Refinery: ${mergeQueue.length} (${queuedCount} queued${conflictCount > 0 ? `, ${conflictCount} conflict` : ''})`
-                            : ''}
-                          {latestCi
-                            ? ` · CI remediation: ${latestCi.attempt}/${latestCi.max_attempts} (${latestCi.status})`
-                            : ''}
-                        </span>
-                        {mergeQueue.map((entry) => (
-                          <span key={entry.id} className={styles.rowDetail}>
-                            Queue #{entry.position}: {entry.branch} [{entry.status}]
-                            {entry.conflict_detail ? ` — ${entry.conflict_detail}` : ''}
-                          </span>
-                        ))}
-                      </div>
-                      <div className={styles.rowActions}>
-                        {queuedCount > 0 ? (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            busy={busyRefineryTeamId === snap.run.id}
-                            busyLabel="Merging…"
-                            onClick={() => void handleProcessRefinery(sessionId, snap.run.id)}
-                          >
-                            Process Queue
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => navigate(href('/focus', { thread: sessionId }))}
-                        >
-                          Inspect
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-        </div>
-
-        {/* Secondary right column: Goals, Worktrees, Provider Health */}
-        <div className={styles.column}>
-          <Panel title="Goals" meta="Admitted goals from /v1/goals">
-            {goals.length === 0 ? (
-              <p className={styles.emptyNote}>No goals admitted on this Veasel runtime yet.</p>
-            ) : (
-              <div className={styles.list}>
-                {goals.map((goal) => (
-                  <div key={goal.id} className={styles.rowCard}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge tone={goalTone(goal.status)} label={goal.status} />
-                        <span className={styles.rowTitle}>{goal.title}</span>
-                      </div>
-                      <span className={styles.rowDetail}>
-                        {goal.completedTaskCount}/{goal.taskCount} tasks
-                        {goal.delivery_mode ? ` · ${goal.delivery_mode}` : ''}
-                        {goal.deadline ? ` · due ${goal.deadline}` : ''}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-
-          <Panel title="Git Worktrees" meta="Live worktrees discovered across session repositories">
-            {worktrees.length === 0 ? (
-              <p className={styles.emptyNote}>No Git worktrees reported for active session directories.</p>
-            ) : (
-              <div className={styles.list}>
-                {worktrees.map((wt) => (
-                  <div key={wt.path} className={styles.rowCard}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <span className={styles.rowTitle}>{wt.branch || '(detached)'}</span>
-                        {wt.is_main ? <StatusBadge tone="info" label="main" /> : null}
-                        {wt.locked ? <StatusBadge tone="warn" label="locked" /> : null}
-                        {wt.missing ? <StatusBadge tone="err" label="missing" /> : null}
-                      </div>
-                      <span className={styles.rowDetail} title={wt.path}>
-                        {wt.head ? `${wt.head.slice(0, 8)} · ` : ''}
-                        {wt.path}
-                      </span>
-                    </div>
-                    <div className={styles.rowActions}>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => navigate(href('/code', { session: wt.sessionId }))}
-                      >
-                        Code
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            title="Bounded Continuous Loops"
-            meta="SQLite-leased scheduled monitors with single-writer fencing and missed-window budgets"
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => navigate(href('/studios'))}>
-                Studios &amp; Doctor
-              </Button>
-            }
-          >
-            {continuousLoops.length === 0 ? (
-              <p className={styles.emptyNote}>No continuous studio loops registered for this workspace yet.</p>
-            ) : (
-              <div className={styles.list}>
-                {continuousLoops.map((loop) => {
-                  const busy = busyLoopId === loop.id;
-                  const paused = loop.status === 'paused';
-                  return (
-                    <div key={loop.id} className={styles.rowCard}>
-                      <div className={styles.rowMain}>
-                        <div className={styles.rowTitleLine}>
-                          <StatusBadge
-                            tone={paused ? 'warn' : loop.status === 'failed' || loop.status === 'fenced' ? 'err' : 'ok'}
-                            label={paused ? 'Paused' : loop.status || 'Active'}
-                          />
-                          <span className={styles.rowTitle}>{loop.name}</span>
-                          <span className={styles.rowMeta}>{loop.cadence}</span>
-                        </div>
-                        <span className={styles.rowDetail}>
-                          Token #{loop.fencing_token} · missed {loop.missed_windows}
-                          {loop.last_error ? ` · ${loop.last_error}` : ''}
-                        </span>
-                      </div>
-                      <div className={styles.rowActions}>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={busy || !client}
-                          onClick={() => void handleLoopAction(loop, 'tick')}
-                        >
-                          Tick
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={busy || !client}
-                          onClick={() => void handleLoopAction(loop, paused ? 'resume' : 'pause')}
-                        >
-                          {paused ? 'Resume' : 'Pause'}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            title="Mobile Companion Pairing"
-            meta={`${pairedDevices.filter((d) => !d.revoked).length} active device(s)`}
-            actions={
-              <Button size="sm" variant="primary" disabled={!client} onClick={() => void handleCreateMobilePair()}>
-                Generate Pair Code
-              </Button>
-            }
-          >
-            {pairError ? <p className={styles.emptyNote}>{pairError}</p> : null}
-            {pairCode ? (
-              <div className={styles.rowCard} role="status">
-                <div className={styles.rowMain}>
-                  <span className={styles.rowTitle}>Pairing Code: {pairCode.code}</span>
-                  <span className={styles.rowDetail}>
-                    Expires {formatShortTime(pairCode.expires_at)} · {pairCode.pair_url}
-                  </span>
+          {loading && !snapshot ? (
+            <section className={styles.telemetryStrip} aria-label="Loading operational counts">
+              {Array.from({ length: 6 }, (_, idx) => (
+                <div key={idx} className={styles.metricCell}>
+                  <Skeleton variant="line" width="55%" />
+                  <Skeleton variant="line" width="35%" height={20} />
                 </div>
+              ))}
+            </section>
+          ) : null}
+
+          {/* Strictly live telemetry strip — zero hardcoded numbers */}
+          <section className={styles.telemetryStrip} aria-label="Live operational counts">
+            <div className={styles.metricCell}>
+              <span className={styles.metricLabel}>Sessions</span>
+              <span className={styles.metricValue}>{threads.length}</span>
+              <span className={styles.metricSub}>
+                {fleet.counts.working} working · {fleet.counts.idle} idle
+              </span>
+            </div>
+            <div
+              className={styles.metricCell}
+              data-tone={pendingApprovals.length > 0 || fleet.counts.needs_you > 0 ? 'warn' : undefined}
+            >
+              <span className={styles.metricLabel}>Approvals</span>
+              <span className={styles.metricValue}>{pendingApprovals.length}</span>
+              <span className={styles.metricSub}>{fleet.counts.needs_you} sessions need you</span>
+            </div>
+            <div className={styles.metricCell}>
+              <span className={styles.metricLabel}>Teamwork</span>
+              <span className={styles.metricValue}>{activeTeamwork.length}</span>
+              <span className={styles.metricSub}>
+                {activeTeamwork.filter((t) => t.snapshot.run.status === 'running').length} active runs
+              </span>
+            </div>
+            <div className={styles.metricCell}>
+              <span className={styles.metricLabel}>Goals</span>
+              <span className={styles.metricValue}>{goals.length}</span>
+              <span className={styles.metricSub}>{goals.reduce((acc, g) => acc + g.taskCount, 0)} tasks tracked</span>
+            </div>
+            <div className={styles.metricCell}>
+              <span className={styles.metricLabel}>Worktrees</span>
+              <span className={styles.metricValue}>{worktrees.length}</span>
+              <span className={styles.metricSub}>
+                {worktrees.filter((w) => w.locked).length} locked · {worktrees.filter((w) => w.missing).length} missing
+              </span>
+            </div>
+            <div className={styles.metricCell}>
+              <span className={styles.metricLabel}>Providers</span>
+              <span className={styles.metricValue}>{readyCliCount + configuredDirectCount}</span>
+              <span className={styles.metricSub}>
+                {readyCliCount} CLI · {configuredDirectCount} API ready
+              </span>
+            </div>
+            {snapshot?.usage.reported ? (
+              <div className={styles.metricCell}>
+                <span className={styles.metricLabel}>Reported Usage</span>
+                <span className={styles.metricValue}>
+                  {(snapshot.usage.inputTokens + snapshot.usage.outputTokens).toLocaleString()} tok
+                </span>
+                <span className={styles.metricSub}>
+                  {snapshot.usage.costUsd > 0 ? `$${snapshot.usage.costUsd.toFixed(4)}` : 'Backend reported'}
+                </span>
               </div>
             ) : null}
-            {pairedDevices.length === 0 ? (
-              <p className={styles.emptyNote}>
-                No mobile companions paired yet. Start serve with --pair-qr and generate a pairing code to triage on
-                LAN.
-              </p>
-            ) : (
-              <div className={styles.list}>
-                {pairedDevices.map((dev) => (
-                  <div key={dev.id} className={styles.rowCard}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge tone={dev.revoked ? 'idle' : 'ok'} label={dev.revoked ? 'Revoked' : 'Paired'} />
-                        <span className={styles.rowTitle}>{dev.device_name || dev.id}</span>
-                        <span className={styles.mono}>{dev.platform}</span>
-                      </div>
-                      <span className={styles.rowDetail}>Last seen {formatShortTime(dev.last_seen)}</span>
-                    </div>
-                    {!dev.revoked ? (
-                      <div className={styles.rowActions}>
-                        <Button size="sm" variant="danger" onClick={() => void handleRevokeDevice(dev.id)}>
-                          Revoke
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Panel>
+          </section>
 
-          <Panel
-            title="Provider Health"
-            meta="Installed CLI harnesses & configured direct-API providers"
-            actions={
-              <Button size="sm" variant="ghost" onClick={() => navigate(href('/providers'))}>
-                Configure
-              </Button>
-            }
-          >
-            {cliProviders.length === 0 && directProviders.length === 0 ? (
-              <p className={styles.emptyNote}>Waiting for provider inventory from the backend.</p>
-            ) : (
-              <div className={styles.list}>
-                {cliProviders.map((provider) => (
-                  <div key={`cli:${provider.id}`} className={styles.rowCard}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge
-                          tone={provider.installed ? providerAuthTone(provider.auth_state) : 'idle'}
-                          label={provider.installed ? authStatusLabel(provider.auth_state) : 'Not installed'}
+          <div className={styles.columns}>
+            {/* Primary left column: Approvals, Sessions, Teamwork */}
+            <div className={styles.column}>
+              <Panel
+                title="Pending Approvals"
+                tone={pendingApprovals.length > 0 ? 'notice' : 'menu'}
+                meta={
+                  pendingApprovals.length > 0
+                    ? `${pendingApprovals.length} request${pendingApprovals.length === 1 ? '' : 's'} awaiting your decision`
+                    : 'CLI, workspace edit, shell command, and MCP approval queues'
+                }
+              >
+                {pendingApprovals.length === 0 ? (
+                  <p className={styles.emptyNote}>No pending approval requests across active sessions.</p>
+                ) : (
+                  <div className={styles.list}>
+                    {pendingApprovals.map((approval) => {
+                      const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
+                      const busy = busyApprovalKey === key;
+                      return (
+                        <div key={key} className={styles.rowCard} data-kind="approval">
+                          <AgentPortrait
+                            seed={`${approval.sessionTitle} ${approval.kind} ${approval.sessionId}`}
+                            size={28}
+                            status="needs_you"
+                          />
+                          <div className={styles.rowMain}>
+                            <div className={styles.rowTitleLine}>
+                              <StatusBadge tone="warn" label={approvalKindLabel(approval.kind)} />
+                              <span className={styles.rowTitle}>{approval.title}</span>
+                              <span className={styles.mono}>{approval.sessionTitle}</span>
+                              {approval.revisionHash ? (
+                                <span className={styles.mono}>rev:{approval.revisionHash.slice(0, 8)}</span>
+                              ) : null}
+                            </div>
+                            {approval.invalidatedReason ? (
+                              <span className={styles.rowDetail} role="alert">
+                                Approval invalidated ({approval.invalidatedReason}) — review updated payload before
+                                approving.
+                              </span>
+                            ) : null}
+                            {approval.detail ? (
+                              <span className={styles.rowDetail} title={approval.detail}>
+                                {approval.detail}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className={styles.rowActions}>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              busy={busy}
+                              busyLabel="…"
+                              onClick={() => void handleApproval(approval, 'approve')}
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={busy}
+                              onClick={() => void handleApproval(approval, 'reject')}
+                            >
+                              Deny
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => navigate(href('/focus', { thread: approval.sessionId }))}
+                            >
+                              Focus
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Panel>
+
+              <Panel
+                title="Agent Sessions"
+                meta={`${filteredSessions.length} of ${fleet.items.length} sessions · sorted by attention priority`}
+              >
+                <div className={styles.filterBar} role="group" aria-label="Filter sessions by attention">
+                  {ATTENTION_FILTERS.map((f) => {
+                    const count = f.id === 'all' ? fleet.counts.all : fleet.counts[f.id];
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={styles.filterBtn}
+                        data-active={sessionFilter === f.id}
+                        onClick={() => setSessionFilter(f.id)}
+                      >
+                        {f.label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {filteredSessions.length === 0 ? (
+                  <p className={styles.emptyNote}>No sessions match this filter.</p>
+                ) : (
+                  <div className={styles.list}>
+                    {filteredSessions.map(({ thread, summary }) => (
+                      <div key={thread.id} className={styles.rowCard} data-attention={summary.state}>
+                        <AgentPortrait
+                          seed={`${thread.title} ${thread.provider} ${thread.id}`}
+                          size={28}
+                          status={attentionPortraitStatus(summary.state)}
                         />
-                        <span className={styles.rowTitle}>{provider.name}</span>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <StatusBadge tone={summary.tone} label={summary.label} />
+                            <span className={styles.rowTitle} title={thread.title || thread.id}>
+                              {thread.title || thread.id}
+                            </span>
+                            {thread.provider ? <StatusBadge tone="idle" label={thread.provider} /> : null}
+                            {thread.model ? <span className={styles.mono}>{thread.model}</span> : null}
+                          </div>
+                          <span className={styles.rowDetail} title={thread.cwd}>
+                            {summary.reason} · {thread.cwd || 'No workspace'} · updated{' '}
+                            {formatShortTime(thread.updatedAt)}
+                          </span>
+                        </div>
+                        <div className={styles.rowActions}>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => navigate(href('/focus', { thread: thread.id }))}
+                          >
+                            Focus
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => navigate(href('/code', { session: thread.id }))}
+                          >
+                            Code
+                          </Button>
+                        </div>
                       </div>
+                    ))}
+                  </div>
+                )}
+              </Panel>
+
+              <Panel
+                title="Teamwork & Swarms"
+                meta="Live multi-agent /teamwork runs, verification gates, and Refinery queue"
+              >
+                {activeTeamwork.length === 0 ? (
+                  <p className={styles.emptyNote}>No active or recent teamwork runs reported by the backend.</p>
+                ) : (
+                  <div className={styles.list}>
+                    {activeTeamwork.map(({ sessionId, sessionTitle, snapshot: snap, mergeQueue, ciRemediations }) => {
+                      const totalTasks = snap.tasks.length;
+                      const doneTasks = snap.tasks.filter((t) => t.status === 'completed').length;
+                      const specStatus = snap.run.spec_review_status || 'pending';
+                      const qualityStatus = snap.run.quality_review_status || 'pending';
+                      const queuedCount = mergeQueue.filter((q) => q.status === 'queued').length;
+                      const conflictCount = mergeQueue.filter(
+                        (q) => q.status === 'conflict' || q.status === 'failed',
+                      ).length;
+                      const latestCi = ciRemediations[ciRemediations.length - 1];
+                      return (
+                        <div key={`${sessionId}:${snap.run.id}`} className={styles.rowCard} data-kind="teamwork">
+                          <AgentPortrait
+                            seed={`${snap.run.goal || sessionTitle} architect ${snap.run.id}`}
+                            size={28}
+                            status={teamworkPortraitStatus(snap.run.status)}
+                          />
+                          <div className={styles.rowMain}>
+                            <div className={styles.rowTitleLine}>
+                              <StatusBadge tone={teamworkTone(snap.run.status)} label={snap.run.status} />
+                              <span className={styles.rowTitle}>{snap.run.goal || snap.run.id}</span>
+                              {snap.run.topology ? <StatusBadge tone="info" label={snap.run.topology} /> : null}
+                              <StatusBadge
+                                tone={specStatus === 'passed' ? 'ok' : specStatus === 'failed' ? 'err' : 'idle'}
+                                label={`spec:${specStatus}`}
+                              />
+                              <StatusBadge
+                                tone={qualityStatus === 'passed' ? 'ok' : qualityStatus === 'failed' ? 'err' : 'idle'}
+                                label={`quality:${qualityStatus}`}
+                              />
+                            </div>
+                            <span className={styles.rowDetail}>
+                              {sessionTitle} · {snap.members.length} members (
+                              {snap.members
+                                .map(
+                                  (m) =>
+                                    `${m.name}:${m.ephemeral !== false && !m.person_id ? 'Ephemeral' : 'Persistent'}`,
+                                )
+                                .join(', ') || 'none'}
+                              ) · {doneTasks}/{totalTasks} tasks complete
+                              {mergeQueue.length > 0
+                                ? ` · Refinery: ${mergeQueue.length} (${queuedCount} queued${conflictCount > 0 ? `, ${conflictCount} conflict` : ''})`
+                                : ''}
+                              {latestCi
+                                ? ` · CI remediation: ${latestCi.attempt}/${latestCi.max_attempts} (${latestCi.status})`
+                                : ''}
+                            </span>
+                            {mergeQueue.map((entry) => (
+                              <span key={entry.id} className={styles.rowDetail}>
+                                Queue #{entry.position}: {entry.branch} [{entry.status}]
+                                {entry.conflict_detail ? ` — ${entry.conflict_detail}` : ''}
+                              </span>
+                            ))}
+                          </div>
+                          <div className={styles.rowActions}>
+                            {queuedCount > 0 ? (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                busy={busyRefineryTeamId === snap.run.id}
+                                busyLabel="Merging…"
+                                onClick={() => void handleProcessRefinery(sessionId, snap.run.id)}
+                              >
+                                Process Queue
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => navigate(href('/focus', { thread: sessionId }))}
+                            >
+                              Inspect
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Panel>
+            </div>
+
+            {/* Secondary right column: Goals, Worktrees, Provider Health */}
+            <div className={styles.column}>
+              <Panel title="Goals" meta="Admitted goals from /v1/goals">
+                {goals.length === 0 ? (
+                  <p className={styles.emptyNote}>No goals admitted on this Veasel runtime yet.</p>
+                ) : (
+                  <div className={styles.list}>
+                    {goals.map((goal) => (
+                      <div key={goal.id} className={styles.rowCard}>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <StatusBadge tone={goalTone(goal.status)} label={goal.status} />
+                            <span className={styles.rowTitle}>{goal.title}</span>
+                          </div>
+                          <span className={styles.rowDetail}>
+                            {goal.completedTaskCount}/{goal.taskCount} tasks
+                            {goal.delivery_mode ? ` · ${goal.delivery_mode}` : ''}
+                            {goal.deadline ? ` · due ${goal.deadline}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Panel>
+
+              <Panel title="Git Worktrees" meta="Live worktrees discovered across session repositories">
+                {worktrees.length === 0 ? (
+                  <p className={styles.emptyNote}>No Git worktrees reported for active session directories.</p>
+                ) : (
+                  <div className={styles.list}>
+                    {worktrees.map((wt) => (
+                      <div key={wt.path} className={styles.rowCard}>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <span className={styles.rowTitle}>{wt.branch || '(detached)'}</span>
+                            {wt.is_main ? <StatusBadge tone="info" label="main" /> : null}
+                            {wt.locked ? <StatusBadge tone="warn" label="locked" /> : null}
+                            {wt.missing ? <StatusBadge tone="err" label="missing" /> : null}
+                          </div>
+                          <span className={styles.rowDetail} title={wt.path}>
+                            {wt.head ? `${wt.head.slice(0, 8)} · ` : ''}
+                            {wt.path}
+                          </span>
+                        </div>
+                        <div className={styles.rowActions}>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => navigate(href('/code', { session: wt.sessionId }))}
+                          >
+                            Code
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Panel>
+
+              <Panel
+                title="Bounded Continuous Loops"
+                meta="SQLite-leased scheduled monitors with single-writer fencing and missed-window budgets"
+                actions={
+                  <Button size="sm" variant="ghost" onClick={() => navigate(href('/studios'))}>
+                    Studios &amp; Doctor
+                  </Button>
+                }
+              >
+                {continuousLoops.length === 0 ? (
+                  <p className={styles.emptyNote}>No continuous studio loops registered for this workspace yet.</p>
+                ) : (
+                  <div className={styles.list}>
+                    {continuousLoops.map((loop) => {
+                      const busy = busyLoopId === loop.id;
+                      const paused = loop.status === 'paused';
+                      return (
+                        <div key={loop.id} className={styles.rowCard}>
+                          <div className={styles.rowMain}>
+                            <div className={styles.rowTitleLine}>
+                              <StatusBadge
+                                tone={
+                                  paused ? 'warn' : loop.status === 'failed' || loop.status === 'fenced' ? 'err' : 'ok'
+                                }
+                                label={paused ? 'Paused' : loop.status || 'Active'}
+                              />
+                              <span className={styles.rowTitle}>{loop.name}</span>
+                              <span className={styles.rowMeta}>{loop.cadence}</span>
+                            </div>
+                            <span className={styles.rowDetail}>
+                              Token #{loop.fencing_token} · missed {loop.missed_windows}
+                              {loop.last_error ? ` · ${loop.last_error}` : ''}
+                            </span>
+                          </div>
+                          <div className={styles.rowActions}>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy || !client}
+                              onClick={() => void handleLoopAction(loop, 'tick')}
+                            >
+                              Tick
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={busy || !client}
+                              onClick={() => void handleLoopAction(loop, paused ? 'resume' : 'pause')}
+                            >
+                              {paused ? 'Resume' : 'Pause'}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Panel>
+
+              <Panel
+                title="Mobile Companion Pairing"
+                meta={`${pairedDevices.filter((d) => !d.revoked).length} active device(s)`}
+                actions={
+                  <Button size="sm" variant="primary" disabled={!client} onClick={() => void handleCreateMobilePair()}>
+                    Generate Pair Code
+                  </Button>
+                }
+              >
+                {pairError ? <p className={styles.emptyNote}>{pairError}</p> : null}
+                {pairCode ? (
+                  <div className={styles.rowCard} role="status">
+                    <div className={styles.rowMain}>
+                      <span className={styles.rowTitle}>Pairing Code: {pairCode.code}</span>
                       <span className={styles.rowDetail}>
-                        {provider.protocol}
-                        {provider.version ? ` · ${provider.version}` : ''}
-                        {provider.launch_reason ? ` · ${provider.launch_reason}` : ''}
+                        Expires {formatShortTime(pairCode.expires_at)} · {pairCode.pair_url}
                       </span>
                     </div>
                   </div>
-                ))}
-                {directProviders.map((dp) => (
-                  <div key={`api:${dp.provider}`} className={styles.rowCard}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge
-                          tone={dp.configured ? 'ok' : 'idle'}
-                          label={dp.configured ? 'API ready' : 'Unconfigured'}
-                        />
-                        <span className={styles.rowTitle}>{dp.provider}</span>
-                        {dp.isDefault ? <StatusBadge tone="info" label="default" /> : null}
+                ) : null}
+                {pairedDevices.length === 0 ? (
+                  <p className={styles.emptyNote}>
+                    No mobile companions paired yet. Start serve with --pair-qr and generate a pairing code to triage on
+                    LAN.
+                  </p>
+                ) : (
+                  <div className={styles.list}>
+                    {pairedDevices.map((dev) => (
+                      <div key={dev.id} className={styles.rowCard}>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <StatusBadge
+                              tone={dev.revoked ? 'idle' : 'ok'}
+                              label={dev.revoked ? 'Revoked' : 'Paired'}
+                            />
+                            <span className={styles.rowTitle}>{dev.device_name || dev.id}</span>
+                            <span className={styles.mono}>{dev.platform}</span>
+                          </div>
+                          <span className={styles.rowDetail}>Last seen {formatShortTime(dev.last_seen)}</span>
+                        </div>
+                        {!dev.revoked ? (
+                          <div className={styles.rowActions}>
+                            <Button size="sm" variant="danger" onClick={() => void handleRevokeDevice(dev.id)}>
+                              Revoke
+                            </Button>
+                          </div>
+                        ) : null}
                       </div>
-                      {dp.model ? <span className={styles.rowDetail}>{dp.model}</span> : null}
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-          </Panel>
-        </div>
-      </div>
+                )}
+              </Panel>
+
+              <Panel
+                title="Provider Health"
+                meta="Installed CLI harnesses & configured direct-API providers"
+                actions={
+                  <Button size="sm" variant="ghost" onClick={() => navigate(href('/providers'))}>
+                    Configure
+                  </Button>
+                }
+              >
+                {cliProviders.length === 0 && directProviders.length === 0 ? (
+                  <p className={styles.emptyNote}>Waiting for provider inventory from the backend.</p>
+                ) : (
+                  <div className={styles.list}>
+                    {cliProviders.map((provider) => (
+                      <div key={`cli:${provider.id}`} className={styles.rowCard}>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <StatusBadge
+                              tone={provider.installed ? providerAuthTone(provider.auth_state) : 'idle'}
+                              label={provider.installed ? authStatusLabel(provider.auth_state) : 'Not installed'}
+                            />
+                            <span className={styles.rowTitle}>{provider.name}</span>
+                          </div>
+                          <span className={styles.rowDetail}>
+                            {provider.protocol}
+                            {provider.version ? ` · ${provider.version}` : ''}
+                            {provider.launch_reason ? ` · ${provider.launch_reason}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                    {directProviders.map((dp) => (
+                      <div key={`api:${dp.provider}`} className={styles.rowCard}>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <StatusBadge
+                              tone={dp.configured ? 'ok' : 'idle'}
+                              label={dp.configured ? 'API ready' : 'Unconfigured'}
+                            />
+                            <span className={styles.rowTitle}>{dp.provider}</span>
+                            {dp.isDefault ? <StatusBadge tone="info" label="default" /> : null}
+                          </div>
+                          {dp.model ? <span className={styles.rowDetail}>{dp.model}</span> : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Panel>
+            </div>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }

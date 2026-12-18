@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router';
 import {
   assistantKeys,
@@ -12,14 +12,19 @@ import {
   useSyncAssistantManifest,
 } from '../../data/assistant';
 import { useBackend } from '../../data/backend';
+import { useOptionalFocusStore } from '../../data/focus';
+import { useUniversalProjects } from '../../data/unified';
+import type { FocusThread } from '../../types/focus';
 import {
   errorMessage,
   isAssistantTurnAccepted,
   type AssistantActivityEntry,
+  type UniversalProject,
   type VeaselAssistantState,
 } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
-import { Button, LoadingState, StatusBadge, VectorIcon } from '../../ui';
+import { Button, StatusBadge, VectorIcon } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import { Markdown } from '../focus/Markdown';
 import styles from './assistant.module.css';
 
@@ -72,6 +77,160 @@ function toolDisplayName(entry: AssistantActivityEntry): string {
   return title || entry.event_kind || 'tool';
 }
 
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setCopied(false);
+      }, 1_500);
+    } catch {
+      // Ignore clipboard failure in restricted test/browser contexts.
+    }
+  };
+
+  return (
+    <button type="button" className={styles.copyBtn} aria-label={label} onClick={() => void handleCopy()}>
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  );
+}
+
+const EMPTY_FOCUS_THREADS: readonly FocusThread[] = [];
+
+type MessageSegment = { kind: 'markdown'; text: string } | { kind: 'code'; lang: string; text: string };
+
+function splitCodeBlocks(content: string): MessageSegment[] {
+  const lines = content.replace(/\r\n?/g, '\n').split('\n');
+  const segments: MessageSegment[] = [];
+  let mdBuffer: string[] = [];
+  let i = 0;
+
+  const flushMd = () => {
+    const joined = mdBuffer.join('\n').trim();
+    if (joined) segments.push({ kind: 'markdown', text: joined });
+    mdBuffer = [];
+  };
+
+  while (i < lines.length) {
+    const line = lines[i] ?? '';
+    const fence = /^\s*(```|~~~)\s*([\w+#.-]*)/.exec(line);
+    if (fence) {
+      flushMd();
+      const marker = fence[1] ?? '```';
+      const lang = fence[2] ?? '';
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !(lines[i] ?? '').trimStart().startsWith(marker)) {
+        codeLines.push(lines[i] ?? '');
+        i += 1;
+      }
+      i += 1;
+      segments.push({ kind: 'code', lang, text: codeLines.join('\n') });
+      continue;
+    }
+    mdBuffer.push(line);
+    i += 1;
+  }
+  flushMd();
+  return segments;
+}
+
+function AssistantMessageBody({ content }: { content: string }) {
+  const segments = useMemo(() => splitCodeBlocks(content), [content]);
+  if (!segments.some((seg) => seg.kind === 'code')) {
+    return <Markdown source={content} />;
+  }
+  return (
+    <>
+      {segments.map((seg, idx) =>
+        seg.kind === 'code' ? (
+          <div key={idx} className={styles.codeBlockWrap}>
+            <div className={styles.codeBlockHeader}>
+              <span>{seg.lang || 'code'}</span>
+              <CopyButton text={seg.text} label={`Copy ${seg.lang || 'code'} block`} />
+            </div>
+            <pre className={styles.codeBlockPre}>
+              <code>{seg.text}</code>
+            </pre>
+          </div>
+        ) : (
+          <Markdown key={idx} source={seg.text} />
+        ),
+      )}
+    </>
+  );
+}
+
+interface DeepLinkTarget {
+  key: string;
+  kind: 'project' | 'session';
+  id: string;
+  label: string;
+}
+
+function extractDeepLinks(
+  content: string,
+  projects: readonly UniversalProject[],
+  threadIds: ReadonlySet<string>,
+): DeepLinkTarget[] {
+  const out: DeepLinkTarget[] = [];
+  const seen = new Set<string>();
+  const lower = content.toLowerCase();
+
+  for (const proj of projects) {
+    const id = proj.id || proj.name;
+    if (!id) continue;
+    const idMatch =
+      id.length >= 3 && new RegExp(`\\b${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(content);
+    const nameMatch = proj.name.length >= 3 && lower.includes(proj.name.toLowerCase());
+    if (idMatch || nameMatch) {
+      const key = `project:${id}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ key, kind: 'project', id, label: `Open project: ${proj.name || id}` });
+      }
+    }
+  }
+
+  for (const match of content.matchAll(/\b(sess(?:ion)?[-_][a-zA-Z0-9_-]{3,})\b/g)) {
+    const sid = match[1];
+    if (!sid) continue;
+    const key = `session:${sid}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ key, kind: 'session', id: sid, label: `Open session: ${sid}` });
+    }
+  }
+
+  for (const tid of threadIds) {
+    if (tid.length >= 4 && content.includes(tid)) {
+      const key = `session:${tid}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ key, kind: 'session', id: tid, label: `Open session: ${tid}` });
+      }
+    }
+  }
+
+  return out.slice(0, 4);
+}
+
 export function AssistantStateChips({ state }: { state: VeaselAssistantState | undefined }) {
   if (!state) return null;
   const manifestInfo = manifestChipInfo(state);
@@ -101,17 +260,31 @@ export function AssistantWorkspace({
   externalNotice,
   onClearExternalNotice,
   autoFocusInput = false,
+  onAfterNavigate,
 }: {
   draft: string;
   onDraftChange: (value: string) => void;
   externalNotice?: NoticeBanner | null;
   onClearExternalNotice?: () => void;
   autoFocusInput?: boolean;
+  onAfterNavigate?: () => void;
 }) {
   const { client } = useBackend();
+  const navigate = useNavigate();
+  const { setContext, href } = useSessionContext();
+  const focusStore = useOptionalFocusStore();
   const queryClient = useQueryClient();
   const sessionQuery = useAssistantSession();
   const stateQuery = useAssistantState();
+  const projectsQuery = useUniversalProjects('', { enabled: typeof client?.projects === 'function' });
+  const knownProjects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
+  const subscribeFocus = useCallback(
+    (onStoreChange: () => void) => (focusStore ? focusStore.subscribe(onStoreChange) : () => {}),
+    [focusStore],
+  );
+  const getFocusThreads = useCallback(() => (focusStore ? focusStore.getThreads() : EMPTY_FOCUS_THREADS), [focusStore]);
+  const focusThreads = useSyncExternalStore(subscribeFocus, getFocusThreads, getFocusThreads);
+  const knownThreadIds = useMemo(() => new Set(focusThreads.map((t) => t.id)), [focusThreads]);
   const session = sessionQuery.data?.session;
   const state = stateQuery.data?.state ?? sessionQuery.data?.state;
   const messages = sessionQuery.data?.messages ?? [];
@@ -385,7 +558,11 @@ export function AssistantWorkspace({
       ) : null}
 
       <div className={styles.timeline} aria-label="Assistant conversation">
-        {sessionQuery.isPending ? <LoadingState label="Loading Veasel Management Assistant" /> : null}
+        {sessionQuery.isPending ? (
+          <div role="status" aria-label="Loading Veasel Management Assistant">
+            <Skeleton variant="card" height={72} label="Loading Veasel Management Assistant" />
+          </div>
+        ) : null}
         {sessionQuery.isError ? (
           <div className={styles.statusBanner} data-tone="err" role="alert">
             <span>{errorMessage(sessionQuery.error)}</span>
@@ -406,15 +583,48 @@ export function AssistantWorkspace({
           </div>
         ) : null}
 
-        {messages.map((msg) => (
-          <article key={msg.id} className={styles.message} data-role={msg.role}>
-            <div className={styles.messageMeta}>
-              <span>{msg.role === 'user' ? 'You' : 'Veasel Assistant'}</span>
-              {msg.created_at ? <time dateTime={msg.created_at}>{msg.created_at}</time> : null}
-            </div>
-            {msg.role === 'user' ? <p className={styles.userText}>{msg.content}</p> : <Markdown source={msg.content} />}
-          </article>
-        ))}
+        {messages.map((msg) => {
+          const links = msg.role === 'assistant' ? extractDeepLinks(msg.content, knownProjects, knownThreadIds) : [];
+          return (
+            <article key={msg.id} className={styles.message} data-role={msg.role}>
+              <div className={styles.messageMeta}>
+                <span>{msg.role === 'user' ? 'You' : 'Veasel Assistant'}</span>
+                <span className={styles.messageMetaActions}>
+                  {msg.created_at ? <time dateTime={msg.created_at}>{msg.created_at}</time> : null}
+                  {msg.role === 'assistant' ? <CopyButton text={msg.content} label="Copy assistant reply" /> : null}
+                </span>
+              </div>
+              {msg.role === 'user' ? (
+                <p className={styles.userText}>{msg.content}</p>
+              ) : (
+                <AssistantMessageBody content={msg.content} />
+              )}
+              {links.length > 0 ? (
+                <div className={styles.deepLinkRow} aria-label="Detected deep links">
+                  {links.map((link) => (
+                    <button
+                      key={link.key}
+                      type="button"
+                      className={styles.deepLinkChip}
+                      onClick={() => {
+                        if (link.kind === 'project') {
+                          setContext({ project: link.id });
+                          onAfterNavigate?.();
+                          navigate(href(`/projects/${encodeURIComponent(link.id)}`, { project: link.id }));
+                        } else {
+                          onAfterNavigate?.();
+                          navigate(href('/focus', { thread: link.id }));
+                        }
+                      }}
+                    >
+                      {link.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </article>
+          );
+        })}
 
         {optimisticUserPrompt && !messages.some((m) => m.role === 'user' && m.content === optimisticUserPrompt) ? (
           <article className={styles.message} data-role="user">
@@ -442,17 +652,22 @@ export function AssistantWorkspace({
         {toolReceipts.length > 0 ? (
           <section className={styles.toolReceipts} aria-label="Tool execution receipts">
             <p className={styles.toolReceiptsTitle}>Tool Execution Receipts ({toolReceipts.length})</p>
-            {toolReceipts.map((entry) => (
-              <details key={entry.id} className={styles.toolReceipt}>
-                <summary className={styles.toolReceiptSummary}>
-                  <span>{toolDisplayName(entry)}</span>
-                  <span>{entry.created_at}</span>
-                </summary>
-                <pre className={styles.toolReceiptDetail}>
-                  {entry.detail || entry.summary || entry.detail_json || '(no detail)'}
-                </pre>
-              </details>
-            ))}
+            {toolReceipts.map((entry) => {
+              const receiptText = entry.detail || entry.summary || entry.detail_json || '(no detail)';
+              return (
+                <details key={entry.id} className={styles.toolReceipt}>
+                  <summary className={styles.toolReceiptSummary}>
+                    <span>{toolDisplayName(entry)}</span>
+                    <span>{entry.created_at}</span>
+                  </summary>
+                  <div className={styles.toolReceiptHeader}>
+                    <span className={styles.sideItemMono}>{entry.event_kind}</span>
+                    <CopyButton text={receiptText} label={`Copy receipt ${toolDisplayName(entry)}`} />
+                  </div>
+                  <pre className={styles.toolReceiptDetail}>{receiptText}</pre>
+                </details>
+              );
+            })}
           </section>
         ) : null}
 
@@ -620,6 +835,7 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
           externalNotice={headerNotice}
           onClearExternalNotice={() => setHeaderNotice(null)}
           autoFocusInput
+          onAfterNavigate={onClose}
         />
       </aside>
     </div>

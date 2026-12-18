@@ -29,6 +29,8 @@ export type LiveSlashAction =
   | { kind: "export" }
   | { kind: "session-list" }
   | { kind: "fork" }
+  | { kind: "steer"; directive: string }
+  | { kind: "board"; projectId?: string }
   | { kind: "plugins"; filter: string }
   | { kind: "plugin-add"; path?: string; replace: boolean }
   | { kind: "plugin-remove"; name: string }
@@ -333,6 +335,14 @@ export function resolveLiveSlash(input: string, context?: LiveSlashContext): Liv
   if (content === "/export" || content.startsWith("/export ")) return { kind: "export" }
   if (content === "/sessions" || content === "/session") return { kind: "session-list" }
   if (content === "/fork") return { kind: "fork" }
+  if (content === "/steer" || content.startsWith("/steer ")) {
+    const directive = content === "/steer" ? "" : content.slice("/steer ".length).trim()
+    return { kind: "steer", directive }
+  }
+  if (content === "/board" || content.startsWith("/board ")) {
+    const projectId = content === "/board" ? undefined : content.slice("/board ".length).trim() || undefined
+    return { kind: "board", projectId }
+  }
 
   if (knownSlashName(content)) {
     return { kind: "unsupported", command: content }

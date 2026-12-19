@@ -328,7 +328,9 @@ describe('SessionChanges quick actions', () => {
 
     // Send remaining note to Focus composer draft
     await user.click(screen.getByRole('button', { name: 'Send 1 review note to agent' }));
-    expect(store.getDraft('th_ann_1')).toBe('Review notes from diff:\n\nFile: src/math.ts\n- Line 2: Check overflow and NaN');
+    expect(store.getDraft('th_ann_1')).toBe(
+      'Review notes from diff:\n\nFile: src/math.ts\n- Line 2: Check overflow and NaN',
+    );
     expect(screen.queryByRole('region', { name: 'Diff review notes' })).not.toBeInTheDocument();
 
     // Add and Clear

@@ -134,7 +134,7 @@ export function settingsFooterHint(step: number, endpoint: boolean, budget: bool
   return parts.join(" · ")
 }
 
-// j/k, Home/End, and Pg for provider and model pickers — same edge behavior as
+// j/k, Home/End, and Pg for provider and model pickers (same edge behavior as
 // the home session list so operators transfer muscle memory.
 export function moveSettingsListIndex(
   index: number,
@@ -162,7 +162,7 @@ export function formatSettingsListStatus(
 ): string {
   if (count <= 0) return `● ${label}  ·  none`
   const index = Math.min(Math.max(0, selected), count - 1)
-  // "focus" — single-select highlight index (not multi-select "selected").
+  // "focus": single-select highlight index (not multi-select "selected").
   return `● ${label}  ·  focus ${index + 1} of ${count}`
 }
 

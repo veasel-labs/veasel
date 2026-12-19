@@ -19,7 +19,7 @@ export type SessionTabsProps = {
   onNew?: () => void
 }
 
-/** Compact 1-row borderless session tab strip — switch without leaving the session chrome. */
+/** Compact 1-row borderless session tab strip: switch without leaving the session chrome. */
 export function SessionTabs(props: SessionTabsProps) {
   const colors = useSolidTheme()
   const dimensions = useTerminalDimensions()

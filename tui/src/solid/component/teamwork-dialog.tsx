@@ -510,7 +510,7 @@ export function TeamworkInterviewDialog(props: TeamworkInterviewDialogProps) {
         <Show when={snapshot().interview.error}>
           {(err) => (
             <text fg={colors.statusError} wrapMode="word" flexShrink={0}>
-              ▲ {err()} — use [Ctrl+S] Skip & Launch or [Esc] Close.
+              ▲ {err()} - use [Ctrl+S] Skip & Launch or [Esc] Close.
             </text>
           )}
         </Show>
@@ -534,7 +534,7 @@ export function TeamworkInterviewDialog(props: TeamworkInterviewDialogProps) {
             <box width="100%" flexDirection="column" gap={1}>
               <Show when={snapshot().interview.ready_to_launch}>
                 <text fg={colors.statusOk}>
-                  ● Scoping brief is ready — press Enter or Ctrl+L to Launch Team.
+                  ● Scoping brief is ready; press Enter or Ctrl+L to Launch Team.
                 </text>
               </Show>
               <For each={questions()}>

@@ -1,13 +1,16 @@
 import { DESTINATIONS, type DestinationPath } from './destinations';
 
-export type CommandGroup = 'Go' | 'Session' | 'Appearance' | 'Help';
-export type CommandMode = 'all' | 'actions' | 'threads';
+export type CommandGroup = 'Go' | 'Session' | 'Files' | 'Fleet' | 'Appearance' | 'Help';
+export type CommandMode = 'all' | 'actions' | 'threads' | 'files' | 'fleets';
 
 export type PaletteAction =
   | { type: 'navigate'; path: DestinationPath }
   | { type: 'toggle-assistant' }
   | { type: 'toggle-world-focus' }
   | { type: 'focus-thread'; threadId: string }
+  | { type: 'open-file'; path: string }
+  | { type: 'launch-fleet'; fleetId: string }
+  | { type: 'inspect-node'; nodeId: string }
   | {
       type: 'world-jump';
       target: 'world-memory' | 'world-projects' | 'world-terminal' | 'world-attention';
@@ -20,6 +23,7 @@ export type PaletteAction =
   | { type: 'code-quick-open' }
   | { type: 'toggle-focus-rail' }
   | { type: 'cycle-chat-width' }
+  | { type: 'toggle-density' }
   | { type: 'toggle-diff-scheme' }
   | { type: 'toggle-contrast' }
   | { type: 'toggle-sound' }
@@ -212,6 +216,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     action: { type: 'cycle-chat-width' },
   },
   {
+    id: 'appearance:density-toggle',
+    group: 'Appearance',
+    title: 'Toggle interface density (Comfortable / Compact)',
+    hint: 'Scale row height (32px vs 28px) and panel spacing',
+    keys: ['Alt', 'Shift', 'D'],
+    keywords: ['density', 'compact', 'comfortable', 'spacing', 'rows'],
+    action: { type: 'toggle-density' },
+  },
+  {
     id: 'appearance:diff-blue-orange',
     group: 'Appearance',
     title: 'Toggle colorblind diff palette (Blue / Orange)',
@@ -250,6 +263,7 @@ export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string 
   { keys: ['Ctrl', 'Shift', 'A'], action: 'Toggle Veasel Management Assistant' },
   { keys: ['Alt', 'W'], action: 'Toggle between World and Focus' },
   { keys: ['Alt', 'Shift', 'W'], action: 'Cycle Focus reading width (Standard / Wide / Full)' },
+  { keys: ['Alt', 'Shift', 'D'], action: 'Toggle interface density (Comfortable / Compact)' },
   { keys: ['Ctrl', 'B'], action: 'Toggle Focus thread rail' },
   { keys: ['Alt', '1..9'], action: 'Jump to active Focus thread 1–9' },
   { keys: ['Ctrl', 'Shift', 'T'], action: 'Toggle Chat / Editor and integrated PTY terminal' },
@@ -353,6 +367,12 @@ export function parsePaletteQuery(
   } else if (trimmedStart.startsWith('#')) {
     mode = 'threads';
     body = trimmedStart.slice(1);
+  } else if (trimmedStart.startsWith('/')) {
+    mode = 'files';
+    body = trimmedStart.slice(1);
+  } else if (trimmedStart.startsWith('@')) {
+    mode = 'fleets';
+    body = trimmedStart.slice(1);
   }
   const text = body.trim();
   const terms = text ? text.toLowerCase().split(/\s+/).filter(Boolean) : [];
@@ -361,7 +381,15 @@ export function parsePaletteQuery(
 
 function matchesMode(command: PaletteCommand, mode: CommandMode): boolean {
   if (mode === 'threads') return command.action.type === 'focus-thread';
-  if (mode === 'actions') return command.action.type !== 'focus-thread';
+  if (mode === 'files') return command.action.type === 'open-file' || command.action.type === 'code-quick-open';
+  if (mode === 'fleets') {
+    return (
+      command.action.type === 'launch-fleet' ||
+      command.action.type === 'inspect-node' ||
+      command.id === 'go:/mission-control'
+    );
+  }
+  if (mode === 'actions') return command.action.type !== 'focus-thread' && command.action.type !== 'open-file';
   return true;
 }
 

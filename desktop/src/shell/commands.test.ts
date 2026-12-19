@@ -58,9 +58,13 @@ describe('command palette routes', () => {
         case 'code-quick-open':
         case 'toggle-focus-rail':
         case 'cycle-chat-width':
+        case 'toggle-density':
         case 'toggle-diff-scheme':
         case 'toggle-contrast':
         case 'toggle-sound':
+        case 'open-file':
+        case 'launch-fleet':
+        case 'inspect-node':
           break;
       }
     }
@@ -174,9 +178,11 @@ describe('command palette 2.0 mode filtering, frecency, highlighting, and chords
     },
   ];
 
-  it('parses > actions and # threads prefixes and scopes filterCommands accordingly', () => {
+  it('parses > actions, # threads, / files, and @ fleets prefixes and scopes filterCommands accordingly', () => {
     expect(parsePaletteQuery('> theme')).toEqual({ mode: 'actions', text: 'theme', terms: ['theme'] });
     expect(parsePaletteQuery('# deploy')).toEqual({ mode: 'threads', text: 'deploy', terms: ['deploy'] });
+    expect(parsePaletteQuery('/ shell')).toEqual({ mode: 'files', text: 'shell', terms: ['shell'] });
+    expect(parsePaletteQuery('@ ops')).toEqual({ mode: 'fleets', text: 'ops', terms: ['ops'] });
     expect(parsePaletteQuery('focus', 'all')).toEqual({ mode: 'all', text: 'focus', terms: ['focus'] });
 
     const threadOnly = filterCommands(sampleCommands, '#');

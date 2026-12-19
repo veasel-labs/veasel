@@ -17,8 +17,11 @@ import {
 import type { FocusGitChange } from '../../types/focus';
 import { Button } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
+import { discardSessionGitHunk, readSessionWorkspaceFile, stageSessionGitHunk } from '../code/codeApi';
 import { tokenizeLine } from '../code/syntaxHighlight';
 import { buildSplitDiffRows, parseDiffHunks, resolveSessionFilePath } from './diffFileActions';
+import { computeWordDiffPair, type WordDiffSegment } from './diffWord';
+import { MarkdownPreviewCard } from './MarkdownPreviewCard';
 import styles from './focus.module.css';
 
 function languageFromPath(filePath: string): string {
@@ -65,8 +68,38 @@ function languageFromPath(filePath: string): string {
   }
 }
 
-function HighlightedDiffText({ text, language, isDiffLine }: { text: string; language: string; isDiffLine: boolean }) {
+function HighlightedDiffText({
+  text,
+  language,
+  isDiffLine,
+  wordSegments,
+  changeKind,
+}: {
+  text: string;
+  language: string;
+  isDiffLine: boolean;
+  wordSegments?: readonly WordDiffSegment[];
+  changeKind?: 'added' | 'removed';
+}) {
   if (!text) return null;
+  if (wordSegments && wordSegments.length > 0 && changeKind) {
+    const hasPrefix = text.startsWith('+') || text.startsWith('-') || text.startsWith(' ');
+    const prefix = hasPrefix ? text.slice(0, 1) : '';
+    return (
+      <>
+        {prefix}
+        {wordSegments.map((seg, idx) =>
+          seg.emphasized ? (
+            <span key={idx} className={styles.diffWordEmph} data-change={changeKind}>
+              {seg.text}
+            </span>
+          ) : (
+            <span key={idx}>{seg.text}</span>
+          ),
+        )}
+      </>
+    );
+  }
   if (!isDiffLine || language === 'Plain Text') {
     return <>{text}</>;
   }
@@ -84,6 +117,36 @@ function HighlightedDiffText({ text, language, isDiffLine }: { text: string; lan
       ))}
     </>
   );
+}
+
+function stripDiffPrefix(text: string): string {
+  return text.startsWith('+') || text.startsWith('-') || text.startsWith(' ') ? text.slice(1) : text;
+}
+
+function isWhitespaceOnlyChangePair(removedText: string, addedText: string): boolean {
+  return stripDiffPrefix(removedText).replace(/\s+/g, '') === stripDiffPrefix(addedText).replace(/\s+/g, '');
+}
+
+function filterWhitespaceOnlyLines(diff: string): string {
+  const lines = diff.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const next = lines[i + 1] ?? '';
+    if (
+      line.startsWith('-') &&
+      !line.startsWith('---') &&
+      next.startsWith('+') &&
+      !next.startsWith('+++') &&
+      isWhitespaceOnlyChangePair(line, next)
+    ) {
+      out.push(` ${stripDiffPrefix(next)}`);
+      i += 1;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -188,17 +251,38 @@ export function DiffLines({
   path,
   diff,
   selectedLine,
+  wrapLines = false,
+  hideWhitespace = false,
   onSelectLine,
 }: {
   path: string;
   diff: string;
   selectedLine?: SelectedDiffLine | null;
+  wrapLines?: boolean;
+  hideWhitespace?: boolean;
   onSelectLine?: (line: SelectedDiffLine) => void;
 }) {
-  const lines = useMemo(() => buildUnifiedLineMeta(diff), [diff]);
+  const effectiveDiff = useMemo(
+    () => (hideWhitespace ? filterWhitespaceOnlyLines(diff) : diff),
+    [diff, hideWhitespace],
+  );
+  const lines = useMemo(() => buildUnifiedLineMeta(effectiveDiff), [effectiveDiff]);
+  const wordSegmentsByIndex = useMemo(() => {
+    const map = new Map<number, { segments: readonly WordDiffSegment[]; kind: 'added' | 'removed' }>();
+    for (let i = 0; i < lines.length - 1; i += 1) {
+      const curr = lines[i];
+      const next = lines[i + 1];
+      if (curr?.change === 'removed' && next?.change === 'added') {
+        const pair = computeWordDiffPair(stripDiffPrefix(curr.text), stripDiffPrefix(next.text));
+        map.set(curr.index, { segments: pair.removed, kind: 'removed' });
+        map.set(next.index, { segments: pair.added, kind: 'added' });
+      }
+    }
+    return map;
+  }, [lines]);
   const language = useMemo(() => languageFromPath(path), [path]);
   return (
-    <pre className={styles.diffPreview} aria-label={`Changes to ${path}`}>
+    <pre className={styles.diffPreview} data-wrap={wrapLines || undefined} aria-label={`Changes to ${path}`}>
       {lines.map((entry) => {
         const active =
           selectedLine !== null &&
@@ -207,6 +291,7 @@ export function DiffLines({
           selectedLine.line === entry.lineNumber &&
           selectedLine.preview === entry.text;
         const isCodeLine = !entry.isHeader;
+        const wordInfo = wordSegmentsByIndex.get(entry.index);
         return onSelectLine ? (
           <div
             key={entry.index}
@@ -236,12 +321,24 @@ export function DiffLines({
               {entry.isHeader ? '' : entry.lineNumber}
             </button>
             <span className={styles.diffLineCode}>
-              <HighlightedDiffText text={entry.text} language={language} isDiffLine={isCodeLine} />
+              <HighlightedDiffText
+                text={entry.text}
+                language={language}
+                isDiffLine={isCodeLine}
+                wordSegments={wordInfo?.segments}
+                changeKind={wordInfo?.kind}
+              />
             </span>
           </div>
         ) : (
           <span key={entry.index} data-change={entry.change}>
-            <HighlightedDiffText text={`${entry.text}\n`} language={language} isDiffLine={isCodeLine} />
+            <HighlightedDiffText
+              text={`${entry.text}\n`}
+              language={language}
+              isDiffLine={isCodeLine}
+              wordSegments={wordInfo?.segments}
+              changeKind={wordInfo?.kind}
+            />
           </span>
         );
       })}
@@ -253,20 +350,32 @@ function SplitDiffPreview({
   path,
   diff,
   selectedLine,
+  wrapLines = false,
+  hideWhitespace = false,
   onSelectLine,
 }: {
   path: string;
   diff: string;
   selectedLine?: SelectedDiffLine | null;
+  wrapLines?: boolean;
+  hideWhitespace?: boolean;
   onSelectLine?: (line: SelectedDiffLine) => void;
 }) {
-  const rows = useMemo(() => buildSplitDiffRows(diff), [diff]);
-  const hunks = useMemo(() => parseDiffHunks(diff), [diff]);
+  const effectiveDiff = useMemo(
+    () => (hideWhitespace ? filterWhitespaceOnlyLines(diff) : diff),
+    [diff, hideWhitespace],
+  );
+  const rows = useMemo(() => buildSplitDiffRows(effectiveDiff), [effectiveDiff]);
+  const hunks = useMemo(() => parseDiffHunks(effectiveDiff), [effectiveDiff]);
   const language = useMemo(() => languageFromPath(path), [path]);
-  let currentHunk = hunks[0]?.patchText ?? diff;
+  let currentHunk = hunks[0]?.patchText ?? effectiveDiff;
   return (
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable diff region must be keyboard-reachable
-    <div className={styles.splitDiff} role="region" aria-label={`Changes to ${path}`} tabIndex={0}>
+    <div
+      className={styles.splitDiff}
+      data-wrap={wrapLines || undefined}
+      role="region"
+      aria-label={`Changes to ${path}`}
+    >
       {rows.map((row, index) => {
         if (row.kind === 'hunk') {
           currentHunk = hunks.find((h) => h.header === row.header)?.patchText ?? row.header ?? currentHunk;
@@ -279,6 +388,10 @@ function SplitDiffPreview({
         const hunkPatch = currentHunk;
         const leftLineNum = row.left?.oldLine ?? row.left?.newLine ?? index + 1;
         const rightLineNum = row.right?.newLine ?? row.right?.oldLine ?? index + 1;
+        const wordPair =
+          row.left?.kind === 'removed' && row.right?.kind === 'added'
+            ? computeWordDiffPair(stripDiffPrefix(row.left.text), stripDiffPrefix(row.right.text))
+            : null;
         const leftSelected =
           Boolean(selectedLine) &&
           selectedLine?.path === path &&
@@ -313,14 +426,26 @@ function SplitDiffPreview({
                   {row.left.oldLine ?? ''}
                 </button>
                 <code>
-                  <HighlightedDiffText text={row.left.text} language={language} isDiffLine />
+                  <HighlightedDiffText
+                    text={row.left.text}
+                    language={language}
+                    isDiffLine
+                    wordSegments={wordPair?.removed}
+                    changeKind={wordPair ? 'removed' : undefined}
+                  />
                 </code>
               </div>
             ) : (
               <div className={styles.splitDiffCell} data-change={row.left?.kind}>
                 <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
                 <code>
-                  <HighlightedDiffText text={row.left?.text ?? ''} language={language} isDiffLine />
+                  <HighlightedDiffText
+                    text={row.left?.text ?? ''}
+                    language={language}
+                    isDiffLine
+                    wordSegments={wordPair?.removed}
+                    changeKind={wordPair ? 'removed' : undefined}
+                  />
                 </code>
               </div>
             )}
@@ -346,14 +471,26 @@ function SplitDiffPreview({
                   {row.right.newLine ?? ''}
                 </button>
                 <code>
-                  <HighlightedDiffText text={row.right.text} language={language} isDiffLine />
+                  <HighlightedDiffText
+                    text={row.right.text}
+                    language={language}
+                    isDiffLine
+                    wordSegments={wordPair?.added}
+                    changeKind={wordPair ? 'added' : undefined}
+                  />
                 </code>
               </div>
             ) : (
               <div className={styles.splitDiffCell} data-change={row.right?.kind}>
                 <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>
                 <code>
-                  <HighlightedDiffText text={row.right?.text ?? ''} language={language} isDiffLine />
+                  <HighlightedDiffText
+                    text={row.right?.text ?? ''}
+                    language={language}
+                    isDiffLine
+                    wordSegments={wordPair?.added}
+                    changeKind={wordPair ? 'added' : undefined}
+                  />
                 </code>
               </div>
             )}
@@ -373,10 +510,12 @@ export function SessionChanges({
   threadId,
   threadCwd,
   projectId,
+  onDiffLayoutChange,
 }: {
   threadId: string;
   threadCwd?: string;
   projectId?: string | null;
+  onDiffLayoutChange?: (layout: 'unified' | 'split') => void;
 }) {
   const bridge = useFocusBridge();
   const queryClient = useQueryClient();
@@ -385,6 +524,11 @@ export function SessionChanges({
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
+  const [wrapLines, setWrapLines] = useState(false);
+  const [hideWhitespace, setHideWhitespace] = useState(false);
+  const [diffScope, setDiffScope] = useState<'working' | 'merge-base'>('working');
+  const [mdMode, setMdMode] = useState<'preview' | 'diff'>('preview');
+  const [hunkBusyIndex, setHunkBusyIndex] = useState<number | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [selectedLine, setSelectedLine] = useState<SelectedDiffLine | null>(null);
   const [commentText, setCommentText] = useState('');
@@ -532,10 +676,14 @@ export function SessionChanges({
       setActionError(err instanceof Error ? err.message : String(err));
     },
   });
+  useEffect(() => {
+    onDiffLayoutChange?.(diffMode);
+  }, [diffMode, onDiffLayoutChange]);
+
   const diff = useQuery({
-    queryKey: ['focus', 'git', threadId, 'diff', active?.path ?? '', active?.staged ?? false],
+    queryKey: ['focus', 'git', threadId, 'diff', active?.path ?? '', active?.staged ?? false, diffScope],
     queryFn: async () => {
-      const result = await bridge?.gitDiff(threadId, active?.path ?? '', active?.staged ?? false);
+      const result = await bridge?.gitDiff(threadId, active?.path ?? '', active?.staged ?? false, diffScope);
       if (!result) throw new Error('Sessions run inside the Veasel Desktop app.');
       if (!result.ok) throw new Error(result.error);
       return result.value;
@@ -547,6 +695,69 @@ export function SessionChanges({
     staleTime: 0,
     retry: false,
   });
+
+  const isMarkdownFile = Boolean(active && /\.(?:md|mdx)$/i.test(active.path));
+  const markdownContentQuery = useQuery({
+    queryKey: ['focus', 'file-preview', threadId, active?.path ?? ''],
+    queryFn: async () => {
+      if (!active?.path) return '';
+      const res = await readSessionWorkspaceFile(threadId, active.path, { editor: false, lsp: false, checked: true });
+      return res.content;
+    },
+    enabled: Boolean(isMarkdownFile && mdMode === 'preview' && active?.path),
+    staleTime: 5_000,
+    retry: false,
+  });
+
+  const markdownFallbackSource = useMemo(() => {
+    const raw = diff.data?.diff ?? '';
+    if (!raw) return '';
+    return raw
+      .split('\n')
+      .filter(
+        (line) =>
+          !line.startsWith('diff ') &&
+          !line.startsWith('index ') &&
+          !line.startsWith('---') &&
+          !line.startsWith('+++') &&
+          !line.startsWith('@@') &&
+          !line.startsWith('-'),
+      )
+      .map((line) => (line.startsWith('+') || line.startsWith(' ') ? line.slice(1) : line))
+      .join('\n');
+  }, [diff.data?.diff]);
+
+  const handleStageOrDiscardHunk = async (action: 'stage' | 'discard', hunkIndex: number, patchText: string) => {
+    if (!active) return;
+    setHunkBusyIndex(hunkIndex);
+    setActionError(null);
+    const fullPatch = patchText.startsWith('--- ')
+      ? patchText
+      : `--- a/${active.path}\n+++ b/${active.path}\n${patchText}\n`;
+    try {
+      if (action === 'stage') {
+        await stageSessionGitHunk(threadId, {
+          path: active.path,
+          staged: !active.staged,
+          hunkIndex,
+          patch: fullPatch,
+        });
+        flashCopied(`${active.staged ? 'Unstaged' : 'Staged'} hunk ${hunkIndex + 1}`);
+      } else {
+        await discardSessionGitHunk(threadId, {
+          path: active.path,
+          hunkIndex,
+          patch: fullPatch,
+        });
+        flashCopied(`Discarded hunk ${hunkIndex + 1}`);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['focus', 'git', threadId] });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : `Unable to ${action} hunk.`);
+    } finally {
+      setHunkBusyIndex(null);
+    }
+  };
 
   const activeFullPath = active ? resolveSessionFilePath(threadCwd, active.path) : null;
   const canOpenExternal = Boolean(activeFullPath && typeof window !== 'undefined' && window.atk?.openPath);
@@ -728,6 +939,41 @@ export function SessionChanges({
               ) : null}
             </div>
             <div className={styles.diffToolbarGroup}>
+              <select
+                aria-label="Diff compare scope"
+                className={styles.compactSelect}
+                value={diffScope}
+                onChange={(event) => setDiffScope(event.target.value as 'working' | 'merge-base')}
+              >
+                <option value="working">Working tree</option>
+                <option value="merge-base">Merge base</option>
+              </select>
+              <Button variant="ghost" size="sm" aria-pressed={wrapLines} onClick={() => setWrapLines((w) => !w)}>
+                Wrap lines
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={hideWhitespace}
+                onClick={() => setHideWhitespace((w) => !w)}
+              >
+                Hide whitespace
+              </Button>
+              {isMarkdownFile ? (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-pressed={mdMode === 'preview'}
+                    onClick={() => setMdMode('preview')}
+                  >
+                    Preview
+                  </Button>
+                  <Button variant="ghost" size="sm" aria-pressed={mdMode === 'diff'} onClick={() => setMdMode('diff')}>
+                    Diff
+                  </Button>
+                </>
+              ) : null}
               <Button
                 variant="ghost"
                 size="sm"
@@ -767,35 +1013,67 @@ export function SessionChanges({
         ) : null}
         {diff.data && active ? (
           <>
-            {diffHunks.length > 0 ? (
-              <div className={styles.hunkBar} aria-label="Diff hunks">
-                {diffHunks.map((hunk) => (
-                  <button
-                    key={hunk.index}
-                    type="button"
-                    className={styles.hunkCopyButton}
-                    onClick={() => copyText(hunk.patchText, `Hunk ${hunk.index + 1}`)}
-                    title={`Copy patch for ${hunk.header}`}
-                  >
-                    Copy hunk {hunk.index + 1}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {diffMode === 'split' && diff.data.diff ? (
-              <SplitDiffPreview
+            {isMarkdownFile && mdMode === 'preview' ? (
+              <MarkdownPreviewCard
                 path={active.path}
-                diff={diff.data.diff}
-                selectedLine={selectedLine}
-                onSelectLine={handleSelectLine}
+                source={markdownContentQuery.data || markdownFallbackSource || '(empty markdown document)'}
               />
             ) : (
-              <DiffLines
-                path={active.path}
-                diff={diff.data.diff || '(no textual changes)'}
-                selectedLine={selectedLine}
-                onSelectLine={handleSelectLine}
-              />
+              <>
+                {diffHunks.length > 0 ? (
+                  <div className={styles.hunkBar} aria-label="Diff hunks">
+                    {diffHunks.map((hunk) => (
+                      <div key={hunk.index} className={styles.hunkActionCluster}>
+                        <button
+                          type="button"
+                          className={styles.hunkCopyButton}
+                          onClick={() => copyText(hunk.patchText, `Hunk ${hunk.index + 1}`)}
+                          title={`Copy patch for ${hunk.header}`}
+                        >
+                          Copy hunk {hunk.index + 1}
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.hunkCopyButton}
+                          disabled={hunkBusyIndex === hunk.index}
+                          onClick={() => void handleStageOrDiscardHunk('stage', hunk.index, hunk.patchText)}
+                          title={`Stage hunk ${hunk.index + 1}`}
+                        >
+                          Stage
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.hunkCopyButton}
+                          disabled={hunkBusyIndex === hunk.index}
+                          onClick={() => void handleStageOrDiscardHunk('discard', hunk.index, hunk.patchText)}
+                          title={`Discard hunk ${hunk.index + 1}`}
+                        >
+                          Discard
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {diffMode === 'split' && diff.data.diff ? (
+                  <SplitDiffPreview
+                    path={active.path}
+                    diff={diff.data.diff}
+                    selectedLine={selectedLine}
+                    wrapLines={wrapLines}
+                    hideWhitespace={hideWhitespace}
+                    onSelectLine={handleSelectLine}
+                  />
+                ) : (
+                  <DiffLines
+                    path={active.path}
+                    diff={diff.data.diff || '(no textual changes)'}
+                    selectedLine={selectedLine}
+                    wrapLines={wrapLines}
+                    hideWhitespace={hideWhitespace}
+                    onSelectLine={handleSelectLine}
+                  />
+                )}
+              </>
             )}
             {selectedLine ? (
               <form

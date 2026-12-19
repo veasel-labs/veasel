@@ -121,7 +121,24 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 0;
+}
+
+.list .card {
+  padding: var(--space-2) var(--space-1);
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.list .card:last-child {
+  border-bottom: 0;
+}
+
+.list .card:hover {
+  background: var(--surface-hover);
 }
 
 .formGrid {
@@ -235,4 +252,61 @@
   font-size: var(--text-xs);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.diffControlsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+.diffSurface[data-wrap='true'] .diffLine,
+.diffSurface[data-wrap='true'] .splitDiffLine {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diffWordEmph[data-change='added'] {
+  background: var(--diff-added-word);
+  border-radius: 2px;
+}
+
+.diffWordEmph[data-change='removed'] {
+  background: var(--diff-removed-word);
+  border-radius: 2px;
+}
+
+.splitDiffRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.splitDiffLine {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr);
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0 0.5rem;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.splitDiffLine:first-child {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.splitDiffLine[data-kind='add'] {
+  background: var(--diff-added-bg);
+  color: var(--diff-added-fg);
+}
+
+.splitDiffLine[data-kind='del'] {
+  background: var(--diff-removed-bg);
+  color: var(--diff-removed-fg);
 }

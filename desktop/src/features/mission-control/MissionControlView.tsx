@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { useAutomations } from '../../data/automations';
 import { useBackend } from '../../data/backend';
 import { useBoardIssues } from '../../data/board';
+import { useRunnerNodes } from '../../data/enterprise';
 import { useFocusThreads } from '../../data/focus';
 import { useGovernanceBreakers } from '../../data/governance';
 import { useContinuousLoops } from '../../data/studios';
@@ -20,6 +21,7 @@ import { processRefineryQueue } from '../../data/teamwork';
 import { AutopilotsTab } from './AutopilotsTab';
 import { GovernanceTab } from './GovernanceTab';
 import { OpsBoardTab } from './OpsBoardTab';
+import { SharingTab } from './SharingTab';
 import {
   decideMissionApproval,
   fetchMissionControlSnapshot,
@@ -28,17 +30,20 @@ import {
 } from './missionControlApi';
 import styles from './missionControl.module.css';
 
-export type MissionControlTab = 'fleet' | 'board' | 'autopilots' | 'governance';
+export type MissionControlTab = 'fleet' | 'board' | 'autopilots' | 'governance' | 'sharing';
 
 const MISSION_TABS: ReadonlyArray<{ id: MissionControlTab; label: string }> = [
   { id: 'fleet', label: 'Live Fleet' },
   { id: 'board', label: 'Ops Board' },
   { id: 'autopilots', label: 'Autopilots' },
   { id: 'governance', label: 'Governance' },
+  { id: 'sharing', label: 'Sharing & Nodes' },
 ];
 
 function parseMissionTab(raw: string | null): MissionControlTab {
-  if (raw === 'board' || raw === 'autopilots' || raw === 'governance' || raw === 'fleet') return raw;
+  if (raw === 'board' || raw === 'autopilots' || raw === 'governance' || raw === 'sharing' || raw === 'fleet') {
+    return raw;
+  }
   return 'fleet';
 }
 
@@ -74,7 +79,7 @@ function teamworkPortraitStatus(status: string): AgentPortraitStatus {
 }
 
 function formatShortTime(iso: string | undefined): string {
-  if (!iso) return '—';
+  if (!iso) return '-';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -168,6 +173,8 @@ export default function MissionControlView() {
   const boardIssuesSummary = useBoardIssues();
   const automationsSummary = useAutomations();
   const breakersSummary = useGovernanceBreakers({ include_resolved: false });
+  const runnerNodesQuery = useRunnerNodes(undefined, { enabled: Boolean(queryClient) });
+  const runnerNodes = runnerNodesQuery.data?.nodes ?? [];
 
   const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
   const [continuousLoops, setContinuousLoops] = useState<readonly ContinuousLoopRecord[]>([]);
@@ -368,7 +375,9 @@ export default function MissionControlView() {
                 ? automationsSummary.data?.automations?.length
                 : tabDef.id === 'governance'
                   ? breakersSummary.data?.events?.filter((e) => !e.resolved).length
-                  : undefined;
+                  : tabDef.id === 'sharing' && runnerNodes.length > 0
+                    ? runnerNodes.length
+                    : undefined;
           return (
             <button
               key={tabDef.id}
@@ -389,6 +398,7 @@ export default function MissionControlView() {
       {activeTab === 'board' ? <OpsBoardTab /> : null}
       {activeTab === 'autopilots' ? <AutopilotsTab /> : null}
       {activeTab === 'governance' ? <GovernanceTab /> : null}
+      {activeTab === 'sharing' ? <SharingTab /> : null}
 
       {activeTab === 'fleet' ? (
         <>
@@ -409,7 +419,7 @@ export default function MissionControlView() {
             </section>
           ) : null}
 
-          {/* Strictly live telemetry strip — zero hardcoded numbers */}
+          {/* Strictly live telemetry strip - zero hardcoded numbers */}
           <section className={styles.telemetryStrip} aria-label="Live operational counts">
             <div className={styles.metricCell}>
               <span className={styles.metricLabel}>Sessions</span>
@@ -424,7 +434,9 @@ export default function MissionControlView() {
             >
               <span className={styles.metricLabel}>Approvals</span>
               <span className={styles.metricValue}>{pendingApprovals.length}</span>
-              <span className={styles.metricSub}>{fleet.counts.needs_you} sessions need you</span>
+              <span className={styles.metricSub}>
+                {fleet.counts.needs_you} {fleet.counts.needs_you === 1 ? 'session needs' : 'sessions need'} you
+              </span>
             </div>
             <div className={styles.metricCell}>
               <span className={styles.metricLabel}>Teamwork</span>
@@ -452,6 +464,17 @@ export default function MissionControlView() {
                 {readyCliCount} CLI · {configuredDirectCount} API ready
               </span>
             </div>
+            {runnerNodes.length > 0 ? (
+              <div className={styles.metricCell}>
+                <span className={styles.metricLabel}>Runner Nodes</span>
+                <span className={styles.metricValue}>
+                  {runnerNodes.filter((n) => n.status === 'online' || n.status === 'busy').length}/{runnerNodes.length}
+                </span>
+                <span className={styles.metricSub}>
+                  {runnerNodes.filter((n) => n.status === 'draining').length} draining
+                </span>
+              </div>
+            ) : null}
             {snapshot?.usage.reported ? (
               <div className={styles.metricCell}>
                 <span className={styles.metricLabel}>Reported Usage</span>
@@ -484,6 +507,10 @@ export default function MissionControlView() {
                     {pendingApprovals.map((approval) => {
                       const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
                       const busy = busyApprovalKey === key;
+                      const linkedTeam = activeTeamwork.find((t) => t.sessionId === approval.sessionId);
+                      const blockedTasks = (linkedTeam?.snapshot.tasks ?? []).filter(
+                        (t) => t.status === 'blocked' || t.status === 'pending',
+                      );
                       return (
                         <div key={key} className={styles.rowCard} data-kind="approval">
                           <AgentPortrait
@@ -499,10 +526,16 @@ export default function MissionControlView() {
                               {approval.revisionHash ? (
                                 <span className={styles.mono}>rev:{approval.revisionHash.slice(0, 8)}</span>
                               ) : null}
+                              {blockedTasks.length > 0 ? (
+                                <StatusBadge
+                                  tone="err"
+                                  label={`blocks ${blockedTasks.length} task${blockedTasks.length === 1 ? '' : 's'}`}
+                                />
+                              ) : null}
                             </div>
                             {approval.invalidatedReason ? (
                               <span className={styles.rowDetail} role="alert">
-                                Approval invalidated ({approval.invalidatedReason}) — review updated payload before
+                                Approval invalidated ({approval.invalidatedReason}) - review updated payload before
                                 approving.
                               </span>
                             ) : null}
@@ -671,7 +704,7 @@ export default function MissionControlView() {
                             {mergeQueue.map((entry) => (
                               <span key={entry.id} className={styles.rowDetail}>
                                 Queue #{entry.position}: {entry.branch} [{entry.status}]
-                                {entry.conflict_detail ? ` — ${entry.conflict_detail}` : ''}
+                                {entry.conflict_detail ? ` - ${entry.conflict_detail}` : ''}
                               </span>
                             ))}
                           </div>

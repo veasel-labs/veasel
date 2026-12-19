@@ -417,7 +417,7 @@ describe("TUI Studios, Doctor, People & Intents integration", () => {
       await Bun.sleep(30)
       await setup.renderOnce()
       const hubFrame = setup.captureCharFrame()
-      expect(hubFrame).toContain("People — In-App Configuration")
+      expect(hubFrame).toContain("People: In-App Configuration")
       expect(hubFrame).toContain("Linus (reviewer)")
 
       // Move down to Linus and open editor

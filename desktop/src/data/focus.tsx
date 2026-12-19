@@ -119,7 +119,15 @@ export class FocusStore {
     // Anything the runtime pushes while the list is in flight is newer than the list.
     const touched = new Set<string>();
     this.touchedDuringReload = touched;
-    const listed = await this.bridge.listThreads();
+    let listed: FocusThread[];
+    try {
+      listed = await this.bridge.listThreads();
+    } catch {
+      if (this.touchedDuringReload === touched) this.touchedDuringReload = null;
+      this.threadsLoaded = true;
+      this.notify();
+      return;
+    }
     // Workspace changes and connect can overlap. A superseded response must not
     // replace the thread list or clear a newer reload's live-update set.
     if (generation !== this.reloadGeneration) return;
@@ -140,17 +148,22 @@ export class FocusStore {
   ensureTimeline(id: string): void {
     if (!this.bridge || this.loading.has(id) || this.timelines.get(id)?.loaded) return;
     this.loading.add(id);
-    void this.bridge.readThread(id).then((snapshot) => {
-      this.loading.delete(id);
-      if (!snapshot) return;
-      // Events that arrived while the snapshot was in flight are newer than it.
-      const arrived = this.timelines.get(id);
-      const seen = new Set(snapshot.events.map((event) => event.seq));
-      const extra = (arrived?.events ?? []).filter((event) => !seen.has(event.seq));
-      this.timelines.set(id, { loaded: true, events: [...snapshot.events, ...extra], live: arrived?.live ?? {} });
-      this.upsertThread(snapshot.thread);
-      this.notify();
-    });
+    void this.bridge
+      .readThread(id)
+      .then((snapshot) => {
+        this.loading.delete(id);
+        if (!snapshot) return;
+        // Events that arrived while the snapshot was in flight are newer than it.
+        const arrived = this.timelines.get(id);
+        const seen = new Set(snapshot.events.map((event) => event.seq));
+        const extra = (arrived?.events ?? []).filter((event) => !seen.has(event.seq));
+        this.timelines.set(id, { loaded: true, events: [...snapshot.events, ...extra], live: arrived?.live ?? {} });
+        this.upsertThread(snapshot.thread);
+        this.notify();
+      })
+      .catch(() => {
+        this.loading.delete(id);
+      });
   }
 
   /** Re-reads one thread from the server (a pending approval appeared, or history was rewound). */
@@ -161,13 +174,16 @@ export class FocusStore {
   /** Re-reads one thread from the server (a pending approval appeared or was decided mid-turn). */
   private reloadThread(id: string): void {
     if (!this.bridge) return;
-    void this.bridge.readThread(id).then((snapshot) => {
-      if (!snapshot) return;
-      const current = this.timelines.get(id) ?? EMPTY_TIMELINE;
-      this.timelines.set(id, { loaded: true, events: snapshot.events, live: current.live });
-      this.upsertThread(snapshot.thread);
-      this.notify();
-    });
+    void this.bridge
+      .readThread(id)
+      .then((snapshot) => {
+        if (!snapshot) return;
+        const current = this.timelines.get(id) ?? EMPTY_TIMELINE;
+        this.timelines.set(id, { loaded: true, events: snapshot.events, live: current.live });
+        this.upsertThread(snapshot.thread);
+        this.notify();
+      })
+      .catch(() => undefined);
   }
 
   apply(update: FocusLiveUpdate): void {

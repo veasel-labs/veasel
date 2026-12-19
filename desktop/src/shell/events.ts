@@ -10,6 +10,15 @@ export const SELECT_FOCUS_THREAD_INDEX_EVENT = 'atk:select-focus-thread-index';
 /** Open the Code Workbench Quick-Open modal (Ctrl+P). */
 export const OPEN_CODE_QUICK_OPEN_EVENT = 'atk:open-code-quick-open';
 
+/** Navigate to Code Workbench and open a specific file (optionally at line/col). */
+export const OPEN_CODE_FILE_EVENT = 'atk:open-code-file';
+
+export interface OpenCodeFileDetail {
+  path: string;
+  line?: number;
+  col?: number;
+}
+
 let pendingOpenCodeQuickOpen = false;
 
 export function toggleFocusRail(): void {
@@ -37,4 +46,8 @@ export function consumePendingOpenCodeQuickOpen(): boolean {
 
 export function openCodeQuickOpen(): void {
   requestOpenCodeQuickOpen();
+}
+
+export function requestOpenCodeFile(detail: OpenCodeFileDetail): void {
+  window.dispatchEvent(new CustomEvent<OpenCodeFileDetail>(OPEN_CODE_FILE_EVENT, { detail }));
 }

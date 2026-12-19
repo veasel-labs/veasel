@@ -64,7 +64,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   })
 
   useKeyboard((key: KeyEvent) => {
-    // Arrows only — j/k must type into the filter input.
+    // Arrows only: j/k must type into the filter input.
     if (key.name === "up") {
       key.preventDefault()
       move(-1)

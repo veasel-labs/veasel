@@ -38,7 +38,7 @@ describe("SolidComposer readline", () => {
     await setup.renderOnce()
     expect(submitted).toEqual(["recall me later"])
 
-    // Empty draft after submit — ↑ should restore history.
+    // Empty draft after submit; ↑ should restore history.
     setup.mockInput.pressArrow("up")
     await setup.renderOnce()
     const frame = setup.captureCharFrame()

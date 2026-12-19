@@ -2021,6 +2021,85 @@ export class VeaselApiClient {
     if (!response.ok) throw await httpError(response)
     return await response.json() as { ok: boolean; issues: ApiBoardIssue[] }
   }
+
+  async listOrgs(): Promise<{ orgs: ApiOrgRecord[] }> {
+    const response = await fetch(`${this.base}/v1/orgs`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { orgs: ApiOrgRecord[] }
+  }
+
+  async getAuthSession(): Promise<ApiAuthSession> {
+    const response = await fetch(`${this.base}/v1/auth/session`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiAuthSession
+  }
+
+  async listSharedFleets(orgId?: string): Promise<{ fleets: ApiSharedFleet[] }> {
+    const query = orgId?.trim() ? `?org_id=${encodeURIComponent(orgId.trim())}` : ""
+    const response = await fetch(`${this.base}/v1/fleets${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { fleets: ApiSharedFleet[] }
+  }
+
+  async launchSharedFleet(
+    fleetId: string,
+    input: { prompt: string; project_id?: string; node_id?: string },
+  ): Promise<{ ok: boolean; session_id?: string; lease_id?: string }> {
+    const response = await fetch(`${this.base}/v1/fleets/${encodeURIComponent(fleetId)}/launch`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; session_id?: string; lease_id?: string }
+  }
+
+  async listRunnerNodes(orgId?: string): Promise<{ nodes: ApiRunnerNode[] }> {
+    const query = orgId?.trim() ? `?org_id=${encodeURIComponent(orgId.trim())}` : ""
+    const response = await fetch(`${this.base}/v1/nodes${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { nodes: ApiRunnerNode[] }
+  }
+}
+
+export type ApiOrgRecord = {
+  id: string
+  slug: string
+  name: string
+  sso_mode: string
+}
+
+export type ApiAuthSession = {
+  authenticated: boolean
+  org_id?: string
+  org_name?: string
+  org_role?: string
+  role?: string
+  user_id?: string
+}
+
+export type ApiSharedFleet = {
+  id: string
+  org_id: string
+  slug: string
+  name: string
+  description: string
+  handoff_mode: string
+  visibility: string
+  members: Array<{ name: string; role: string }>
+}
+
+export type ApiRunnerNode = {
+  id: string
+  name: string
+  hostname: string
+  os: string
+  arch: string
+  status: string
+  active_runs: number
+  max_concurrent_runs: number
+  labels?: string[]
 }
 
 export type ApiStudioProfile = {

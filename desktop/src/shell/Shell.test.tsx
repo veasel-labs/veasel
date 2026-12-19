@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusStore } from '../data/focus';
-import { getChatWidth, getNotificationSound, initAppearance } from '../design/theme';
+import { getChatWidth, getDensity, getNotificationSound, initAppearance } from '../design/theme';
 import type { FocusBridge, FocusThread } from '../types/focus';
 import {
   OPEN_CODE_QUICK_OPEN_EVENT,
@@ -422,5 +422,26 @@ describe('Shell routing for #/library', () => {
     fireEvent.keyDown(document.body, { key: '?' });
     expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument();
     modal.remove();
+  });
+
+  it('cycles interface density via Alt+Shift+D and supports / and @ prefixes in Command Palette', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '#/focus';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    expect(getDensity()).toBe('comfortable');
+    fireEvent.keyDown(window, { key: 'D', code: 'KeyD', altKey: true, shiftKey: true });
+    expect(getDensity()).toBe('compact');
+    expect(document.documentElement.dataset.density).toBe('compact');
+    fireEvent.keyDown(window, { key: 'D', code: 'KeyD', altKey: true, shiftKey: true });
+    expect(getDensity()).toBe('comfortable');
+
+    await user.keyboard('{Control>}k{/Control}');
+    const palette = await screen.findByRole('dialog', { name: 'Commands' });
+    expect(palette).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Files/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Fleets/ })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
   });
 });

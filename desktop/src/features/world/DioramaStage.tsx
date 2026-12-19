@@ -10,6 +10,8 @@ import {
   type WheelEvent,
 } from 'react';
 import { Link } from 'react-router';
+import { readSurfaceTokens } from '../../design/surfaceTheme';
+import { useAppearance } from '../../design/theme';
 import {
   CREATIVE_STUDIO_WORKSTATIONS,
   FORGE_STATIONS,
@@ -770,19 +772,29 @@ export function DioramaStage({
   };
 
   // Live minimap dots for every active & standby NPC in the current scene
+  const { resolvedTheme } = useAppearance();
+  const surfaceTokens = useMemo(() => {
+    void resolvedTheme;
+    return readSurfaceTokens();
+  }, [resolvedTheme]);
   const minimapDots = useMemo(() => {
     const dots: Array<{ id: string; label: string; x: number; y: number; color: string; selected: boolean }> = [];
     for (const actor of sceneActors) {
       const m = motionById[actor.id];
       if (!m) continue;
-      let color = '#f2c16b';
+      let color = surfaceTokens.accentAmber;
       let label = actor.id;
       if (actor.id.startsWith('agent:')) {
         const aid = actor.id.slice('agent:'.length);
         const agent = agents.find((a) => a.id === aid);
         label = agent?.title ?? aid;
         const tone = agent ? toneForAgentStatus(agent.status, agent.attention.state) : 'idle';
-        color = tone === 'urgent' ? '#fbbf24' : tone === 'working' ? '#4ade80' : (agent?.archetype.accent ?? '#6cc4f0');
+        color =
+          tone === 'urgent'
+            ? surfaceTokens.accentAmber
+            : tone === 'working'
+              ? surfaceTokens.statusOk
+              : (agent?.archetype.accent ?? surfaceTokens.accentCyan);
       } else if (actor.id.startsWith('creative:')) {
         const cid = actor.id.slice('creative:'.length);
         const seat = creativeSeats.find((s) => s.id === cid);
@@ -792,7 +804,7 @@ export function DioramaStage({
         const pid = actor.id.slice('standby:'.length);
         const npc = sceneStandbyNpcs.find((n) => n.id === pid);
         label = npc?.name ?? pid;
-        color = npc?.appearance.accent ?? '#94a3b8';
+        color = npc?.appearance.accent ?? surfaceTokens.textMuted;
       }
       dots.push({
         id: actor.id,
@@ -804,7 +816,7 @@ export function DioramaStage({
       });
     }
     return dots;
-  }, [sceneActors, motionById, agents, creativeSeats, sceneStandbyNpcs, selectedNpcActorId]);
+  }, [sceneActors, motionById, agents, creativeSeats, sceneStandbyNpcs, selectedNpcActorId, surfaceTokens]);
 
   const showMinimap = scene === 'open-world' || camera.scale > 1.01;
   const minimapViewportRect = useMemo(() => {

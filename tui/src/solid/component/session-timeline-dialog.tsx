@@ -12,7 +12,7 @@ export type SessionTimelineDialogProps = {
   onRestore: (entry: SessionTimelineEntry) => void
 }
 
-/** User-turn timeline — Enter restores the prompt into Compose. */
+/** User-turn timeline: Enter restores the prompt into Compose. */
 export function openSessionTimelineDialog(
   dialog: ReturnType<typeof useDialog>,
   props: SessionTimelineDialogProps,

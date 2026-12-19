@@ -69,6 +69,12 @@ describe("resolveLiveSlash", () => {
     expect(resolveLiveSlash("/doctor social-studio")).toEqual({ kind: "doctor", studioId: "social-studio" })
     expect(resolveLiveSlash("/intents")).toEqual({ kind: "intents", filter: "" })
     expect(resolveLiveSlash("/intents pause social")).toEqual({ kind: "intents", filter: "pause social" })
+    expect(resolveLiveSlash("/fleet")).toEqual({ kind: "fleet", subcommand: "list" })
+    expect(resolveLiveSlash("/fleet list")).toEqual({ kind: "fleet", subcommand: "list" })
+    expect(resolveLiveSlash("/fleet launch flt-1")).toEqual({ kind: "fleet", subcommand: "launch", id: "flt-1" })
+    expect(resolveLiveSlash("/node")).toEqual({ kind: "node", subcommand: "list" })
+    expect(resolveLiveSlash("/node list")).toEqual({ kind: "node", subcommand: "list" })
+    expect(resolveLiveSlash("/org")).toEqual({ kind: "org" })
   })
 
   test("routes mcp calls, patch, and command into reviews", () => {

@@ -10,6 +10,7 @@ import {
   useScheduleBoardIssueWakeup,
   useUpdateBoardIssue,
 } from '../../data/board';
+import { useSharedFleets } from '../../data/enterprise';
 import { useUniversalProjects } from '../../data/unified';
 import { errorMessage, type BoardIssue, type BoardIssuePriority, type BoardIssueStatus } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -98,6 +99,8 @@ export function OpsBoardTab() {
     enabled: typeof client?.projects === 'function',
   });
   const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
+  const sharedFleetsQuery = useSharedFleets();
+  const sharedFleets = useMemo(() => sharedFleetsQuery.data?.fleets ?? [], [sharedFleetsQuery.data]);
 
   const issuesQuery = useBoardIssues({ project_id: projectFilter || undefined });
   const issues = useMemo(() => issuesQuery.data?.issues ?? [], [issuesQuery.data]);
@@ -370,10 +373,18 @@ export function OpsBoardTab() {
                         </button>
                         <div className={styles.issueCardFooter}>
                           {issue.assignee_preset_id ? (
-                            <span className={styles.mono}>@{issue.assignee_preset_id}</span>
+                            <span className={styles.mono}>
+                              {issue.assignee_preset_id.startsWith('squad:')
+                                ? `@${issue.assignee_preset_id}`
+                                : `@${issue.assignee_preset_id}`}
+                            </span>
                           ) : (
                             <span className={styles.issueMuted}>Unassigned</span>
                           )}
+                          {issue.wakeup_reason?.toLowerCase().includes('block') ||
+                          issue.body?.toLowerCase().includes('depends on') ? (
+                            <StatusBadge tone="warn" label="depends" />
+                          ) : null}
                           <select
                             aria-label={`Move ${issue.title} status`}
                             className={styles.cardStatusSelect}
@@ -728,15 +739,33 @@ export function OpsBoardTab() {
                 </Select>
               )}
             </Field>
-            <Field label="Assignee Preset ID (optional)">
+            <Field label="Assignee Preset or @squad:<slug> (optional)">
               {(control) => (
-                <TextInput
-                  {...control}
-                  mono
-                  value={newAssignee}
-                  placeholder="reviewer"
-                  onChange={(event) => setNewAssignee(event.target.value)}
-                />
+                <div className={styles.list}>
+                  <TextInput
+                    {...control}
+                    mono
+                    value={newAssignee}
+                    placeholder="reviewer or squad:security-review"
+                    onChange={(event) => setNewAssignee(event.target.value)}
+                  />
+                  {sharedFleets.length > 0 ? (
+                    <Select
+                      aria-label="Quick assign shared squad"
+                      value={newAssignee.startsWith('squad:') ? newAssignee : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setNewAssignee(e.target.value);
+                      }}
+                    >
+                      <option value="">Assign shared squad...</option>
+                      {sharedFleets.map((f) => (
+                        <option key={f.id} value={`squad:${f.slug}`}>
+                          @squad:{f.slug} ({f.name})
+                        </option>
+                      ))}
+                    </Select>
+                  ) : null}
+                </div>
               )}
             </Field>
           </div>

@@ -43,7 +43,15 @@ export function slashCategoryForName(name: string): SlashCategory {
   if (name === "/mcp calls" || name.startsWith("/mcp call") || name.startsWith("/attention")) return "approvals"
   if (name.startsWith("/mcp")) return "mcp"
   if (name.startsWith("/patch") || name.startsWith("/command")) return "approvals"
-  if (name.startsWith("/agent") || name.startsWith("/delegate") || name.startsWith("/teamwork") || name.startsWith("/people")) return "agents"
+  if (
+    name.startsWith("/agent") ||
+    name.startsWith("/delegate") ||
+    name.startsWith("/teamwork") ||
+    name.startsWith("/people") ||
+    name.startsWith("/fleet")
+  ) {
+    return "agents"
+  }
   return "session"
 }
 
@@ -120,6 +128,9 @@ export const slashCommands: SlashCommand[] = [
   { name: "/fork", category: "session", description: "Fork this session: copy its history into a new session and switch to it" },
   { name: "/steer", category: "session", description: "Send a live mid-run steering directive to the active session", usage: "/steer <directive>", run: true },
   { name: "/board", category: "session", description: "Browse Ops Board issues (/v1/board/issues); optional project filter", usage: "/board [project-id]", run: true },
+  { name: "/fleet", category: "agents", description: "List or launch organization shared fleets and squads (/v1/fleets)", usage: "/fleet [list|launch <id>]", run: true },
+  { name: "/node", category: "session", description: "Inspect connected remote runner nodes (/v1/nodes)", usage: "/node [list]", run: true },
+  { name: "/org", category: "session", description: "View active organization, teams, and RBAC role (/v1/orgs)", run: true },
   { name: "/studios", category: "setup", description: "Toggle Studio profiles (Creative, Social, Research) and start People sessions" },
   { name: "/doctor", category: "setup", description: "Inspect Studio Doctor checks (horneroctl, Kdenlive, Blender, FFmpeg, PXL)", usage: "/doctor [studio-id]", run: true },
   { name: "/intents", category: "session", description: "Inspect Persistent Intent Stack, pause/resume, or apply NL intent diffs", usage: "/intents [instruction]", run: true },
@@ -147,7 +158,7 @@ type ValueSpec = { kind: "value"; values: (context: SlashCompletionContext) => S
 type ArgSpec = ChoiceSpec | ValueSpec
 
 const builtinThemeChoices: SlashArgument[] = [
-  { value: "mint", description: "Charcoal panels with mint accents — the Veasel product look" },
+  { value: "mint", description: "Charcoal panels with mint accents - the Veasel product look" },
   { value: "ember", description: "Warm dark panels with amber focus cues" },
   { value: "slate", description: "Cool blue-gray workspace with steel accents" },
   { value: "mono", description: "High-contrast black and white with green only for status" },
@@ -162,6 +173,21 @@ const themeActionChoices: SlashArgument[] = [
 ]
 
 const argumentSpecs: Record<string, ArgSpec[]> = {
+  "/fleet": [
+    {
+      kind: "choice",
+      choices: [
+        { value: "list", description: "List shared fleets and squads" },
+        { value: "launch", description: "Launch a shared fleet or squad by ID" },
+      ],
+    },
+  ],
+  "/node": [
+    {
+      kind: "choice",
+      choices: [{ value: "list", description: "List registered remote runner nodes" }],
+    },
+  ],
   "/settings": [
     {
       kind: "choice",

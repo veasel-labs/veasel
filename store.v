@@ -58,7 +58,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 68
+const latest_schema_version = 69
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -1644,6 +1644,12 @@ fn open_store_at(path string) !&Store {
 		migrate_assistant_session_kind(mut db) or {
 			db.close() or {}
 			return error('unable to migrate session_kind column: ${err}')
+		}
+	}
+	if current < 69 {
+		migrate_enterprise_tables(mut db) or {
+			db.close() or {}
+			return error('unable to migrate enterprise tables: ${err}')
 		}
 	}
 	recover_interrupted_person_sessions(mut db) or {

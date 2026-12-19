@@ -347,8 +347,16 @@ describe('ProjectWorkbench multi-repo support', () => {
     await user.click(await screen.findByRole('button', { name: /M kernel\.v/i }));
 
     const diffRegion = await screen.findByRole('region', { name: 'Unified diff output' });
-    expect(within(diffRegion).getByText('-old line').closest('[data-kind="del"]')).toBeInTheDocument();
-    expect(within(diffRegion).getByText('+new line').closest('[data-kind="add"]')).toBeInTheDocument();
+    expect(
+      within(diffRegion)
+        .getByText((_c, el) => el?.tagName === 'SPAN' && el.textContent === '-old line')
+        .closest('[data-kind="del"]'),
+    ).toBeInTheDocument();
+    expect(
+      within(diffRegion)
+        .getByText((_c, el) => el?.tagName === 'SPAN' && el.textContent === '+new line')
+        .closest('[data-kind="add"]'),
+    ).toBeInTheDocument();
 
     // Verify Open Ops Board merges ?tab=board cleanly without a double '?'
     await user.click(screen.getByRole('tab', { name: 'Overview' }));

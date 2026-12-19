@@ -5,7 +5,7 @@ import { slashCommands } from "../slash-commands"
 import { parseTeamworkCommand } from "./teamwork"
 
 /**
- * LiveApp composer slash routing — maps typed `/commands` onto Solid dialogs
+ * LiveApp composer slash routing - maps typed `/commands` onto Solid dialogs
  * instead of sending them as chat turns (classic-main parity for the hot path).
  */
 
@@ -31,6 +31,9 @@ export type LiveSlashAction =
   | { kind: "fork" }
   | { kind: "steer"; directive: string }
   | { kind: "board"; projectId?: string }
+  | { kind: "fleet"; subcommand: "list" | "launch"; id?: string }
+  | { kind: "node"; subcommand: "list" }
+  | { kind: "org" }
   | { kind: "plugins"; filter: string }
   | { kind: "plugin-add"; path?: string; replace: boolean }
   | { kind: "plugin-remove"; name: string }
@@ -342,6 +345,23 @@ export function resolveLiveSlash(input: string, context?: LiveSlashContext): Liv
   if (content === "/board" || content.startsWith("/board ")) {
     const projectId = content === "/board" ? undefined : content.slice("/board ".length).trim() || undefined
     return { kind: "board", projectId }
+  }
+  if (content === "/fleet" || content.startsWith("/fleet ")) {
+    const rest = content === "/fleet" ? "" : content.slice("/fleet ".length).trim()
+    if (!rest || rest.toLowerCase() === "list") {
+      return { kind: "fleet", subcommand: "list" }
+    }
+    const launchMatch = /^launch(?:\s+(\S+))?$/i.exec(rest)
+    if (launchMatch) {
+      return { kind: "fleet", subcommand: "launch", id: launchMatch[1] }
+    }
+    return { kind: "fleet", subcommand: "list" }
+  }
+  if (content === "/node" || content.startsWith("/node ")) {
+    return { kind: "node", subcommand: "list" }
+  }
+  if (content === "/org" || content.startsWith("/org ")) {
+    return { kind: "org" }
   }
 
   if (knownSlashName(content)) {

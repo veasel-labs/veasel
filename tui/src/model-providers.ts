@@ -221,11 +221,11 @@ export function providerConnectionGuidance(provider: ModelProvider): string | un
     if (cli.auth_state === "verified") {
       const via = cli.auth_method ? ` via ${cli.auth_method}` : ""
       const plan = cli.account_mode ? ` (${cli.account_mode.toUpperCase()} plan)` : ""
-      return `Local ${cli.name} subscription verified${via}${plan}. Press Enter to use it directly — no API key needed.`
+      return `Local ${cli.name} subscription verified${via}${plan}. Press Enter to use it directly; no API key needed.`
     }
     if (cli.auth_state === "probe-present") {
       const viaProto = cli.id === "agy" ? "agy acp" : cli.id === "copilot-cli" ? "copilot --acp" : cli.exec
-      return `Local ${cli.name} credentials detected. Press Enter to connect directly via ${viaProto} — no API key needed.`
+      return `Local ${cli.name} credentials detected. Press Enter to connect directly via ${viaProto}; no API key needed.`
     }
     const authHint = cli.id === "agy" ? "agy login" : cli.exec
     return `Local ${cli.name} CLI detected (${cli.auth_state}). Sign in with \`${authHint}\` if turns fail, or press Enter to select it.`

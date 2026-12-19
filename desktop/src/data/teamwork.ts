@@ -418,6 +418,7 @@ async function requestJson<T>(path: string, init?: RequestInit, options?: Teamwo
   const doFetch: TeamworkFetchLike = options?.fetch ?? ((input, reqInit) => fetch(input, reqInit));
   const response = await doFetch(`${base}${path}`, {
     ...init,
+    credentials: init?.credentials ?? 'same-origin',
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',

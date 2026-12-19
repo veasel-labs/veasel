@@ -164,7 +164,7 @@
 .list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 0;
 }
 
 .rowCard {
@@ -173,31 +173,32 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  box-shadow: var(--hearth-bevel);
+  padding: var(--space-2-5, 0.625rem) var(--space-2);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
   transition:
     border-color var(--duration-fast) var(--ease-standard),
-    background-color var(--duration-fast) var(--ease-standard),
-    box-shadow var(--duration-fast) var(--ease-standard);
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.rowCard:last-child {
+  border-bottom: 0;
 }
 
 .rowCard:hover {
-  border-color: var(--hearth-border);
-  background: var(--surface-raised);
+  background: var(--surface-hover);
 }
 
 .rowCard[data-kind='approval'] {
-  border-color: var(--hearth-border);
+  padding-left: var(--space-2-5, 0.625rem);
   border-left: 3px solid var(--accent-amber);
   background: var(--surface-notice);
 }
 
 .rowCard[data-kind='approval']:hover {
-  border-color: var(--hearth-border-strong);
-  box-shadow: var(--hearth-glow);
+  background: var(--surface-notice-strong);
 }
 
 .rowCard[data-attention='needs_you'] {
@@ -722,10 +723,28 @@
   font-size: var(--text-2xs);
 }
 
+.formSection {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.formSection:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
 .formGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  align-items: end;
   gap: var(--space-2);
+}
+
+.formActionEnd {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  min-height: 2.125rem;
 }
 
 .checkboxLabel {

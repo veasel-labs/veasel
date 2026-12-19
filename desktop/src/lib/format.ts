@@ -9,7 +9,7 @@ function parse(iso: string): number | null {
 /** "14:02" today, "Sep 28 14:02" otherwise; the raw value when unparseable. */
 export function formatWhen(iso: string, now: number = Date.now()): string {
   const ms = parse(iso);
-  if (ms === null) return iso || '—';
+  if (ms === null) return iso || '-';
   const date = new Date(ms);
   const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   if (new Date(now).toDateString() === date.toDateString()) return time;

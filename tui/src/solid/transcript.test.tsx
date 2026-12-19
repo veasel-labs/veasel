@@ -231,7 +231,7 @@ describe("Solid transcript scrollbox", () => {
     const frame = setup.captureCharFrame()
     expect(frame).toContain("VEASEL")
     expect(frame).toContain("▸ ✓ 2 tools · read, grep  (Ctrl+G)")
-    // Collapsed by default when done — item details stay hidden.
+    // Collapsed by default when done; item details stay hidden.
     expect(frame).not.toContain("summarizeActivityGroup")
     expect(frame).toContain("grouped above")
     expect(frame.split("\n").length).toBeLessThanOrEqual(31)

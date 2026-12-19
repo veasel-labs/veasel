@@ -24,7 +24,7 @@ import {
   type ReviewDiffSurface,
 } from "../diff-view"
 
-/** Discoverable binding — matches legacy Ctrl+R pending-review jump. */
+/** Discoverable binding: matches legacy Ctrl+R pending-review jump. */
 export const reviewShortcut = {
   name: "r",
   ctrl: true,
@@ -162,7 +162,7 @@ export function formatSolidReviewBody(
     const requestId = cliApprovalInputPreview(item.requestId, 256).text
     const decision = item.inputFullyVisible
       ? "Approval allows this exact tool request once."
-      : "INPUT TRUNCATED — APPROVAL DISABLED: the complete request is not visible."
+      : "INPUT TRUNCATED - APPROVAL DISABLED: the complete request is not visible."
     return `REVIEW INSTALLED CLI TOOL  /  ${item.pending ? "PENDING" : "SETTLED"}\nTool: ${toolName}\nRequest: ${requestId}\n\n${decision}\n\n${item.argumentsText}`
   }
   return formatMcpReview({

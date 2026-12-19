@@ -284,7 +284,7 @@ export function BranchToolbar({
           type="button"
           className={styles.branchPillButton}
           onClick={() => copyPath(thread.cwd, 'workspace')}
-          title={`${thread.cwd} — Copy workspace path`}
+          title={`${thread.cwd} - Copy workspace path`}
         >
           <PixelIcon name="projects" size={12} />
           <span className={styles.branchRepo}>{env.repoLabel}</span>

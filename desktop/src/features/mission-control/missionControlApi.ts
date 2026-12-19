@@ -234,7 +234,7 @@ export async function fetchMissionControlSnapshot(
       const shouldQueryWorktrees = Boolean(thread.cwd && !seenWorktreeDirs.has(thread.cwd));
       if (thread.cwd) seenWorktreeDirs.add(thread.cwd);
 
-      const [teamworkRaw, worktreesRaw] = await Promise.all([
+      const [teamworkRaw, worktreesRaw, cliApprovalsRaw] = await Promise.all([
         veaselJson<unknown>(`/v1/sessions/${encodedId}/teamwork`, {}, fetcher).catch(() => []),
         shouldQueryWorktrees
           ? veaselJson<{ worktrees?: FocusGitWorktree[] }>(
@@ -243,7 +243,32 @@ export async function fetchMissionControlSnapshot(
               fetcher,
             ).catch(() => null)
           : Promise.resolve(null),
+        thread.status === 'awaiting-approval'
+          ? veaselJson<
+              Array<{ id: string; tool_name?: string; input_json?: string; status?: string; created_at?: string }>
+            >(`/v1/sessions/${encodedId}/cli-approvals`, {}, fetcher).catch(() => [])
+          : Promise.resolve([]),
       ]);
+
+      for (const cliApp of asArray<{
+        id: string;
+        tool_name?: string;
+        input_json?: string;
+        status?: string;
+        created_at?: string;
+      }>(cliApprovalsRaw)) {
+        if (cliApp.status !== 'pending') continue;
+        if (approvals.some((a) => a.id === cliApp.id && a.sessionId === thread.id)) continue;
+        approvals.push({
+          id: cliApp.id,
+          sessionId: thread.id,
+          sessionTitle,
+          kind: 'cli',
+          title: cliApp.tool_name ? `${cliApp.tool_name} approval` : 'CLI tool approval',
+          detail: cliApp.input_json || '',
+          createdAt: cliApp.created_at,
+        });
+      }
 
       for (const snap of asArray<TeamworkRunSnapshot>(teamworkRaw, 'runs')) {
         if (snap && snap.run && snap.run.id) {

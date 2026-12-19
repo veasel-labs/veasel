@@ -56,7 +56,7 @@ export function SessionListDialog(props: SessionListDialogProps) {
   // lines at short terminals. Charge rows against the shared dialog
   // geometry like the command palette (footer reserves the count
   // line). Rows never collapse to one line here, so request a line
-  // budget (grouped=false) and halve it — dialogResultCount's grouped
+  // budget (grouped=false) and halve it; dialogResultCount's grouped
   // mode charges one line per row in compact heights, which let a
   // fifth row paint over the footer and border at 40x16.
   const visible = () =>

@@ -221,6 +221,92 @@ export function matchesAttentionFilter(summary: FleetAttentionSummary, filter: F
   return filter === 'all' || summary.state === filter;
 }
 
+export type FocusRailFilter = FleetAttentionFilter | 'settled';
+
+const SETTLED_THREADS_KEY = 'veasel.focus.settledThreads';
+const SNOOZED_THREADS_KEY = 'veasel.focus.snoozedThreads';
+
+export function readSettledThreadIds(): string[] {
+  try {
+    if (typeof window === 'undefined') return [];
+    const raw = window.localStorage.getItem(SETTLED_THREADS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeSettledThreadIds(ids: readonly string[]): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(SETTLED_THREADS_KEY, JSON.stringify([...new Set(ids)]));
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+export function readSnoozedThreads(): Record<string, number> {
+  try {
+    if (typeof window === 'undefined') return {};
+    const raw = window.localStorage.getItem(SNOOZED_THREADS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const now = Date.now();
+    const out: Record<string, number> = {};
+    for (const [id, until] of Object.entries(parsed)) {
+      if (typeof until === 'number' && until > now) {
+        out[id] = until;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writeSnoozedThreads(map: Readonly<Record<string, number>>): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(SNOOZED_THREADS_KEY, JSON.stringify(map));
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+export interface RepoThreadGroupInfo {
+  groupKey: string;
+  repoLabel: string;
+  worktreeLabel: string | null;
+}
+
+export function resolveRepoGroup(thread: Pick<FocusThread, 'cwd' | 'projectName' | 'workspace'>): RepoThreadGroupInfo {
+  const normalized = (thread.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const wtMarker = '/.worktrees/';
+  const gitWtMarker = '/.git/worktrees/';
+  let parentPath = normalized;
+  let worktreeLabel: string | null = null;
+
+  const wtIdx = normalized.indexOf(wtMarker);
+  const gitWtIdx = normalized.indexOf(gitWtMarker);
+  if (wtIdx > 0) {
+    parentPath = normalized.slice(0, wtIdx);
+    worktreeLabel = normalized.slice(wtIdx + wtMarker.length).split('/')[0] || 'worktree';
+  } else if (gitWtIdx > 0) {
+    parentPath = normalized.slice(0, gitWtIdx);
+    worktreeLabel = normalized.slice(gitWtIdx + gitWtMarker.length).split('/')[0] || 'worktree';
+  }
+
+  const baseName = parentPath.split('/').filter(Boolean).pop();
+  const repoLabel = worktreeLabel
+    ? baseName || thread.projectName || 'Other folders'
+    : thread.projectName || baseName || 'Other folders';
+  const groupKey = worktreeLabel ? parentPath || repoLabel : repoLabel;
+  return { groupKey, repoLabel, worktreeLabel };
+}
+
 export function attentionToWorldActivity(state: FleetAttentionState): 'blocked' | 'working' | 'calm' {
   if (state === 'needs_you') return 'blocked';
   if (state === 'working') return 'working';

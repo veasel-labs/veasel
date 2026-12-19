@@ -3,7 +3,7 @@ import type { Theme } from "./themes"
 
 // Review surfaces for workspace diffs. "segments" keeps the existing TextRenderable
 // word-diff chrome; "split" mounts OpenTUI DiffRenderable (view=split) when the
-// pinned @opentui/core supports it — without rewriting the whole review stack.
+// pinned @opentui/core supports it, without rewriting the whole review stack.
 export type ReviewDiffSurface = "segments" | "split"
 
 export function cycleReviewDiffSurface(current: ReviewDiffSurface): ReviewDiffSurface {
@@ -14,7 +14,7 @@ export function reviewDiffSurfaceHint(surface: ReviewDiffSurface): string {
   return surface === "split" ? " · v word-diff" : " · v split view"
 }
 
-// Relative luminance of a #RGB / #RRGGBB shell background — light day/contrast
+// Relative luminance of a #RGB / #RRGGBB shell background (light day/contrast
 // themes need pale hunk washes instead of charcoal DiffRenderable fills.
 function isLightShellBackground(hex: string): boolean {
   const raw = hex.trim().replace(/^#/, "")

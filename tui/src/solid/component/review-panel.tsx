@@ -354,7 +354,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
       />
       <Show
         when={current()}
-        fallback={<text fg={colors.muted}>Queue empty — nothing to approve.</text>}
+        fallback={<text fg={colors.muted}>Queue empty. Nothing to approve.</text>}
       >
         {(item) => (
           <>

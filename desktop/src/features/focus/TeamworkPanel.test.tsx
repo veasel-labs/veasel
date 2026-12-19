@@ -905,7 +905,7 @@ describe('SessionChanges pending WorkspaceEditProposals', () => {
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://127.0.0.1:4097/v1/sessions/th_team00001/workspace/edits/edit-1/approve',
+        `${window.location.origin}/v1/sessions/th_team00001/workspace/edits/edit-1/approve`,
         expect.objectContaining({ method: 'POST' }),
       ),
     );

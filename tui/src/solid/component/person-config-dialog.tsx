@@ -1597,7 +1597,7 @@ function PeopleHubDialog(props: {
 
   return (
     <DialogSelect
-      title="People — In-App Configuration"
+      title="People: In-App Configuration"
       placeholder="Filter people or create new…"
       footer="Enter edits or creates a Person live · Esc closes"
       dismissOnSelect={false}

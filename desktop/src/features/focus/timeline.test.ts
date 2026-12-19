@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FocusEvent, FocusEventBody } from '../../types/focus';
-import { buildTimeline, formatDuration, formatTokens, pendingApproval } from './timeline';
+import { buildTimeline, formatDuration, formatTokens, groupTurnTimelineItems, pendingApproval } from './timeline';
 
 function journal(bodies: Array<FocusEventBody & { turn?: number }>): FocusEvent[] {
   return bodies.map(
@@ -226,5 +226,33 @@ describe('formatting', () => {
     expect(formatTokens(1_250)).toBe('1.3k');
     expect(formatTokens(135_859)).toBe('136k');
     expect(formatTokens(2_400_000)).toBe('2.4M');
+  });
+});
+
+describe('groupTurnTimelineItems', () => {
+  it('collapses 2+ consecutive reasoning/tool items into a work-group and preserves single items', () => {
+    const turns = buildTimeline(
+      journal([
+        { type: 'user', text: 'inspect and fix' },
+        { type: 'turn.started', model: null },
+        { type: 'reasoning', itemId: 'r1', text: 'Scanning files...' },
+        tool('t1'),
+        { type: 'tool.finished', itemId: 't1', ok: true, output: 'done', truncated: false },
+        { type: 'assistant', itemId: 'a1', text: 'Fixed cleanly.' },
+        { type: 'turn.finished', outcome: 'completed', detail: null, durationMs: 500, usage: null },
+      ]),
+    );
+    const grouped = groupTurnTimelineItems(turns[0]!.items);
+    expect(grouped.map((entry) => entry.kind)).toEqual(['user', 'work-group', 'assistant', 'turn-end']);
+    const wg = grouped[1];
+    expect(wg).toMatchObject({
+      kind: 'work-group',
+      stepCount: 2,
+      reasoningCount: 1,
+      toolCount: 1,
+      okCount: 1,
+      failedCount: 0,
+      running: false,
+    });
   });
 });

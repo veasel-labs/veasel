@@ -71,7 +71,7 @@ export function demoMcpServers(): SolidMcpServer[] {
       transport: "http",
       status: "needs_auth",
       scope: "user",
-      error: "OAuth token expired — reconnect via /mcp auth github",
+      error: "OAuth token expired. Reconnect via /mcp auth github",
     },
     {
       name: "echo-tools",

@@ -1,5 +1,5 @@
 /**
- * Transcript verbosity cycle — quiet / default / everything.
+ * Transcript verbosity cycle: quiet / default / everything.
  * Engineering pattern from OpenCode mini/verbosity.ts; Veasel-owned labels
  * and filtering (no opencode.* keys).
  *

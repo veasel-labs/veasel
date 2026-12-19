@@ -53,6 +53,7 @@ mut:
 	allow_mcp     bool
 	isolated      bool
 	output_schema string
+	server_url    string
 	timeout       time.Duration = default_headless_timeout
 }
 
@@ -178,6 +179,13 @@ fn parse_headless_run_args(args []string, cwd string) !HeadlessRunOptions {
 				validate_json_schema_definition(schema_raw)!
 				options.output_schema = schema_raw
 			}
+			'--server' {
+				index++
+				if index >= args.len || args[index].trim_space().len == 0 {
+					return error('--server expects an http:// or https:// URL')
+				}
+				options.server_url = normalize_headless_server_url(args[index])!
+			}
 			'--help', '-h' {
 				return error('help')
 			}
@@ -196,6 +204,40 @@ fn parse_headless_run_args(args []string, cwd string) !HeadlessRunOptions {
 	return options
 }
 
+fn normalize_headless_server_url(raw string) !string {
+	trimmed := raw.trim_space().trim_right('/')
+	if trimmed.len == 0 {
+		return error('server URL cannot be empty')
+	}
+	if !trimmed.starts_with('http://') && !trimmed.starts_with('https://') {
+		return error('server URL must start with http:// or https://')
+	}
+	return trimmed
+}
+
+fn headless_base_url(port int) string {
+	if env_url := os.getenv_opt('VEASEL_SERVER_URL') {
+		if normalized := normalize_headless_server_url(env_url) {
+			return normalized
+		}
+	}
+	return 'http://127.0.0.1:${port}'
+}
+
+fn headless_auth_header(data_dir string) ?string {
+	if env_tok := os.getenv_opt('VEASEL_TOKEN') {
+		if env_tok.trim_space().len > 0 {
+			return 'Bearer ${env_tok.trim_space()}'
+		}
+	}
+	if org_tok := os.getenv_opt('VEASEL_ORG_TOKEN') {
+		if org_tok.trim_space().len > 0 {
+			return 'Bearer ${org_tok.trim_space()}'
+		}
+	}
+	return api_auth_header(data_dir)
+}
+
 fn headless_json_request(port int, method http.Method, path string, data string,
 	prefer_async bool, operation_id string) !http.Response {
 	mut header := http.new_header()
@@ -208,7 +250,7 @@ fn headless_json_request(port int, method http.Method, path string, data string,
 		header.set_custom('X-Veasel-Operation-ID', operation_id)!
 	}
 	mut used := ''
-	if authorization := api_auth_header(default_data_dir()) {
+	if authorization := headless_auth_header(default_data_dir()) {
 		used = authorization
 		header.set(.authorization, authorization)
 	}
@@ -216,7 +258,7 @@ fn headless_json_request(port int, method http.Method, path string, data string,
 	// The token may have been rotated while this process held the old value:
 	// re-read the file and retry exactly once if it now holds a different one.
 	if response.status_code == 401 {
-		if fresh := api_auth_header(default_data_dir()) {
+		if fresh := headless_auth_header(default_data_dir()) {
 			if fresh != used {
 				header.set(.authorization, fresh)
 				return headless_fetch(port, path, method, data, header)
@@ -227,8 +269,9 @@ fn headless_json_request(port int, method http.Method, path string, data string,
 }
 
 fn headless_fetch(port int, path string, method http.Method, data string, header http.Header) !http.Response {
+	base := headless_base_url(port)
 	return http.fetch(
-		url:           'http://127.0.0.1:${port}${path}'
+		url:           '${base}${path}'
 		method:        method
 		data:          data
 		header:        header
@@ -686,13 +729,19 @@ fn execute_headless_command(port int, args []string) {
 	if options.sandbox_edit {
 		os.setenv('VEASEL_ALLOW_AUTO_EDIT', '1', true)
 	}
-	ensure_backend(port, '') or {
-		if options.json {
-			println(json2.encode(headless_failure_result(options.session_id, err.msg())))
-		} else {
-			eprintln('veasel: ${err.msg()}')
+	if options.server_url.len > 0 {
+		os.setenv('VEASEL_SERVER_URL', options.server_url, true)
+	}
+	remote_server := (os.getenv_opt('VEASEL_SERVER_URL') or { '' }).trim_space()
+	if remote_server.len == 0 {
+		ensure_backend(port, '') or {
+			if options.json {
+				println(json2.encode(headless_failure_result(options.session_id, err.msg())))
+			} else {
+				eprintln('veasel: ${err.msg()}')
+			}
+			exit(1)
 		}
-		exit(1)
 	}
 	mut prepared_options := options
 	ensure_headless_session(port, mut prepared_options) or {

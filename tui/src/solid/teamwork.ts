@@ -171,7 +171,7 @@ export function formatTeamworkMemberLine(member: ApiTeamworkMember): string {
   const parts = [`${glyph} ${member.name} (${member.role})`, member.status]
   if (model) parts.push(model)
   const head = `${parts.join(" · ")}${paths}`
-  return compactDetail ? `${head} — ${compactDetail}` : head
+  return compactDetail ? `${head} - ${compactDetail}` : head
 }
 
 export function formatTeamworkTaskLine(
@@ -186,7 +186,7 @@ export function formatTeamworkTaskLine(
       return seq !== undefined ? `#${seq}` : id.slice(0, 8)
     }).join(",")}`
     : ""
-  const note = task.note?.trim() ? ` — ${task.note.replace(/\s+/g, " ").trim()}` : ""
+  const note = task.note?.trim() ? ` - ${task.note.replace(/\s+/g, " ").trim()}` : ""
   return `${glyph} #${task.seq} ${task.title} [${task.status}${assignee}]${deps}${note}`
 }
 

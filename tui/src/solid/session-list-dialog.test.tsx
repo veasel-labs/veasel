@@ -99,7 +99,7 @@ describe("Solid session list + rename dialogs", () => {
     setup.mockInput.pressEnter()
     await setup.renderOnce()
 
-    // Bare `r` (filter empty) — focused <input> can swallow Ctrl+E as readline.
+    // Bare `r` (filter empty): focused <input> can swallow Ctrl+E as readline.
     setup.mockInput.pressKey("r")
     await setup.renderOnce()
     expect(setup.captureCharFrame()).toContain("Rename session")

@@ -52,7 +52,7 @@ export function useSolidTheme(): Theme {
   return useContext(ThemeContext)?.colors ?? themes[defaultThemeId]
 }
 
-// Map transcript tones to semantic theme colors — same pairing as classic-main.ts
+// Map transcript tones to semantic theme colors (same pairing as classic-main.ts
 // buildTranscriptStyles, so Solid and imperative paths stay visually aligned.
 export function solidToneFg(tone: TranscriptTone, theme: Theme = themes[defaultThemeId]): string {
   switch (tone) {

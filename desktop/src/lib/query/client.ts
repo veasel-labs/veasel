@@ -20,15 +20,19 @@ export function createQueryClient(): QueryClient {
 }
 
 /**
- * Resolve the backend base URL. Inside Electron the main process owns the
- * supervised Veasel V backend; in plain-browser dev the URL comes from
- * VITE_ATK_BACKEND_URL (default 127.0.0.1:3847).
+ * Resolve the backend base URL. Inside Vulpi Desktop the native bridge owns the
+ * supervised Veasel V backend; in self-hosted browser mode without an explicit
+ * VITE_ATK_BACKEND_URL override, default to same-origin (`window.location.origin`).
  */
 export async function resolveBackendUrl(): Promise<string> {
   const desktopUrl = await window.veaselDesktop?.getBackendUrl();
   if (desktopUrl) return desktopUrl;
   const fromEnv = import.meta.env.VITE_ATK_BACKEND_URL as string | undefined;
-  return normalizeLoopback(fromEnv ?? 'http://127.0.0.1:3847');
+  if (fromEnv) return normalizeLoopback(fromEnv);
+  if (typeof window !== 'undefined' && window.location?.origin && /^https?:\/\//i.test(window.location.origin)) {
+    return window.location.origin.replace(/\/$/, '');
+  }
+  return 'http://127.0.0.1:4097';
 }
 
 /**

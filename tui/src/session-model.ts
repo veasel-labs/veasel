@@ -59,7 +59,7 @@ export function needsModelSetup(view: ModelReadinessView): boolean {
 }
 
 export const NO_MODEL_SETUP_GUIDANCE =
-  "No model is configured yet — type /connect to add a provider key and pick a model. Prompts will fail until then."
+  "No model is configured yet; type /connect to add a provider key and pick a model. Prompts will fail until then."
 
 // Server-persisted per-session choices (epic #689). The TUI never keeps its
 // own copy: it renders what the session API returns, so the TUI and Desktop

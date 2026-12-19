@@ -4,9 +4,9 @@ import { createVeaselFocusBridge } from './veasel-bridge';
 
 /**
  * Builds the FocusStore backed by the Veasel V backend (the only
- * runtime). The backend URL comes from the Electron main process via
- * the preload bridge; in plain-browser dev it falls back to
- * VITE_VEASEL_BACKEND_URL or the backend's default loopback port.
+ * runtime). The backend URL comes from the Vulpi native bridge; in
+ * self-hosted browser mode without VITE_VEASEL_BACKEND_URL, default to
+ * same-origin (`window.location.origin`) so `/v1/*` and SSE cookies match.
  */
 export function useVeaselFocusStore(): FocusStore | null {
   const [store, setStore] = useState<FocusStore | null>(null);
@@ -38,5 +38,9 @@ export async function resolveVeaselBackendUrl(): Promise<string | null> {
     }
   }
   const fromEnv = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_VEASEL_BACKEND_URL;
-  return fromEnv ?? 'http://127.0.0.1:4097';
+  if (fromEnv) return fromEnv;
+  if (typeof window !== 'undefined' && window.location?.origin && /^https?:\/\//i.test(window.location.origin)) {
+    return window.location.origin.replace(/\/$/, '');
+  }
+  return 'http://127.0.0.1:4097';
 }

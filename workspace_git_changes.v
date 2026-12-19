@@ -28,10 +28,12 @@ pub:
 
 pub struct WorkspaceGitDiff {
 pub:
-	path      string
-	staged    bool
-	diff      string
-	truncated bool
+	path       string
+	staged     bool
+	scope      string @[omitempty]
+	merge_base string @[json: 'merge_base'; omitempty]
+	diff       string
+	truncated  bool
 }
 
 const workspace_git_untrusted_timeout = 10 * time.second
@@ -209,23 +211,67 @@ fn validate_workspace_git_diff_path(path string) !string {
 	return path
 }
 
+fn resolve_git_merge_base(root string) string {
+	head_sha, _ := run_untrusted_git(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], 256) or {
+		return ''
+	}
+	if head_sha.trim_space().len == 0 {
+		return ''
+	}
+	for candidate in ['origin/main', 'main', 'origin/master', 'master'] {
+		ref_sha, _ := run_untrusted_git(root, ['rev-parse', '--verify', '--quiet', candidate],
+			256) or { continue }
+		if ref_sha.trim_space().len == 0 {
+			continue
+		}
+		mb, _ := run_untrusted_git(root, ['merge-base', 'HEAD', candidate], 256) or { continue }
+		cleaned := mb.trim_space()
+		if cleaned.len >= 7 {
+			return cleaned
+		}
+	}
+	parent_sha, _ := run_untrusted_git(root, ['rev-parse', '--verify', '--quiet', 'HEAD~1'],
+		256) or { return '' }
+	return parent_sha.trim_space()
+}
+
 // workspace_git_diff returns the unified diff of one path, never running external diff
 // drivers or text converters, truncated (with a marker) at max_workspace_git_diff_bytes.
 fn workspace_git_diff(directory string, path string, staged bool) !WorkspaceGitDiff {
+	return workspace_git_diff_with_scope(directory, path, staged, 'working')
+}
+
+fn workspace_git_diff_with_scope(directory string, path string, staged bool, raw_scope string) !WorkspaceGitDiff {
+	scope := if raw_scope.trim_space().len > 0 {
+		raw_scope.trim_space().to_lower()
+	} else {
+		'working'
+	}
+	if scope !in ['working', 'merge-base'] {
+		return error('scope must be working or merge-base')
+	}
 	safe := validate_workspace_git_diff_path(path)!
 	root := workspace_git_confined_root(directory)!
 	workspace_git_refuse_command_config(root)!
 	mut args := ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames']
-	if staged {
+	mut merge_base := ''
+	if scope == 'merge-base' {
+		merge_base = resolve_git_merge_base(root)
+	}
+	if merge_base.len > 0 {
+		args << merge_base
+	} else if staged {
 		args << '--cached'
 	}
 	args << '--'
 	args << safe
 	out, cut := run_untrusted_git(root, args, max_workspace_git_diff_bytes)!
 	return WorkspaceGitDiff{
-		path:      safe
-		staged:    staged
-		diff:      if cut { out + '\n[diff truncated]\n' } else { out }
-		truncated: cut
+		path:       safe
+		staged:     staged
+		scope:      if scope == 'merge-base' { 'merge-base' } else { '' }
+		merge_base: merge_base
+		diff:       if cut { out + '\n[diff truncated]\n' } else { out }
+		truncated:  cut
 	}
 }

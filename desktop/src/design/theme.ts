@@ -3,8 +3,8 @@ import { useSyncExternalStore } from 'react';
 /**
  * Appearance preferences (renderer-local UI state).
  *
- * Theme, motion, contrast, diff palette, reading width, and notification sound
- * are durable per-user preferences persisted in localStorage.
+ * Theme, motion, contrast, diff palette, reading width, density, and notification
+ * sound are durable per-user preferences persisted in localStorage.
  */
 
 export type ThemePreference = 'system' | 'meadow' | 'dusk';
@@ -13,6 +13,7 @@ export type MotionPreference = 'system' | 'reduced';
 export type ContrastMode = 'standard' | 'high';
 export type DiffColorScheme = 'default' | 'blue-orange';
 export type ChatWidth = 'standard' | 'wide' | 'full';
+export type DensityMode = 'comfortable' | 'compact';
 export type NotificationSound = 'off' | 'on';
 
 export interface Appearance {
@@ -22,6 +23,7 @@ export interface Appearance {
   contrast: ContrastMode;
   diffColorScheme: DiffColorScheme;
   chatWidth: ChatWidth;
+  density: DensityMode;
   notificationSound: NotificationSound;
 }
 
@@ -30,6 +32,7 @@ const MOTION_KEY = 'atk.appearance.motion';
 const CONTRAST_KEY = 'atk.appearance.contrast';
 const DIFF_COLOR_SCHEME_KEY = 'atk.appearance.diffColorScheme';
 const CHAT_WIDTH_KEY = 'atk.appearance.chatWidth';
+const DENSITY_KEY = 'atk.appearance.density';
 const SOUND_KEY = 'atk.appearance.sound';
 
 const CHAT_WIDTH_ORDER: readonly ChatWidth[] = ['standard', 'wide', 'full'];
@@ -70,6 +73,10 @@ export function parseChatWidth(raw: string | null): ChatWidth {
   return raw === 'wide' || raw === 'full' ? raw : 'standard';
 }
 
+export function parseDensityMode(raw: string | null): DensityMode {
+  return raw === 'compact' ? 'compact' : 'comfortable';
+}
+
 export function parseNotificationSound(raw: string | null): NotificationSound {
   return raw === 'on' ? 'on' : 'off';
 }
@@ -82,6 +89,10 @@ export function resolveTheme(preference: ThemePreference, prefersDark: boolean):
 export function nextChatWidth(current: ChatWidth): ChatWidth {
   const index = CHAT_WIDTH_ORDER.indexOf(current);
   return CHAT_WIDTH_ORDER[(index + 1) % CHAT_WIDTH_ORDER.length] ?? 'standard';
+}
+
+export function nextDensity(current: DensityMode): DensityMode {
+  return current === 'compact' ? 'comfortable' : 'compact';
 }
 
 function prefersDarkQuery(): MediaQueryList | null {
@@ -98,6 +109,7 @@ function computeAppearance(): Appearance {
   const contrast = parseContrastMode(readStorage(CONTRAST_KEY));
   const diffColorScheme = parseDiffColorScheme(readStorage(DIFF_COLOR_SCHEME_KEY));
   const chatWidth = parseChatWidth(readStorage(CHAT_WIDTH_KEY));
+  const density = parseDensityMode(readStorage(DENSITY_KEY));
   const notificationSound = parseNotificationSound(readStorage(SOUND_KEY));
   return {
     theme,
@@ -105,12 +117,23 @@ function computeAppearance(): Appearance {
     contrast,
     diffColorScheme,
     chatWidth,
+    density,
     notificationSound,
     resolvedTheme: resolveTheme(theme, prefersDarkQuery()?.matches ?? false),
   };
 }
 
 let snapshot: Appearance = computeAppearance();
+let visibilityWired = false;
+
+function syncPageVisibility(): void {
+  if (typeof document === 'undefined') return;
+  if (document.hidden) {
+    document.documentElement.dataset.pageHidden = 'true';
+  } else {
+    delete document.documentElement.dataset.pageHidden;
+  }
+}
 
 function applyToDocument(appearance: Appearance): void {
   if (typeof document === 'undefined') return;
@@ -127,6 +150,8 @@ function applyToDocument(appearance: Appearance): void {
   else delete root.dataset.diffColorScheme;
 
   root.dataset.chatWidth = appearance.chatWidth;
+  root.dataset.density = appearance.density;
+  syncPageVisibility();
 }
 
 function refresh(): void {
@@ -140,6 +165,10 @@ export function initAppearance(): void {
   snapshot = computeAppearance();
   applyToDocument(snapshot);
   prefersDarkQuery()?.addEventListener('change', refresh);
+  if (!visibilityWired && typeof document !== 'undefined') {
+    visibilityWired = true;
+    document.addEventListener('visibilitychange', syncPageVisibility);
+  }
 }
 
 export function setThemePreference(theme: ThemePreference): void {
@@ -176,6 +205,15 @@ export function getChatWidth(): ChatWidth {
 
 export function setChatWidth(width: ChatWidth): void {
   writeStorage(CHAT_WIDTH_KEY, width);
+  refresh();
+}
+
+export function getDensity(): DensityMode {
+  return parseDensityMode(readStorage(DENSITY_KEY));
+}
+
+export function setDensity(density: DensityMode): void {
+  writeStorage(DENSITY_KEY, density);
   refresh();
 }
 

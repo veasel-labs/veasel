@@ -31,7 +31,7 @@ export const highlightWrappedLines = wrappedLineCount
  * reserved for the "+N more" summary whenever entries are truncated,
  * so hidden highlights are acknowledged instead of silently dropped.
  * When even the first entry exceeds the box (32x12), zero entries are
- * shown and the summary stands alone — forcing one entry painted it
+ * shown and the summary stands alone; forcing one entry painted it
  * over the footer and the bottom border.
  */
 export function highlightsVisibleCount(

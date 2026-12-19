@@ -48,7 +48,7 @@ function addDesktopProxyAliases(doc) {
 
 const ast = await openapiTS(loadOpenApiInput());
 const header = `/**
- * Generated from docs/openapi.yaml — do not hand-edit.
+ * Generated from docs/openapi.yaml - do not hand-edit.
  * Regenerate with: pnpm gen:api
  */
 `;

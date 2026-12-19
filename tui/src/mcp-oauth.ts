@@ -1,5 +1,5 @@
 // MCP OAuth authorize/complete/refresh summaries for the TUI. Never surfaces
-// code verifiers, access tokens, or refresh tokens — only public authorize URLs
+// code verifiers, access tokens, or refresh tokens; only public authorize URLs
 // and credential header names. Loopback --listen stays headless.
 
 export type McpOauthAuthorizeView = {

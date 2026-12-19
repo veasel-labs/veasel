@@ -1476,10 +1476,14 @@ async function installMockVeaselApi(page) {
       }
       if (sub === 'workspace/git/diff') {
         const diffPath = url.searchParams.get('path') ?? 'src/sandbox_policy.v';
+        const scope = url.searchParams.get('scope') ?? 'working';
         await fulfillJson(route, {
           path: diffPath,
           staged: url.searchParams.get('staged') === 'true',
-          diff: SAMPLE_SANDBOX_DIFF,
+          diff:
+            scope === 'merge-base'
+              ? `diff --git a/${diffPath} b/${diffPath}\n--- a/${diffPath}\n+++ b/${diffPath}\n@@ -1,3 +1,4 @@\n // merge-base compare vs main\n-const limit = 100;\n+const limit = 250;\n+return .refused_missing_runtime`
+              : SAMPLE_SANDBOX_DIFF,
           truncated: false,
         });
         return;
@@ -1641,12 +1645,17 @@ async function installMockVeaselApi(page) {
         return;
       }
       if (sub === 'git/diff') {
+        const diffPath = url.searchParams.get('path') ?? 'src/sandbox_policy.v';
+        const scope = url.searchParams.get('scope') ?? 'working';
         await fulfillJson(route, {
           ok: true,
           project: pid,
-          path: url.searchParams.get('path') ?? 'src/sandbox_policy.v',
+          path: diffPath,
           staged: url.searchParams.get('staged') === '1',
-          diff: SAMPLE_SANDBOX_DIFF,
+          diff:
+            scope === 'merge-base'
+              ? `diff --git a/${diffPath} b/${diffPath}\n--- a/${diffPath}\n+++ b/${diffPath}\n@@ -1,3 +1,4 @@\n // merge-base compare vs main\n-const limit = 100;\n+const limit = 250;\n+return .refused_missing_runtime`
+              : SAMPLE_SANDBOX_DIFF,
           truncated: false,
           detail: '',
         });
@@ -1851,8 +1860,22 @@ async function installMockVeaselApi(page) {
       });
       return;
     }
-    if (pathname === '/api/v1/attention') {
-      await fulfillJson(route, { ok: true, items: [] });
+    if (pathname === '/api/v1/attention' || pathname === '/v1/attention') {
+      await fulfillJson(route, {
+        ok: true,
+        items: [
+          {
+            id: 'att-sandbox-1',
+            item_id: 'app-sandbox-1',
+            scope_id: SESSION_GATEWAY,
+            project_id: 'veasel',
+            kind: 'cli',
+            title: 'Edit src/sandbox_policy.v',
+            summary: 'Enforce fail-closed bubblewrap check on Linux',
+            created_at: '2026-12-15T03:12:19.000Z',
+          },
+        ],
+      });
       return;
     }
     if (pathname === '/api/v1/loops') {
@@ -1896,6 +1919,170 @@ async function installMockVeaselApi(page) {
             provenance: { file: 'knowledge/learnings/sandbox.md', project: 'veasel' },
           },
         ],
+      });
+      return;
+    }
+    if (pathname === '/v1/auth/session') {
+      await fulfillJson(route, {
+        ok: true,
+        authenticated: true,
+        self_hosted: false,
+        auth_kind: 'owner',
+        actor_id: 'usr-ulises',
+        user_id: 'usr-ulises',
+        org_id: 'org-veasel',
+        org_name: 'Veasel Labs',
+        org_role: 'owner',
+        is_instance_admin: true,
+      });
+      return;
+    }
+    if (pathname === '/v1/orgs') {
+      await fulfillJson(route, {
+        ok: true,
+        orgs: [
+          {
+            id: 'org-veasel',
+            slug: 'veasel-labs',
+            name: 'Veasel Labs',
+            sso_mode: 'oidc',
+            oidc_issuer: 'https://sso.veasel.dev',
+            oidc_client_id: 'veasel-desktop',
+            allow_member_fleet_create: true,
+          },
+        ],
+      });
+      return;
+    }
+    if (pathname.startsWith('/v1/orgs/')) {
+      const parts = pathname.slice('/v1/orgs/'.length).split('/');
+      const sub = parts.slice(1).join('/');
+      if (sub === 'members') {
+        await fulfillJson(route, {
+          ok: true,
+          members: [
+            {
+              org_id: 'org-veasel',
+              user_id: 'usr-ulises',
+              email: 'ulises@veasel.dev',
+              display_name: 'Ulises Owner',
+              role: 'owner',
+              status: 'active',
+              token_prefix: 'vs_org_84a1',
+            },
+          ],
+        });
+        return;
+      }
+      if (sub === 'teams') {
+        await fulfillJson(route, {
+          ok: true,
+          teams: [
+            {
+              id: 'team-platform',
+              org_id: 'org-veasel',
+              slug: 'refinery',
+              name: 'Platform Refinery',
+              description: 'Core sandbox and desktop maintainers',
+              member_ids: ['usr-ulises'],
+            },
+          ],
+        });
+        return;
+      }
+      if (sub === 'invites' || sub === 'secrets') {
+        await fulfillJson(route, { ok: true, invites: [], secrets: [] });
+        return;
+      }
+      await fulfillJson(route, { ok: true });
+      return;
+    }
+    if (pathname === '/v1/fleets') {
+      await fulfillJson(route, {
+        ok: true,
+        fleets: [
+          {
+            id: 'fleet-core',
+            org_id: 'org-veasel',
+            slug: 'veasel-fleet-core',
+            name: 'Gate 2 Verification Squad',
+            description: 'Automated spec review, QA verification, and sandbox hardening squad.',
+            leader_preset_id: 'lead-architect',
+            handoff_mode: 'leader',
+            max_handoff_rounds: 3,
+            execution_policy: 'auto-edit',
+            visibility: 'org',
+            workflow_template: 'gate-2-verify',
+            members: [
+              { role: 'implementer', preset_id: 'coder-v', count: 2 },
+              { role: 'reviewer', preset_id: 'security-auditor', count: 1 },
+            ],
+          },
+        ],
+      });
+      return;
+    }
+    if (pathname.startsWith('/v1/fleets/')) {
+      await fulfillJson(route, { ok: true });
+      return;
+    }
+    if (pathname === '/v1/nodes') {
+      await fulfillJson(route, {
+        ok: true,
+        nodes: [
+          {
+            id: 'node-linux-01',
+            org_id: 'org-veasel',
+            name: 'node-linux-01',
+            hostname: 'colibri.internal',
+            os: 'linux',
+            arch: 'x64',
+            labels: ['gpu', 'bwrap', 'v-compiler'],
+            capabilities: ['bwrap', 'docker', 'git'],
+            providers: ['claude-code', 'codex'],
+            status: 'online',
+            active_runs: 1,
+            max_concurrent_runs: 4,
+            last_heartbeat_at: 1765768390,
+          },
+        ],
+      });
+      return;
+    }
+    if (pathname.startsWith('/v1/nodes/')) {
+      await fulfillJson(route, { ok: true });
+      return;
+    }
+    if (pathname === '/v1/audit') {
+      await fulfillJson(route, {
+        ok: true,
+        events: [
+          {
+            id: 'aud-1',
+            org_id: 'org-veasel',
+            actor_id: 'usr-ulises',
+            action: 'fleet.shared',
+            target_kind: 'fleet',
+            target_id: 'fleet-core',
+            created_at: '2026-12-15T03:00:00.000Z',
+          },
+        ],
+      });
+      return;
+    }
+    if (pathname.startsWith('/v1/projects/') && pathname.endsWith('/sharing')) {
+      await fulfillJson(route, {
+        ok: true,
+        sharing: {
+          project_id: 'veasel',
+          org_id: 'org-veasel',
+          visibility: 'org',
+          shared_team_ids: ['team-platform'],
+          shared_user_ids: ['usr-ulises'],
+          default_fleet_id: 'fleet-core',
+          owner_user_id: 'usr-ulises',
+          share_role: 'owner',
+        },
       });
       return;
     }
@@ -1996,22 +2183,38 @@ async function captureShots(baseUrl, outDir) {
     await page.getByRole('listbox', { name: 'Composer suggestions' }).waitFor({ timeout: 10_000 });
     await snap(page, outDir, '03-focus-thread-dark.png', '03-focus-thread-dark');
     await snap(page, outDir, 'desktop-focus-obsidian.png', 'desktop-focus-obsidian');
+    await snap(page, outDir, 'focus-obsidian.png', 'focus-obsidian');
 
-    // Dismiss popover and switch to tool-call turn thread so ToolRow cards + Working tree are inspected in Dark & Light
+    // Dismiss popover and switch to tool-call turn thread so WorkGroupRow + Split word-diff are inspected in Dark & Light
     await composer.press('Escape');
     await composer.fill('');
     await page.goto(`${baseUrl}/#/focus?thread=${SESSION_GATEWAY}`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { level: 1, name: /SSE rate limiter/ }).waitFor({ timeout: 20_000 });
+    const wgToggle = page.getByRole('button', { name: /Work group/i }).first();
+    await wgToggle.waitFor({ timeout: 10_000 });
+    if ((await wgToggle.getAttribute('aria-expanded')) !== 'true') {
+      await wgToggle.click();
+    }
     const editToolBtn = page.getByRole('button', { name: /Editing\s+Edit/i }).first();
     await editToolBtn.waitFor({ timeout: 10_000 });
     await editToolBtn.click();
     await page.getByLabel('Change preview').first().waitFor({ timeout: 10_000 });
+    await snap(page, outDir, 'focus-work-group.png', 'focus-work-group');
+
     await page.getByRole('tab', { name: 'Working tree' }).click();
     await snap(page, outDir, '03b-focus-thread-tool-dark.png', '03b-focus-thread-tool-dark');
+
+    const splitBtn = page.getByRole('button', { name: 'Split' });
+    if ((await splitBtn.count()) > 0) {
+      await splitBtn.first().click();
+      await snap(page, outDir, 'focus-split-diff.png', 'focus-split-diff');
+      await page.getByRole('button', { name: 'Unified' }).first().click();
+    }
 
     await setTheme(page, 'meadow');
     await snap(page, outDir, '04-focus-thread-light.png', '04-focus-thread-light');
     await snap(page, outDir, 'desktop-focus-daylight.png', 'desktop-focus-daylight');
+    await snap(page, outDir, 'focus-daylight.png', 'focus-daylight');
     await setTheme(page, 'dusk');
 
     // 05. Focus Thread Tablet (768x900)
@@ -2026,6 +2229,7 @@ async function captureShots(baseUrl, outDir) {
     await page.getByRole('dialog', { name: 'Veasel Management Assistant' }).waitFor({ timeout: 10_000 });
     await page.getByText('Workspace Overview').waitFor({ timeout: 10_000 });
     await snap(page, outDir, '06-assistant-drawer-dark.png', '06-assistant-drawer-dark');
+    await snap(page, outDir, 'assistant-drawer.png', 'assistant-drawer');
     await page.getByRole('button', { name: 'Close assistant' }).click();
 
     // 07. Full /assistant View
@@ -2041,6 +2245,7 @@ async function captureShots(baseUrl, outDir) {
     await page.getByText(/feat\(sandbox\): fail closed/).waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: /M src\/sandbox_policy\.v/ }).click();
     await snap(page, outDir, '08-projects-workbench-dark.png', '08-projects-workbench-dark');
+    await snap(page, outDir, 'project-workbench.png', 'project-workbench');
 
     await page.getByRole('tab', { name: 'Overview' }).click();
     await page.getByText('Project Activity & Board').waitFor({ timeout: 10_000 });
@@ -2054,11 +2259,13 @@ async function captureShots(baseUrl, outDir) {
     await page.getByText('Backend online').waitFor({ timeout: 15_000 });
     await page.getByText('Verify Gate 2 M1/M2 & merge Refinery queue').waitFor({ timeout: 10_000 });
     await snap(page, outDir, 'desktop-mission-control-obsidian.png', 'desktop-mission-control-obsidian');
+    await snap(page, outDir, 'mission-control-fleet.png', 'mission-control-fleet');
 
     // Ops Board: 10 unobstructed Dark Kanban, 10b Dark + Issue Detail Drawer, 11 Light + Drawer
     await page.getByRole('tab', { name: /Ops Board/ }).click();
     await page.getByRole('button', { name: /Harden bubblewrap fail-closed policy/ }).waitFor({ timeout: 10_000 });
     await snap(page, outDir, '10-mission-control-board-dark.png', '10-mission-control-board-dark');
+    await snap(page, outDir, 'mission-control-board.png', 'mission-control-board');
 
     await page.getByRole('button', { name: /Harden bubblewrap fail-closed policy/ }).click();
     await page.getByRole('dialog', { name: /Issue details:/ }).waitFor({ timeout: 10_000 });
@@ -2069,14 +2276,20 @@ async function captureShots(baseUrl, outDir) {
     await setTheme(page, 'dusk');
     await page.getByRole('dialog', { name: /Issue details:/ }).getByRole('button', { name: 'Close' }).click();
 
-    // Autopilots + Governance verification
+    // Autopilots + Governance + Sharing & Nodes verification
     await page.getByRole('tab', { name: /Autopilots/ }).click();
     await page.getByText('Nightly Regression & Screenshot Audit').first().waitFor({ timeout: 10_000 });
     await snap(page, outDir, '12-mission-control-autopilots-dark.png', '12-mission-control-autopilots-dark');
+    await snap(page, outDir, 'mission-control-autopilots.png', 'mission-control-autopilots');
 
     await page.getByRole('tab', { name: /Governance/ }).click();
     await page.getByText('identical_tool_call_limit').waitFor({ timeout: 10_000 });
-    await verifyNoOverflow(page, 'mission-control-governance');
+    await snap(page, outDir, 'mission-control-governance.png', 'mission-control-governance');
+
+    await page.getByRole('tab', { name: /Sharing & Nodes/ }).click();
+    await page.getByText('Gate 2 Verification Squad').waitFor({ timeout: 10_000 });
+    await page.getByText('node-linux-01').waitFor({ timeout: 10_000 });
+    await snap(page, outDir, 'mission-control-sharing.png', 'mission-control-sharing');
 
     // 13 & Legacy Code Workbench (/code + Ctrl+K Command Palette)
     await page.goto(`${baseUrl}/#/code?session=${SESSION_PRIMARY}`, { waitUntil: 'networkidle' });
@@ -2090,9 +2303,13 @@ async function captureShots(baseUrl, outDir) {
     await page.getByText('evaluate_sandbox_policy').first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Terminal / Diagnostics' }).click();
     await snap(page, outDir, 'desktop-code-obsidian.png', 'desktop-code-obsidian');
+    await snap(page, outDir, 'code-workbench.png', 'code-workbench');
 
     await page.keyboard.press('Control+k');
     await page.getByRole('dialog', { name: 'Commands' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('tab', { name: /Fleets/ }).click();
+    await snap(page, outDir, 'command-palette.png', 'command-palette');
+    await page.getByRole('tab', { name: /Actions/ }).click();
     await page.getByRole('textbox', { name: 'Filter commands' }).fill('board');
     await snap(page, outDir, '13-code-palette-dark.png', '13-code-palette-dark');
     await page.keyboard.press('Escape');

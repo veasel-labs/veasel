@@ -6,9 +6,17 @@ import json2
 
 struct Health {
 pub:
-	healthy bool
-	version string
-	pid     int
+	healthy     bool
+	version     string
+	pid         int
+	status      string = 'ok'
+	self_hosted bool @[json: 'self_hosted']
+}
+
+struct ReadinessResponse {
+pub:
+	ready       bool
+	self_hosted bool @[json: 'self_hosted']
 }
 
 // Unauthenticated liveness. `auth` and `protocol` let a client tell a current
@@ -39,9 +47,28 @@ pub fn (app &App) health(mut ctx Context) veb.Result {
 		})
 	}
 	return ctx.json(Health{
-		healthy: true
-		version: product_version
-		pid:     os.getpid()
+		healthy:     true
+		version:     product_version
+		pid:         os.getpid()
+		status:      'ok'
+		self_hosted: enterprise_auth_state().is_self_hosted()
+	})
+}
+
+@['/v1/readyz'; get]
+pub fn (app &App) readyz(mut ctx Context) veb.Result {
+	mut enterprise := enterprise_auth_state()
+	sh := enterprise.is_self_hosted()
+	mut store := app.store
+	if store == unsafe { nil } || !store.check_ready() {
+		ctx.res.set_status(.service_unavailable)
+		return ctx.json({
+			'ready': json2.Any(false)
+		})
+	}
+	return ctx.json(ReadinessResponse{
+		ready:       true
+		self_hosted: sh
 	})
 }
 
@@ -120,6 +147,12 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 			features << 'session.compaction.summarizer'
 		}
 		features << 'session.repository_map'
+	}
+	if enterprise_auth_state().is_self_hosted() {
+		features << 'enterprise.self_hosted'
+		features << 'enterprise.orgs'
+		features << 'enterprise.fleets'
+		features << 'enterprise.nodes'
 	}
 	return ctx.json(Capabilities{
 		api_version: 'v1'

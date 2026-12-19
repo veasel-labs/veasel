@@ -1,5 +1,18 @@
-import { useCallback, useMemo, useRef, type KeyboardEvent, type SyntheticEvent } from 'react';
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type SyntheticEvent,
+} from 'react';
+import { readSurfaceTokens } from '../../design/surfaceTheme';
+import { useAppearance } from '../../design/theme';
+import { Button } from '../../ui';
 import { Skeleton, Stack } from '../../ui/primitives';
+import { buildSplitDiffRows, parseDiffHunks } from '../focus/diffFileActions';
+import { computeWordDiffPair, type WordDiffSegment } from '../focus/diffWord';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 import styles from './code.module.css';
 
@@ -22,6 +35,11 @@ export function CodeEditorSurface({
   onCursorChange,
   onSave,
 }: CodeEditorSurfaceProps) {
+  const { resolvedTheme } = useAppearance();
+  const surfaceTokens = useMemo(() => {
+    void resolvedTheme;
+    return readSurfaceTokens();
+  }, [resolvedTheme]);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -78,8 +96,14 @@ export function CodeEditorSurface({
     [content, language, onChange, onSave, readOnly],
   );
 
+  const editorBridgeStyle = {
+    '--editor-font-mono': surfaceTokens.fontMono,
+    '--editor-surface-bg': surfaceTokens.surfaceCanvas,
+    '--editor-surface-fg': surfaceTokens.textPrimary,
+  } as CSSProperties;
+
   return (
-    <div className={styles.editorSurface}>
+    <div className={styles.editorSurface} style={editorBridgeStyle}>
       <div ref={gutterRef} className={styles.gutter} aria-hidden="true">
         {lines.map((_, index) => (
           <div key={index} className={styles.gutterLine}>
@@ -124,6 +148,52 @@ export function CodeEditorSurface({
   );
 }
 
+function stripPrefix(text: string): string {
+  return text.startsWith('+') || text.startsWith('-') || text.startsWith(' ') ? text.slice(1) : text;
+}
+
+function renderWordOrSyntax(text: string, segments?: readonly WordDiffSegment[], kind?: 'added' | 'removed') {
+  if (!text) return ' ';
+  if (!segments || segments.length === 0 || !kind) return text;
+  const prefix = text.startsWith('+') || text.startsWith('-') || text.startsWith(' ') ? text.slice(0, 1) : '';
+  return (
+    <>
+      {prefix}
+      {segments.map((seg, i) =>
+        seg.emphasized ? (
+          <span key={i} className={styles.diffWordEmph} data-change={kind}>
+            {seg.text}
+          </span>
+        ) : (
+          <span key={i}>{seg.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+function filterWhitespaceDiff(diff: string): string {
+  const lines = diff.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const next = lines[i + 1] ?? '';
+    if (
+      line.startsWith('-') &&
+      !line.startsWith('---') &&
+      next.startsWith('+') &&
+      !next.startsWith('+++') &&
+      stripPrefix(line).replace(/\s+/g, '') === stripPrefix(next).replace(/\s+/g, '')
+    ) {
+      out.push(` ${stripPrefix(next)}`);
+      i += 1;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 export function GitDiffSurface({
   path,
   diff,
@@ -139,7 +209,27 @@ export function GitDiffSurface({
   loading?: boolean;
   error?: string | null;
 }) {
-  const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  const [layout, setLayout] = useState<'unified' | 'split'>('unified');
+  const [wrapLines, setWrapLines] = useState(false);
+  const [hideWhitespace, setHideWhitespace] = useState(false);
+  const effectiveDiff = useMemo(() => (hideWhitespace ? filterWhitespaceDiff(diff) : diff), [diff, hideWhitespace]);
+  const parsed = useMemo(() => parseUnifiedDiff(effectiveDiff), [effectiveDiff]);
+  const splitRows = useMemo(() => buildSplitDiffRows(effectiveDiff), [effectiveDiff]);
+  const hunks = useMemo(() => parseDiffHunks(effectiveDiff), [effectiveDiff]);
+
+  const wordMap = useMemo(() => {
+    const map = new Map<number, { segments: readonly WordDiffSegment[]; kind: 'added' | 'removed' }>();
+    for (let i = 0; i < parsed.length - 1; i += 1) {
+      const a = parsed[i];
+      const b = parsed[i + 1];
+      if (a?.kind === 'del' && b?.kind === 'add') {
+        const pair = computeWordDiffPair(stripPrefix(a.text), stripPrefix(b.text));
+        map.set(i, { segments: pair.removed, kind: 'removed' });
+        map.set(i + 1, { segments: pair.added, kind: 'added' });
+      }
+    }
+    return map;
+  }, [parsed]);
 
   if (loading) {
     return (
@@ -172,19 +262,78 @@ export function GitDiffSurface({
   }
 
   return (
-    <div className={styles.diffSurface} role="region" aria-label={`Git diff for ${path}`}>
+    <div
+      className={styles.diffSurface}
+      data-wrap={wrapLines || undefined}
+      role="region"
+      aria-label={`Git diff for ${path}`}
+    >
+      <div className={styles.diffControlsBar}>
+        <div className={styles.diffControlsGroup}>
+          <Button size="sm" variant="ghost" aria-pressed={layout === 'unified'} onClick={() => setLayout('unified')}>
+            Unified
+          </Button>
+          <Button size="sm" variant="ghost" aria-pressed={layout === 'split'} onClick={() => setLayout('split')}>
+            Split
+          </Button>
+          <Button size="sm" variant="ghost" aria-pressed={wrapLines} onClick={() => setWrapLines((w) => !w)}>
+            Wrap lines
+          </Button>
+          <Button size="sm" variant="ghost" aria-pressed={hideWhitespace} onClick={() => setHideWhitespace((w) => !w)}>
+            Hide whitespace
+          </Button>
+        </div>
+        <span className={styles.diffControlsMeta}>{hunks.length} hunk(s)</span>
+      </div>
       {truncated ? (
         <div className={styles.diffTruncated}>Diff output was truncated by the backend size limit.</div>
       ) : null}
-      <div className={styles.diffLines}>
-        {parsed.map((row, idx) => (
-          <div key={idx} className={styles.diffRow} data-kind={row.kind}>
-            <span className={styles.diffNum}>{row.oldLine ?? ''}</span>
-            <span className={styles.diffNum}>{row.newLine ?? ''}</span>
-            <span className={styles.diffText}>{row.text || ' '}</span>
-          </div>
-        ))}
-      </div>
+      {layout === 'split' ? (
+        <div className={styles.splitDiffLines}>
+          {splitRows.map((row, idx) => {
+            if (row.kind === 'hunk') {
+              return (
+                <div key={`h-${idx}`} className={styles.splitDiffHunk}>
+                  {row.header}
+                </div>
+              );
+            }
+            const pair =
+              row.left?.kind === 'removed' && row.right?.kind === 'added'
+                ? computeWordDiffPair(stripPrefix(row.left.text), stripPrefix(row.right.text))
+                : null;
+            return (
+              <div key={`r-${idx}`} className={styles.splitDiffRow}>
+                <div className={styles.splitDiffCell} data-kind={row.left?.kind}>
+                  <span className={styles.diffNum}>{row.left?.oldLine ?? ''}</span>
+                  <span className={styles.diffText}>
+                    {renderWordOrSyntax(row.left?.text ?? '', pair?.removed, pair ? 'removed' : undefined)}
+                  </span>
+                </div>
+                <div className={styles.splitDiffCell} data-kind={row.right?.kind}>
+                  <span className={styles.diffNum}>{row.right?.newLine ?? ''}</span>
+                  <span className={styles.diffText}>
+                    {renderWordOrSyntax(row.right?.text ?? '', pair?.added, pair ? 'added' : undefined)}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className={styles.diffLines}>
+          {parsed.map((row, idx) => {
+            const word = wordMap.get(idx);
+            return (
+              <div key={idx} className={styles.diffRow} data-kind={row.kind}>
+                <span className={styles.diffNum}>{row.oldLine ?? ''}</span>
+                <span className={styles.diffNum}>{row.newLine ?? ''}</span>
+                <span className={styles.diffText}>{renderWordOrSyntax(row.text, word?.segments, word?.kind)}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

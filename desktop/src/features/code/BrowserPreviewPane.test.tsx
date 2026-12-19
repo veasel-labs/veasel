@@ -213,9 +213,9 @@ describe('BrowserPreviewPane', () => {
       </QueryClientProvider>,
     );
 
-    const inspectBtn = screen.getByRole('button', { name: 'Click-to-Prompt' });
-    await user.click(inspectBtn);
-    expect(inspectBtn).toHaveAttribute('aria-pressed', 'true');
+    const pickBtn = screen.getByRole('button', { name: 'Pick element' });
+    await user.click(pickBtn);
+    expect(pickBtn).toHaveAttribute('aria-pressed', 'true');
 
     // Spoofed message from untrusted origin must be ignored.
     fireEvent(
@@ -265,39 +265,153 @@ describe('BrowserPreviewPane', () => {
     expect(composer.value).toContain('Complete Purchase');
   });
 
-  it('escapes backslashes before quotes in aria-label CSS selectors and cleans up same-origin click listener on inspect toggle off', async () => {
+  it('escapes backslashes before quotes, highlights on hover, captures snapshot, and dispatches to Focus composer', async () => {
     const el = document.createElement('button');
     el.setAttribute('aria-label', 'Save \\"Draft\\"');
     expect(buildCssSelectorFromElement(el)).toBe('button[aria-label="Save \\\\\\"Draft\\\\\\""]');
 
     const user = userEvent.setup();
     const onSendToPrompt = vi.fn();
-    render(<BrowserPreviewPane initialUrl="http://127.0.0.1:5173" onSendToPrompt={onSendToPrompt} />);
+    const store = new FocusStore(makeBridge());
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <FocusProvider store={store}>
+          <Conversation thread={SAMPLE_THREAD} provider={SAMPLE_PROVIDER} onError={vi.fn()} />
+          <BrowserPreviewPane
+            initialUrl="http://127.0.0.1:5173"
+            threadId={SAMPLE_THREAD.id}
+            onSendToPrompt={onSendToPrompt}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
 
     const iframe = screen.getByTitle(/Local dev preview/) as HTMLIFrameElement;
     const mockDoc = document.implementation.createHTMLDocument('Preview');
-    const targetBtn = mockDoc.createElement('button');
-    targetBtn.id = 'cta-btn';
-    targetBtn.textContent = 'Buy Now';
-    mockDoc.body.appendChild(targetBtn);
+    const targetLink = mockDoc.createElement('a');
+    targetLink.id = 'cta-link';
+    targetLink.setAttribute('href', '/checkout');
+    targetLink.textContent = 'Buy Now';
+    mockDoc.body.appendChild(targetLink);
+
+    vi.spyOn(targetLink, 'getBoundingClientRect').mockReturnValue({
+      x: 32,
+      y: 64,
+      width: 140,
+      height: 36,
+      top: 64,
+      left: 32,
+      right: 172,
+      bottom: 100,
+      toJSON: () => ({}),
+    });
 
     const addSpy = vi.spyOn(mockDoc, 'addEventListener');
     const removeSpy = vi.spyOn(mockDoc, 'removeEventListener');
     Object.defineProperty(iframe, 'contentDocument', { configurable: true, get: () => mockDoc });
 
-    // Enable Click-to-Prompt inspector mode: listener attaches and captures clicks
-    await user.click(screen.getByRole('button', { name: 'Click-to-Prompt' }));
+    // Enable Pick element mode: hover + click listeners attach.
+    const pickBtn = screen.getByRole('button', { name: 'Pick element' });
+    await user.click(pickBtn);
+    expect(pickBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(addSpy).toHaveBeenCalledWith('mouseover', expect.any(Function), true);
     expect(addSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
 
-    targetBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    expect(onSendToPrompt).toHaveBeenCalledTimes(1);
-    expect(onSendToPrompt.mock.calls[0]?.[1]).toMatchObject({ selector: 'button#cta-btn', textSnippet: 'Buy Now' });
+    // Hovering updates the highlight overlay with selector and dimensions.
+    fireEvent(targetLink, new MouseEvent('mouseover', { bubbles: true }));
+    const overlay = await screen.findByTestId('preview-hover-overlay');
+    expect(overlay).toHaveStyle({ left: '32px', top: '64px', width: '140px', height: '36px' });
+    expect(overlay).toHaveTextContent('a#cta-link (140×36)');
 
-    // Toggle inspector mode OFF: listener is removed and further clicks do not dispatch
-    await user.click(screen.getByRole('button', { name: 'Inspecting' }));
+    // Clicking captures snapshot, prevents default navigation, and shows the grabbed preview card.
+    const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
+    fireEvent(targetLink, clickEvent);
+    expect(clickEvent.defaultPrevented).toBe(true);
+    expect(onSendToPrompt).not.toHaveBeenCalled();
+    await waitFor(() => expect(pickBtn).toHaveAttribute('aria-pressed', 'false'));
     expect(removeSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
 
-    targetBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    const card = await screen.findByRole('region', { name: 'Grabbed element' });
+    expect(card).toHaveTextContent('a#cta-link');
+    expect(card).toHaveTextContent('role=link');
+
+    // Add an optional instruction and click Send to agent.
+    const noteInput = screen.getByLabelText('Optional instruction');
+    await user.type(noteInput, 'Add subtle hover elevation');
+    await user.click(screen.getByRole('button', { name: 'Send to agent' }));
+
+    await waitFor(() => expect(onSendToPrompt).toHaveBeenCalledTimes(1));
+    const [promptText, meta] = onSendToPrompt.mock.calls[0]!;
+    expect(meta).toMatchObject({ selector: 'a#cta-link', textSnippet: 'Buy Now' });
+    expect(promptText).toContain('a#cta-link');
+    expect(promptText).toContain('ARIA: role=link, name="Buy Now"');
+    expect(promptText).toContain('Instruction: Add subtle hover elevation');
+    expect(promptText).toContain('<a id="cta-link" href="/checkout">Buy Now</a>');
+
+    const composer = screen.getByLabelText('Message') as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toContain('a#cta-link'));
+    expect(composer.value).toContain('Instruction: Add subtle hover elevation');
+  });
+
+  it('cancels element picking mode on Escape and cleans up listeners', async () => {
+    const user = userEvent.setup();
+    render(<BrowserPreviewPane initialUrl="http://127.0.0.1:5173" />);
+
+    const iframe = screen.getByTitle(/Local dev preview/) as HTMLIFrameElement;
+    const mockDoc = document.implementation.createHTMLDocument('Preview');
+    const btn = mockDoc.createElement('button');
+    btn.textContent = 'Trigger';
+    mockDoc.body.appendChild(btn);
+
+    const removeSpy = vi.spyOn(mockDoc, 'removeEventListener');
+    Object.defineProperty(iframe, 'contentDocument', { configurable: true, get: () => mockDoc });
+
+    const pickBtn = screen.getByRole('button', { name: 'Pick element' });
+    await user.click(pickBtn);
+    expect(pickBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Pressing Escape on host window exits picking mode cleanly.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(pickBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(removeSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
+
+    // Re-enable and press Escape inside the iframe document.
+    await user.click(pickBtn);
+    expect(pickBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent(mockDoc, new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await waitFor(() => expect(pickBtn).toHaveAttribute('aria-pressed', 'false'));
+  });
+
+  it('shows a graceful non-crashing inline notice and manual fallback when iframe contentDocument throws SecurityError', async () => {
+    const user = userEvent.setup();
+    const onSendToPrompt = vi.fn();
+    render(<BrowserPreviewPane initialUrl="http://127.0.0.1:5173" onSendToPrompt={onSendToPrompt} />);
+
+    const iframe = screen.getByTitle(/Local dev preview/) as HTMLIFrameElement;
+    Object.defineProperty(iframe, 'contentDocument', {
+      configurable: true,
+      get: () => {
+        throw new DOMException('Blocked a frame with origin from accessing a cross-origin frame.', 'SecurityError');
+      },
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pick element' }));
+
+    const fallbackNotice = await screen.findByRole('status', { name: 'Cross-origin picker fallback' });
+    expect(fallbackNotice).toHaveTextContent(/same-origin localhost preview/i);
+
+    fireEvent.change(screen.getByLabelText('Manual CSS selector'), {
+      target: { value: 'button[data-testid="save"]' },
+    });
+    await user.type(screen.getByLabelText('Fallback element note'), 'Fix disabled state contrast');
+    await user.click(screen.getByRole('button', { name: 'Send to agent' }));
+
     expect(onSendToPrompt).toHaveBeenCalledTimes(1);
+    const [prompt, meta] = onSendToPrompt.mock.calls[0]!;
+    expect(meta).toMatchObject({ selector: 'button[data-testid="save"]' });
+    expect(prompt).toContain('button[data-testid="save"]');
+    expect(prompt).toContain('Instruction: Fix disabled state contrast');
   });
 });

@@ -19,7 +19,14 @@ import {
   searchSessionWorkspaceFiles,
   type GitChangeEntry,
 } from './codeApi';
-import { formatByteSize, ImagePreview, isImageFilePath } from './ImagePreview';
+import {
+  formatByteSize,
+  ImagePreview,
+  isImageFilePath,
+  parseSafeBackendOrigin,
+  sanitizeInlineSvg,
+  sanitizeSafeDataImageUrl,
+} from './ImagePreview';
 import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge } from './fileTree';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 
@@ -420,6 +427,15 @@ describe('Code Workbench backend API adapter', () => {
     expect(isImageFilePath('assets/logo.svg')).toBe(true);
     expect(isImageFilePath('src/main.ts')).toBe(false);
     expect(formatByteSize(2048)).toBe('2.0 KiB');
+
+    expect(sanitizeSafeDataImageUrl('data:image/png;base64,iVBORw0KGgo=')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(sanitizeSafeDataImageUrl('data:image/svg+xml;utf8,<svg onload=alert(1)>')).toBe('');
+    expect(sanitizeSafeDataImageUrl('javascript:alert(1)')).toBe('');
+    expect(parseSafeBackendOrigin('http://127.0.0.1:4097/')).toBe('http://127.0.0.1:4097');
+    expect(parseSafeBackendOrigin('javascript:alert(1)')).toBe('');
+    expect(sanitizeInlineSvg('<svg onclick="alert(1)"><script>evil()</script><rect/></svg>')).toBe(
+      '<svg><rect/></svg>',
+    );
 
     render(<ImagePreview path="assets/logo.png" content="" byteLen={2048} sessionId="sess-1" />);
     const img = screen.getByRole('img', { name: 'assets/logo.png' });

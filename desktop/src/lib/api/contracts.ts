@@ -2282,6 +2282,7 @@ export interface BoardWakeupsResponse {
 export type BudgetScopeKind = 'global' | 'project' | 'preset' | 'session';
 
 export type BreakerActionOnTrip = 'escalate_ask' | 'pause' | 'abort';
+export type BreakerEscalationState = 'healthy' | 'steering' | 'constrained' | 'paused';
 
 export interface BudgetPolicy {
   id: string;
@@ -2291,6 +2292,9 @@ export interface BudgetPolicy {
   max_usd_cents: number;
   max_consecutive_errors: number;
   max_identical_tool_calls: number;
+  max_output_tokens_per_min?: number;
+  no_progress_minutes?: number;
+  steer_first?: boolean;
   action_on_trip: BreakerActionOnTrip | string;
   enabled: boolean;
   updated_at: string;
@@ -2304,6 +2308,9 @@ export interface BudgetPolicyInput {
   max_usd_cents?: number;
   max_consecutive_errors?: number;
   max_identical_tool_calls?: number;
+  max_output_tokens_per_min?: number;
+  no_progress_minutes?: number;
+  steer_first?: boolean;
   action_on_trip?: BreakerActionOnTrip | string;
   enabled?: boolean;
 }

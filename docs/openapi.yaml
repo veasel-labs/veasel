@@ -1,11 +1,11 @@
 openapi: 3.1.0
 info:
   title: Veasel Code API
-  version: 0.3.1
-  description: Local sessions, multi-provider chat, bounded workspace tools, durable approvals, local Agent Plugins and replayable events. Approved shell and trusted stdio MCP default to platform OS sandboxing and fail closed when the backend is unavailable. approved shell and stdio MCP never fall back silently and only run unsandboxed with the explicit VEASEL_SHELL_ALLOW_UNSANDBOXED opt-in (advertised as shell.sandbox.unsandboxed_opt_in). Shell network is denied by default; MCP stdio network is shared inside its sandbox. Capabilities are advertised only when wrapping will run. AppContainer + Job is not Codex WFP/LPAC.
+  version: 0.150.0-next.0
+  description: Local sessions, multi-provider chat, bounded workspace tools, durable approvals, local Agent Plugins, Mission Control 2.0, Autopilots, Enterprise Self-Hosted Auth/RBAC/Nodes, and replayable events. Approved shell and trusted stdio MCP default to platform OS sandboxing and fail closed when the backend is unavailable. Approved shell and stdio MCP never fall back silently and only run unsandboxed with the explicit VEASEL_SHELL_ALLOW_UNSANDBOXED opt-in (advertised as shell.sandbox.unsandboxed_opt_in). Shell network is denied by default; MCP stdio network is shared inside its sandbox. Capabilities are advertised only when wrapping will run. AppContainer + Job is not Codex WFP/LPAC.
 servers:
   - url: http://127.0.0.1:4097
-    description: Loopback only; remote binding is not implemented.
+    description: Default loopback listener; multi-user remote binding is supported with `veasel serve --self-hosted` behind TLS/Caddy or `--tls-cert/--tls-key`.
 security:
   - bearerAuth: []
 paths:
@@ -330,6 +330,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/auth/magic-code/request:
+    post:
+      operationId: requestMagicCodeAuth
+      security: []
+      description: Request a passwordless 6-digit email login code in --self-hosted mode (dispatches via SMTP when VEASEL_SMTP_HOST is configured or logs to server stdout locally).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MagicCodeRequestInput' }
+      responses:
+        '200': { description: Magic code issued and dispatched. }
+        '403': { description: Magic code authentication disabled by VEASEL_AUTH_MAGIC_CODE_ENABLED=0. }
+        '404': { description: Only enabled with --self-hosted. }
+        '429': { description: Rate limited. }
+  /v1/auth/magic-code/verify:
+    post:
+      operationId: verifyMagicCodeAuth
+      security: []
+      description: Verify a 6-digit email magic code, set an HttpOnly signed session cookie, and optionally mint a scoped CLI token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MagicCodeVerifyInput' }
+      responses:
+        '200': { description: Authenticated session established. }
+        '401': { description: Invalid or expired magic code. }
+        '404': { description: Only enabled with --self-hosted. }
+  /v1/auth/pkce/start:
+    post:
+      operationId: startPkceAuth
+      security: []
+      description: Initiate a CLI PKCE (S256) remote pairing challenge for `veasel auth login --remote`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PkceStartInput' }
+      responses:
+        '200': { description: Challenge ID, user code, and browser verification URL. }
+        '404': { description: Only enabled with --self-hosted. }
+  /v1/auth/pkce/approve:
+    post:
+      operationId: approvePkceAuth
+      description: Approve an active PKCE CLI pairing user code from an authenticated browser session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PkceApproveInput' }
+      responses:
+        '200': { description: PKCE challenge approved for exchange. }
+        '401': { description: Authentication required. }
+        '404': { description: Challenge not found, expired, or --self-hosted disabled. }
+  /v1/auth/pkce/exchange:
+    post:
+      operationId: exchangePkceAuth
+      security: []
+      description: Poll or exchange an approved PKCE challenge using the S256 code_verifier for a scoped CLI token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PkceExchangeInput' }
+      responses:
+        '200': { description: Pending status or approved scoped CLI token. }
+        '401': { description: PKCE code_verifier mismatch. }
+        '404': { description: Only enabled with --self-hosted. }
   /.well-known/agent-card.json:
     get:
       operationId: getAgentCard
@@ -4987,6 +5056,353 @@ paths:
       operationId: listEnterpriseAudit
       responses:
         '200': { description: Organization enterprise audit log entries. }
+  /v1/autopilots:
+    get:
+      operationId: listAutopilots
+      parameters:
+        - { in: query, name: project_id, schema: { type: string } }
+        - { in: query, name: trigger_kind, schema: { type: string } }
+        - { in: query, name: enabled, schema: { type: string } }
+      responses:
+        '200': { description: Registered autopilots (cron, webhook, ci_failure, pr_comment, git, manual). }
+    post:
+      operationId: createAutopilot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AutopilotCreateInput' }
+      responses:
+        '201': { description: Autopilot created along with one-time webhook_signing_key if webhook-enabled. }
+  /v1/autopilots/{id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+    get:
+      operationId: getAutopilot
+      responses:
+        '200':
+          description: Autopilot definition.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AutopilotDefinition' }
+        '404': { description: Autopilot not found. }
+    put:
+      operationId: updateAutopilot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Updated autopilot definition. }
+        '404': { description: Autopilot not found. }
+    delete:
+      operationId: deleteAutopilot
+      responses:
+        '200': { description: Autopilot deleted. }
+        '404': { description: Autopilot not found. }
+  /v1/autopilots/{id}/trigger:
+    post:
+      operationId: triggerAutopilot
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                trigger_source: { type: string }
+                payload: { type: string }
+                session_id: { type: string }
+      responses:
+        '200': { description: Autopilot execution result. }
+        '404': { description: Autopilot not found. }
+        '429': { description: Hourly rate limit exceeded. }
+  /v1/autopilots/{id}/webhook:
+    post:
+      operationId: webhookAutopilot
+      security: []
+      description: Signed HMAC-SHA256 webhook ingress verified against X-Veasel-Signature-256 with optional webhook_filters evaluation.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Webhook processed (executed or filtered). }
+        '401': { description: Missing or invalid X-Veasel-Signature-256 signature. }
+        '413': { description: Webhook payload exceeds maximum allowed size. }
+        '429': { description: Hourly rate limit exceeded. }
+  /v1/autopilots/{id}/next-runs:
+    get:
+      operationId: getAutopilotNextRuns
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: count, schema: { type: integer, default: 5 } }
+      responses:
+        '200': { description: Next scheduled UTC/IANA-timezone fire timestamps and deterministic jitter. }
+  /v1/autopilots/{id}/runs:
+    get:
+      operationId: listAutopilotRuns
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, default: 50 } }
+      responses:
+        '200': { description: Recent autopilot runs. }
+  /v1/autopilots/{id}/runs/{run_id}/replay:
+    post:
+      operationId: replayAutopilotRun
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: run_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Replayed historical autopilot payload. }
+  /v1/autopilots/{id}/rotate-secret:
+    post:
+      operationId: rotateAutopilotSecret
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: New one-time HMAC webhook signing secret generated. }
+  /v1/governance/budgets:
+    get:
+      operationId: listGovernanceBudgets
+      parameters:
+        - { in: query, name: scope_kind, schema: { type: string } }
+        - { in: query, name: scope_id, schema: { type: string } }
+      responses:
+        '200': { description: Hierarchical budget and circuit-breaker policies. }
+    post:
+      operationId: createGovernanceBudget
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BudgetPolicyInput' }
+      responses:
+        '201': { description: Budget policy created. }
+    put:
+      operationId: updateGovernanceBudget
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BudgetPolicyInput' }
+      responses:
+        '200': { description: Budget policy updated. }
+    delete:
+      operationId: deleteGovernanceBudget
+      parameters:
+        - { in: query, name: id, schema: { type: string } }
+      responses:
+        '200': { description: Budget policy deleted. }
+  /v1/governance/breakers:
+    get:
+      operationId: listGovernanceBreakers
+      parameters:
+        - { in: query, name: session_id, schema: { type: string } }
+        - { in: query, name: include_resolved, schema: { type: boolean } }
+      responses:
+        '200': { description: Circuit breaker trip events. }
+  /v1/governance/breakers/{id}/resolve:
+    post:
+      operationId: resolveGovernanceBreaker
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Circuit breaker event marked resolved. }
+  /v1/board/issues:
+    get:
+      operationId: listBoardIssues
+      responses:
+        '200': { description: Agent Ops Kanban board issues. }
+    post:
+      operationId: createBoardIssue
+      responses:
+        '201': { description: Agent Ops Kanban issue created. }
+  /v1/board/issues/{id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+    get:
+      operationId: getBoardIssue
+      responses:
+        '200': { description: Issue detail and comments. }
+    patch:
+      operationId: updateBoardIssue
+      responses:
+        '200': { description: Issue updated. }
+    delete:
+      operationId: deleteBoardIssue
+      responses:
+        '200': { description: Issue deleted. }
+  /v1/board/issues/{id}/transition:
+    post:
+      operationId: transitionBoardIssue
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Issue column transition recorded (including QA rejection loop-backs). }
+  /v1/board/issues/{id}/comments:
+    get:
+      operationId: listBoardIssueComments
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Issue comments. }
+    post:
+      operationId: createBoardIssueComment
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: Comment created with optional @mention trigger matching. }
+  /v1/board/issues/{id}/comments/{comment_id}/read:
+    post:
+      operationId: markBoardIssueCommentRead
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: comment_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Comment marked read. }
+  /v1/board/issues/{id}/trigger-preview:
+    post:
+      operationId: previewBoardIssueTrigger
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Dry-run preview of @mention/autopilot trigger matches for a draft comment. }
+  /v1/board/issues/{id}/wakeup:
+    post:
+      operationId: scheduleBoardIssueWakeup
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Wakeup scheduled. }
+  /v1/board/wakeups/due:
+    get:
+      operationId: listDueBoardWakeups
+      responses:
+        '200': { description: Due issue wakeups. }
+  /v1/board/workflows/{project_id}:
+    parameters:
+      - { in: path, name: project_id, required: true, schema: { type: string } }
+    get:
+      operationId: getBoardWorkflow
+      responses:
+        '200': { description: Project Ops Board workflow column configuration. }
+    put:
+      operationId: updateBoardWorkflow
+      responses:
+        '200': { description: Project Ops Board workflow configuration saved. }
+  /v1/analytics/summary:
+    get:
+      operationId: getAnalyticsSummary
+      responses:
+        '200': { description: Aggregated usage, token, cost, and error analytics summary. }
+  /v1/providers/cli/quotas:
+    get:
+      operationId: getProviderCliQuotas
+      responses:
+        '200': { description: Live CLI provider quota and rate-limit snapshots. }
+  /v1/sandbox/providers:
+    get:
+      operationId: listSandboxProviders
+      responses:
+        '200': { description: Detected OS-native and container sandbox providers on this host. }
+  /v1/activity:
+    get:
+      operationId: listActivity
+      responses:
+        '200': { description: Unified steering and execution activity feed. }
+  /v1/sessions/{id}/steer:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+    get:
+      operationId: listSessionSteerMessages
+      responses:
+        '200': { description: Queued/applied mid-run steer directives for session. }
+    post:
+      operationId: enqueueSessionSteerMessage
+      responses:
+        '200': { description: Mid-run steer directive queued (queue_after_turn, interrupt_next_step, inject_context, redirect_goal). }
+  /v1/projects/config:
+    get:
+      operationId: getProjectConfig
+      parameters:
+        - { in: query, name: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Inspect repository .veasel/project.json config and SHA-256 trust status. }
+  /v1/projects/config/trust:
+    post:
+      operationId: trustProjectConfig
+      responses:
+        '200': { description: Trust or revoke SHA-256 pinned .veasel/project.json hooks/config. }
+  /v1/projects/{id}/activity:
+    get:
+      operationId: listProjectActivity
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Project-scoped activity feed. }
+  /v1/projects/{id}/git/graph:
+    get:
+      operationId: getProjectGitGraph
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Multi-lane git commit DAG for project. }
+  /v1/projects/{id}/git/push:
+    post:
+      operationId: pushProjectGitBranch
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Git branch pushed via explicit operator action. }
+  /v1/projects/{id}/git/pr:
+    post:
+      operationId: createProjectGitPr
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: Pull request created via gh CLI. }
+  /v1/projects/{id}/memories:
+    get:
+      operationId: listProjectMemories
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Project memories list. }
+    post:
+      operationId: createProjectMemory
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: Project memory created. }
+  /v1/projects/{id}/memories/search:
+    get:
+      operationId: searchProjectMemories
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: q, schema: { type: string } }
+      responses:
+        '200': { description: Project memory FTS/keyword search results. }
+  /v1/projects/{id}/memories/{memory_id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+      - { in: path, name: memory_id, required: true, schema: { type: string } }
+    put:
+      operationId: updateProjectMemory
+      responses:
+        '200': { description: Project memory updated. }
+    delete:
+      operationId: deleteProjectMemory
+      responses:
+        '200': { description: Project memory deleted. }
+  /v1/projects/{id}/memory-settings:
+    patch:
+      operationId: updateProjectMemorySettings
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Project memory retention/sync settings updated. }
 components:
   securitySchemes:
     bearerAuth:
@@ -8065,3 +8481,117 @@ components:
         lease_expires_at: { type: integer }
         result_json: { type: string }
         error: { type: string }
+    MagicCodeRequestInput:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email }
+    MagicCodeVerifyInput:
+      type: object
+      required: [email, code]
+      properties:
+        email: { type: string, format: email }
+        code: { type: string, minLength: 6, maxLength: 6 }
+        issue_cli_token: { type: boolean }
+    PkceStartInput:
+      type: object
+      required: [code_challenge]
+      properties:
+        code_challenge: { type: string }
+    PkceApproveInput:
+      type: object
+      required: [user_code]
+      properties:
+        user_code: { type: string }
+    PkceExchangeInput:
+      type: object
+      required: [challenge_id, code_verifier]
+      properties:
+        challenge_id: { type: string }
+        code_verifier: { type: string }
+    AutopilotTriggerSpec:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [cron, webhook, ci_failure, pr_comment, git, manual] }
+        cron_expr: { type: string }
+        timezone: { type: string }
+        event: { type: string }
+    AutopilotWebhookCondition:
+      type: object
+      required: [path, op]
+      properties:
+        path: { type: string }
+        op: { type: string, enum: [equals, not_equals, contains, in, exists] }
+        value: { type: string }
+        values:
+          type: array
+          items: { type: string }
+    AutopilotWebhookFilter:
+      type: object
+      properties:
+        event: { type: string }
+        action: { type: string }
+        conditions:
+          type: array
+          items: { $ref: '#/components/schemas/AutopilotWebhookCondition' }
+    AutopilotCreateInput:
+      type: object
+      required: [name, trigger_kind, prompt]
+      properties:
+        project_id: { type: string }
+        name: { type: string }
+        trigger_kind: { type: string, enum: [cron, webhook, ci_failure, pr_comment, git, manual] }
+        cron_expr: { type: string }
+        timezone: { type: string }
+        triggers:
+          type: array
+          items: { $ref: '#/components/schemas/AutopilotTriggerSpec' }
+        webhook_filters: { $ref: '#/components/schemas/AutopilotWebhookFilter' }
+        webhook_secret: { type: string }
+        mode: { type: string, enum: [create_issue, run_only] }
+        prompt: { type: string }
+        preset_id: { type: string }
+        max_runs_per_hour: { type: integer }
+        enabled: { type: boolean }
+    AutopilotDefinition:
+      type: object
+      required: [id, project_id, name, trigger_kind, timezone, mode, prompt, max_runs_per_hour, enabled]
+      properties:
+        id: { type: string }
+        project_id: { type: string }
+        name: { type: string }
+        trigger_kind: { type: string }
+        cron_expr: { type: string }
+        timezone: { type: string }
+        triggers:
+          type: array
+          items: { $ref: '#/components/schemas/AutopilotTriggerSpec' }
+        webhook_filters: { $ref: '#/components/schemas/AutopilotWebhookFilter' }
+        has_webhook_secret: { type: boolean }
+        mode: { type: string }
+        prompt: { type: string }
+        preset_id: { type: string }
+        max_runs_per_hour: { type: integer }
+        enabled: { type: boolean }
+        consecutive_failures: { type: integer }
+        auto_paused_reason: { type: string }
+        last_triggered_at: { type: string }
+        created_at: { type: string }
+        updated_at: { type: string }
+    BudgetPolicyInput:
+      type: object
+      required: [scope_kind]
+      properties:
+        id: { type: string }
+        scope_kind: { type: string, enum: [global, project, preset, session] }
+        scope_id: { type: string }
+        max_tokens: { type: integer }
+        max_usd_cents: { type: integer }
+        max_consecutive_errors: { type: integer }
+        max_identical_tool_calls: { type: integer }
+        max_output_tokens_per_min: { type: integer }
+        no_progress_minutes: { type: integer }
+        steer_first: { type: boolean }
+        action_on_trip: { type: string, enum: [escalate_ask, pause, abort] }
+        enabled: { type: boolean }

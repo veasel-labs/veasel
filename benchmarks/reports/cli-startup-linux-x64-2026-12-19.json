@@ -1,0 +1,233 @@
+{
+  "schema": "veasel-cli-startup-benchmark/v1",
+  "scope": "process launch plus local --version and --help commands; no model requests",
+  "generated_at": "2026-12-19T16:52:02.047Z",
+  "platform": "linux",
+  "architecture": "x64",
+  "runtime": "Node.js v26.14.0",
+  "warmups": 3,
+  "requested_samples": 30,
+  "timeout_ms": 15000,
+  "memory": {
+    "unit": "kilobytes",
+    "method": "Linux resource.getrusage(RUSAGE_CHILDREN).ru_maxrss for an isolated child",
+    "scope": "Peak RSS for process launch only; not idle server, interactive TUI, or task working set",
+    "requested_samples": 15
+  },
+  "operations": {
+    "version": [
+      {
+        "id": "veasel-code",
+        "first_output_line": "Veasel Code 0.150.0-next.0",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 3.74,
+        "p50_ms": 3.926,
+        "p95_ms": 4.774,
+        "max_ms": 5.094,
+        "mean_ms": 4.03,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 14088,
+          "p50_kb": 14480,
+          "p95_kb": 14676,
+          "max_kb": 14676,
+          "mean_kb": 14430.7,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "claude-code",
+        "first_output_line": "2.1.350 (Claude Code)",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 10.378,
+        "p50_ms": 11.13,
+        "p95_ms": 11.954,
+        "max_ms": 12.098,
+        "mean_ms": 11.167,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 34380,
+          "p50_kb": 34676,
+          "p95_kb": 34772,
+          "max_kb": 34772,
+          "mean_kb": 34646.1,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "codex",
+        "first_output_line": "codex-cli 0.178.0",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 10.017,
+        "p50_ms": 10.981,
+        "p95_ms": 11.649,
+        "max_ms": 12.434,
+        "mean_ms": 11.013,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 30532,
+          "p50_kb": 30896,
+          "p95_kb": 31408,
+          "max_kb": 31408,
+          "mean_kb": 30927.2,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "opencode",
+        "first_output_line": "opencode v2.5.1",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 138.855,
+        "p50_ms": 147.607,
+        "p95_ms": 155.963,
+        "max_ms": 167.537,
+        "mean_ms": 148.074,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 91716,
+          "p50_kb": 92332,
+          "p95_kb": 92900,
+          "max_kb": 92900,
+          "mean_kb": 92329.3,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "pi",
+        "first_output_line": "1.10.0",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 224.337,
+        "p50_ms": 230.314,
+        "p95_ms": 238.159,
+        "max_ms": 259.564,
+        "mean_ms": 231.179,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 87280,
+          "p50_kb": 88796,
+          "p95_kb": 90684,
+          "max_kb": 90684,
+          "mean_kb": 88981.9,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      }
+    ],
+    "help": [
+      {
+        "id": "veasel-code",
+        "first_output_line": "Veasel Code 0.150.0-next.0",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 3.66,
+        "p50_ms": 4.035,
+        "p95_ms": 4.672,
+        "max_ms": 4.893,
+        "mean_ms": 4.105,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 13692,
+          "p50_kb": 14292,
+          "p95_kb": 14728,
+          "max_kb": 14728,
+          "mean_kb": 14371.2,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "claude-code",
+        "first_output_line": "Usage: claude [options] [command] [prompt]",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 30.945,
+        "p50_ms": 32.959,
+        "p95_ms": 34.208,
+        "max_ms": 34.378,
+        "mean_ms": 32.961,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 73732,
+          "p50_kb": 74216,
+          "p95_kb": 74500,
+          "max_kb": 74500,
+          "mean_kb": 74170.1,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "codex",
+        "first_output_line": "Codex CLI",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 10.196,
+        "p50_ms": 11.268,
+        "p95_ms": 12.175,
+        "max_ms": 54.818,
+        "mean_ms": 12.579,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 30348,
+          "p50_kb": 31152,
+          "p95_kb": 31552,
+          "max_kb": 31552,
+          "mean_kb": 31163.5,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "opencode",
+        "first_output_line": "DESCRIPTION",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 143.57,
+        "p50_ms": 148.442,
+        "p95_ms": 152.155,
+        "max_ms": 153.969,
+        "mean_ms": 148.629,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 91712,
+          "p50_kb": 92388,
+          "p95_kb": 93052,
+          "max_kb": 93052,
+          "mean_kb": 92365.6,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      },
+      {
+        "id": "pi",
+        "first_output_line": "pi - AI coding assistant with read, bash, edit, write tools",
+        "failures": 0,
+        "last_error": null,
+        "samples": 30,
+        "min_ms": 354.675,
+        "p50_ms": 362.854,
+        "p95_ms": 370.041,
+        "max_ms": 373.713,
+        "mean_ms": 363.144,
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 130468,
+          "p50_kb": 132520,
+          "p95_kb": 134896,
+          "max_kb": 134896,
+          "mean_kb": 132462.9,
+          "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+        }
+      }
+    ]
+  }
+}

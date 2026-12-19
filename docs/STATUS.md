@@ -1,8 +1,8 @@
 # Veasel Engineering Status
 
-**Snapshot Date:** 2026-12-16  
-**Active Branch (`feat/studios-core`):** `0.141.0-unified` (V `0.5.3` pin `60dc7622e6bc`, branched from `origin/main` `7313c5eb`)  
-**Repository Footprint (`feat/studios-core`):** 1,500+ tracked `.v` / `.ts` / `.tsx` / doc files · zero orphaned desktop feature directories · unified HTTP API + SSE (`EventBus`).
+**Snapshot Date:** 2026-12-19  
+**Canonical Release Baseline (`main`):** `v0.150.0-next.0` (`c1b4e866`, V `0.5.3` pin `60dc7622e6bc`) + `feat/ecosystem-parity`  
+**Repository Footprint:** 1,500+ tracked `.v` / `.ts` / `.tsx` / doc files · single compiled V core + SQLite WAL (`schema v69`) + resumable SSE (`EventBus`).
 
 ---
 
@@ -10,18 +10,16 @@
 
 | Subsystem | Status | Verified Evidence |
 |---|---|---|
-| **V Backend (`main.v`, `api.v`, `store.v`, 302 routes)** | **Verified/Working** | Linux/macOS/Windows CI + 6-shard V tests + CodeQL **GREEN** on `origin/main`; studio, people, intent, creative, social, and loop V test suites passing locally. |
-| **Studio Profiles & Doctor (`studio_profiles.v`, `studio_doctor.v`, `headless_studios.v`)** | **Verified/Working** | Live `/v1/studios*` toggles without env vars/restart; `GET /v1/studios/:id/doctor` delegates OS/hardware/PipeWire checks to `horneroctl studio doctor --json` and probes native apps, `kdenlive-mcp`, `blender-mcp`, `xurl`, `creative-transcribe`, and vendored `pxl.js`. |
-| **Universal Projects & Non-Git Goals (`projects.v`, `goals.v`)** | **Verified/Working** | Unified `/v1/projects*` registry uniting Git repositories, non-git creative folders, websites, and social channels alongside `projects.yaml` sync, project-scoped `goals.v` execution (git worktree or isolated workspace attempt), and SSE updates. |
-| **Unified Attention Inbox & Feedback-to-Engineering (`attention.v`, `feedback_triage.v`)** | **Verified/Working** | `GET /v1/attention` aggregates tool approvals, social review drafts, feedback escalations, active leases, and paused loops under one prioritized inbox; `/v1/feedback/*` routes triage GitHub Discussions / YouTube / X items into verified engineering tasks. |
-| **Adaptive Teamwork & Durable People (`people.v`, `people_api.v`, `teamwork.v`)** | **Verified/Working** | Canonical `/v1/people*` and non-colliding `/v1/people/sessions*` endpoints; topology selection (`single_direct`, `single_agent_multi_role`, `subagent_team`, `full_teamwork`) backed by `bindings.yaml` priority and `Ephemeral` specialist fallback; zero fabricated World presence. |
-| **Creative Studio (`creative.v`, `creative_assets.v`, `durable_jobs.v`)** | **Verified/Working** | 11-stage lifecycle (`project.json` schema v2 with v1 migration), SQLite FTS5 asset index, loopback range media proxy, `SEC-01`-hardened native app launch, `CREATIVE_PROJECT_ROOT` interpolation fix. |
-| **Social Studio, YouTube Tier-1, Intent Stack & Loops (`social_*.v`, `youtube.v`, `intents.v`, `loops_runtime.v`)** | **Verified/Working** | YouTube Data API v3 Tier-1 adapter (resumable upload, status polling, OAuth secret refs), `xurl` + Draft-Only offline mode, X Pay-Per-Use cost estimator, `brands/ulises.yaml` em-dash/AI-hype linter, fail-closed public-source allowlist, NL Intent Stack diff guardrails, host-local SQLite + workspace `lease.json` fencing, `POST /v1/social/pause` kill-switch. |
-| **Desktop Vulpi Shell (`desktop/src-vulpi/`)** | **Verified/Working** (Linux) / **Partial** (macOS/Win) | Electron removed in PRs `#905`–`#907`; `veasel-desktop` native binary; `openapi.yaml` -> `pnpm gen:api` aligned; macOS DMG & Windows NSIS built **unsigned**. |
-| **Desktop Unified IA (`destinations.ts`)** | **Verified/Working** | Primary `/projects` Hub + 8-tab `/projects/:id` Workbench (embedding Creative, Social, Feedback, People), `/focus`, `/code`, `/mission-control` (Attention, Sessions, Goals, Worktrees, Loops), `/world` (including 4th `Creative Studio` room), `/studios`, `/people`, `/providers`, `/library`, `/terminal`. |
-| **TUI v2 (`tui/src/solid/*`, Bun + OpenTUI)** | **Verified/Working** | Standalone binary + `/projects`, `/attention`, `/studios`, `/doctor`, `/intents`, `/people` slash commands & dialogs; dead `tui/src/classic-main.ts` removed. |
-| **Direct API Providers & External CLI Harnesses** | **Verified/Working** | OpenAI, Anthropic, Gemini streaming + prompt caching + OS keychain secrets; Claude Code, Codex, OpenCode, Muse, Cursor CLI inspection. |
-| **ATIF-v1.8 Evals (`veasel eval`)** | **Verified/Working** | Validated against Harbor `0.24.0` in CI. |
+| **V Backend (`main.v`, `api.v`, `store.v`, 413 routes)** | **Verified/Working** | Linux/macOS/Windows CI + 6-shard V tests + CodeQL **GREEN** on `origin/main` (`v0.150.0-next.0`); `docs/openapi.yaml` aligned with `/v1/autopilots*`, `/v1/auth/magic-code/*`, `/v1/auth/pkce/*`, `/v1/governance/*`, `/v1/board/*`, `/v1/orgs/*`, `/v1/nodes/*`, `/v1/projects/*`, `/v1/studios/*`, `/v1/people/*`, `/v1/intents/*`. |
+| **Diagnostics & CLI Parity (`triage.v`, `main.v`, `packages/npm-cli`)** | **Verified/Working** | `veasel triage [--json]` checks OS-native sandbox (`bwrap`/`sandbox-exec`/`windows-job`), CLI harnesses, SQLite WAL health (`quick_check`, `journal_mode`, schema v69), and self-hosted readiness for Individuals, Teams, and Home Labs with `trace_redaction.v` secret redaction (`triage_test.v`). `packages/npm-cli` aligned to `0.150.0-next.0` (`12/12` passing). |
+| **Focus Studio 3.0 & Native CoW Rope Code IDE** | **Verified/Working** | Auto working context, mid-thread provider/model switch, ArrowUp recall, `>=32 KiB` paste attachments, Shift-click multi-model worktree fan-out, Split/Unified word diffs, 5 curated themes (`meadow`/Daylight, `dusk`/Obsidian, `grove`, `ember`, `iris`), full-repo search, Explorer CRUD, multi-lane SVG commit DAG, Git Push + `gh` PR creation (`#976`, `#977`). |
+| **Mission Control 2.0, Autopilots & Steer-First Governance** | **Verified/Working** | 4-layout Ops Kanban (`Board`/`List`/`Table`/`Timeline`), Saved Views, QA loop-backs, `@mention` Trigger Preview, 4-mode active-run steering, unified `/v1/autopilots` (cron/CI/HMAC webhooks, IANA TZ, 5-run preview, payload filters, replay, auto-pause), Usage/Error analytics, `LimitsChip`, and graduated steer-first circuit breakers (`healthy -> steering -> constrained -> paused`, `max_output_tokens_per_min` velocity, `no_progress_minutes` workspace mtime, auto de-escalation in `governance_breaker.v`). |
+| **Enterprise Self-Hosted, Auth & Runner Nodes (`enterprise_api.v`, `runner_nodes_api.v`)** | **Verified/Working** | `veasel serve --self-hosted`, 5-tier RBAC, passwordless 6-digit email Magic-Code (`/v1/auth/magic-code/*`), PKCE `--remote` CLI pairing (`/v1/auth/pkce/*`), HS256/ES256 OIDC + trusted proxy, AES-256-GCM sealed secrets, Shared Fleets, Remote Runner Nodes (`veasel node register|run|autostart`). |
+| **Studio Profiles, Universal Projects, Creative & Social Studios** | **Verified/Working** | `/v1/studios*` (`studio_doctor.v` optional `horneroctl` delegation), `/v1/projects*`, 11-stage Creative Studio (`project.json` v2, SQLite FTS5 asset index, loopback range media proxy), draft-first Social Studio + YouTube Data API v3 Tier-1 + `xurl`, NL Intent Stack (`intents.v`), Durable People (`people.v`), Cozy HD-2D World (4 districts + Creative Atelier). |
+| **Desktop Vulpi Shell (`desktop/src-vulpi/`)** | **Verified/Working** (Linux) / **Partial** (macOS/Win) | Native V + WebKitGTK/WKWebView/WebView2 binary (`veasel-desktop 1.47.5` in `desktop/v.mod`), static `libghostty-vt.a` (`Delta456/libghostty-v` `afacf8f9`), compiled in CI (`.github/workflows/ci.yml:995`) against pinned `vulpi-apps/vulpi` `c14c662489e7c2efdf8a59eb4166f45ed75d632a` (`v0.14.0`, while upstream `vulpi` is `v0.19.0`/`v0.20.1`). macOS DMG & Windows EXE remain **unsigned**. |
+| **TUI v2 (`tui/src/solid/*`, Bun + OpenTUI)** | **Verified/Working** | Standalone binary (`veasel-tui` + `libopentui.so` / `opentui.dll`) + `/projects`, `/attention`, `/studios`, `/doctor`, `/intents`, `/people` slash commands & dialogs. |
+| **Direct APIs, CLI Harnesses & 3-OS Containment** | **Verified/Working** | Direct OpenAI/Anthropic/Gemini/Meta streaming + prompt caching + `provider_quota.v`; `provider_cli_registry.v` (7 verified including `agy` for Gemini ACP, 4 experimental, 9 fail-closed blocked); fail-closed Bubblewrap / Seatbelt / AppContainer+Job. |
+| **ATIF-v1.8 Evals (`veasel eval`) & 6-Dimension Benchmarks** | **Verified/Working** | ATIF-v1.8 trajectories with `pass@k`/`pass^k`, Harbor `0.24.0` smoke, regenerated 6-dimension footprint/memory/workload reports in `benchmarks/reports/`. |
 
 ---
 
@@ -29,25 +27,26 @@
 
 | Repository | Branch / State | Status | Notes |
 |---|---|---|---|
-| **`ulises-jeremias/agent-toolkit`** | `feat/creative-social-studio` (`d3a72c7e`) | **Verified/Working** | `creative_project.py` v2 (`ffmpeg` 16 kHz WAV pre-decode), `social_studio.py`, 5 studio schemas, `xurl` SHA-pinned MCP registry/template, `creative-social-team` templates. |
-| **`veasel-labs/agent-toolkit`** | `feat/marketplace-studios-sync` (`9b7e66c`) | **Verified/Working** | Registered `agent-toolkit-social-studio`, documented `xurl` & `CREATIVE_PROJECT_ROOT` audit, `unittest` suite green. |
-| **`ulises-jeremias/my-ai-workspace`** | `feat/ws-studios-setup` (`c9ce3753+`) | **Verified/Working** | Provisioned `studios/`, `brands/ulises.yaml`, `intents/`, `people/` creative-social team, `validate-studios.py`, and `docs/ULISES_STUDIOS_10_POINT_GUIDE.md`. |
-| **`ulises-jeremias/dotfiles`** | `feat/colibri-studios-provisioning` (`3cb39d67`) | **Verified/Working** | Idempotent `dots-creative-setup` (`--verify`, `--repair`, `--uninstall`), `dots-creative-doctor`, `creative-transcribe` wrapper. |
-| **`veasel-labs/website`** (`veasel.dev`) | `feat/website-studios-refresh` (`bc974515`) | **Refreshed Locally** | Updated with live `0.141.0-unified` Desktop/TUI captures (`screenshots-manifest.json`), 4-room World showcase, and Projects/Creative/Social documentation; `npm test` (68/68), `check`, and `build` green. |
-| **`veasel-labs/aur-package`** | `main` (`8510dfc`) | **Validated** | `PKGBUILD` and `update-packages.py` validated against `linux-x86_64.deb` naming. |
-| **`veasel-labs/homebrew-tap`** | `main` (`0883afe`) | **Validated (Unsigned Caveat)** | `Casks/veasel-desktop.rb` validated; macOS remains unnotarized / Windows unsigned until code signing is provisioned. |
-| **`veasel-labs/.github`** | `main` (`2f32d44`) | **Verified/Working** | Reusable workflows and governance baseline. |
+| **`veasel-labs/veasel-self-hosted`** | `main` (`7cab82cb`) | **Verified/Working** | Single-binary Dockerfile + Runner Dockerfile, Compose + Caddy SSE (`flush_interval -1`), Helm chart (`replicas: 1`, `Recreate`), Terraform/AWS, GitOps (ArgoCD/Flux), Home Lab presets, OTel/Grafana observability (in `feat/cloud-homelab-gitops`). |
+| **`veasel-labs/agent-toolkit`** | `main` (`c2c2c831`) | **Verified/Working** | Veasel Plugin & Preset Catalog (`registry.yaml`, `generated/veasel-catalog.json`, strict `skill-import-manifest.schema.json`, SHA-256 MCP `server.json` checks). |
+| **`veasel-labs/website`** (`veasel.dev`) | `main` (`c227056c`) | **Live (`https://www.veasel.dev/`)** | Astro static site deployed via Vercel; actively undergoing Obsidian/Daylight visual storytelling redesign + 3-audience (`Individuals`, `Teams & Enterprises`, `Home Labs`) alignment. |
+| **`veasel-labs/aur-package`** | `origin/main` (`1f965fcc`) | **Published** | Synced and published on AUR at `v0.150.0-next.0` (`veasel-code-bin`, `veasel-desktop-bin`). |
+| **`veasel-labs/homebrew-tap`** | `origin/main` (`0883afe7`) | **PR `#108` Pending** | `v0.150.0-next.0` update PR open (`Veasel-desktop.app` remains unsigned/unnotarized). |
+| **`veasel-labs/.github`** | `origin/main` (`2f32d44e`) | **Verified/Working** | Org profile, `RELEASE_GOVERNANCE.md`, reusable workflows. |
 
 ---
 
-## 3. Canonical Documentation & Architecture Governance
+## 3. Known Remaining Gaps (Honest Roadmap)
 
-- **ADR-0001** ([0001-one-product-one-runtime.md](adr/0001-one-product-one-runtime.md)): Accepted; Decision 10 superseded by ADR-0002.
-- **ADR-0002** ([ADR-0002-vulpi-native-hybrid-architecture.md](adr/ADR-0002-vulpi-native-hybrid-architecture.md)): Accepted — Vulpi Native-Hybrid Architecture, V Editor Engine, Bun Extension Host Sidecar, `libghostty-vt`, and in-process `EventBus`.
-- **Studios User Guide:** [STUDIOS.md](STUDIOS.md)
-- **Product Vision:** [PRODUCT_VISION.md](PRODUCT_VISION.md)
+- **Unsigned macOS/Windows Installers (`#550`):** Linux `.AppImage`/`.deb` and archives work out of the box; macOS `.dmg` and Windows `.exe` still require Apple Developer / Authenticode signing in CI.
+- **Bidirectional Chat Ops Bridges (`#959`), P2P Runtime Pools (`#957`), Local-First `.veasel/team/` Sync (`#956`):** Tracked on roadmap (`veasel triage` diagnostic portion landed; full Slack Socket Mode / Discord Gateway daemons, P2P `runtime_selector` pools, and guest thread share links remain open).
+- **Primary Competitive Gaps (`COMPETITOR_MATRIX.md`):** Cross-machine in-flight thread handoff bundles & SSH host bootstrap (vs T3 Code), Focus composer push-to-talk dictation (vs T3 Code / Munder Difflin), local semantic vector recall (vs Munder Difflin `MemPalace`), and live multiplayer Yjs docs (vs Multica).
+
+---
+
+## 4. Canonical Documentation & Architecture Governance
+
+- **ADR-0001** ([0001-one-product-one-runtime.md](adr/0001-one-product-one-runtime.md)) & **ADR-0002** ([ADR-0002-vulpi-native-hybrid-architecture.md](adr/ADR-0002-vulpi-native-hybrid-architecture.md))
 - **Competitive Intelligence & Ecosystem Boundaries:** [COMPETITOR_MATRIX.md](COMPETITOR_MATRIX.md) · [COMPETITIVE_CAPABILITIES.md](COMPETITIVE_CAPABILITIES.md) · [ECOSYSTEM_BOUNDARIES.md](ECOSYSTEM_BOUNDARIES.md)
-- **Outcome-Oriented User Journeys (20 Guides):** [guides/README.md](guides/README.md)
-- **VPM Ecosystem Research:** [VPM_RESEARCH.md](VPM_RESEARCH.md)
-- **Security Threat Model & Perf Baselines:** [SECURITY_THREAT_MODEL.md](SECURITY_THREAT_MODEL.md)
-- **Session Continuity Handoff:** [RESUME.md](RESUME.md)
+- **OpenAPI Contract:** [openapi.yaml](openapi.yaml) (`0.150.0-next.0`, 242 paths)
+- **Design System & Vision:** [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) · [PRODUCT_VISION.md](PRODUCT_VISION.md) · [STUDIOS.md](STUDIOS.md)

@@ -456,6 +456,11 @@ fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
 		stop_signal_watcher.try_push(true)
 		watcher_thread.wait()
 	}
+	scheduler_stop_ch := chan bool{cap: 1}
+	start_background_scheduler(mut app, scheduler_stop_ch)
+	defer {
+		stop_background_scheduler(mut app)
+	}
 	family := if opts.bind_ip.contains(':') { net.AddrFamily.ip6 } else { net.AddrFamily.ip }
 	if opts.tls_cert.len > 0 {
 		veb.run_at[App, Context](mut app,

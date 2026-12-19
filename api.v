@@ -533,11 +533,16 @@ pub struct App {
 	cli_provider_cache          &ProviderCliStatusCache
 	editor_manager              &EditorSessionManager
 	assistant_plan_mu           &sync.Mutex
+	scheduler_mu                &sync.Mutex
 mut:
 	teamwork_closing     bool
 	notifications        &NotificationDispatcher = unsafe { nil }
 	listen_port          int
 	assistant_plan_turns map[string]bool
+	scheduler_running    bool
+	scheduler_stop_ch    chan bool
+	scheduler_done_ch    chan bool
+	last_scheduler_tick  SchedulerTickSummary
 pub:
 	store                     &Store
 	plugin_directory          string
@@ -614,6 +619,9 @@ fn new_app(store &Store, plugin_directory string) &App {
 		editor_manager:              editor_mgr
 		assistant_plan_mu:           sync.new_mutex()
 		assistant_plan_turns:        map[string]bool{}
+		scheduler_mu:                sync.new_mutex()
+		scheduler_stop_ch:           chan bool{cap: 1}
+		scheduler_done_ch:           chan bool{cap: 1}
 	}
 	mut bridge := live_runtime_settings_bridge()
 	bridge.bind(app.runtime_settings)
@@ -921,6 +929,7 @@ fn (app &App) try_plugin_mcp_slot() bool {
 fn (mut app App) close() {
 	mut bridge := live_runtime_settings_bridge()
 	bridge.unbind(app.runtime_settings)
+	stop_background_scheduler(mut app)
 	if app.notifications != unsafe { nil } {
 		mut dispatcher := app.notifications
 		dispatcher.stop()
@@ -946,6 +955,8 @@ fn (mut app App) close() {
 	operation_lock.destroy()
 	mut teamwork_lock := app.teamwork_mutex
 	teamwork_lock.destroy()
+	mut sched_lock := app.scheduler_mu
+	sched_lock.destroy()
 	mut slots := app.provider_slots
 	slots.destroy()
 	mut subagent_slots := app.subagent_provider_slots
@@ -957,6 +968,7 @@ fn (mut app App) close() {
 }
 
 fn (mut app App) close_sidecars_on_signal() {
+	stop_background_scheduler(mut app)
 	if app.notifications != unsafe { nil } {
 		mut dispatcher := app.notifications
 		dispatcher.stop()
@@ -3524,6 +3536,9 @@ fn session_turn_failure(message string) (string, string) {
 	if message == 'app_shutting_down' {
 		return 'cancelled', 'The server is shutting down.'
 	}
+	if message.starts_with('governance circuit breaker tripped') {
+		return 'failed', message
+	}
 	// Configuration can change between the submit-time guard and turn
 	// execution (key cleared, profile removed). These internal strings are
 	// generated only by model_settings/provider code, never by provider
@@ -3788,6 +3803,14 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		store:        app.store
 		session_id:   id
 		operation_id: operation_id
+	}
+	pre_gov_decision, _ := app.evaluate_live_governance_for_session(session, 0, 0, CircuitBreakerState{
+		session_id: id
+	}) or {
+		CircuitBreakerDecision{}, ?CircuitBreakerEvent(none)
+	}
+	if pre_gov_decision.tripped && pre_gov_decision.action in ['pause', 'abort', 'escalate_ask'] {
+		return error('governance circuit breaker tripped (${pre_gov_decision.reason}): ${pre_gov_decision.detail}')
 	}
 	on_text_delta := fn [mut delta_buffer] (delta string) ! {
 		delta_buffer.append(delta)!

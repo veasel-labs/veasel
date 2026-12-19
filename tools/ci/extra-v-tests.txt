@@ -121,6 +121,7 @@ task_ledger_test.v
 teamwork_test.v
 tool_spill_test.v
 trace_redaction_test.v
+triage_test.v
 turn_model_config_test.v
 turn_outcome_e2e_test.v
 turn_outcome_test.v

@@ -1,0 +1,451 @@
+{
+  "schema": "veasel-6dim-benchmarks/v1",
+  "generated_at": "2026-12-19T17:03:23Z",
+  "product_version": "0.150.0-next.0+feat-ecosystem-parity",
+  "base_release_tag": "v0.150.0-next.0",
+  "base_commit_sha": "c1b4e8663e36b7ce19056bd3874e96e867fb75c2",
+  "host": {
+    "hostname": "colibri",
+    "os": "Linux",
+    "kernel": "7.3.9-arch1-1",
+    "arch": "x86_64",
+    "cpu_model": "AMD Ryzen 9 5900X 12-Core Processor",
+    "cpu_threads": 24,
+    "ram_total": "15Gi",
+    "display_note": "DISPLAY=:1 / WAYLAND_DISPLAY=wayland-1 active; xvfb-run absent so full GUI WebKitGTK process-tree PSS was not launched headlessly."
+  },
+  "vulpi_provenance": {
+    "ci_pinned_repo": "vulpi-apps/vulpi",
+    "ci_pinned_commit": "c14c662489e7c2efdf8a59eb4166f45ed75d632a",
+    "ci_pinned_tag": "v0.14.0",
+    "desktop_v_mod_version": "1.47.5",
+    "libghostty_v_commit": "afacf8f93fd14553bc41af4d676a0a307a798c77",
+    "local_vmodules_vulpi_version": "v0.20.1 (d422539)",
+    "embedded_renderer_assets_count": 311,
+    "static_libghostty_vt_linked": true
+  },
+  "dimensions": {
+    "1_minimal_binary_footprint": {
+      "veasel_cli_unstripped_bytes": 17272800,
+      "veasel_cli_unstripped_mib": 16.47,
+      "veasel_cli_stripped_bytes": 16284448,
+      "veasel_cli_stripped_mib": 15.53,
+      "build_command": "v -no-parallel -cc clang -prod -d veasel_version=0.150.0-next.0 -o bench/veasel . && strip bench/veasel.stripped",
+      "vulpi_minimal_reference": {
+        "note": "Upstream vulpi-headless-minimal reference from vulpi-apps/benchmarks (NOT full veasel-desktop).",
+        "vulpi_version": "v0.15.0",
+        "unstripped_bytes": 3128312,
+        "stripped_bytes": 2824784
+      }
+    },
+    "2_full_app_binary_footprint": {
+      "veasel_desktop_unstripped_bytes": 6778120,
+      "veasel_desktop_unstripped_mib": 6.46,
+      "veasel_desktop_stripped_bytes": 6528624,
+      "veasel_desktop_stripped_mib": 6.23,
+      "veasel_desktop_includes": "Vulpi native shell + static libghostty-vt + 311 embedded Vite/React assets (uses system WebKitGTK/WKWebView/WebView2; zero bundled Chromium).",
+      "veasel_tui_binary_bytes": 97150432,
+      "veasel_tui_binary_mib": 92.65,
+      "libopentui_so_bytes": 8933064,
+      "libopentui_so_mib": 8.52
+    },
+    "3_installer_and_archive_sizes": {
+      "source": "GitHub Release v0.150.0-next.0 release.json (verified immutable release assets)",
+      "veasel_Linux_tar_gz_bytes": 52131290,
+      "veasel_macOS_tar_gz_bytes": 37712344,
+      "veasel_Windows_zip_bytes": 56819530,
+      "veasel_desktop_linux_AppImage_bytes": 14105080,
+      "veasel_desktop_linux_deb_bytes": 11611010,
+      "veasel_desktop_mac_arm64_dmg_bytes": 8976374,
+      "veasel_desktop_win_x64_exe_bytes": 10563161,
+      "veasel_tui_runtime_Linux_tar_gz_bytes": 44550927
+    },
+    "4_installed_disk_footprint": {
+      "cli_only_stripped_bytes": 16284448,
+      "cli_only_stripped_mib": 15.53,
+      "desktop_standalone_binary_bytes": 6778120,
+      "desktop_standalone_binary_mib": 6.46,
+      "desktop_plus_cli_backend_bytes": 23062568,
+      "desktop_plus_cli_backend_mib": 21.99,
+      "cli_plus_tui_runtime_bytes": 122367944,
+      "cli_plus_tui_runtime_mib": 116.7,
+      "self_hosted_server_plus_web_dist_bytes": 19605046,
+      "self_hosted_server_plus_web_dist_mib": 18.7,
+      "desktop_web_dist_bytes": 3320598
+    },
+    "5_startup_and_steady_state_memory": {
+      "cli_startup_report": "benchmarks/reports/cli-startup-linux-x64-2026-12-19.json",
+      "cli_version_comparison": [
+        {
+          "id": "veasel-code",
+          "first_output_line": "Veasel Code 0.150.0-next.0",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 3.74,
+          "p50_ms": 3.926,
+          "p95_ms": 4.774,
+          "max_ms": 5.094,
+          "mean_ms": 4.03,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 14088,
+            "p50_kb": 14480,
+            "p95_kb": 14676,
+            "max_kb": 14676,
+            "mean_kb": 14430.7,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "claude-code",
+          "first_output_line": "2.1.350 (Claude Code)",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 10.378,
+          "p50_ms": 11.13,
+          "p95_ms": 11.954,
+          "max_ms": 12.098,
+          "mean_ms": 11.167,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 34380,
+            "p50_kb": 34676,
+            "p95_kb": 34772,
+            "max_kb": 34772,
+            "mean_kb": 34646.1,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "codex",
+          "first_output_line": "codex-cli 0.178.0",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 10.017,
+          "p50_ms": 10.981,
+          "p95_ms": 11.649,
+          "max_ms": 12.434,
+          "mean_ms": 11.013,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 30532,
+            "p50_kb": 30896,
+            "p95_kb": 31408,
+            "max_kb": 31408,
+            "mean_kb": 30927.2,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "opencode",
+          "first_output_line": "opencode v2.5.1",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 138.855,
+          "p50_ms": 147.607,
+          "p95_ms": 155.963,
+          "max_ms": 167.537,
+          "mean_ms": 148.074,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 91716,
+            "p50_kb": 92332,
+            "p95_kb": 92900,
+            "max_kb": 92900,
+            "mean_kb": 92329.3,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "pi",
+          "first_output_line": "1.10.0",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 224.337,
+          "p50_ms": 230.314,
+          "p95_ms": 238.159,
+          "max_ms": 259.564,
+          "mean_ms": 231.179,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 87280,
+            "p50_kb": 88796,
+            "p95_kb": 90684,
+            "max_kb": 90684,
+            "mean_kb": 88981.9,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        }
+      ],
+      "cli_help_comparison": [
+        {
+          "id": "veasel-code",
+          "first_output_line": "Veasel Code 0.150.0-next.0",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 3.66,
+          "p50_ms": 4.035,
+          "p95_ms": 4.672,
+          "max_ms": 4.893,
+          "mean_ms": 4.105,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 13692,
+            "p50_kb": 14292,
+            "p95_kb": 14728,
+            "max_kb": 14728,
+            "mean_kb": 14371.2,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "claude-code",
+          "first_output_line": "Usage: claude [options] [command] [prompt]",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 30.945,
+          "p50_ms": 32.959,
+          "p95_ms": 34.208,
+          "max_ms": 34.378,
+          "mean_ms": 32.961,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 73732,
+            "p50_kb": 74216,
+            "p95_kb": 74500,
+            "max_kb": 74500,
+            "mean_kb": 74170.1,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "codex",
+          "first_output_line": "Codex CLI",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 10.196,
+          "p50_ms": 11.268,
+          "p95_ms": 12.175,
+          "max_ms": 54.818,
+          "mean_ms": 12.579,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 30348,
+            "p50_kb": 31152,
+            "p95_kb": 31552,
+            "max_kb": 31552,
+            "mean_kb": 31163.5,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "opencode",
+          "first_output_line": "DESCRIPTION",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 143.57,
+          "p50_ms": 148.442,
+          "p95_ms": 152.155,
+          "max_ms": 153.969,
+          "mean_ms": 148.629,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 91712,
+            "p50_kb": 92388,
+            "p95_kb": 93052,
+            "max_kb": 93052,
+            "mean_kb": 92365.6,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        },
+        {
+          "id": "pi",
+          "first_output_line": "pi - AI coding assistant with read, bash, edit, write tools",
+          "failures": 0,
+          "last_error": null,
+          "samples": 30,
+          "min_ms": 354.675,
+          "p50_ms": 362.854,
+          "p95_ms": 370.041,
+          "max_ms": 373.713,
+          "mean_ms": 363.144,
+          "rss_kb": {
+            "samples": 15,
+            "min_kb": 130468,
+            "p50_kb": 132520,
+            "p95_kb": 134896,
+            "max_kb": 134896,
+            "mean_kb": 132462.9,
+            "method": "Linux RUSAGE_CHILDREN.ru_maxrss (kilobytes)"
+          }
+        }
+      ],
+      "veasel_serve_idle": {
+        "method": "/proc/<pid>/status VmRSS and /proc/<pid>/smaps_rollup Pss on isolated `veasel serve` after /v1/health ready",
+        "median_vm_rss_kb": 15284,
+        "median_vm_rss_mib": 14.93,
+        "median_pss_kb": 11569,
+        "median_pss_mib": 11.3,
+        "post_50_health_vm_rss_kb": 18568
+      },
+      "tui_startup_report": "benchmarks/reports/tui-startup-linux-x64-2026-12-19.json",
+      "tui_version": {
+        "wall": {
+          "count": 15,
+          "minMs": 35.26859300000001,
+          "medianMs": 38.18026099999997,
+          "p95Ms": 40.0986775000001,
+          "maxMs": 40.227656000000025,
+          "meanMs": 38.095646533333294
+        },
+        "rssKb": {
+          "count": 15,
+          "minKb": 30064,
+          "medianKb": 32496,
+          "p95Kb": 33651.2,
+          "maxKb": 33696,
+          "meanKb": 32262.4
+        },
+        "failures": 0
+      },
+      "tui_pty_connected": {
+        "wall": {
+          "count": 5,
+          "minMs": 98.437,
+          "medianMs": 102.41,
+          "p95Ms": 207.67659999999998,
+          "maxMs": 233.729,
+          "meanMs": 127.4674
+        },
+        "failures": 0,
+        "samples": [
+          {
+            "elapsedMs": 233.729
+          },
+          {
+            "elapsedMs": 103.467
+          },
+          {
+            "elapsedMs": 102.41
+          },
+          {
+            "elapsedMs": 98.437
+          },
+          {
+            "elapsedMs": 99.294
+          }
+        ]
+      },
+      "desktop_headless_check": {
+        "note": "Measures `veasel-desktop --headless-check` binary + asset manifest verification only; NOT full WebKitGTK GUI steady-state RSS/PSS (xvfb-run unavailable on colibri).",
+        "wall": {
+          "samples": 15,
+          "min_ms": 69.419,
+          "p50_ms": 72.275,
+          "p95_ms": 75.11,
+          "max_ms": 75.11,
+          "mean_ms": 72.234
+        },
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 47356,
+          "p50_kb": 47936,
+          "p95_kb": 50192,
+          "max_kb": 50192,
+          "mean_kb": 48306.1
+        },
+        "gui_webkitgtk_process_tree_rss": "not_measured_no_xvfb_run"
+      }
+    },
+    "6_workload_performance": {
+      "sqlite_store_report": "benchmarks/reports/store-benchmark-linux-x64-2026-12-19.json",
+      "sqlite_session_roundtrip": {
+        "iterations_per_sample": 500,
+        "sample_count": 21,
+        "elapsed_microseconds": {
+          "p50": 76453,
+          "p90": 80490,
+          "p95": 80680
+        },
+        "sessions_per_second": {
+          "p50": 6539,
+          "p90": 6679,
+          "p95": 6688
+        },
+        "command": "v -no-parallel test store_benchmark_test.v"
+      },
+      "health_http_loopback_rtt": {
+        "samples": 50,
+        "min_ms": 0.198,
+        "p50_ms": 0.222,
+        "p95_ms": 0.283,
+        "max_ms": 0.374,
+        "mean_ms": 0.232
+      },
+      "veasel_triage_skip_cli_probes_isolated": {
+        "wall": {
+          "samples": 15,
+          "min_ms": 2.554,
+          "p50_ms": 3.068,
+          "p95_ms": 3.502,
+          "max_ms": 3.502,
+          "mean_ms": 3.066
+        },
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 13340,
+          "p50_kb": 13740,
+          "p95_kb": 13940,
+          "max_kb": 13940,
+          "mean_kb": 13730.7
+        }
+      },
+      "veasel_triage_skip_cli_probes_default_db": {
+        "wall": {
+          "samples": 15,
+          "min_ms": 5.557,
+          "p50_ms": 6.717,
+          "p95_ms": 7.0,
+          "max_ms": 7.0,
+          "mean_ms": 6.598
+        },
+        "rss_kb": {
+          "samples": 15,
+          "min_kb": 13240,
+          "p50_kb": 13836,
+          "p95_kb": 13932,
+          "max_kb": 13932,
+          "mean_kb": 13741.1
+        }
+      },
+      "veasel_triage_live_cli_probes": {
+        "note": "Includes spawning external Node/Bun CLI harnesses (`opencode`, `pi`, `claude`, `codex`); rss_kb reflects RUSAGE_CHILDREN peak across spawned child CLIs.",
+        "wall": {
+          "samples": 5,
+          "min_ms": 2025.621,
+          "p50_ms": 2046.079,
+          "p95_ms": 3419.11,
+          "max_ms": 3419.11,
+          "mean_ms": 2317.287
+        },
+        "rss_kb": {
+          "samples": 5,
+          "min_kb": 265292,
+          "p50_kb": 267300,
+          "p95_kb": 267872,
+          "max_kb": 267872,
+          "mean_kb": 266745.6
+        }
+      }
+    }
+  }
+}

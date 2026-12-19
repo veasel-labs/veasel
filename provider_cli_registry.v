@@ -134,6 +134,10 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			status:                  'verified'
 			usage_reporting:         'unknown'
 		},
+		// Google Gemini is served via Veasel's direct Gemini HTTP adapter (`provider.v`)
+		// and `agy` (Antigravity CLI, `acp`). Legacy `gemini-cli` (`exec: 'gemini'`)
+		// was retired in #947 (`people_parity_acceptance_test.v` enforces its absence)
+		// to keep fail-closed auth/protocol verification via `agy` and direct APIs.
 		ProviderCliSpec{
 			id:                      'agy'
 			name:                    'Antigravity CLI'

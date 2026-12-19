@@ -1,0 +1,90 @@
+{
+  "kind": "tui-startup",
+  "measuredAt": "2026-12-19T16:52:12.527Z",
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "release": "7.3.9-arch1-1",
+    "cpus": "24"
+  },
+  "binaries": {
+    "tui": "/home/ulisesjcf/.local/share/veasel/repos/github.com/veasel-labs/veasel/dist/veasel-tui",
+    "server": "/home/ulisesjcf/.gemini/antigravity-cli/scratch/teamwork_tmp/4d4030b9-8b50-4e12-8dfc-ffab49c9ac75/bench/veasel.stripped",
+    "tuiVersionLine": "Veasel Code Terminal development",
+    "tuiPath": "/home/ulisesjcf/.local/share/veasel/repos/github.com/veasel-labs/veasel/dist/veasel-tui",
+    "serverPath": "/home/ulisesjcf/.gemini/antigravity-cli/scratch/teamwork_tmp/4d4030b9-8b50-4e12-8dfc-ffab49c9ac75/bench/veasel.stripped"
+  },
+  "method": {
+    "cli": "2 warmups + 15 samples per --version/--help; wall via performance.now(); Linux RSS via RUSAGE_CHILDREN.ru_maxrss (kB)",
+    "ptyConnected": "5 samples; Python pty.fork against isolated veasel serve; wall until visible markers connected+SESSIONS+VEASEL",
+    "exclusions": "Not interactive render FPS, not model/token latency, not coding-task quality."
+  },
+  "cli": {
+    "version": {
+      "wall": {
+        "count": 15,
+        "minMs": 35.26859300000001,
+        "medianMs": 38.18026099999997,
+        "p95Ms": 40.0986775000001,
+        "maxMs": 40.227656000000025,
+        "meanMs": 38.095646533333294
+      },
+      "rssKb": {
+        "count": 15,
+        "minKb": 30064,
+        "medianKb": 32496,
+        "p95Kb": 33651.2,
+        "maxKb": 33696,
+        "meanKb": 32262.4
+      },
+      "failures": 0
+    },
+    "help": {
+      "wall": {
+        "count": 15,
+        "minMs": 36.37456099999963,
+        "medianMs": 39.1787760000002,
+        "p95Ms": 40.96408180000003,
+        "maxMs": 41.45452000000023,
+        "meanMs": 38.98918119999998
+      },
+      "rssKb": {
+        "count": 15,
+        "minKb": 32676,
+        "medianKb": 33180,
+        "p95Kb": 33409.6,
+        "maxKb": 33432,
+        "meanKb": 33115.73333333333
+      },
+      "failures": 0
+    }
+  },
+  "ptyConnectedMs": {
+    "wall": {
+      "count": 5,
+      "minMs": 98.437,
+      "medianMs": 102.41,
+      "p95Ms": 207.67659999999998,
+      "maxMs": 233.729,
+      "meanMs": 127.4674
+    },
+    "failures": 0,
+    "samples": [
+      {
+        "elapsedMs": 233.729
+      },
+      {
+        "elapsedMs": 103.467
+      },
+      {
+        "elapsedMs": 102.41
+      },
+      {
+        "elapsedMs": 98.437
+      },
+      {
+        "elapsedMs": 99.294
+      }
+    ]
+  }
+}

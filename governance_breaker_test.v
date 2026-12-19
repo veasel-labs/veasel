@@ -345,3 +345,121 @@ fn test_governance_http_endpoints_crud_and_breakers() {
 	assert del_parsed.deleted
 	assert del_parsed.id == policy_id
 }
+
+fn test_graduated_steer_first_velocity_mtime_and_deescalation() {
+	policy := BudgetPolicy{
+		id:                        'pol-steer'
+		scope_kind:                'session'
+		scope_id:                  'sess-steer'
+		max_identical_tool_calls:  3
+		max_output_tokens_per_min: 12000
+		no_progress_minutes:       10
+		steer_first:               true
+		action_on_trip:            'pause'
+		enabled:                   true
+	}
+
+	// Beat 1: identical read loop from healthy -> steering ('steer' action).
+	beat1 := evaluate_circuit_breaker(CircuitBreakerState{
+		identical_tool_calls: 3
+		last_tool_signature:  'read_file:SPEC.md'
+		escalation_state:     'healthy'
+	}, policy)
+	assert beat1.tripped
+	assert beat1.reason == 'identical_tool_call_loop'
+	assert beat1.previous_state == 'healthy'
+	assert beat1.escalation_state == 'steering'
+	assert beat1.action == 'steer'
+	assert beat1.steer_message.len > 0
+
+	// Beat 2: persistent loop escalates steering -> constrained ('escalate_ask').
+	beat2 := evaluate_circuit_breaker(CircuitBreakerState{
+		identical_tool_calls: 4
+		last_tool_signature:  'read_file:SPEC.md'
+		escalation_state:     beat1.escalation_state
+	}, policy)
+	assert beat2.tripped
+	assert beat2.escalation_state == 'constrained'
+	assert beat2.action == 'escalate_ask'
+
+	// Beat 3: still looping escalates constrained -> paused ('pause').
+	beat3 := evaluate_circuit_breaker(CircuitBreakerState{
+		identical_tool_calls: 5
+		last_tool_signature:  'read_file:SPEC.md'
+		escalation_state:     beat2.escalation_state
+	}, policy)
+	assert beat3.tripped
+	assert beat3.escalation_state == 'paused'
+	assert beat3.action == 'pause'
+
+	// Healthy beat without productive file write steps down one level (paused -> constrained).
+	step_down := evaluate_circuit_breaker(CircuitBreakerState{
+		identical_tool_calls: 0
+		escalation_state:     'paused'
+		productive_progress:  false
+	}, policy)
+	assert !step_down.tripped
+	assert step_down.de_escalated
+	assert step_down.escalation_state == 'constrained'
+
+	// Productive file edit de-escalates directly back to healthy.
+	recovered := evaluate_circuit_breaker(CircuitBreakerState{
+		identical_tool_calls: 0
+		escalation_state:     'constrained'
+		productive_progress:  true
+	}, policy)
+	assert !recovered.tripped
+	assert recovered.de_escalated
+	assert recovered.escalation_state == 'healthy'
+
+	// Output token velocity check (delta=4000 in 10s = 24000 tok/min > 12000 limit).
+	vel_trip := evaluate_circuit_breaker(CircuitBreakerState{
+		output_tokens_delta: 4000
+		elapsed_seconds:     10.0
+		escalation_state:    'healthy'
+	}, policy)
+	assert vel_trip.tripped
+	assert vel_trip.reason == 'output_token_velocity_exceeded'
+	assert vel_trip.escalation_state == 'steering'
+	assert vel_trip.action == 'steer'
+
+	// Workspace mtime no-progress check (15m idle >= 10m threshold).
+	base_unix := i64(1_766_100_000)
+	mtime_trip := evaluate_circuit_breaker(CircuitBreakerState{
+		last_work_at_unix: base_unix
+		now_unix:          base_unix + 900
+		escalation_state:  'steering'
+	}, policy)
+	assert mtime_trip.tripped
+	assert mtime_trip.reason == 'workspace_no_progress'
+	assert mtime_trip.escalation_state == 'constrained'
+
+	// Real workspace probe + store persistence with steer_first fields.
+	root := os.join_path(os.temp_dir(), 'veasel-gov-steer-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'work.txt'), 'ok') or { panic(err) }
+	assert probe_workspace_last_work_unix(root) > 0
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	created := store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:                'global'
+		max_output_tokens_per_min: 15000
+		no_progress_minutes:       15
+		steer_first:               true
+		action_on_trip:            'pause'
+	}) or { panic(err) }
+	assert created.steer_first
+	assert created.max_output_tokens_per_min == 15000
+	assert created.no_progress_minutes == 15
+	dec, ev_opt := store.evaluate_and_record_circuit_breaker(CircuitBreakerState{
+		session_id:            'sess-vel'
+		output_tokens_per_min: 20000
+		escalation_state:      'healthy'
+	}) or { panic(err) }
+	assert dec.tripped
+	assert dec.action == 'steer'
+	ev := ev_opt or { panic('expected steer breaker event') }
+	assert ev.action_taken == 'steer'
+}

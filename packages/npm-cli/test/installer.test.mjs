@@ -34,11 +34,11 @@ afterEach(() => {
 
 describe('package metadata', () => {
   it('pins the release tag and GitHub download base URL to package version', () => {
-    assert.equal(PACKAGE_VERSION, '0.134.2-next.0');
-    assert.equal(RELEASE_TAG, 'v0.134.2-next.0');
+    assert.equal(PACKAGE_VERSION, '0.150.0-next.0');
+    assert.equal(RELEASE_TAG, 'v0.150.0-next.0');
     assert.equal(
       RELEASE_BASE_URL,
-      'https://github.com/veasel-labs/veasel/releases/download/v0.134.2-next.0',
+      'https://github.com/veasel-labs/veasel/releases/download/v0.150.0-next.0',
     );
   });
 });
@@ -79,53 +79,53 @@ describe('resolveTarget', () => {
 describe('getCacheDir', () => {
   it('uses ~/.cache/veasel-npm/<version> on Linux by default', () => {
     const dir = getCacheDir({
-      version: '0.134.2-next.0',
+      version: '0.150.0-next.0',
       platform: 'linux',
       env: {},
       homedir: '/home/tester',
     });
-    assert.equal(dir, path.join('/home/tester', '.cache', 'veasel-npm', '0.134.2-next.0'));
+    assert.equal(dir, path.join('/home/tester', '.cache', 'veasel-npm', '0.150.0-next.0'));
   });
 
   it('respects XDG_CACHE_HOME and VEASEL_CACHE_DIR', () => {
     assert.equal(
       getCacheDir({
-        version: '0.134.2-next.0',
+        version: '0.150.0-next.0',
         platform: 'linux',
         env: { XDG_CACHE_HOME: '/tmp/xdg' },
         homedir: '/home/tester',
       }),
-      path.join('/tmp/xdg', 'veasel-npm', '0.134.2-next.0'),
+      path.join('/tmp/xdg', 'veasel-npm', '0.150.0-next.0'),
     );
     assert.equal(
       getCacheDir({
-        version: '0.134.2-next.0',
+        version: '0.150.0-next.0',
         platform: 'linux',
         env: { VEASEL_CACHE_DIR: '/custom/cache', XDG_CACHE_HOME: '/tmp/xdg' },
         homedir: '/home/tester',
       }),
-      path.join('/custom/cache', '0.134.2-next.0'),
+      path.join('/custom/cache', '0.150.0-next.0'),
     );
   });
 
   it('resolves macOS and Windows OS cache directories', () => {
     assert.equal(
       getCacheDir({
-        version: '0.134.2-next.0',
+        version: '0.150.0-next.0',
         platform: 'darwin',
         env: {},
         homedir: '/Users/tester',
       }),
-      path.join('/Users/tester', 'Library', 'Caches', 'veasel-npm', '0.134.2-next.0'),
+      path.join('/Users/tester', 'Library', 'Caches', 'veasel-npm', '0.150.0-next.0'),
     );
     assert.equal(
       getCacheDir({
-        version: '0.134.2-next.0',
+        version: '0.150.0-next.0',
         platform: 'win32',
         env: { LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' },
         homedir: 'C:\\Users\\tester',
       }),
-      path.join('C:\\Users\\tester\\AppData\\Local', 'veasel-npm', 'Cache', '0.134.2-next.0'),
+      path.join('C:\\Users\\tester\\AppData\\Local', 'veasel-npm', 'Cache', '0.150.0-next.0'),
     );
   });
 });
@@ -195,7 +195,7 @@ describe('ensureBinary', () => {
     const work = makeTempDir();
     const fixtureSrc = path.join(work, 'src');
     const archivePath = path.join(work, 'veasel-Linux.tar.gz');
-    const cacheDir = path.join(work, 'cache', '0.134.2-next.0');
+    const cacheDir = path.join(work, 'cache', '0.150.0-next.0');
 
     fs.mkdirSync(fixtureSrc, { recursive: true });
     fs.writeFileSync(path.join(fixtureSrc, 'veasel'), '#!/bin/sh\necho ok\n', { mode: 0o755 });
@@ -247,7 +247,7 @@ describe('ensureBinary', () => {
     const work = makeTempDir();
     const fixtureSrc = path.join(work, 'src');
     const archivePath = path.join(work, 'veasel-Linux.tar.gz');
-    const cacheDir = path.join(work, 'cache', '0.134.2-next.0');
+    const cacheDir = path.join(work, 'cache', '0.150.0-next.0');
 
     fs.mkdirSync(fixtureSrc, { recursive: true });
     fs.writeFileSync(path.join(fixtureSrc, 'veasel'), '#!/bin/sh\necho bad\n', { mode: 0o755 });
@@ -288,7 +288,7 @@ describe('ensureBinary', () => {
 
   it('fails closed when SHA256SUMS omits the target asset', async () => {
     const work = makeTempDir();
-    const cacheDir = path.join(work, 'cache', '0.134.2-next.0');
+    const cacheDir = path.join(work, 'cache', '0.150.0-next.0');
 
     await assert.rejects(
       () =>

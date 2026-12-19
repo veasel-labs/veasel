@@ -1,6 +1,6 @@
 {
   "name": "veasel-code",
-  "version": "0.134.2-next.0",
+  "version": "0.150.0-next.0",
   "description": "Official CLI launcher for Veasel Code — downloads and verifies the native release binary for your platform.",
   "license": "MIT",
   "type": "module",

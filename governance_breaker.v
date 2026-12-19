@@ -2,37 +2,46 @@ module main
 
 import db.sqlite
 import json2
+import os
 import time
 import uuid
 
 pub const valid_budget_scope_kinds = ['global', 'project', 'preset', 'session']
 pub const valid_breaker_actions = ['escalate_ask', 'pause', 'abort']
+pub const valid_breaker_event_actions = ['steer', 'escalate_ask', 'pause', 'abort']
+pub const valid_breaker_escalation_states = ['healthy', 'steering', 'constrained', 'paused']
 
 pub struct BudgetPolicy {
 pub:
-	id                       string
-	scope_kind               string @[json: 'scope_kind']
-	scope_id                 string @[json: 'scope_id']
-	max_tokens               i64    @[json: 'max_tokens']
-	max_usd_cents            i64    @[json: 'max_usd_cents']
-	max_consecutive_errors   int    @[json: 'max_consecutive_errors']
-	max_identical_tool_calls int    @[json: 'max_identical_tool_calls']
-	action_on_trip           string @[json: 'action_on_trip']
-	enabled                  bool
-	updated_at               string @[json: 'updated_at']
+	id                        string
+	scope_kind                string @[json: 'scope_kind']
+	scope_id                  string @[json: 'scope_id']
+	max_tokens                i64    @[json: 'max_tokens']
+	max_usd_cents             i64    @[json: 'max_usd_cents']
+	max_consecutive_errors    int    @[json: 'max_consecutive_errors']
+	max_identical_tool_calls  int    @[json: 'max_identical_tool_calls']
+	max_output_tokens_per_min i64    @[json: 'max_output_tokens_per_min']
+	no_progress_minutes       int    @[json: 'no_progress_minutes']
+	steer_first               bool   @[json: 'steer_first']
+	action_on_trip            string @[json: 'action_on_trip']
+	enabled                   bool
+	updated_at                string @[json: 'updated_at']
 }
 
 pub struct BudgetPolicyInput {
 pub:
-	id                       string @[omitempty]
-	scope_kind               string @[json: 'scope_kind']
-	scope_id                 string @[json: 'scope_id'; omitempty]
-	max_tokens               i64    @[json: 'max_tokens'; omitempty]
-	max_usd_cents            i64    @[json: 'max_usd_cents'; omitempty]
-	max_consecutive_errors   int    @[json: 'max_consecutive_errors'; omitempty]
-	max_identical_tool_calls int    @[json: 'max_identical_tool_calls'; omitempty]
-	action_on_trip           string @[json: 'action_on_trip'; omitempty]
-	enabled                  ?bool  @[omitempty]
+	id                        string @[omitempty]
+	scope_kind                string @[json: 'scope_kind']
+	scope_id                  string @[json: 'scope_id'; omitempty]
+	max_tokens                i64    @[json: 'max_tokens'; omitempty]
+	max_usd_cents             i64    @[json: 'max_usd_cents'; omitempty]
+	max_consecutive_errors    int    @[json: 'max_consecutive_errors'; omitempty]
+	max_identical_tool_calls  int    @[json: 'max_identical_tool_calls'; omitempty]
+	max_output_tokens_per_min i64    @[json: 'max_output_tokens_per_min'; omitempty]
+	no_progress_minutes       int    @[json: 'no_progress_minutes'; omitempty]
+	steer_first               ?bool  @[json: 'steer_first'; omitempty]
+	action_on_trip            string @[json: 'action_on_trip'; omitempty]
+	enabled                   ?bool  @[omitempty]
 }
 
 pub struct BudgetPolicyDeleteInput {
@@ -55,23 +64,34 @@ pub:
 
 pub struct CircuitBreakerState {
 pub:
-	session_id           string @[json: 'session_id']
-	project_id           string @[json: 'project_id']
-	preset_id            string @[json: 'preset_id']
-	tokens_used          i64    @[json: 'tokens_used']
-	usd_cents_used       i64    @[json: 'usd_cents_used']
-	consecutive_errors   int    @[json: 'consecutive_errors']
-	identical_tool_calls int    @[json: 'identical_tool_calls']
-	last_tool_signature  string @[json: 'last_tool_signature']
+	session_id            string             @[json: 'session_id']
+	project_id            string             @[json: 'project_id']
+	preset_id             string             @[json: 'preset_id']
+	tokens_used           i64                @[json: 'tokens_used']
+	usd_cents_used        i64                @[json: 'usd_cents_used']
+	consecutive_errors    int                @[json: 'consecutive_errors']
+	identical_tool_calls  int                @[json: 'identical_tool_calls']
+	last_tool_signature   string             @[json: 'last_tool_signature']
+	output_tokens_per_min i64                @[json: 'output_tokens_per_min']
+	output_tokens_delta   i64                @[json: 'output_tokens_delta']
+	elapsed_seconds       f64                @[json: 'elapsed_seconds']
+	last_work_at_unix     i64                @[json: 'last_work_at_unix']
+	now_unix              i64                @[json: 'now_unix']
+	escalation_state      string = 'healthy' @[json: 'escalation_state']
+	productive_progress   bool               @[json: 'productive_progress']
 }
 
 pub struct CircuitBreakerDecision {
 pub:
-	tripped   bool
-	reason    string
-	detail    string
-	action    string
-	policy_id string @[json: 'policy_id']
+	tripped          bool
+	reason           string
+	detail           string
+	action           string
+	policy_id        string             @[json: 'policy_id']
+	escalation_state string = 'healthy' @[json: 'escalation_state']
+	previous_state   string = 'healthy' @[json: 'previous_state']
+	steer_message    string             @[json: 'steer_message'; omitempty]
+	de_escalated     bool               @[json: 'de_escalated'; omitempty]
 }
 
 pub struct GovernanceBudgetsResponse {
@@ -124,6 +144,51 @@ fn normalize_breaker_action(raw string) !string {
 	return trimmed
 }
 
+fn normalize_breaker_event_action(raw string) !string {
+	trimmed := raw.trim_space().to_lower()
+	if trimmed.len == 0 {
+		return 'escalate_ask'
+	}
+	if trimmed !in valid_breaker_event_actions {
+		return error('action_taken must be one of steer, escalate_ask, pause, abort')
+	}
+	return trimmed
+}
+
+fn normalize_breaker_escalation_state(raw string) string {
+	trimmed := raw.trim_space().to_lower()
+	if trimmed in valid_breaker_escalation_states {
+		return trimmed
+	}
+	return 'healthy'
+}
+
+fn escalate_breaker_state(current string) string {
+	return match normalize_breaker_escalation_state(current) {
+		'healthy' { 'steering' }
+		'steering' { 'constrained' }
+		'constrained' { 'paused' }
+		else { 'paused' }
+	}
+}
+
+fn de_escalate_breaker_state(current string, productive bool) (string, bool) {
+	norm := normalize_breaker_escalation_state(current)
+	if norm == 'healthy' {
+		return 'healthy', false
+	}
+	if productive {
+		return 'healthy', true
+	}
+	next := match norm {
+		'paused' { 'constrained' }
+		'constrained' { 'steering' }
+		'steering' { 'healthy' }
+		else { 'healthy' }
+	}
+	return next, next != norm
+}
+
 fn breaker_action_severity(action string) int {
 	return match action {
 		'abort' { 3 }
@@ -153,19 +218,29 @@ fn validate_budget_policy_input(input BudgetPolicyInput) !BudgetPolicy {
 	if input.max_identical_tool_calls < 0 {
 		return error('max_identical_tool_calls must be >= 0')
 	}
+	if input.max_output_tokens_per_min < 0 {
+		return error('max_output_tokens_per_min must be >= 0')
+	}
+	if input.no_progress_minutes < 0 {
+		return error('no_progress_minutes must be >= 0')
+	}
 	action := normalize_breaker_action(input.action_on_trip)!
 	enabled := input.enabled or { true }
+	steer_first := input.steer_first or { false }
 	return BudgetPolicy{
-		id:                       input.id.trim_space()
-		scope_kind:               scope_kind
-		scope_id:                 scope_id
-		max_tokens:               input.max_tokens
-		max_usd_cents:            input.max_usd_cents
-		max_consecutive_errors:   input.max_consecutive_errors
-		max_identical_tool_calls: input.max_identical_tool_calls
-		action_on_trip:           action
-		enabled:                  enabled
-		updated_at:               time.utc().format_rfc3339()
+		id:                        input.id.trim_space()
+		scope_kind:                scope_kind
+		scope_id:                  scope_id
+		max_tokens:                input.max_tokens
+		max_usd_cents:             input.max_usd_cents
+		max_consecutive_errors:    input.max_consecutive_errors
+		max_identical_tool_calls:  input.max_identical_tool_calls
+		max_output_tokens_per_min: input.max_output_tokens_per_min
+		no_progress_minutes:       input.no_progress_minutes
+		steer_first:               steer_first
+		action_on_trip:            action
+		enabled:                   enabled
+		updated_at:                time.utc().format_rfc3339()
 	}
 }
 
@@ -186,6 +261,13 @@ fn validate_policy_narrowing(child BudgetPolicy, parent BudgetPolicy) ! {
 	if parent.max_identical_tool_calls > 0
 		&& child.max_identical_tool_calls > parent.max_identical_tool_calls {
 		return error('${child.scope_kind} max_identical_tool_calls (${child.max_identical_tool_calls}) cannot exceed ${parent.scope_kind} ceiling (${parent.max_identical_tool_calls})')
+	}
+	if parent.max_output_tokens_per_min > 0
+		&& child.max_output_tokens_per_min > parent.max_output_tokens_per_min {
+		return error('${child.scope_kind} max_output_tokens_per_min (${child.max_output_tokens_per_min}) cannot exceed ${parent.scope_kind} ceiling (${parent.max_output_tokens_per_min})')
+	}
+	if parent.no_progress_minutes > 0 && child.no_progress_minutes > parent.no_progress_minutes {
+		return error('${child.scope_kind} no_progress_minutes (${child.no_progress_minutes}) cannot exceed ${parent.scope_kind} ceiling (${parent.no_progress_minutes})')
 	}
 }
 
@@ -220,6 +302,9 @@ pub fn resolve_effective_budget_policy(policies []BudgetPolicy) BudgetPolicy {
 	mut max_usd_cents := i64(0)
 	mut max_consecutive_errors := 0
 	mut max_identical_tool_calls := 0
+	mut max_output_tokens_per_min := i64(0)
+	mut no_progress_minutes := 0
+	mut steer_first := false
 	mut action_on_trip := 'escalate_ask'
 	mut max_severity := 0
 	mut updated_at := ''
@@ -238,6 +323,10 @@ pub fn resolve_effective_budget_policy(policies []BudgetPolicy) BudgetPolicy {
 			policy.max_consecutive_errors)
 		max_identical_tool_calls = narrow_positive_int(max_identical_tool_calls,
 			policy.max_identical_tool_calls)
+		max_output_tokens_per_min = narrow_positive_i64(max_output_tokens_per_min,
+			policy.max_output_tokens_per_min)
+		no_progress_minutes = narrow_positive_int(no_progress_minutes, policy.no_progress_minutes)
+		steer_first = steer_first || policy.steer_first
 		sev := breaker_action_severity(policy.action_on_trip)
 		if sev > max_severity {
 			max_severity = sev
@@ -255,56 +344,89 @@ pub fn resolve_effective_budget_policy(policies []BudgetPolicy) BudgetPolicy {
 		}
 	}
 	return BudgetPolicy{
-		id:                       effective_id
-		scope_kind:               scope_kind
-		scope_id:                 scope_id
-		max_tokens:               max_tokens
-		max_usd_cents:            max_usd_cents
-		max_consecutive_errors:   max_consecutive_errors
-		max_identical_tool_calls: max_identical_tool_calls
-		action_on_trip:           action_on_trip
-		enabled:                  true
-		updated_at:               updated_at
+		id:                        effective_id
+		scope_kind:                scope_kind
+		scope_id:                  scope_id
+		max_tokens:                max_tokens
+		max_usd_cents:             max_usd_cents
+		max_consecutive_errors:    max_consecutive_errors
+		max_identical_tool_calls:  max_identical_tool_calls
+		max_output_tokens_per_min: max_output_tokens_per_min
+		no_progress_minutes:       no_progress_minutes
+		steer_first:               steer_first
+		action_on_trip:            action_on_trip
+		enabled:                   true
+		updated_at:                updated_at
 	}
 }
 
-// evaluate_circuit_breaker is a pure evaluator that checks runtime counters
-// against a BudgetPolicy and trips on:
-//   (a) token budget exceeded (tokens_used > max_tokens)
-//   (b) USD budget exceeded (usd_cents_used > max_usd_cents)
-//   (c) consecutive tool errors >= max_consecutive_errors
-//   (d) identical repeated tool calls >= max_identical_tool_calls
-pub fn evaluate_circuit_breaker(state CircuitBreakerState, policy BudgetPolicy) CircuitBreakerDecision {
-	if !policy.enabled {
-		return CircuitBreakerDecision{}
+pub fn probe_workspace_last_work_unix(workspace_dir string) i64 {
+	if workspace_dir.trim_space().len == 0 || !os.is_dir(workspace_dir) {
+		return 0
 	}
-	action := normalize_breaker_action(policy.action_on_trip) or { 'escalate_ask' }
-	if policy.max_tokens > 0 && state.tokens_used > policy.max_tokens {
-		return CircuitBreakerDecision{
-			tripped:   true
-			reason:    'token_budget_exceeded'
-			detail:    'Token budget exceeded: used ${state.tokens_used} tokens (limit ${policy.max_tokens})'
-			action:    action
-			policy_id: policy.id
+	mut latest := i64(0)
+	mut visited := 0
+	mut queue := [workspace_dir]
+	for queue.len > 0 && visited < 256 {
+		dir := queue.pop()
+		entries := os.ls(dir) or { continue }
+		for entry in entries {
+			if entry in ['.git', 'node_modules', 'target', 'dist', '.veasel'] {
+				continue
+			}
+			full := os.join_path(dir, entry)
+			if os.is_link(full) {
+				continue
+			}
+			visited++
+			if os.is_dir(full) {
+				queue << full
+			} else if os.is_file(full) {
+				mtime := os.file_last_mod_unix(full)
+				if mtime > latest {
+					latest = mtime
+				}
+			}
+			if visited >= 256 {
+				break
+			}
 		}
 	}
+	return latest
+}
+
+fn effective_output_tokens_per_min(state CircuitBreakerState) i64 {
+	if state.output_tokens_per_min > 0 {
+		return state.output_tokens_per_min
+	}
+	if state.output_tokens_delta > 0 && state.elapsed_seconds > 0.0 {
+		return i64(f64(state.output_tokens_delta) * 60.0 / state.elapsed_seconds)
+	}
+	return 0
+}
+
+fn detect_breaker_signal(state CircuitBreakerState, policy BudgetPolicy) (bool, string, string, string) {
+	if policy.max_tokens > 0 && state.tokens_used > policy.max_tokens {
+		return true, 'token_budget_exceeded', 'Token budget exceeded: used ${state.tokens_used} tokens (limit ${policy.max_tokens})', 'Summarize progress and request approval or budget increase before continuing.'
+	}
 	if policy.max_usd_cents > 0 && state.usd_cents_used > policy.max_usd_cents {
-		return CircuitBreakerDecision{
-			tripped:   true
-			reason:    'usd_budget_exceeded'
-			detail:    'USD budget exceeded: spent ${state.usd_cents_used} cents (limit ${policy.max_usd_cents} cents)'
-			action:    action
-			policy_id: policy.id
+		return true, 'usd_budget_exceeded', 'USD budget exceeded: spent ${state.usd_cents_used} cents (limit ${policy.max_usd_cents} cents)', 'Stop expensive calls and request budget approval.'
+	}
+	velocity := effective_output_tokens_per_min(state)
+	if policy.max_output_tokens_per_min > 0 && velocity > policy.max_output_tokens_per_min {
+		return true, 'output_token_velocity_exceeded', 'Output token velocity ${velocity} tok/min exceeded limit (${policy.max_output_tokens_per_min} tok/min)', 'Slow down generation, emit concise diffs, and verify results before writing more output.'
+	}
+	if policy.no_progress_minutes > 0 && state.last_work_at_unix > 0 {
+		now_ts := if state.now_unix > 0 { state.now_unix } else { time.utc().unix() }
+		idle_seconds := now_ts - state.last_work_at_unix
+		threshold_seconds := i64(policy.no_progress_minutes) * 60
+		if idle_seconds >= threshold_seconds {
+			idle_mins := idle_seconds / 60
+			return true, 'workspace_no_progress', 'No workspace file progress for ${idle_mins}m (threshold ${policy.no_progress_minutes}m)', 'Stop exploring without edits; either apply a verified workspace change or report the exact blocker.'
 		}
 	}
 	if policy.max_consecutive_errors > 0 && state.consecutive_errors >= policy.max_consecutive_errors {
-		return CircuitBreakerDecision{
-			tripped:   true
-			reason:    'consecutive_error_storm'
-			detail:    'Consecutive tool error storm: ${state.consecutive_errors} consecutive errors (limit ${policy.max_consecutive_errors})'
-			action:    action
-			policy_id: policy.id
-		}
+		return true, 'consecutive_error_storm', 'Consecutive tool error storm: ${state.consecutive_errors} consecutive errors (limit ${policy.max_consecutive_errors})', 'Inspect the failing error root cause instead of retrying the same failing command.'
 	}
 	if policy.max_identical_tool_calls > 0
 		&& state.identical_tool_calls >= policy.max_identical_tool_calls {
@@ -313,15 +435,76 @@ pub fn evaluate_circuit_breaker(state CircuitBreakerState, policy BudgetPolicy) 
 		} else {
 			''
 		}
+		return true, 'identical_tool_call_loop', 'Identical tool call loop detected${sig}: ${state.identical_tool_calls} repeated calls (limit ${policy.max_identical_tool_calls})', 'Break out of repeated read/tool loop${sig} and move to synthesis or an edit.'
+	}
+	return false, '', '', ''
+}
+
+// evaluate_circuit_breaker checks runtime counters against a BudgetPolicy:
+//   (a) token budget exceeded (tokens_used > max_tokens)
+//   (b) USD budget exceeded (usd_cents_used > max_usd_cents)
+//   (c) output token velocity exceeded (output_tokens_per_min > max_output_tokens_per_min)
+//   (d) workspace mtime no-progress (now_unix - last_work_at_unix >= no_progress_minutes * 60)
+//   (e) consecutive tool errors >= max_consecutive_errors
+//   (f) identical repeated tool calls >= max_identical_tool_calls
+// When `policy.steer_first` is enabled, trips graduate `healthy -> steering ->
+// constrained -> paused` and automatically de-escalate on productive progress.
+pub fn evaluate_circuit_breaker(state CircuitBreakerState, policy BudgetPolicy) CircuitBreakerDecision {
+	prev := normalize_breaker_escalation_state(state.escalation_state)
+	if !policy.enabled {
 		return CircuitBreakerDecision{
-			tripped:   true
-			reason:    'identical_tool_call_loop'
-			detail:    'Identical tool call loop detected${sig}: ${state.identical_tool_calls} repeated calls (limit ${policy.max_identical_tool_calls})'
-			action:    action
-			policy_id: policy.id
+			escalation_state: 'healthy'
+			previous_state:   prev
 		}
 	}
-	return CircuitBreakerDecision{}
+	action := normalize_breaker_action(policy.action_on_trip) or { 'escalate_ask' }
+	tripped, reason, detail, steer_hint := detect_breaker_signal(state, policy)
+	if !tripped {
+		if policy.steer_first {
+			next_state, de_esc := de_escalate_breaker_state(prev, state.productive_progress)
+			return CircuitBreakerDecision{
+				tripped:          false
+				policy_id:        policy.id
+				escalation_state: next_state
+				previous_state:   prev
+				de_escalated:     de_esc
+			}
+		}
+		return CircuitBreakerDecision{
+			escalation_state: 'healthy'
+			previous_state:   prev
+		}
+	}
+	if !policy.steer_first {
+		legacy_state := if action in ['pause', 'abort'] { 'paused' } else { 'constrained' }
+		return CircuitBreakerDecision{
+			tripped:          true
+			reason:           reason
+			detail:           detail
+			action:           action
+			policy_id:        policy.id
+			escalation_state: legacy_state
+			previous_state:   prev
+		}
+	}
+	next_state := escalate_breaker_state(prev)
+	graduated_action := match next_state {
+		'steering' { 'steer' }
+		'constrained' { 'escalate_ask' }
+		else {
+			if action == 'abort' { 'abort' } else { 'pause' }
+		}
+	}
+	return CircuitBreakerDecision{
+		tripped:          true
+		reason:           reason
+		detail:           detail
+		action:           graduated_action
+		policy_id:        policy.id
+		escalation_state: next_state
+		previous_state:   prev
+		steer_message:    steer_hint
+	}
 }
 
 fn ensure_governance_breaker_tables_locked(mut db sqlite.DB) ! {
@@ -333,11 +516,17 @@ fn ensure_governance_breaker_tables_locked(mut db sqlite.DB) ! {
 		max_usd_cents INTEGER NOT NULL DEFAULT 0,
 		max_consecutive_errors INTEGER NOT NULL DEFAULT 0,
 		max_identical_tool_calls INTEGER NOT NULL DEFAULT 0,
+		max_output_tokens_per_min INTEGER NOT NULL DEFAULT 0,
+		no_progress_minutes INTEGER NOT NULL DEFAULT 0,
+		steer_first INTEGER NOT NULL DEFAULT 0 CHECK (steer_first IN (0, 1)),
 		action_on_trip TEXT NOT NULL DEFAULT 'escalate_ask' CHECK (action_on_trip IN ('escalate_ask', 'pause', 'abort')),
 		enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
 		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		UNIQUE (scope_kind, scope_id)
 	)")!
+	add_column_if_missing(&db, 'budget_policies', 'max_output_tokens_per_min', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(&db, 'budget_policies', 'no_progress_minutes', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(&db, 'budget_policies', 'steer_first', 'INTEGER NOT NULL DEFAULT 0')!
 	db.exec('CREATE INDEX IF NOT EXISTS budget_policies_scope ON budget_policies (scope_kind, scope_id)')!
 	db.exec("CREATE TABLE IF NOT EXISTS circuit_breaker_events (
 		id TEXT PRIMARY KEY,
@@ -346,25 +535,60 @@ fn ensure_governance_breaker_tables_locked(mut db sqlite.DB) ! {
 		preset_id TEXT NOT NULL DEFAULT '',
 		reason TEXT NOT NULL,
 		detail TEXT NOT NULL DEFAULT '',
-		action_taken TEXT NOT NULL CHECK (action_taken IN ('escalate_ask', 'pause', 'abort')),
+		action_taken TEXT NOT NULL CHECK (action_taken IN ('steer', 'escalate_ask', 'pause', 'abort')),
 		resolved INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
 		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)")!
+	schema_rows := db.exec_param("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+		'circuit_breaker_events') or { []sqlite.Row{} }
+	if schema_rows.len > 0 && !schema_rows[0].val(0).contains("'steer'") {
+		db.begin()!
+		db.exec("CREATE TABLE circuit_breaker_events_v2 (
+			id TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL DEFAULT '',
+			project_id TEXT NOT NULL DEFAULT '',
+			preset_id TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			action_taken TEXT NOT NULL CHECK (action_taken IN ('steer', 'escalate_ask', 'pause', 'abort')),
+			resolved INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+			created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)") or {
+			db.rollback() or {}
+			return err
+		}
+		db.exec('INSERT INTO circuit_breaker_events_v2 (id, session_id, project_id, preset_id, reason, detail, action_taken, resolved, created_at) SELECT id, session_id, project_id, preset_id, reason, detail, action_taken, resolved, created_at FROM circuit_breaker_events') or {
+			db.rollback() or {}
+			return err
+		}
+		db.exec('DROP TABLE circuit_breaker_events') or {
+			db.rollback() or {}
+			return err
+		}
+		db.exec('ALTER TABLE circuit_breaker_events_v2 RENAME TO circuit_breaker_events') or {
+			db.rollback() or {}
+			return err
+		}
+		db.commit()!
+	}
 	db.exec('CREATE INDEX IF NOT EXISTS circuit_breaker_events_session ON circuit_breaker_events (session_id, resolved, created_at DESC)')!
 }
 
 fn budget_policy_from_row(row sqlite.Row) BudgetPolicy {
 	return BudgetPolicy{
-		id:                       row.val(0)
-		scope_kind:               row.val(1)
-		scope_id:                 row.val(2)
-		max_tokens:               row.val(3).i64()
-		max_usd_cents:            row.val(4).i64()
-		max_consecutive_errors:   row.val(5).int()
-		max_identical_tool_calls: row.val(6).int()
-		action_on_trip:           row.val(7)
-		enabled:                  row.val(8).int() == 1
-		updated_at:               row.val(9)
+		id:                        row.val(0)
+		scope_kind:                row.val(1)
+		scope_id:                  row.val(2)
+		max_tokens:                row.val(3).i64()
+		max_usd_cents:             row.val(4).i64()
+		max_consecutive_errors:    row.val(5).int()
+		max_identical_tool_calls:  row.val(6).int()
+		max_output_tokens_per_min: row.val(7).i64()
+		no_progress_minutes:       row.val(8).int()
+		steer_first:               row.val(9).int() == 1
+		action_on_trip:            row.val(10)
+		enabled:                   row.val(11).int() == 1
+		updated_at:                row.val(12)
 	}
 }
 
@@ -382,7 +606,7 @@ fn circuit_breaker_event_from_row(row sqlite.Row) CircuitBreakerEvent {
 	}
 }
 
-const budget_policy_columns = 'id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, action_on_trip, enabled, updated_at'
+const budget_policy_columns = 'id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at'
 const circuit_breaker_event_columns = 'id, session_id, project_id, preset_id, reason, detail, action_taken, resolved, created_at'
 
 fn (mut store Store) list_budget_policies(scope_kind string, scope_id string) ![]BudgetPolicy {
@@ -468,7 +692,7 @@ fn (mut store Store) create_budget_policy(input BudgetPolicyInput) !BudgetPolicy
 		return error('budget policy already exists for ${policy.scope_kind}:${policy.scope_id}')
 	}
 	store.check_global_narrowing_locked(policy)!
-	_ = store.db.exec_param_many('INSERT INTO budget_policies (id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, action_on_trip, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+	_ = store.db.exec_param_many('INSERT INTO budget_policies (id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
 		policy.id,
 		policy.scope_kind,
 		policy.scope_id,
@@ -476,6 +700,9 @@ fn (mut store Store) create_budget_policy(input BudgetPolicyInput) !BudgetPolicy
 		policy.max_usd_cents.str(),
 		policy.max_consecutive_errors.str(),
 		policy.max_identical_tool_calls.str(),
+		policy.max_output_tokens_per_min.str(),
+		policy.no_progress_minutes.str(),
+		if policy.steer_first { '1' } else { '0' },
 		policy.action_on_trip,
 		if policy.enabled { '1' } else { '0' },
 		policy.updated_at,
@@ -513,13 +740,16 @@ fn (mut store Store) update_budget_policy(input BudgetPolicyInput) !BudgetPolicy
 		id: target_id
 	}
 	store.check_global_narrowing_locked(policy)!
-	_ = store.db.exec_param_many('UPDATE budget_policies SET scope_kind = ?, scope_id = ?, max_tokens = ?, max_usd_cents = ?, max_consecutive_errors = ?, max_identical_tool_calls = ?, action_on_trip = ?, enabled = ?, updated_at = ? WHERE id = ?', [
+	_ = store.db.exec_param_many('UPDATE budget_policies SET scope_kind = ?, scope_id = ?, max_tokens = ?, max_usd_cents = ?, max_consecutive_errors = ?, max_identical_tool_calls = ?, max_output_tokens_per_min = ?, no_progress_minutes = ?, steer_first = ?, action_on_trip = ?, enabled = ?, updated_at = ? WHERE id = ?', [
 		policy.scope_kind,
 		policy.scope_id,
 		policy.max_tokens.str(),
 		policy.max_usd_cents.str(),
 		policy.max_consecutive_errors.str(),
 		policy.max_identical_tool_calls.str(),
+		policy.max_output_tokens_per_min.str(),
+		policy.no_progress_minutes.str(),
+		if policy.steer_first { '1' } else { '0' },
 		policy.action_on_trip,
 		if policy.enabled { '1' } else { '0' },
 		policy.updated_at,
@@ -596,7 +826,7 @@ fn (mut store Store) record_circuit_breaker_event(event CircuitBreakerEvent) !Ci
 	if reason.len == 0 {
 		return error('circuit breaker reason is required')
 	}
-	action_taken := normalize_breaker_action(event.action_taken)!
+	action_taken := normalize_breaker_event_action(event.action_taken)!
 	saved := CircuitBreakerEvent{
 		id:           if event.id.trim_space().len > 0 {
 			event.id.trim_space()

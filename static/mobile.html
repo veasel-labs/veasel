@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0e14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Veasel">
+<link rel="manifest" href="/mobile/manifest.webmanifest">
 <title>Veasel Mobile Triage</title>
 <style>
   :root {
@@ -215,6 +221,7 @@
       <span id="cryptoBadge" class="crypto-badge">E2E P-256 initializing...</span>
     </div>
     <div class="header-actions">
+      <span id="queuedBadge" class="pill needs hidden" role="status" aria-live="polite">Queued (0)</span>
       <span id="needsBadge" class="pill">0 needs you</span>
       <button id="devicesToggleBtn" class="compact hidden" type="button">Devices</button>
       <button id="refreshBtn" class="compact hidden" type="button">Refresh</button>
@@ -278,6 +285,7 @@
 (function() {
   'use strict';
   var STORAGE_KEY = 'veasel_mobile_e2e_v1';
+  var QUEUE_STORAGE_KEY = 'veasel_mobile_offline_queue_v1';
 
   function b64uEncode(bytes) {
     var bin = '';
@@ -831,6 +839,7 @@
 
   // --- UI State & Rendering ---
   var cryptoBadge = document.getElementById('cryptoBadge');
+  var queuedBadge = document.getElementById('queuedBadge');
   var needsBadge = document.getElementById('needsBadge');
   var statusBanner = document.getElementById('statusBanner');
   var pairView = document.getElementById('pairView');
@@ -838,6 +847,7 @@
   var devicesCard = document.getElementById('devicesCard');
   var devicesToggleBtn = document.getElementById('devicesToggleBtn');
   var refreshBtn = document.getElementById('refreshBtn');
+  var isFlushingQueue = false;
 
   cryptoBadge.textContent = useWebCrypto ? 'E2E WebCrypto P-256' : 'E2E Pure-JS P-256';
 
@@ -866,6 +876,57 @@
 
   function clearSession() {
     localStorage.removeItem(STORAGE_KEY);
+    clearOfflineQueue();
+  }
+
+  function loadOfflineQueue() {
+    try {
+      var raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function saveOfflineQueue(queue) {
+    localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue || []));
+    updateQueuedBadge(queue);
+  }
+
+  function clearOfflineQueue() {
+    try {
+      localStorage.removeItem(QUEUE_STORAGE_KEY);
+    } catch (_e) {}
+    updateQueuedBadge([]);
+  }
+
+  function updateQueuedBadge(queue) {
+    var list = Array.isArray(queue) ? queue : loadOfflineQueue();
+    if (!queuedBadge) return;
+    if (list.length > 0) {
+      queuedBadge.textContent = 'Queued (' + list.length + ')';
+      queuedBadge.classList.remove('hidden');
+    } else {
+      queuedBadge.textContent = 'Queued (0)';
+      queuedBadge.classList.add('hidden');
+    }
+  }
+
+  function enqueueOfflineAction(actionObj) {
+    var queue = loadOfflineQueue();
+    queue.push({
+      id: String(Date.now()) + '-' + Math.random().toString(16).slice(2, 8),
+      action: actionObj,
+      queuedAt: new Date().toISOString()
+    });
+    saveOfflineQueue(queue);
+    return queue.length;
+  }
+
+  function isOfflineOrNetworkError(err) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    return Boolean(err && err.isNetworkError);
   }
 
   function esc(str) {
@@ -882,7 +943,14 @@
     if (session && session.deviceToken) {
       headers['Authorization'] = 'Bearer ' + session.deviceToken;
     }
-    var res = await fetch(path, Object.assign({}, opts || {}, { headers: headers }));
+    var res;
+    try {
+      res = await fetch(path, Object.assign({}, opts || {}, { headers: headers }));
+    } catch (fetchErr) {
+      var netErr = new Error((fetchErr && fetchErr.message) ? fetchErr.message : 'Network unavailable');
+      netErr.isNetworkError = true;
+      throw netErr;
+    }
     if (res.status === 401) {
       clearSession();
       devicesCard.classList.add('hidden');
@@ -935,6 +1003,11 @@
   async function sendEncryptedAction(actionObj) {
     var session = loadSession();
     if (!session) throw new Error('Not paired');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      var offErr = new Error('Offline: waiting for connectivity');
+      offErr.isNetworkError = true;
+      throw offErr;
+    }
     var env = await e2eEncrypt(session, 'req', actionObj);
     var res = await apiFetch('/v1/mobile/encrypted', {
       method: 'POST',
@@ -946,6 +1019,48 @@
       throw new Error(body.error || ('Action failed (HTTP ' + res.status + ')'));
     }
     return await e2eDecrypt(session, 'resp', body);
+  }
+
+  async function flushOfflineQueue() {
+    if (isFlushingQueue) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!loadSession()) return;
+    var queue = loadOfflineQueue();
+    if (!queue.length) {
+      updateQueuedBadge(queue);
+      return;
+    }
+    isFlushingQueue = true;
+    var flushed = 0;
+    try {
+      while (queue.length > 0) {
+        var entry = queue[0];
+        try {
+          await sendEncryptedAction(entry.action);
+          queue.shift();
+          saveOfflineQueue(queue);
+          flushed += 1;
+        } catch (err) {
+          if (err && err.isAuthExpired) {
+            break;
+          }
+          if (isOfflineOrNetworkError(err)) {
+            break;
+          }
+          // Server rejected the action cleanly (for example, already resolved): drop it so queue can proceed.
+          queue.shift();
+          saveOfflineQueue(queue);
+          showStatus(err.message || String(err), true);
+        }
+      }
+      if (flushed > 0) {
+        showStatus('Flushed ' + flushed + ' queued action' + (flushed === 1 ? '' : 's') + '.', false);
+        await refreshTriage();
+      }
+    } finally {
+      isFlushingQueue = false;
+      updateQueuedBadge();
+    }
   }
 
   async function refreshTriage() {
@@ -1032,6 +1147,37 @@
             '<button class="approve" data-act="approve_mcp" data-sid="' + esc(m.session_id) + '" data-tid="' + esc(m.id) + '" type="button">Approve MCP</button>' +
             '<button class="reject" data-act="reject_mcp" data-sid="' + esc(m.session_id) + '" data-tid="' + esc(m.id) + '" type="button">Reject</button>' +
           '</div>' +
+        '</div>'
+      );
+    });
+
+    (snap.circuit_breaker_events || []).forEach(function(cb) {
+      items.push(
+        '<div class="item" data-kind="circuit_breaker" data-id="' + esc(cb.id) + '">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">Circuit Breaker: ' + esc(cb.reason) + '</div>' +
+            '<div class="item-meta">Session: ' + esc(cb.session_id || cb.project_id || 'global') + ' &bull; Action: ' + esc(cb.action_taken) + '</div>' +
+          '</div><span class="pill err">Breaker</span></div>' +
+          (cb.detail ? '<pre class="diff">' + esc(cb.detail) + '</pre>' : '') +
+          '<div class="actions">' +
+            '<button class="approve" data-act="resolve_breaker" data-sid="' + esc(cb.session_id || '') + '" data-tid="' + esc(cb.id) + '" type="button">Acknowledge</button>' +
+          '</div>' +
+        '</div>'
+      );
+    });
+
+    (snap.board_issues || []).forEach(function(bi) {
+      var isReview = bi.status === 'in_review';
+      items.push(
+        '<div class="item" data-kind="board_issue" data-id="' + esc(bi.id) + '">' +
+          '<div class="item-head"><div>' +
+            '<div class="item-title">Board: ' + esc(bi.title) + '</div>' +
+            '<div class="item-meta">Project: ' + esc(bi.project_id) + ' &bull; Priority: ' + esc(bi.priority) + (bi.wakeup_reason ? ' &bull; ' + esc(bi.wakeup_reason) : '') + '</div>' +
+          '</div><span class="pill needs">' + esc(bi.status) + '</span></div>' +
+          (isReview ? '<div class="actions">' +
+            '<button class="approve" data-act="approve_board_issue" data-sid="' + esc(bi.linked_session_id || '') + '" data-tid="' + esc(bi.id) + '" type="button">Approve Done</button>' +
+            '<button class="reject" data-act="reject_board_issue" data-sid="' + esc(bi.linked_session_id || '') + '" data-tid="' + esc(bi.id) + '" type="button">Return to Work</button>' +
+          '</div>' : '') +
         '</div>'
       );
     });
@@ -1123,16 +1269,22 @@
     var act = btn.getAttribute('data-act');
     if (act) {
       btn.disabled = true;
+      var actionPayload = {
+        action: act,
+        session_id: btn.getAttribute('data-sid') || '',
+        target_id: btn.getAttribute('data-tid') || ''
+      };
       try {
-        var result = await sendEncryptedAction({
-          action: act,
-          session_id: btn.getAttribute('data-sid') || '',
-          target_id: btn.getAttribute('data-tid') || ''
-        });
+        var result = await sendEncryptedAction(actionPayload);
         showStatus(result.ok ? (act + ': ' + (result.status || 'done')) : (result.message || 'Action failed'), !result.ok);
         await refreshTriage();
       } catch (err) {
-        showStatus(err.message || String(err), true);
+        if (isOfflineOrNetworkError(err)) {
+          var qLen = enqueueOfflineAction(actionPayload);
+          showStatus('Offline: queued ' + act + ' (' + qLen + ' pending). Will send when online.', false);
+        } else {
+          showStatus(err.message || String(err), true);
+        }
       } finally {
         btn.disabled = false;
       }
@@ -1183,8 +1335,9 @@
     if (!sid || !text.trim()) return;
     var btn = document.getElementById('replySendBtn');
     btn.disabled = true;
+    var actionPayload = { action: 'reply_session', session_id: sid, content: text };
     try {
-      var res = await sendEncryptedAction({ action: 'reply_session', session_id: sid, content: text });
+      var res = await sendEncryptedAction(actionPayload);
       if (res.ok) {
         document.getElementById('replyText').value = '';
         showStatus('Encrypted reply queued (' + (res.operation_id || '') + ').', false);
@@ -1193,7 +1346,13 @@
       }
       await refreshTriage();
     } catch (err) {
-      showStatus(err.message || String(err), true);
+      if (isOfflineOrNetworkError(err)) {
+        var qLen = enqueueOfflineAction(actionPayload);
+        document.getElementById('replyText').value = '';
+        showStatus('Offline: reply queued (' + qLen + ' pending). Will send when online.', false);
+      } else {
+        showStatus(err.message || String(err), true);
+      }
     } finally {
       btn.disabled = false;
     }
@@ -1202,12 +1361,18 @@
   document.getElementById('emergencyStopBtn').addEventListener('click', async function() {
     var sid = document.getElementById('replySessionSelect').value;
     if (!sid) return;
+    var actionPayload = { action: 'stop_session', session_id: sid };
     try {
-      var res = await sendEncryptedAction({ action: 'stop_session', session_id: sid });
+      var res = await sendEncryptedAction(actionPayload);
       showStatus(res.ok ? ('Emergency stop: ' + (res.message || 'cancelled')) : (res.message || 'Stop failed'), !res.ok);
       await refreshTriage();
     } catch (err) {
-      showStatus(err.message || String(err), true);
+      if (isOfflineOrNetworkError(err)) {
+        var qLen = enqueueOfflineAction(actionPayload);
+        showStatus('Offline: stop command queued (' + qLen + ' pending). Will send when online.', false);
+      } else {
+        showStatus(err.message || String(err), true);
+      }
     }
   });
 
@@ -1216,7 +1381,24 @@
     if (!hidden) refreshDevices();
   });
 
-  refreshBtn.addEventListener('click', refreshTriage);
+  refreshBtn.addEventListener('click', async function() {
+    await flushOfflineQueue();
+    await refreshTriage();
+  });
+
+  window.addEventListener('online', function() {
+    void flushOfflineQueue();
+  });
+
+  document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState === 'visible') {
+      void flushOfflineQueue();
+    }
+  });
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/mobile/sw.js', { scope: '/mobile' }).catch(function() {});
+  }
 
   document.getElementById('localUnpairBtn').addEventListener('click', function() {
     clearSession();
@@ -1247,7 +1429,9 @@
       }
     }
     renderAuthMode();
+    updateQueuedBadge();
     if (loadSession()) {
+      await flushOfflineQueue();
       await refreshTriage();
     }
   })();

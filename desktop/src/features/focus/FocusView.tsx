@@ -9,6 +9,7 @@ import {
   useFocusThreads,
   useFocusTimeline,
   useFocusOperations,
+  useOptionalFocusStore,
 } from '../../data/focus';
 import { useFocusFolders } from '../../data/focus-folders';
 import { useUniversalProjects } from '../../data/unified';
@@ -41,6 +42,7 @@ import { BrowserPreviewPane } from '../code/BrowserPreviewPane';
 import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
 import { BranchToolbar } from './BranchToolbar';
+import { dispatchPromptToFocusComposer } from './composerBridge';
 import { Conversation } from './Conversation';
 import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels';
 import { NewSession, type StartProject } from './NewSession';
@@ -709,6 +711,7 @@ function Inspector({
   tab,
   onTabChange,
   onDiffLayoutChange,
+  onSendAnnotationsPrompt,
   onClose,
   teamworkSnapshot,
   teamworkLoading,
@@ -723,6 +726,7 @@ function Inspector({
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   onDiffLayoutChange?: (layout: 'unified' | 'split') => void;
+  onSendAnnotationsPrompt?: (prompt: string) => void;
   onClose: () => void;
   teamworkSnapshot: TeamworkRunSnapshot | null;
   teamworkLoading: boolean;
@@ -844,6 +848,7 @@ function Inspector({
             threadCwd={thread.cwd}
             projectId={projectId}
             onDiffLayoutChange={onDiffLayoutChange}
+            onSendAnnotationsPrompt={onSendAnnotationsPrompt}
           />
         ) : tab === 'teamwork' ? (
           <TeamworkPanel
@@ -926,6 +931,7 @@ export default function FocusView() {
   }, [folders.folders, universalProjectsQuery.data?.projects, workspaceFallback, workspaceScope]);
   const terminals = useTerminalSessions();
   const bridge = useFocusBridge();
+  const focusStore = useOptionalFocusStore();
   const [error, setError] = useState<string | null>(null);
   const [diffLayout, setDiffLayout] = useState<'unified' | 'split'>('unified');
   // Beside the conversation on a wide window; an overlay you open on demand on a compact one.
@@ -1368,6 +1374,14 @@ export default function FocusView() {
           tab={inspectorTab}
           onTabChange={setInspectorTab}
           onDiffLayoutChange={setDiffLayout}
+          onSendAnnotationsPrompt={(prompt) =>
+            dispatchPromptToFocusComposer({
+              text: prompt,
+              focusStore,
+              threadId: active.id,
+              focusComposer: true,
+            })
+          }
           onClose={() => setInspectorOpen(false)}
           teamworkSnapshot={teamwork.snapshot}
           teamworkLoading={teamwork.isLoading}

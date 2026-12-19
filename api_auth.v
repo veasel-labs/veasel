@@ -457,7 +457,8 @@ fn (mut m MobileAuthState) is_pairing_exempt_request(method http.Method, raw_url
 		return false
 	}
 	path := request_path(raw_url)
-	return (method == .get && path == '/mobile')
+	return (method == .get
+		&& path in ['/mobile', '/mobile/manifest.webmanifest', '/mobile/sw.js'])
 		|| (method == .post && path == '/v1/mobile/pair/complete')
 }
 
@@ -477,7 +478,8 @@ fn (mut m MobileAuthState) verify_device_token(candidate string) (bool, string) 
 
 fn is_mobile_device_allowed_route(method http.Method, raw_url string) bool {
 	path := request_path(raw_url)
-	if method == .get && (path == '/mobile' || path == '/v1/health') {
+	if method == .get
+		&& path in ['/mobile', '/mobile/manifest.webmanifest', '/mobile/sw.js', '/v1/health'] {
 		return true
 	}
 	if path == '/v1/mobile/triage' || path == '/v1/mobile/encrypted' || path == '/v1/mobile/devices' {

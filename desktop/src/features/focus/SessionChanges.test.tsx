@@ -278,4 +278,67 @@ describe('SessionChanges quick actions', () => {
     expect(await screen.findByText('+1 / -0')).toBeInTheDocument();
     expect(await screen.findByText(/Updated docs/)).toBeInTheDocument();
   });
+
+  it('supports adding, editing, removing, clearing, and sending inline diff annotations to composer', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('[]', { status: 200 })),
+    );
+    const store = new FocusStore(makeBridge());
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={store}>
+          <SessionChanges threadId="th_ann_1" threadCwd="/ws/demo" />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByLabelText('Changes to src/math.ts');
+
+    // Add note on unified added line 2
+    await user.click(screen.getByRole('button', { name: 'Annotate src/math.ts line 2' }));
+    expect(screen.getByRole('form', { name: 'Inline note for src/math.ts:2' })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Inline diff note'), 'Check integer overflow');
+    await user.click(screen.getByRole('button', { name: 'Save note' }));
+
+    expect(screen.getByText('Check integer overflow')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Diff review notes' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send 1 review note to agent' })).toBeInTheDocument();
+
+    // Edit the existing note
+    await user.click(screen.getByRole('button', { name: 'Edit note on src/math.ts line 2' }));
+    const editBox = screen.getByLabelText('Inline diff note');
+    await user.clear(editBox);
+    await user.type(editBox, 'Check overflow and NaN');
+    await user.click(screen.getByRole('button', { name: 'Update note' }));
+    expect(screen.getByText('Check overflow and NaN')).toBeInTheDocument();
+
+    // Switch to Split mode and add note on left line 2
+    await user.click(screen.getByRole('button', { name: 'Split' }));
+    await user.click(screen.getByRole('button', { name: 'Annotate src/math.ts left line 2' }));
+    await user.type(screen.getByLabelText('Inline diff note'), 'Explain old subtraction');
+    await user.click(screen.getByRole('button', { name: 'Save note' }));
+
+    expect(screen.getByRole('button', { name: 'Send 2 review notes to agent' })).toBeInTheDocument();
+
+    // Remove the left line note
+    await user.click(screen.getAllByRole('button', { name: 'Remove note on src/math.ts line 2' })[0]!);
+    expect(screen.getByRole('button', { name: 'Send 1 review note to agent' })).toBeInTheDocument();
+
+    // Send remaining note to Focus composer draft
+    await user.click(screen.getByRole('button', { name: 'Send 1 review note to agent' }));
+    expect(store.getDraft('th_ann_1')).toBe(
+      'Review notes from diff:\n\nFile: src/math.ts\n- Line 2: Check overflow and NaN',
+    );
+    expect(screen.queryByRole('region', { name: 'Diff review notes' })).not.toBeInTheDocument();
+
+    // Add and Clear
+    await user.click(screen.getByRole('button', { name: 'Annotate src/math.ts line 2' }));
+    await user.type(screen.getByLabelText('Inline diff note'), 'Temporary note');
+    await user.click(screen.getByRole('button', { name: 'Save note' }));
+    expect(screen.getByRole('region', { name: 'Diff review notes' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.queryByRole('region', { name: 'Diff review notes' })).not.toBeInTheDocument();
+  });
 });

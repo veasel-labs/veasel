@@ -113,6 +113,8 @@ fn test_mobile_auth_state_loopback_default_vs_opt_in_host_origin_and_rate_limit(
 	assert mobile.is_allowed_origin('http://127.0.0.1:4097')
 	assert !mobile.is_allowed_origin('http://100.64.1.2:4097')
 	assert !mobile.is_pairing_exempt_request(.get, '/mobile')
+	assert !mobile.is_pairing_exempt_request(.get, '/mobile/manifest.webmanifest')
+	assert !mobile.is_pairing_exempt_request(.get, '/mobile/sw.js')
 	assert !mobile.is_pairing_exempt_request(.post, '/v1/mobile/pair/complete')
 
 	// Opt-in pairing on Tailscale IP.
@@ -128,7 +130,11 @@ fn test_mobile_auth_state_loopback_default_vs_opt_in_host_origin_and_rate_limit(
 	assert !mobile.is_allowed_origin('https://evil.example')
 	assert !mobile.is_allowed_origin('null')
 	assert mobile.is_pairing_exempt_request(.get, '/mobile')
+	assert mobile.is_pairing_exempt_request(.get, '/mobile/manifest.webmanifest')
+	assert mobile.is_pairing_exempt_request(.get, '/mobile/sw.js')
 	assert mobile.is_pairing_exempt_request(.post, '/v1/mobile/pair/complete')
+	assert is_mobile_device_allowed_route(.get, '/mobile/manifest.webmanifest')
+	assert is_mobile_device_allowed_route(.get, '/mobile/sw.js')
 	assert !mobile.is_pairing_exempt_request(.get, '/v1/mobile/triage')
 	assert !mobile.is_pairing_exempt_request(.post, '/v1/mobile/encrypted')
 
@@ -267,11 +273,30 @@ fn test_mobile_http_pairing_triage_encrypted_actions_and_immediate_revocation() 
 	assert healthy
 	_ = server_thread
 
-	// 1. GET /mobile serves Obsidian HTML with zero embedded secrets.
+	// 1. GET /mobile serves Obsidian HTML with zero embedded secrets, plus PWA manifest/SW + offline queue.
 	page_resp := http.get('${base}/mobile') or { panic(err) }
 	assert page_resp.status_code == 200
 	assert page_resp.body.contains('Veasel Mobile Triage')
 	assert page_resp.body.contains('pureJsP256Ecdh')
+	assert page_resp.body.contains('/mobile/manifest.webmanifest')
+	assert page_resp.body.contains('/mobile/sw.js')
+	assert page_resp.body.contains('veasel_mobile_offline_queue_v1')
+
+	// 1b. GET /mobile/manifest.webmanifest and GET /mobile/sw.js serve static PWA assets cleanly.
+	manifest_resp := http.get('${base}/mobile/manifest.webmanifest') or { panic(err) }
+	assert manifest_resp.status_code == 200
+	manifest_ct := manifest_resp.header.get_custom('Content-Type', exact: false) or { '' }
+	assert manifest_ct.contains('application/manifest+json')
+	assert manifest_resp.body.contains('"start_url": "/mobile"')
+	assert manifest_resp.body.contains('"display": "standalone"')
+
+	sw_resp := http.get('${base}/mobile/sw.js') or { panic(err) }
+	assert sw_resp.status_code == 200
+	sw_ct := sw_resp.header.get_custom('Content-Type', exact: false) or { '' }
+	assert sw_ct.contains('application/javascript')
+	sw_scope := sw_resp.header.get_custom('Service-Worker-Allowed', exact: false) or { '' }
+	assert sw_scope == '/mobile'
+	assert sw_resp.body.contains('veasel-mobile-shell-v1')
 
 	// 2. Create session and pending workspace edit + shell command + CLI approval.
 	session := store.create_session(SessionInput{
@@ -501,4 +526,101 @@ fn test_mobile_pairing_rate_limit_eviction_and_https_create_url() {
 		assert r.status_code == 401
 	}
 	assert got_429, 'rotating X-Forwarded-For must not bypass peer-IP pairing rate limit'
+}
+
+fn test_mobile_triage_extended_attention_parity_breakers_and_board_issues() {
+	root := os.join_path(os.temp_dir(), 'veasel-mobile-parity-${uuid.new_v4().str()}')
+	data := os.join_path(root, 'data')
+	plugin_dir := os.join_path(data, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(os.join_path(data, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	server_seed, server_pub := load_or_create_mobile_server_key(data) or { panic(err) }
+
+	// Seed an open circuit breaker event and a resolved one (resolved should not appear).
+	open_ev := store.record_circuit_breaker_event(CircuitBreakerEvent{
+		session_id:   'sess-cb-1'
+		project_id:   'proj-alpha'
+		preset_id:    'implementer'
+		reason:       'consecutive_error_storm'
+		detail:       '3 tool errors in a row'
+		action_taken: 'pause'
+		resolved:     false
+	}) or { panic(err) }
+	resolved_ev := store.record_circuit_breaker_event(CircuitBreakerEvent{
+		session_id:   'sess-cb-2'
+		project_id:   'proj-alpha'
+		preset_id:    'implementer'
+		reason:       'token_cap_exceeded'
+		detail:       'already handled'
+		action_taken: 'abort'
+		resolved:     true
+	}) or { panic(err) }
+	_ = resolved_ev
+
+	// Seed board issues: in_review, blocked via wakeup_reason, urgent todo, vs ignored backlog/done.
+	review_issue := store.create_board_issue(CreateBoardIssueInput{
+		project_id: 'proj-alpha'
+		title:      'Review auth patch'
+		status:     'in_review'
+		priority:   'high'
+	}) or { panic(err) }
+	blocked_issue := store.create_board_issue(CreateBoardIssueInput{
+		project_id:    'proj-alpha'
+		title:         'Deploy staging'
+		status:        'in_progress'
+		priority:      'medium'
+		wakeup_reason: 'blocked on secret rotation'
+	}) or { panic(err) }
+	_ = store.create_board_issue(CreateBoardIssueInput{
+		project_id: 'proj-alpha'
+		title:      'Routine backlog cleanup'
+		status:     'backlog'
+		priority:   'medium'
+	}) or { panic(err) }
+	_ = store.create_board_issue(CreateBoardIssueInput{
+		project_id: 'proj-alpha'
+		title:      'Finished urgent task'
+		status:     'done'
+		priority:   'urgent'
+	}) or { panic(err) }
+
+	snap := store.collect_mobile_triage_snapshot() or { panic(err) }
+	assert snap.circuit_breaker_events.len == 1
+	assert snap.circuit_breaker_events[0].id == open_ev.id
+	assert snap.circuit_breaker_events[0].reason == 'consecutive_error_storm'
+	assert snap.board_issues.len == 2
+	issue_ids := snap.board_issues.map(it.id)
+	assert review_issue.id in issue_ids
+	assert blocked_issue.id in issue_ids
+	assert snap.needs_you_count == 3
+
+	// Verify encrypted mobile actions can acknowledge breaker and approve in_review board issue.
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+	mut mobile := mobile_auth_state()
+	defer { mobile.reset() }
+	mobile.configure_pairing('127.0.0.1', 4097, 'http', store, server_seed, server_pub)
+
+	res_cb := app.execute_mobile_action(MobileEncryptedAction{
+		action:    'resolve_breaker'
+		target_id: open_ev.id
+	}) or { panic(err) }
+	assert res_cb.ok
+	assert res_cb.status == 'resolved'
+
+	res_bi := app.execute_mobile_action(MobileEncryptedAction{
+		action:    'approve_board_issue'
+		target_id: review_issue.id
+	}) or { panic(err) }
+	assert res_bi.ok
+	assert res_bi.status == 'done'
+
+	after_snap := store.collect_mobile_triage_snapshot() or { panic(err) }
+	assert after_snap.circuit_breaker_events.len == 0
+	assert after_snap.board_issues.len == 1
+	assert after_snap.board_issues[0].id == blocked_issue.id
+	assert after_snap.needs_you_count == 1
 }

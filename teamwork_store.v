@@ -160,15 +160,50 @@ fn migrate_adaptive_teamwork(mut db sqlite.DB) ! {
 	db.commit()!
 }
 
-fn recover_interrupted_teamwork_runs(mut db sqlite.DB) ! {
+fn migrate_teamwork_scaling_and_holds(mut db sqlite.DB) ! {
 	db.begin()!
 	defer { db.rollback() or {} }
-	interrupted := db.exec("SELECT id, session_id, cancel_requested FROM teamwork_runs WHERE status IN ('planning', 'running', 'verifying')")!
+	add_column_if_missing(db, 'teamwork_runs', 'max_concurrent_workers', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(db, 'teamwork_runs', 'runner_target', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'teamwork_tasks', 'held', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(db, 'teamwork_tasks', 'hold_reason', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'teamwork_tasks', 'held_by_task_id', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'teamwork_tasks', 'retry_count', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(db, 'teamwork_tasks', 'runner_target', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'teamwork_tasks', 'node_lease_id', "TEXT NOT NULL DEFAULT ''")!
+	ddl_rows := db.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'subagent_runs'")!
+	if ddl_rows.len == 1 && ddl_rows[0].val(0).contains('BETWEEN 1 AND 2') {
+		db.exec("CREATE TABLE subagent_runs_v71 (id TEXT PRIMARY KEY, request_id TEXT NOT NULL, parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, parent_operation_id TEXT NOT NULL, child_session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, requested_title TEXT NOT NULL, requested_directory TEXT NOT NULL, depth INTEGER NOT NULL CHECK (depth BETWEEN 1 AND 8), status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'uncertain')), result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', outcome_claimed INTEGER NOT NULL DEFAULT 0 CHECK (outcome_claimed IN (0, 1)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)), workspace_ready INTEGER NOT NULL DEFAULT 1 CHECK (workspace_ready IN (0, 1)), workspace_started INTEGER NOT NULL DEFAULT 1 CHECK (workspace_started IN (0, 1)), workspace_base_commit TEXT NOT NULL DEFAULT '', target_provider TEXT NOT NULL DEFAULT '', target_model TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', task TEXT NOT NULL DEFAULT '', child_operation_id TEXT NOT NULL DEFAULT '', UNIQUE (parent_session_id, parent_operation_id, request_id))")!
+		db.exec('INSERT INTO subagent_runs_v71 (id, request_id, parent_session_id, parent_operation_id, child_session_id, agent_id, requested_title, requested_directory, depth, status, result, error, outcome_claimed, created_at, updated_at, cancel_requested, workspace_ready, workspace_started, workspace_base_commit, target_provider, target_model, provider, model, task, child_operation_id) SELECT id, request_id, parent_session_id, parent_operation_id, child_session_id, agent_id, requested_title, requested_directory, depth, status, result, error, outcome_claimed, created_at, updated_at, cancel_requested, workspace_ready, workspace_started, workspace_base_commit, target_provider, target_model, provider, model, task, child_operation_id FROM subagent_runs')!
+		db.exec('DROP TABLE subagent_runs')!
+		db.exec('ALTER TABLE subagent_runs_v71 RENAME TO subagent_runs')!
+		db.exec('CREATE INDEX IF NOT EXISTS subagent_runs_parent_status ON subagent_runs (parent_session_id, status, created_at)')!
+		db.exec("CREATE INDEX IF NOT EXISTS subagent_runs_unclaimed_outcome ON subagent_runs (id, parent_session_id, parent_operation_id, status) WHERE outcome_claimed = 0 AND status IN ('completed', 'failed', 'cancelled', 'uncertain')")!
+		db.exec("CREATE INDEX IF NOT EXISTS subagent_runs_delivered_workspace_cleanup ON subagent_runs (id) WHERE workspace_started = 1 AND workspace_ready = 1 AND outcome_claimed = 1 AND status IN ('completed', 'failed', 'cancelled', 'uncertain')")!
+	}
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (71)')!
+	db.commit()!
+}
+
+fn recover_interrupted_teamwork_runs_on_open(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	interrupted := db.exec("SELECT id, session_id, status, cancel_requested FROM teamwork_runs WHERE status IN ('planning', 'running', 'verifying')")!
 	restart_error := 'The server restarted before this teamwork run completed.'
 	for row in interrupted {
 		team_id := row.val(0)
 		session_id := row.val(1)
-		cancel_requested := row.val(2).int() == 1
+		status := row.val(2)
+		cancel_requested := row.val(3).int() == 1
+		task_rows := db.exec_param('SELECT COUNT(*) FROM teamwork_tasks WHERE team_id = ?',
+			team_id)!
+		task_count := if task_rows.len == 1 { task_rows[0].val(0).int() } else { 0 }
+		// Runs with persisted DAG tasks (or still in planning) remain resumable by
+		// recover_interrupted_teamwork_runs(mut app App) on server startup unless
+		// cancellation was already requested or a running/verifying run has no tasks.
+		if !cancel_requested && (status == 'planning' || task_count > 0) {
+			continue
+		}
 		final_status := if cancel_requested { 'cancelled' } else { 'failed' }
 		final_phase := if cancel_requested { 'Cancelled' } else { 'Failed' }
 		member_status := if cancel_requested { 'cancelled' } else { 'uncertain' }
@@ -212,7 +247,7 @@ fn insert_teamwork_event_unlocked(mut db sqlite.DB, session_id string, event_typ
 	])!
 }
 
-const teamwork_run_select = 'SELECT id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, summary, error, cancel_requested, created_at, updated_at, interview_generating, interview_round, interview_ready_to_launch, interview_questions_json, interview_answers_json, interview_error, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage, topology, parent_permission_ceiling_json FROM teamwork_runs'
+const teamwork_run_select = 'SELECT id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, summary, error, cancel_requested, created_at, updated_at, interview_generating, interview_round, interview_ready_to_launch, interview_questions_json, interview_answers_json, interview_error, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage, topology, parent_permission_ceiling_json, max_concurrent_workers, runner_target FROM teamwork_runs'
 
 fn teamwork_run_from_row(row sqlite.Row) TeamworkRun {
 	ceiling := if row.vals.len > 30 {
@@ -246,6 +281,8 @@ fn teamwork_run_from_row(row sqlite.Row) TeamworkRun {
 		verification_stage:        row.val(28)
 		topology:                  if row.vals.len > 29 { row.val(29) } else { '' }
 		parent_permission_ceiling: ceiling
+		max_concurrent_workers:    if row.vals.len > 31 { row.val(31).int() } else { 0 }
+		runner_target:             if row.vals.len > 32 { row.val(32) } else { '' }
 	}
 }
 
@@ -322,6 +359,12 @@ fn teamwork_task_from_row(row sqlite.Row) TeamworkTask {
 		quality_review_summary: row.val(17)
 		verification_stage:     row.val(18)
 		specialty:              if row.vals.len > 19 { row.val(19) } else { '' }
+		held:                   if row.vals.len > 20 { row.val(20).int() == 1 } else { false }
+		hold_reason:            if row.vals.len > 21 { row.val(21) } else { '' }
+		held_by_task_id:        if row.vals.len > 22 { row.val(22) } else { '' }
+		retry_count:            if row.vals.len > 23 { row.val(23).int() } else { 0 }
+		runner_target:          if row.vals.len > 24 { row.val(24) } else { '' }
+		node_lease_id:          if row.vals.len > 25 { row.val(25) } else { '' }
 	}
 }
 
@@ -339,6 +382,24 @@ fn teamwork_board_post_from_row(row sqlite.Row) TeamworkBoardPost {
 	}
 }
 
+const teamwork_task_select = 'SELECT id, team_id, seq, title, description, role, assigned_member, subagent_run_id, owned_paths_json, depends_on_json, status, note, created_at, updated_at, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage, specialty, held, hold_reason, held_by_task_id, retry_count, runner_target, node_lease_id FROM teamwork_tasks'
+
+fn (mut store Store) list_teamwork_tasks_unlocked(team_id string) ![]TeamworkTask {
+	task_rows := store.db.exec_param_many('${teamwork_task_select} WHERE team_id = ? ORDER BY seq',
+		[team_id])!
+	mut tasks := []TeamworkTask{cap: task_rows.len}
+	for row in task_rows {
+		tasks << teamwork_task_from_row(row)
+	}
+	return tasks
+}
+
+fn (mut store Store) list_teamwork_tasks(team_id string) ![]TeamworkTask {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	return store.list_teamwork_tasks_unlocked(team_id)
+}
+
 fn (mut store Store) get_teamwork_snapshot_unlocked(session_id string, team_id string) !TeamworkRunSnapshot {
 	run_rows := store.db.exec_param_many('${teamwork_run_select} WHERE id = ? AND session_id = ?',
 		[team_id, session_id])!
@@ -353,12 +414,7 @@ fn (mut store Store) get_teamwork_snapshot_unlocked(session_id string, team_id s
 	for row in member_rows {
 		members << teamwork_member_from_row(row)
 	}
-	task_rows := store.db.exec_param_many('SELECT id, team_id, seq, title, description, role, assigned_member, subagent_run_id, owned_paths_json, depends_on_json, status, note, created_at, updated_at, spec_review_status, spec_review_summary, quality_review_status, quality_review_summary, verification_stage, specialty FROM teamwork_tasks WHERE team_id = ? ORDER BY seq',
-		[team_id])!
-	mut tasks := []TeamworkTask{cap: task_rows.len}
-	for row in task_rows {
-		tasks << teamwork_task_from_row(row)
-	}
+	tasks := store.list_teamwork_tasks_unlocked(team_id)!
 	board_rows := store.db.exec_param_many('SELECT id, team_id, seq, author, kind, body, refs_json, created_at FROM teamwork_board_posts WHERE team_id = ? ORDER BY seq',
 		[team_id])!
 	mut board := []TeamworkBoardPost{cap: board_rows.len}
@@ -430,6 +486,13 @@ fn (mut store Store) create_teamwork_run(session_id string, request_id string, g
 fn (mut store Store) create_teamwork_run_with_topology(session_id string, request_id string, goal string,
 	skip_interview bool, execution_policy string, target_provider string, target_model string,
 	requested_topology string) !(TeamworkRunSnapshot, bool) {
+	return store.create_teamwork_run_with_options(session_id, request_id, goal, skip_interview,
+		execution_policy, target_provider, target_model, requested_topology, 0, '')
+}
+
+fn (mut store Store) create_teamwork_run_with_options(session_id string, request_id string, goal string,
+	skip_interview bool, execution_policy string, target_provider string, target_model string,
+	requested_topology string, requested_workers int, runner_target string) !(TeamworkRunSnapshot, bool) {
 	store.mu.lock()
 	defer { store.mu.unlock() }
 	store.db.exec('BEGIN IMMEDIATE')!
@@ -463,10 +526,17 @@ fn (mut store Store) create_teamwork_run_with_topology(session_id string, reques
 	interview_generating := if skip_interview { 0 } else { 1 }
 	interview_ready := if skip_interview { 1 } else { 0 }
 	skip_int := if skip_interview { 1 } else { 0 }
-	_ = store.db.exec_param_many('INSERT INTO teamwork_runs (id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, interview_generating, interview_round, interview_ready_to_launch, topology) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, ?, ?, 0, ?, ?)',
+	eff_workers := if requested_workers > 0 {
+		teamwork_max_concurrent_workers(requested_workers)
+	} else {
+		0
+	}
+	eff_runner := truncate_utf8_bytes(runner_target.trim_space(), 256)
+	_ = store.db.exec_param_many('INSERT INTO teamwork_runs (id, request_id, session_id, goal, refined_brief, status, phase_label, phase_index, phase_total, skip_interview, execution_policy, target_provider, target_model, interview_generating, interview_round, interview_ready_to_launch, topology, max_concurrent_workers, runner_target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
 		[team_id, request_id, session_id, goal, goal, status, phase_label, phase_index.str(),
 			skip_int.str(), execution_policy, target_provider, target_model,
-			interview_generating.str(), interview_ready.str(), requested_topology.trim_space()])!
+			interview_generating.str(), interview_ready.str(), requested_topology.trim_space(),
+			eff_workers.str(), eff_runner])!
 	_ = store.db.exec_param_many("INSERT INTO teamwork_board_posts (team_id, seq, author, kind, body, refs_json) VALUES (?, 1, 'coordinator', 'brief', ?, '[]')",
 		[team_id, goal])!
 	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.started', EventData{
@@ -848,9 +918,10 @@ fn (mut store Store) persist_teamwork_plan(team_id string, session_id string, he
 	for task in tasks {
 		owned_json := json2.encode(task.owned_paths)
 		deps_json := json2.encode(task.depends_on)
-		_ = store.db.exec_param_many('INSERT INTO teamwork_tasks (id, team_id, seq, title, description, role, assigned_member, owned_paths_json, depends_on_json, status, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		_ = store.db.exec_param_many('INSERT INTO teamwork_tasks (id, team_id, seq, title, description, role, assigned_member, owned_paths_json, depends_on_json, status, note, specialty, runner_target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 			[task.id, team_id, task.seq.str(), task.title, task.description, task.role,
-				task.assigned_member, owned_json, deps_json, task.status, task.note])!
+				task.assigned_member, owned_json, deps_json, task.status, task.note, task.specialty,
+				task.runner_target])!
 		insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.task_updated', EventData{
 			teamwork_id:      team_id
 			teamwork_task_id: task.id
@@ -970,12 +1041,168 @@ fn (mut store Store) finish_teamwork_run(team_id string, session_id string, stat
 fn (mut store Store) total_subagent_run_count(parent_session_id string) int {
 	store.mu.lock()
 	defer { store.mu.unlock() }
+	_, total_limit := store.effective_subagent_limits_unlocked(parent_session_id)
 	rows := store.db.exec_param_many('SELECT COUNT(*) FROM subagent_runs WHERE parent_session_id = ?',
-		[parent_session_id]) or { return max_subagent_runs_per_parent }
+		[parent_session_id]) or { return total_limit }
 	if rows.len != 1 {
-		return max_subagent_runs_per_parent
+		return total_limit
 	}
 	return rows[0].val(0).int()
+}
+
+fn (mut store Store) set_teamwork_task_node_lease(team_id string, session_id string, task_id string,
+	status string, node_lease_id string, note string, member_name string) ! {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.db.begin()!
+	defer { store.db.rollback() or {} }
+	_ = store.db.exec_param_many('UPDATE teamwork_tasks SET status = ?, node_lease_id = ?, note = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND team_id = ?',
+		[status, node_lease_id, truncate_utf8_bytes(note, 4096), task_id, team_id])!
+	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.task_updated', EventData{
+		teamwork_id:      team_id
+		teamwork_task_id: task_id
+		teamwork_status:  status
+		teamwork_member:  member_name
+	})!
+	store.db.commit()!
+	store.notify_events_published()
+}
+
+fn teamwork_collect_downstream_subtree(tasks []TeamworkTask, root_task_id string) (bool, TeamworkTask, map[string]bool) {
+	mut by_id := map[string]TeamworkTask{}
+	mut dependents := map[string][]string{}
+	for t in tasks {
+		by_id[t.id] = t
+		for dep in t.depends_on {
+			dependents[dep] << t.id
+		}
+	}
+	root_task := by_id[root_task_id] or { return false, TeamworkTask{}, map[string]bool{} }
+	mut visited := map[string]bool{}
+	mut queue := [root_task_id]
+	for queue.len > 0 {
+		curr := queue[0]
+		queue.delete(0)
+		if visited[curr] {
+			continue
+		}
+		visited[curr] = true
+		for child_id in dependents[curr] {
+			if !visited[child_id] {
+				queue << child_id
+			}
+		}
+	}
+	return true, root_task, visited
+}
+
+fn (mut store Store) hold_teamwork_subtree(run_id string, task_id string, reason string) ![]TeamworkTask {
+	clean_run := run_id.trim_space()
+	clean_task := task_id.trim_space()
+	if clean_run.len == 0 || clean_task.len == 0 {
+		return error('teamwork run_id and task_id are required')
+	}
+	eff_reason := if reason.trim_space().len > 0 {
+		truncate_utf8_bytes(reason.trim_space(), 512)
+	} else {
+		'Paused by subtree hold.'
+	}
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.db.exec('BEGIN IMMEDIATE')!
+	defer { store.db.rollback() or {} }
+	run_rows := store.db.exec_param('SELECT session_id FROM teamwork_runs WHERE id = ?', clean_run)!
+	if run_rows.len != 1 {
+		return error('teamwork run not found')
+	}
+	session_id := run_rows[0].val(0)
+	tasks := store.list_teamwork_tasks_unlocked(clean_run)!
+	found, root_task, subtree := teamwork_collect_downstream_subtree(tasks, clean_task)
+	if !found {
+		return error('teamwork task not found')
+	}
+	mut held_ids := []string{}
+	for t in tasks {
+		if !subtree[t.id] || t.status !in ['queued', 'running', 'verifying'] {
+			continue
+		}
+		_ = store.db.exec_param_many('UPDATE teamwork_tasks SET held = 1, hold_reason = ?, held_by_task_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND team_id = ?',
+			[eff_reason, clean_task, t.id, clean_run])!
+		if t.assigned_member.len > 0 && t.status == 'queued' {
+			_ = store.db.exec_param_many("UPDATE teamwork_members SET status = 'waiting', activity = ?, updated_at = CURRENT_TIMESTAMP WHERE team_id = ? AND name = ? AND status = 'queued'",
+				['Held: ${eff_reason}', clean_run, t.assigned_member])!
+		}
+		held_ids << t.id
+	}
+	_ = store.append_teamwork_board_post_unlocked(clean_run, session_id, 'coordinator', 'system',
+		'[hold] Paused subtree from #${root_task.seq} (${root_task.title}): ${eff_reason}',
+		held_ids)!
+	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.task_updated', EventData{
+		teamwork_id:      clean_run
+		teamwork_task_id: clean_task
+		teamwork_status:  'held'
+	})!
+	updated := store.list_teamwork_tasks_unlocked(clean_run)!
+	store.db.commit()!
+	store.notify_events_published()
+	return updated
+}
+
+fn (mut store Store) release_teamwork_subtree(run_id string, task_id string) ![]TeamworkTask {
+	clean_run := run_id.trim_space()
+	clean_task := task_id.trim_space()
+	if clean_run.len == 0 || clean_task.len == 0 {
+		return error('teamwork run_id and task_id are required')
+	}
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.db.exec('BEGIN IMMEDIATE')!
+	defer { store.db.rollback() or {} }
+	run_rows := store.db.exec_param('SELECT session_id FROM teamwork_runs WHERE id = ?', clean_run)!
+	if run_rows.len != 1 {
+		return error('teamwork run not found')
+	}
+	session_id := run_rows[0].val(0)
+	tasks := store.list_teamwork_tasks_unlocked(clean_run)!
+	found, root_task, subtree := teamwork_collect_downstream_subtree(tasks, clean_task)
+	if !found {
+		return error('teamwork task not found')
+	}
+	mut released_ids := []string{}
+	for t in tasks {
+		if !subtree[t.id] || !t.held {
+			continue
+		}
+		_ = store.db.exec_param_many("UPDATE teamwork_tasks SET held = 0, hold_reason = '', held_by_task_id = '', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND team_id = ?",
+			[t.id, clean_run])!
+		if t.assigned_member.len > 0 && t.status == 'queued' {
+			_ = store.db.exec_param_many("UPDATE teamwork_members SET status = 'queued', activity = 'Released from hold', updated_at = CURRENT_TIMESTAMP WHERE team_id = ? AND name = ? AND status = 'waiting'",
+				[clean_run, t.assigned_member])!
+		}
+		released_ids << t.id
+	}
+	_ = store.append_teamwork_board_post_unlocked(clean_run, session_id, 'coordinator', 'system',
+		'[release] Released subtree from #${root_task.seq} (${root_task.title})', released_ids)!
+	insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.task_updated', EventData{
+		teamwork_id:      clean_run
+		teamwork_task_id: clean_task
+		teamwork_status:  'released'
+	})!
+	updated := store.list_teamwork_tasks_unlocked(clean_run)!
+	store.db.commit()!
+	store.notify_events_published()
+	return updated
+}
+
+fn (mut store Store) get_teamwork_run_session_id(team_id string) !string {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param('SELECT session_id FROM teamwork_runs WHERE id = ? LIMIT 1',
+		team_id)!
+	if rows.len != 1 {
+		return error('teamwork run not found')
+	}
+	return rows[0].val(0)
 }
 
 fn build_teamwork_refined_brief(goal string, answers []TeamworkInterviewAnswer) string {

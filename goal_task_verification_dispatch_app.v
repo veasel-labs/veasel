@@ -103,7 +103,7 @@ fn (app &App) dispatch_goal_task_verifier(candidate GoalTaskVerifierDispatchCand
 			candidate.attempt, 'The verifier provider/model route is incomplete.')
 		return
 	}
-	if store.active_subagent_run_count(candidate.parent_session_id) >= max_active_subagent_runs_per_parent {
+	if store.active_subagent_run_count(candidate.parent_session_id) >= subagent_max_active_per_parent() {
 		return
 	}
 
@@ -388,7 +388,7 @@ fn (mut store Store) active_subagent_run_count(parent_session_id string) int {
 	store.mu.lock()
 	defer { store.mu.unlock() }
 	rows := store.db.exec_param_many("SELECT COUNT(*) FROM subagent_runs WHERE parent_session_id = ? AND status IN ('queued', 'running')",
-		[parent_session_id]) or { return max_active_subagent_runs_per_parent }
-	if rows.len != 1 { return max_active_subagent_runs_per_parent }
+		[parent_session_id]) or { return subagent_max_active_per_parent() }
+	if rows.len != 1 { return subagent_max_active_per_parent() }
 	return rows[0].val(0).int()
 }

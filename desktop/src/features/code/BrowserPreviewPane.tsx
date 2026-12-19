@@ -7,6 +7,13 @@ import {
   type PreviewElementMetadata,
 } from '../focus/composerBridge';
 import { Button, StatusBadge } from '../../ui';
+import {
+  buildCssSelector,
+  captureElementSnapshot,
+  formatGrabbedElementPrompt,
+  type ElementBoundingBox,
+  type GrabbedElementSnapshot,
+} from './elementGrab';
 import styles from './code.module.css';
 
 export interface DevPortPreset {
@@ -57,6 +64,7 @@ export type LoopbackUrlValidationResult =
 const BARE_PORT_RE = /^\d{1,5}$/;
 const BARE_LOOPBACK_HOST_PORT_RE = /^(localhost|127\.0\.0\.1):(\d{1,5})(\/.*)?$/i;
 const SAFE_HOSTNAME_SET = new Set(['127.0.0.1', 'localhost']);
+const LEADING_TAG_RE = /^([a-z][a-z0-9-]*)/i;
 
 /**
  * Validates and normalizes a local preview URL.
@@ -115,7 +123,7 @@ export function validateLoopbackPreviewUrl(raw: string): LoopbackUrlValidationRe
   if (!parsed.port || !/^\d+$/.test(parsed.port)) {
     return {
       ok: false,
-      error: 'An explicit port (1–65535) is required for loopback preview URLs.',
+      error: 'An explicit port (1-65535) is required for loopback preview URLs.',
     };
   }
 
@@ -141,27 +149,29 @@ export function isAllowedLoopbackPreviewUrl(raw: string): boolean {
 }
 
 export function buildCssSelectorFromElement(element: Element): string {
-  const tag = element.tagName.toLowerCase();
-  const id = element.id?.trim();
-  if (id) {
-    return `${tag}#${id}`;
-  }
-  const classes = Array.from(element.classList ?? [])
-    .map((cls) => cls.trim())
-    .filter(Boolean)
-    .slice(0, 3);
-  if (classes.length > 0) {
-    return `${tag}.${classes.join('.')}`;
-  }
-  const role = element.getAttribute('role')?.trim();
-  const ariaLabel = element.getAttribute('aria-label')?.trim();
-  if (ariaLabel) {
-    return `${tag}[aria-label="${ariaLabel.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
-  }
-  if (role) {
-    return `${tag}[role="${role.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
-  }
-  return tag;
+  return buildCssSelector(element);
+}
+
+function isElementNode(value: unknown): value is Element {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'nodeType' in value &&
+    (value as { nodeType?: unknown }).nodeType === 1 &&
+    typeof (value as Element).getBoundingClientRect === 'function'
+  );
+}
+
+function toElementBoundingBox(element: Element): ElementBoundingBox {
+  const rect = element.getBoundingClientRect();
+  const rawX = Number.isFinite(rect.x) ? rect.x : rect.left;
+  const rawY = Number.isFinite(rect.y) ? rect.y : rect.top;
+  return {
+    x: Number.isFinite(rawX) ? Math.round(rawX) : 0,
+    y: Number.isFinite(rawY) ? Math.round(rawY) : 0,
+    width: Number.isFinite(rect.width) ? Math.round(rect.width) : 0,
+    height: Number.isFinite(rect.height) ? Math.round(rect.height) : 0,
+  };
 }
 
 function parseIncomingElementMessage(data: unknown): PreviewElementMetadata | null {
@@ -196,6 +206,12 @@ function parseIncomingElementMessage(data: unknown): PreviewElementMetadata | nu
     ...(boundingBox ? { boundingBox } : {}),
     ...(typeof record.url === 'string' && isAllowedLoopbackPreviewUrl(record.url) ? { url: record.url.trim() } : {}),
   };
+}
+
+interface HoverTarget {
+  readonly selector: string;
+  readonly tagName: string;
+  readonly rect: ElementBoundingBox;
 }
 
 export interface BrowserPreviewPaneProps {
@@ -242,12 +258,19 @@ export function BrowserPreviewPane({
   const [reloadCount, setReloadCount] = useState(0);
   const [frameLoadCount, setFrameLoadCount] = useState(0);
   const [viewport, setViewport] = useState<ViewportPresetId>('desktop');
-  const [inspectMode, setInspectMode] = useState(false);
+  const [pickMode, setPickMode] = useState(false);
+  const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
+  const [grabbedSnapshot, setGrabbedSnapshot] = useState<GrabbedElementSnapshot | null>(null);
+  const [quickNote, setQuickNote] = useState('');
+  const [crossOriginNotice, setCrossOriginNotice] = useState(false);
+  const [fallbackSelector, setFallbackSelector] = useState('');
+  const [fallbackNote, setFallbackNote] = useState('');
   const [lastPicked, setLastPicked] = useState<{ element: PreviewElementMetadata; prompt: string } | null>(null);
   const [probedPorts, setProbedPorts] = useState<number[]>([]);
   const [scanningPorts, setScanningPorts] = useState(false);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const hoveredElementRef = useRef<Element | null>(null);
 
   const portOptions = useMemo(() => {
     const map = new Map<number, string>();
@@ -274,6 +297,12 @@ export function BrowserPreviewPane({
     [viewport],
   );
 
+  const cancelPickMode = useCallback(() => {
+    setPickMode(false);
+    setHoverTarget(null);
+    hoveredElementRef.current = null;
+  }, []);
+
   const applyUrl = useCallback((rawUrl: string) => {
     const result = validateLoopbackPreviewUrl(rawUrl);
     if (!result.ok) {
@@ -281,6 +310,9 @@ export function BrowserPreviewPane({
       return false;
     }
     setUrlError(null);
+    setCrossOriginNotice(false);
+    setHoverTarget(null);
+    hoveredElementRef.current = null;
     setActiveUrl(result.url);
     setActiveOrigin(result.origin);
     setActivePort(result.port);
@@ -331,6 +363,21 @@ export function BrowserPreviewPane({
     }
   }, [activePort, applyUrl, probePort, scanningPorts, worktreePort]);
 
+  const dispatchFormattedPrompt = useCallback(
+    (prompt: string, metadata: PreviewElementMetadata) => {
+      setLastPicked({ element: metadata, prompt });
+      onSendToPrompt?.(prompt, metadata);
+      dispatchPromptToFocusComposer({
+        text: prompt,
+        focusStore,
+        threadId,
+        focusComposer: true,
+        element: metadata,
+      });
+    },
+    [focusStore, onSendToPrompt, threadId],
+  );
+
   const emitSelectedElement = useCallback(
     (metadata: PreviewElementMetadata) => {
       const enriched: PreviewElementMetadata = {
@@ -338,33 +385,88 @@ export function BrowserPreviewPane({
         url: metadata.url ?? activeUrl,
       };
       const prompt = formatPreviewElementPrompt(enriched);
-      setLastPicked({ element: enriched, prompt });
-      onSendToPrompt?.(prompt, enriched);
-      dispatchPromptToFocusComposer({
-        text: prompt,
-        focusStore,
-        threadId,
-        focusComposer: true,
-        element: enriched,
-      });
+      dispatchFormattedPrompt(prompt, enriched);
     },
-    [activeUrl, focusStore, onSendToPrompt, threadId],
+    [activeUrl, dispatchFormattedPrompt],
   );
 
-  // Sync inspect mode toggle to the preview iframe using its verified loopback origin.
+  const handleSendGrabbed = (event: FormEvent) => {
+    event.preventDefault();
+    if (!grabbedSnapshot) return;
+    const prompt = formatGrabbedElementPrompt(grabbedSnapshot, quickNote);
+    const metadata: PreviewElementMetadata = {
+      selector: grabbedSnapshot.cssSelector,
+      tagName: grabbedSnapshot.tagName,
+      ...(grabbedSnapshot.textSnippet ? { textSnippet: grabbedSnapshot.textSnippet } : {}),
+      boundingBox: grabbedSnapshot.boundingBox,
+      url: grabbedSnapshot.pageUrl ?? activeUrl,
+    };
+    dispatchFormattedPrompt(prompt, metadata);
+    setGrabbedSnapshot(null);
+    setQuickNote('');
+  };
+
+  const handleSendFallback = (event: FormEvent) => {
+    event.preventDefault();
+    const cleanSelector = fallbackSelector.trim();
+    const cleanNote = fallbackNote.trim();
+    if (!cleanSelector && !cleanNote) return;
+
+    const effectiveSelector = cleanSelector || 'document';
+    const tagMatch = LEADING_TAG_RE.exec(effectiveSelector);
+    const tagName = tagMatch ? tagMatch[1]!.toLowerCase() : 'element';
+
+    const snapshot: GrabbedElementSnapshot = {
+      tagName,
+      id: null,
+      className: '',
+      cssSelector: effectiveSelector,
+      ariaRole: null,
+      accessibleName: null,
+      textSnippet: '',
+      outerHtmlSnippet: '',
+      boundingBox: { x: 0, y: 0, width: 0, height: 0 },
+      pageUrl: activeUrl,
+    };
+    const prompt = formatGrabbedElementPrompt(snapshot, cleanNote);
+    const metadata: PreviewElementMetadata = {
+      selector: effectiveSelector,
+      tagName,
+      url: activeUrl,
+    };
+    dispatchFormattedPrompt(prompt, metadata);
+    setFallbackSelector('');
+    setFallbackNote('');
+    cancelPickMode();
+  };
+
+  // Sync pick mode toggle to the preview iframe using its verified loopback origin.
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     try {
-      win.postMessage({ type: PREVIEW_INSPECT_MODE_MESSAGE, enabled: inspectMode }, activeOrigin);
+      win.postMessage({ type: PREVIEW_INSPECT_MODE_MESSAGE, enabled: pickMode }, activeOrigin);
     } catch {
       // Ignore cross-origin postMessage errors if frame is still loading.
     }
-  }, [activeOrigin, activeUrl, inspectMode, reloadCount]);
+  }, [activeOrigin, activeUrl, pickMode, reloadCount]);
+
+  // Cancel picking mode on Escape from the host window.
+  useEffect(() => {
+    if (!pickMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelPickMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [cancelPickMode, pickMode]);
 
   // Listen for Click-to-Prompt selection events from the preview iframe (strict origin check).
   useEffect(() => {
-    if (!inspectMode) return;
+    if (!pickMode) return;
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== activeOrigin) return;
       const frameWin = iframeRef.current?.contentWindow ?? null;
@@ -375,59 +477,119 @@ export function BrowserPreviewPane({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeOrigin, emitSelectedElement, inspectMode]);
+  }, [activeOrigin, emitSelectedElement, pickMode]);
 
-  // Same-origin fallback: attach click listener on accessible iframe contentDocument while inspectMode is active.
+  // Same-origin picker: attach hover highlight + click capture listeners on iframe contentDocument.
   useEffect(() => {
-    if (!inspectMode) return;
+    if (!pickMode) {
+      setHoverTarget(null);
+      hoveredElementRef.current = null;
+      return;
+    }
+
     const frame = iframeRef.current;
     if (!frame) return;
+
     let doc: Document | null = null;
     try {
       doc = frame.contentDocument;
     } catch {
+      setCrossOriginNotice(true);
+      setHoverTarget(null);
       return;
     }
-    if (!doc) return;
-    const onDocClick = (event: MouseEvent) => {
+
+    if (!doc) {
+      if (frameLoadCount > 0) {
+        setCrossOriginNotice(true);
+      }
+      return;
+    }
+
+    setCrossOriginNotice(false);
+
+    const updateHover = (event: Event) => {
       const target = event.target;
-      if (!(target instanceof Element)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const rect = target.getBoundingClientRect();
-      emitSelectedElement({
-        selector: buildCssSelectorFromElement(target),
+      if (!isElementNode(target)) return;
+      if (target === doc.documentElement || target === doc.body) {
+        hoveredElementRef.current = null;
+        setHoverTarget(null);
+        return;
+      }
+      hoveredElementRef.current = target;
+      setHoverTarget({
+        selector: buildCssSelector(target),
         tagName: target.tagName.toLowerCase(),
-        textSnippet: target.textContent ?? '',
-        boundingBox: {
-          x: rect.x,
-          y: rect.y,
-          width: rect.width,
-          height: rect.height,
-        },
-        url: activeUrl,
+        rect: toElementBoundingBox(target),
       });
     };
+
+    const onDocLeave = () => {
+      hoveredElementRef.current = null;
+      setHoverTarget(null);
+    };
+
+    const onDocScroll = () => {
+      const current = hoveredElementRef.current;
+      if (!current || !current.isConnected) {
+        hoveredElementRef.current = null;
+        setHoverTarget(null);
+        return;
+      }
+      const nextRect = toElementBoundingBox(current);
+      setHoverTarget((prev) => (prev ? { ...prev, rect: nextRect } : null));
+    };
+
+    const onDocClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (!isElementNode(target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      const snapshot = captureElementSnapshot(target, activeUrl);
+      setGrabbedSnapshot(snapshot);
+      setQuickNote('');
+      cancelPickMode();
+    };
+
+    const onDocKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelPickMode();
+      }
+    };
+
+    doc.addEventListener('mouseover', updateHover, true);
+    doc.addEventListener('mousemove', updateHover, true);
+    doc.addEventListener('mouseleave', onDocLeave, true);
+    doc.addEventListener('scroll', onDocScroll, true);
     doc.addEventListener('click', onDocClick, true);
+    doc.addEventListener('keydown', onDocKeyDown, true);
+
     return () => {
       try {
-        doc?.removeEventListener('click', onDocClick, true);
+        doc.removeEventListener('mouseover', updateHover, true);
+        doc.removeEventListener('mousemove', updateHover, true);
+        doc.removeEventListener('mouseleave', onDocLeave, true);
+        doc.removeEventListener('scroll', onDocScroll, true);
+        doc.removeEventListener('click', onDocClick, true);
+        doc.removeEventListener('keydown', onDocKeyDown, true);
       } catch {
         // Ignore cleanup errors if the frame document was unloaded.
       }
     };
-  }, [activeUrl, emitSelectedElement, frameLoadCount, inspectMode, reloadCount]);
+  }, [activeUrl, cancelPickMode, frameLoadCount, pickMode, reloadCount]);
 
   const handleIframeLoad = useCallback(() => {
     const frame = iframeRef.current;
     if (!frame) return;
     try {
-      frame.contentWindow?.postMessage({ type: PREVIEW_INSPECT_MODE_MESSAGE, enabled: inspectMode }, activeOrigin);
+      frame.contentWindow?.postMessage({ type: PREVIEW_INSPECT_MODE_MESSAGE, enabled: pickMode }, activeOrigin);
     } catch {
       // Ignore postMessage failures during navigation.
     }
     setFrameLoadCount((count) => count + 1);
-  }, [activeOrigin, inspectMode]);
+  }, [activeOrigin, pickMode]);
 
   return (
     <section className={styles.previewPane} aria-label="Browser Preview">
@@ -455,7 +617,7 @@ export function BrowserPreviewPane({
               variant="ghost"
               disabled={scanningPorts}
               busy={scanningPorts}
-              busyLabel="Scanning…"
+              busyLabel="Scanning..."
               onClick={() => void handleScanPorts()}
               title="Scan common local dev server ports"
             >
@@ -485,7 +647,11 @@ export function BrowserPreviewPane({
             variant="ghost"
             aria-label="Reload preview"
             title="Reload preview"
-            onClick={() => setReloadCount((count) => count + 1)}
+            onClick={() => {
+              setCrossOriginNotice(false);
+              setHoverTarget(null);
+              setReloadCount((count) => count + 1);
+            }}
           >
             Reload
           </Button>
@@ -509,12 +675,15 @@ export function BrowserPreviewPane({
           <div className={styles.previewActionsGroup}>
             <Button
               size="sm"
-              variant={inspectMode ? 'primary' : 'secondary'}
-              aria-pressed={inspectMode}
-              onClick={() => setInspectMode((current) => !current)}
-              title="Click-to-Prompt Inspector Mode: select an element to send to Focus composer"
+              variant={pickMode ? 'primary' : 'secondary'}
+              aria-pressed={pickMode}
+              onClick={() => {
+                setCrossOriginNotice(false);
+                setPickMode((current) => !current);
+              }}
+              title="Pick element from preview to inspect and send to Focus composer (Esc to cancel)"
             >
-              {inspectMode ? 'Inspecting' : 'Click-to-Prompt'}
+              Pick element
             </Button>
             {onClose ? (
               <Button size="sm" variant="ghost" aria-label="Close preview" onClick={onClose}>
@@ -531,11 +700,114 @@ export function BrowserPreviewPane({
         </p>
       ) : null}
 
-      {inspectMode ? (
+      {pickMode && !crossOriginNotice ? (
         <div className={styles.previewInspectBanner} role="status" aria-live="polite">
-          <StatusBadge tone="info" label="Inspect" live />
-          <span>Click an element in the preview to inject its selector &amp; bounds into the Focus composer.</span>
+          <StatusBadge tone="info" label="Pick mode" live />
+          <span>Hover to highlight and click any element in the preview. Press Esc to cancel.</span>
+          <Button size="sm" variant="ghost" onClick={cancelPickMode}>
+            Cancel
+          </Button>
         </div>
+      ) : null}
+
+      {pickMode && crossOriginNotice ? (
+        <section className={styles.previewCrossOriginNotice} role="status" aria-label="Cross-origin picker fallback">
+          <div className={styles.previewCrossOriginHeader}>
+            <StatusBadge tone="warn" label="Cross-origin" />
+            <span>
+              Direct element picking requires a same-origin localhost preview. Paste a CSS selector or note below to
+              send to Focus.
+            </span>
+          </div>
+          <form className={styles.previewGrabForm} onSubmit={handleSendFallback}>
+            <input
+              type="text"
+              className={styles.previewGrabNoteInput}
+              aria-label="Manual CSS selector"
+              placeholder="CSS selector (e.g. button#checkout-submit)"
+              value={fallbackSelector}
+              onChange={(event) => setFallbackSelector(event.target.value)}
+            />
+            <input
+              type="text"
+              className={styles.previewGrabNoteInput}
+              aria-label="Fallback element note"
+              placeholder="Optional instruction..."
+              value={fallbackNote}
+              onChange={(event) => setFallbackNote(event.target.value)}
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              disabled={!fallbackSelector.trim() && !fallbackNote.trim()}
+            >
+              Send to agent
+            </Button>
+          </form>
+        </section>
+      ) : null}
+
+      {grabbedSnapshot ? (
+        <section className={styles.previewGrabCard} aria-label="Grabbed element">
+          <div className={styles.previewGrabHeader}>
+            <StatusBadge tone="info" label={`<${grabbedSnapshot.tagName}>`} />
+            <code className={styles.previewPickedSelector}>{grabbedSnapshot.cssSelector}</code>
+            <span className={styles.previewGrabMeta}>
+              {grabbedSnapshot.boundingBox.width}×{grabbedSnapshot.boundingBox.height}
+            </span>
+            {grabbedSnapshot.ariaRole ? (
+              <span className={styles.previewGrabMeta}>role={grabbedSnapshot.ariaRole}</span>
+            ) : null}
+            {grabbedSnapshot.accessibleName ? (
+              <span className={styles.previewGrabMeta}>&ldquo;{grabbedSnapshot.accessibleName}&rdquo;</span>
+            ) : null}
+            <div className={styles.previewGrabHeaderActions}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setGrabbedSnapshot(null);
+                  setQuickNote('');
+                  setPickMode(true);
+                }}
+              >
+                Re-pick
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="Discard grabbed element"
+                onClick={() => {
+                  setGrabbedSnapshot(null);
+                  setQuickNote('');
+                }}
+              >
+                Dismiss
+              </Button>
+            </div>
+          </div>
+
+          {grabbedSnapshot.outerHtmlSnippet ? (
+            <pre className={styles.previewGrabHtml}>
+              <code>{grabbedSnapshot.outerHtmlSnippet}</code>
+            </pre>
+          ) : null}
+
+          <form className={styles.previewGrabForm} onSubmit={handleSendGrabbed}>
+            <input
+              type="text"
+              className={styles.previewGrabNoteInput}
+              aria-label="Optional instruction"
+              placeholder="Add an optional instruction for the agent..."
+              value={quickNote}
+              onChange={(event) => setQuickNote(event.target.value)}
+            />
+            <Button type="submit" size="sm" variant="primary">
+              Send to agent
+            </Button>
+          </form>
+        </section>
       ) : null}
 
       {lastPicked ? (
@@ -543,7 +815,7 @@ export function BrowserPreviewPane({
           <StatusBadge tone="ok" label="Sent to Focus" />
           <code className={styles.previewPickedSelector}>{lastPicked.element.selector}</code>
           {lastPicked.element.textSnippet ? (
-            <span className={styles.previewPickedText}>“{lastPicked.element.textSnippet}”</span>
+            <span className={styles.previewPickedText}>&ldquo;{lastPicked.element.textSnippet}&rdquo;</span>
           ) : null}
         </div>
       ) : null}
@@ -552,19 +824,38 @@ export function BrowserPreviewPane({
         <div
           className={styles.previewFrameWrap}
           data-viewport={activePreset.id}
-          data-inspect={inspectMode ? 'true' : undefined}
+          data-inspect={pickMode ? 'true' : undefined}
           style={{ width: `${activePreset.width}px` }}
         >
-          <iframe
-            ref={iframeRef}
-            key={`${activeUrl}:${reloadCount}`}
-            className={styles.previewIframe}
-            title={`Local dev preview (${activeUrl})`}
-            src={activeUrl}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-            referrerPolicy="no-referrer"
-            onLoad={handleIframeLoad}
-          />
+          <div className={styles.previewOverlayStage}>
+            <iframe
+              ref={iframeRef}
+              key={`${activeUrl}:${reloadCount}`}
+              className={styles.previewIframe}
+              title={`Local dev preview (${activeUrl})`}
+              src={activeUrl}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+              referrerPolicy="no-referrer"
+              onLoad={handleIframeLoad}
+            />
+            {pickMode && hoverTarget ? (
+              <div
+                className={styles.previewHoverOverlay}
+                data-testid="preview-hover-overlay"
+                aria-hidden="true"
+                style={{
+                  left: `${hoverTarget.rect.x}px`,
+                  top: `${hoverTarget.rect.y}px`,
+                  width: `${Math.max(hoverTarget.rect.width, 2)}px`,
+                  height: `${Math.max(hoverTarget.rect.height, 2)}px`,
+                }}
+              >
+                <span className={styles.previewHoverTag} data-flip={hoverTarget.rect.y < 24 ? 'bottom' : undefined}>
+                  {hoverTarget.selector} ({hoverTarget.rect.width}×{hoverTarget.rect.height})
+                </span>
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
     </section>

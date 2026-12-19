@@ -26,7 +26,14 @@ export {
   type Tone,
 } from './primitives';
 export { ConfirmAction, Dialog } from './Dialog';
-export { ReceiptsProvider, useActionReceipt, useReceipts, type Receipt, type ReceiptInput } from './receipts';
+export {
+  ReceiptsProvider,
+  useActionReceipt,
+  useOptionalReceipts,
+  useReceipts,
+  type Receipt,
+  type ReceiptInput,
+} from './receipts';
 export { CommandReport, envelopeFields, QueryView } from './QueryView';
 export { AppErrorBoundary, DestinationBoundary } from './ErrorBoundary';
 export { jobTone, selfcheckTone } from './tones';

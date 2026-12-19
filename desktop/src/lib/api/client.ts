@@ -214,6 +214,7 @@ export class ApiClient {
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}${query}`, {
         method,
+        credentials: 'same-origin',
         headers: {
           'x-atk-desktop': '1',
           'content-type': 'application/json',
@@ -641,10 +642,12 @@ export class ApiClient {
     path: string,
     staged: boolean,
     repo?: string,
+    scope: 'working' | 'merge-base' = 'working',
   ): Promise<ProjectGitDiffResponse> {
     const query: Record<string, string> = { workspace, path, staged: staged ? '1' : '0' };
     const normalizedRepo = repo?.trim();
     if (normalizedRepo) query.repo = normalizedRepo;
+    if (scope === 'merge-base') query.scope = 'merge-base';
     return this.json('GET', fillPath('/api/v1/projects/{id}/git/diff', { id: projectId }), {
       query,
     });

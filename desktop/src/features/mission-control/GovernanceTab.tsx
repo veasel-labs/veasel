@@ -41,7 +41,7 @@ function formatCents(cents: number): string {
 }
 
 function formatIsoShort(iso: string): string {
-  if (!iso) return '—';
+  if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -185,10 +185,7 @@ export function GovernanceTab() {
       </div>
 
       <div className={styles.columns}>
-        <Panel
-          title="Hierarchical Token & USD Budgets"
-          meta="Child scopes narrow parent ceilings (global -> project -> preset -> session)"
-        >
+        <Panel title="Hierarchical Token & USD Budgets" meta="Org -> Team -> Project -> Preset -> Session ceilings">
           {budgetsQuery.isLoading ? (
             <div className={styles.list}>
               <Skeleton variant="row" />
@@ -288,6 +285,16 @@ export function GovernanceTab() {
                       <div className={styles.rowTitleLine}>
                         <StatusBadge tone={evt.resolved ? 'ok' : 'err'} label={evt.resolved ? 'resolved' : 'tripped'} />
                         <StatusBadge tone={actionTone(evt.action_taken)} label={evt.action_taken} />
+                        <StatusBadge
+                          tone="idle"
+                          label={
+                            evt.reason.includes('identical')
+                              ? 'hash-loop'
+                              : evt.reason.includes('stagnation')
+                                ? 'stagnation'
+                                : 'guardrail'
+                          }
+                        />
                         <span className={styles.rowTitle}>{evt.reason}</span>
                       </div>
                       <span className={styles.rowDetail}>

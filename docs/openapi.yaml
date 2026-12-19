@@ -259,6 +259,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+  /v1/readyz:
+    get:
+      operationId: getReadiness
+      description: >-
+        Readiness probe returning {"ready":true,"self_hosted":bool} when SQLite
+        and schema migrations are open, or 503 {"ready":false}. Unauthenticated
+        in --self-hosted mode; leaks no pid or version.
+      security:
+        - {}
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Database and schema migrations are ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          description: Store is not ready.
+  /v1/auth/session:
+    post:
+      operationId: createBrowserSession
+      description: Exchange a bearer credential, OIDC token, or trusted-proxy identity for an HttpOnly SameSite=Lax veasel_session cookie (--self-hosted only).
+      responses:
+        '200':
+          description: Session established.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionAuthInfo'
+        '401':
+          description: Authentication required.
+    get:
+      operationId: getBrowserSession
+      description: Inspect the active self-hosted browser session (--self-hosted only).
+      responses:
+        '200':
+          description: Active session info.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionAuthInfo'
+        '401':
+          description: Authentication required.
+    delete:
+      operationId: deleteBrowserSession
+      description: Clear the veasel_session cookie (--self-hosted only).
+      responses:
+        '200':
+          description: Session cleared.
   /v1/auth/rotate:
     post:
       operationId: rotateApiToken
@@ -2636,6 +2686,33 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /v1/sessions/{id}/workspace/git/diff:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getSessionGitDiff
+      parameters:
+        - in: query
+          name: path
+          required: true
+          schema: { type: string }
+        - in: query
+          name: staged
+          schema: { type: string }
+        - in: query
+          name: scope
+          required: false
+          description: Compare scope (working or merge-base).
+          schema: { type: string, enum: [working, merge-base] }
+      responses:
+        '200':
+          description: Unified diff for session workspace path.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkspaceGitDiff' }
   /v1/sessions/{id}/workspace/git/worktrees:
     parameters:
       - in: path
@@ -4241,6 +4318,11 @@ paths:
         - in: query
           name: staged
           schema: { type: string }
+        - in: query
+          name: scope
+          required: false
+          description: Compare scope (working or merge-base).
+          schema: { type: string, enum: [working, merge-base] }
       responses:
         '200':
           description: Unified diff for project repository file.
@@ -4639,6 +4721,272 @@ paths:
       responses:
         '200':
           description: Generated brand-linted review_pending follow-up social draft.
+  /v1/orgs:
+    get:
+      operationId: listOrganizations
+      responses:
+        '200':
+          description: List organizations visible to the caller.
+    post:
+      operationId: createOrganization
+      responses:
+        '201':
+          description: Organization created with initial owner member and token.
+  /v1/orgs/{id}:
+    get:
+      operationId: getOrganization
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Organization record. }
+    patch:
+      operationId: updateOrganization
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Updated organization record. }
+  /v1/orgs/{id}/members:
+    get:
+      operationId: listOrgMembers
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Organization members. }
+    post:
+      operationId: createOrgMember
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: Member added. }
+  /v1/orgs/{id}/members/{uid}:
+    patch:
+      operationId: updateOrgMember
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: uid, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Member updated. }
+    delete:
+      operationId: deleteOrgMember
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: uid, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Member removed. }
+  /v1/orgs/{id}/teams:
+    get:
+      operationId: listOrgTeams
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Organization teams. }
+    post:
+      operationId: createOrgTeam
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: Team created. }
+  /v1/orgs/{id}/teams/{tid}/members:
+    post:
+      operationId: addOrgTeamMember
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: tid, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Team member added. }
+  /v1/orgs/{id}/teams/{tid}/members/{uid}:
+    delete:
+      operationId: removeOrgTeamMember
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: tid, required: true, schema: { type: string } }
+        - { in: path, name: uid, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Team member removed. }
+  /v1/orgs/{id}/invites:
+    get:
+      operationId: listOrgInvites
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Organization invites. }
+    post:
+      operationId: createOrgInvite
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: Invite created. }
+  /v1/orgs/invites/{code}/accept:
+    post:
+      operationId: acceptOrgInvite
+      parameters:
+        - { in: path, name: code, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Invite accepted. }
+  /v1/orgs/{id}/invites/{inv_id}/revoke:
+    post:
+      operationId: revokeOrgInvite
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: inv_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Invite revoked. }
+  /v1/orgs/{id}/secrets:
+    get:
+      operationId: listOrgSecrets
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Sealed secret metadata list (never plaintext). }
+    post:
+      operationId: putOrgSecret
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: Sealed secret stored with AES-256-GCM. }
+  /v1/orgs/{id}/secrets/{secret_id}:
+    delete:
+      operationId: deleteOrgSecret
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: secret_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Sealed secret deleted. }
+  /v1/fleets:
+    get:
+      operationId: listSharedFleets
+      responses:
+        '200': { description: Shared fleets visible to caller. }
+    post:
+      operationId: createSharedFleet
+      responses:
+        '201': { description: Shared fleet created. }
+  /v1/fleets/{id}:
+    get:
+      operationId: getSharedFleet
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Shared fleet record. }
+    patch:
+      operationId: updateSharedFleet
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Updated shared fleet. }
+    delete:
+      operationId: deleteSharedFleet
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Shared fleet deleted. }
+  /v1/fleets/{id}/share:
+    post:
+      operationId: shareFleet
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Fleet visibility and team access updated. }
+  /v1/fleets/{id}/launch:
+    post:
+      operationId: launchSharedFleet
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '202': { description: Fleet launched locally or queued for remote runner node. }
+  /v1/fleets/{id}/export:
+    get:
+      operationId: exportSharedFleet
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Portable veasel.fleet.json v1 bundle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortableFleetBundle'
+  /v1/fleets/import:
+    post:
+      operationId: importSharedFleet
+      responses:
+        '201': { description: Shared fleet imported from veasel.fleet.json bundle. }
+  /v1/projects/{id}/sharing:
+    get:
+      operationId: getProjectSharing
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Project sharing policy and ACLs. }
+    put:
+      operationId: updateProjectSharing
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Project sharing updated. }
+  /v1/nodes:
+    get:
+      operationId: listRunnerNodes
+      responses:
+        '200': { description: Runner nodes in organization. }
+    post:
+      operationId: registerRunnerNode
+      responses:
+        '201': { description: Runner node registered with one-time vs_node_ token. }
+  /v1/nodes/me:
+    get:
+      operationId: getSelfRunnerNode
+      responses:
+        '200': { description: Authenticated runner node record. }
+  /v1/nodes/{id}/drain:
+    post:
+      operationId: drainRunnerNode
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Runner node transitioned to draining. }
+  /v1/nodes/{id}:
+    delete:
+      operationId: deleteRunnerNode
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Runner node deleted. }
+  /v1/nodes/{id}/heartbeat:
+    post:
+      operationId: heartbeatRunnerNode
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Heartbeat recorded. }
+  /v1/nodes/{id}/claim:
+    post:
+      operationId: claimRunnerLease
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Atomic lease claim response. }
+  /v1/nodes/{id}/leases/{lease_id}/progress:
+    post:
+      operationId: progressRunnerLease
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: lease_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Lease heartbeat and progress extended. }
+  /v1/nodes/{id}/leases/{lease_id}/complete:
+    post:
+      operationId: completeRunnerLease
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: lease_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Lease completed or failed. }
+  /v1/audit:
+    get:
+      operationId: listEnterpriseAudit
+      responses:
+        '200': { description: Organization enterprise audit log entries. }
 components:
   securitySchemes:
     bearerAuth:
@@ -4909,6 +5257,29 @@ components:
         pid:
           type: integer
           description: Present only for authenticated callers.
+        status:
+          type: string
+        self_hosted:
+          type: boolean
+    ReadinessResponse:
+      type: object
+      required: [ready]
+      properties:
+        ready: { type: boolean }
+        self_hosted: { type: boolean }
+    SessionAuthInfo:
+      type: object
+      required: [ok, authenticated, self_hosted]
+      properties:
+        ok: { type: boolean }
+        authenticated: { type: boolean }
+        auth_kind: { type: string }
+        actor_id: { type: string }
+        org_id: { type: string }
+        user_id: { type: string }
+        org_role: { type: string }
+        is_instance_admin: { type: boolean }
+        self_hosted: { type: boolean }
     Capabilities:
       type: object
       required: [api_version, features]
@@ -7406,6 +7777,16 @@ components:
           type: array
           items: { type: object }
         detail: { type: string }
+    WorkspaceGitDiff:
+      type: object
+      required: [path, staged, diff, truncated]
+      properties:
+        path: { type: string }
+        staged: { type: boolean }
+        scope: { type: string }
+        merge_base: { type: string }
+        diff: { type: string }
+        truncated: { type: boolean }
     ProjectGitDiffResponse:
       type: object
       required: [ok, project, path, staged, diff, truncated, detail]
@@ -7414,6 +7795,8 @@ components:
         project: { type: string }
         path: { type: string }
         staged: { type: boolean }
+        scope: { type: string }
+        merge_base: { type: string }
         diff: { type: string }
         truncated: { type: boolean }
         detail: { type: string }
@@ -7545,3 +7928,140 @@ components:
         ok: { type: boolean }
         name: { type: string }
         result: { type: string }
+    Organization:
+      type: object
+      required: [id, slug, name, sso_mode]
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        sso_mode: { type: string, enum: [token, proxy_header, oidc] }
+        oidc_issuer: { type: string }
+        oidc_client_id: { type: string }
+        allow_member_fleet_create: { type: boolean }
+        created_by: { type: string }
+        created_at: { type: string }
+        updated_at: { type: string }
+    OrgMember:
+      type: object
+      required: [org_id, user_id, role, status]
+      properties:
+        org_id: { type: string }
+        user_id: { type: string }
+        email: { type: string }
+        display_name: { type: string }
+        role: { type: string, enum: [owner, admin, member, viewer, guest] }
+        status: { type: string, enum: [active, disabled] }
+        token_prefix: { type: string }
+    SharedFleetMember:
+      type: object
+      required: [name, role]
+      properties:
+        preset_id: { type: string }
+        name: { type: string }
+        role: { type: string }
+        specialty: { type: string }
+        system_prompt: { type: string }
+        harness: { type: string }
+        provider: { type: string }
+        model: { type: string }
+        skills:
+          type: array
+          items: { type: string }
+        mcp_servers:
+          type: array
+          items: { type: string }
+        execution_policy: { type: string, enum: [ask, auto-edit, sandbox-auto] }
+        max_tokens: { type: integer }
+    SharedFleet:
+      type: object
+      required: [id, org_id, slug, name, handoff_mode, execution_policy, visibility, members]
+      properties:
+        id: { type: string }
+        org_id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        leader_preset_id: { type: string }
+        handoff_mode: { type: string, enum: [leader, direct] }
+        max_handoff_rounds: { type: integer }
+        execution_policy: { type: string, enum: [ask, auto-edit, sandbox-auto] }
+        visibility: { type: string, enum: [private, team, org] }
+        shared_team_ids:
+          type: array
+          items: { type: string }
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/SharedFleetMember' }
+    PortableFleetBundle:
+      type: object
+      required: [schema_version, kind, slug, name, handoff_mode, execution_policy, members]
+      properties:
+        schema_version: { type: integer }
+        kind: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        leader_preset_id: { type: string }
+        handoff_mode: { type: string, enum: [leader, direct] }
+        max_handoff_rounds: { type: integer }
+        execution_policy: { type: string, enum: [ask, auto-edit, sandbox-auto] }
+        workflow_template: { type: string }
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/SharedFleetMember' }
+    ProjectShare:
+      type: object
+      required: [project_id, visibility]
+      properties:
+        project_id: { type: string }
+        org_id: { type: string }
+        visibility: { type: string, enum: [private, team, org, public] }
+        shared_team_ids:
+          type: array
+          items: { type: string }
+        shared_user_ids:
+          type: array
+          items: { type: string }
+        default_fleet_id: { type: string }
+        owner_user_id: { type: string }
+        share_role: { type: string, enum: [owner, admin, member, viewer] }
+    RunnerNode:
+      type: object
+      required: [id, org_id, name, status]
+      properties:
+        id: { type: string }
+        org_id: { type: string }
+        name: { type: string }
+        hostname: { type: string }
+        os: { type: string }
+        arch: { type: string }
+        labels:
+          type: array
+          items: { type: string }
+        capabilities:
+          type: array
+          items: { type: string }
+        providers:
+          type: array
+          items: { type: string }
+        status: { type: string, enum: [online, busy, draining, offline] }
+        active_runs: { type: integer }
+        max_concurrent_runs: { type: integer }
+        last_heartbeat_at: { type: integer }
+    NodeDispatchLease:
+      type: object
+      required: [id, org_id, status, payload_json]
+      properties:
+        id: { type: string }
+        node_id: { type: string }
+        org_id: { type: string }
+        project_id: { type: string }
+        fleet_id: { type: string }
+        session_id: { type: string }
+        task_type: { type: string }
+        payload_json: { type: string }
+        status: { type: string, enum: [queued, leased, running, completed, failed, cancelled] }
+        lease_expires_at: { type: integer }
+        result_json: { type: string }
+        error: { type: string }

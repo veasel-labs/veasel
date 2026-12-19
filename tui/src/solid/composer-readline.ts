@@ -1,5 +1,5 @@
 /**
- * Solid composer readline chords — wraps classic pure modules so LiveApp
+ * Solid composer readline chords: wraps classic pure modules so LiveApp
  * matches ↑/↓ history, kill-ring, and word/line edits without OpenTUI Input bindings.
  */
 

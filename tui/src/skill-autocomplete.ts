@@ -107,7 +107,7 @@ function skillMatchScore(needle: string, key: string): number | undefined {
   if (sourceAt >= 0) return 720 - sourceAt * 4 - (source.length - needle.length)
 
   // Typo-tolerant skill / source match (same OSA budget as @ path ranking).
-  // Skip when the query already includes `/` — prefix/substring ranking covers
+  // Skip when the query already includes `/`: prefix/substring ranking covers
   // `source/skill` shapes, and fuzzy on the source alone would false-hit siblings.
   if (needle.length < 4 || needle.includes("/")) return undefined
   const maximumDistance = needle.length < 8 ? 1 : Math.floor(needle.length / 4)

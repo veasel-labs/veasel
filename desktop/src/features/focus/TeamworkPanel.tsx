@@ -422,7 +422,7 @@ export function TeamworkModal({
       const selected = radioValues[q.id] ?? '';
       const typed = (textValues[q.id] ?? '').trim();
       const chosen = selected === '__other__' ? 'Other' : selected;
-      const combined = chosen && typed ? `${chosen} — ${typed}` : chosen || typed;
+      const combined = chosen && typed ? `${chosen} - ${typed}` : chosen || typed;
       if (combined) {
         answers.push({ question_id: q.id, answer: combined });
       }
@@ -458,7 +458,7 @@ export function TeamworkModal({
   const title = isInterviewing ? 'Teamwork Scoping Interview' : thread ? 'Start Teamwork' : 'New Teamwork Session';
 
   const description = isInterviewing
-    ? `Round ${interview?.round ?? 1} of ${interview?.max_rounds ?? 2} — clarify scope before the team begins, or skip directly to launch.`
+    ? `Round ${interview?.round ?? 1} of ${interview?.max_rounds ?? 2} - clarify scope before the team begins, or skip directly to launch.`
     : 'Coordinate explorer, implementer, and reviewer agents in isolated worktrees with live progress tracking.';
 
   return (
@@ -621,7 +621,7 @@ export function TeamworkModal({
                     value={isAutoMode ? AUTO_CONTEXT_VALUE : (pinnedProject?.name ?? '')}
                     onChange={(event) => setProject(event.target.value || AUTO_CONTEXT_VALUE)}
                   >
-                    <option value={AUTO_CONTEXT_VALUE}>✦ Auto — Veasel decides</option>
+                    <option value={AUTO_CONTEXT_VALUE}>✦ Auto - Veasel decides</option>
                     {usableProjects
                       .filter((entry) => !entry.isWorkspaceFallback)
                       .map((entry) => (

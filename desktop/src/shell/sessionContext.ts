@@ -4,7 +4,7 @@
  *
  * `workspace` is seeded from the supervised harness (`backend-status` IPC)
  * when the URL does not already name one. Changing it here does not restart
- * the backend — serve is cwd-rooted; a later picker can call restart.
+ * the backend - serve is cwd-rooted; a later picker can call restart.
  */
 
 export const CONTEXT_KEYS = ['workspace', 'project', 'agent', 'run'] as const;

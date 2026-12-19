@@ -522,7 +522,7 @@ function LiveAppShell(props: LiveAppProps) {
   const stashComposerDraft = () => {
     const next = pushDraftStash(stashEntries(), composerDraft())
     if (next.length === stashEntries().length) {
-      toast.info("Composer is empty — nothing to stash", "Stash")
+      toast.info("Composer is empty; nothing to stash", "Stash")
       return
     }
     persistStash(next)
@@ -2341,7 +2341,7 @@ function LiveAppShell(props: LiveAppProps) {
             }
           }
           dialog.clear()
-          toast.info("Clipboard unavailable — use Export to file", "Export")
+          toast.info("Clipboard unavailable; use Export to file", "Export")
           return
         }
         const path = sessionExportPath(options.format)
@@ -2972,7 +2972,7 @@ function LiveAppShell(props: LiveAppProps) {
           }
           openDialogAlert(dialog, {
             title: "Session required",
-            message: "Open a session (n or Enter) before chatting. Slash commands like /connect and /skills work from home — press / first, then type the command.",
+            message: "Open a session (n or Enter) before chatting. Slash commands like /connect and /skills work from home; press / first, then type the command.",
             onConfirm: () => setComposerFocused(true),
           })
           return
@@ -3159,6 +3159,138 @@ function LiveAppShell(props: LiveAppProps) {
       case "board":
         dismissHomeComposer()
         void openLiveBoard(action.projectId)
+        return
+      case "fleet":
+        dismissHomeComposer()
+        void (async () => {
+          setComposerFocused(false)
+          try {
+            if (action.subcommand === "launch" && action.id) {
+              const res = await props.api.launchSharedFleet(action.id, {
+                prompt: "Execute shared fleet workflow",
+              })
+              toast.success(
+                res.lease_id
+                  ? `Dispatched fleet ${action.id} (lease ${res.lease_id})`
+                  : `Launched fleet ${action.id} (${res.session_id ?? "started"})`,
+                "Fleet",
+              )
+              setComposerFocused(true)
+              return
+            }
+            const res = await props.api.listSharedFleets()
+            const fleets = Array.isArray(res.fleets) ? res.fleets : []
+            if (fleets.length === 0) {
+              openDialogAlert(dialog, {
+                title: "Shared Fleets & Squads",
+                message: "No shared fleets registered yet. Create or import fleets in Mission Control -> Sharing & Nodes.",
+                onConfirm: () => setComposerFocused(true),
+              })
+              return
+            }
+            openDialogSelect(dialog, {
+              title: `Shared Fleets (${fleets.length})`,
+              options: fleets.map((f) => ({
+                title: `${f.name} (@${f.slug})`,
+                value: f.id,
+                description: `${f.handoff_mode} · ${f.visibility} · ${f.members?.length ?? 0} member(s)`,
+                onSelect: () => {
+                  void props.api
+                    .launchSharedFleet(f.id, { prompt: `Run ${f.name}` })
+                    .then((launched) => {
+                      toast.success(
+                        launched.lease_id
+                          ? `Dispatched ${f.name} (lease ${launched.lease_id})`
+                          : `Launched ${f.name}`,
+                        "Fleet",
+                      )
+                    })
+                    .catch((err) => {
+                      toast.error(err instanceof Error ? err.message : "Launch failed", "Fleet")
+                    })
+                    .finally(() => setComposerFocused(true))
+                },
+              })),
+              onCancel: () => setComposerFocused(true),
+            })
+          } catch (error) {
+            toast.info(error instanceof Error ? error.message : "Could not load shared fleets", "Fleet")
+            setComposerFocused(true)
+          }
+        })()
+        return
+      case "node":
+        dismissHomeComposer()
+        void (async () => {
+          setComposerFocused(false)
+          try {
+            const res = await props.api.listRunnerNodes()
+            const nodes = Array.isArray(res.nodes) ? res.nodes : []
+            if (nodes.length === 0) {
+              openDialogAlert(dialog, {
+                title: "Remote Runner Nodes",
+                message: "No remote runner nodes registered. Use `veasel node register` or Mission Control -> Sharing & Nodes.",
+                onConfirm: () => setComposerFocused(true),
+              })
+              return
+            }
+            openDialogAlert(dialog, {
+              title: `Runner Nodes (${nodes.length})`,
+              message: nodes
+                .map(
+                  (n) =>
+                    `[${n.status}] ${n.name} (${n.os}/${n.arch}) · ${n.active_runs}/${n.max_concurrent_runs} runs${n.labels?.length ? ` · ${n.labels.join(",")}` : ""}`,
+                )
+                .join("\n"),
+              onConfirm: () => setComposerFocused(true),
+            })
+          } catch (error) {
+            toast.info(error instanceof Error ? error.message : "Could not load runner nodes", "Nodes")
+            setComposerFocused(true)
+          }
+        })()
+        return
+      case "org":
+        dismissHomeComposer()
+        void (async () => {
+          setComposerFocused(false)
+          try {
+            const [orgsRes, sessionRes] = await Promise.all([
+              props.api.listOrgs().catch(() => ({ orgs: [] })),
+              props.api.getAuthSession().catch(() => ({ authenticated: false })),
+            ])
+            const orgs = orgsRes.orgs ?? []
+            const lines: string[] = []
+            const activeOrg = "org_name" in sessionRes ? sessionRes.org_name : undefined
+            const activeOrgId = "org_id" in sessionRes ? sessionRes.org_id : undefined
+            const activeRole =
+              "org_role" in sessionRes && sessionRes.org_role
+                ? sessionRes.org_role
+                : "role" in sessionRes
+                  ? sessionRes.role
+                  : undefined
+            if (activeOrg || activeOrgId) {
+              lines.push(
+                `Active org: ${activeOrg || activeOrgId} · role: ${activeRole ?? "owner"}`,
+              )
+            }
+            if (orgs.length === 0) {
+              lines.push("No enterprise organizations configured (single-owner local mode).")
+            } else {
+              for (const org of orgs) {
+                lines.push(`- ${org.name} (@${org.slug}) · sso: ${org.sso_mode}`)
+              }
+            }
+            openDialogAlert(dialog, {
+              title: "Organization & RBAC",
+              message: lines.join("\n"),
+              onConfirm: () => setComposerFocused(true),
+            })
+          } catch (error) {
+            toast.info(error instanceof Error ? error.message : "Could not load organization info", "Org")
+            setComposerFocused(true)
+          }
+        })()
         return
       case "unsupported":
         openDialogAlert(dialog, {
@@ -3645,7 +3777,7 @@ function LiveAppShell(props: LiveAppProps) {
       } catch (error) {
         catalogError = error instanceof Error
           ? error.message
-          : "Model catalog unavailable — configure credentials first"
+          : "Model catalog unavailable; configure credentials first"
       }
       // Surface all ready installed local CLI harnesses directly in /models
       // so switching between Claude Code, Codex, OpenCode, and Muse is one step.
@@ -4033,8 +4165,8 @@ function LiveAppShell(props: LiveAppProps) {
             if (event.type === "teamwork.completed" || event.type === "teamwork.failed" || event.type === "teamwork.cancelled") {
               setActiveTeamwork(undefined)
               if (!dialog.open()) {
-                if (event.type === "teamwork.completed") toast.success("Teamwork completed — run /teamwork status to review", "Teamwork")
-                else if (event.type === "teamwork.failed") toast.error("Teamwork failed — run /teamwork status for details", "Teamwork")
+                if (event.type === "teamwork.completed") toast.success("Teamwork completed; run /teamwork status to review", "Teamwork")
+                else if (event.type === "teamwork.failed") toast.error("Teamwork failed; run /teamwork status for details", "Teamwork")
                 else toast.info("Teamwork cancelled", "Teamwork")
               }
             } else {
@@ -4602,7 +4734,7 @@ function LiveAppShell(props: LiveAppProps) {
                     ? "Message Veasel…  ·  queued after this turn"
                     : "Turn in another session · return to queue a follow-up"
                   : isAssistantMode()
-                    ? "Veasel Management Assistant — ask about or manage projects, repos, sessions, config..."
+                    ? "Veasel Management Assistant: ask about or manage projects, repos, sessions, config..."
                     : undefined)
               : "Type /connect · /skills · /help  (Esc dismisses)"
           }

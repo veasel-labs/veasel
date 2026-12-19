@@ -33,20 +33,26 @@ export function useProjectGitStatus(
   });
 }
 
-/** Unified diff for one changed file; staged=false reads working tree vs index. */
+/** Unified diff for one changed file; staged=false reads working tree vs index, or merge-base compare. */
 export function useProjectGitDiff(
   workspace: string,
   project: string,
   path: string,
   staged: boolean,
   repo?: string,
-  options: { enabled?: boolean } = {},
+  scopeOrOptions: 'working' | 'merge-base' | { enabled?: boolean } = 'working',
+  maybeOptions: { enabled?: boolean } = {},
 ) {
   const { client } = useBackend();
   const repoKey = repo?.trim() ?? '';
+  const scope = typeof scopeOrOptions === 'string' ? scopeOrOptions : 'working';
+  const options = typeof scopeOrOptions === 'string' ? maybeOptions : scopeOrOptions;
   return useQuery<ProjectGitDiffResponse>({
-    queryKey: [...qk.projects.gitDiff(workspace, project, path, staged), repoKey],
-    queryFn: () => requireClient(client).projectGitDiff(workspace, project, path, staged, repoKey || undefined),
+    queryKey: [...qk.projects.gitDiff(workspace, project, path, staged), repoKey, scope],
+    queryFn: () =>
+      scope === 'merge-base'
+        ? requireClient(client).projectGitDiff(workspace, project, path, staged, repoKey || undefined, 'merge-base')
+        : requireClient(client).projectGitDiff(workspace, project, path, staged, repoKey || undefined),
     enabled:
       client !== null &&
       workspace.trim().length > 0 &&

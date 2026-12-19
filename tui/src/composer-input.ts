@@ -26,7 +26,7 @@ export const composerKeyBindings: KeyBinding[] = [
   { name: "return", meta: true, action: "newline" },
   { name: "kpenter", meta: true, action: "newline" },
   // Readline undo (Ctrl+_) and the common Ctrl+- encoding; OpenTUI also binds
-  // Ctrl+- by default — keep both so either sequence restores the draft.
+  // Ctrl+- by default; keep both so either sequence restores the draft.
   { name: "_", ctrl: true, action: "undo" },
   { name: "-", ctrl: true, action: "undo" },
 ]

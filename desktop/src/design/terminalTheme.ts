@@ -1,9 +1,10 @@
 import type { ITerminalOptions } from '@xterm/xterm';
+import { readSurfaceTokens } from './surfaceTheme';
 
 /**
- * xterm takes literal colours, not CSS variables. These mirror the terminal
- * primitives in tokens.css (Cozy World night, gold, sage, rust, teal); the
- * terminal keeps one dark palette in both Meadow and Dusk.
+ * xterm takes literal colours, not CSS variables. TERMINAL_OPTIONS preserves
+ * the canonical Cozy World terminal palette as a static fallback, while
+ * getTerminalOptions() bridges live CSS surface tokens via surfaceTheme.ts.
  */
 export const TERMINAL_OPTIONS: ITerminalOptions = {
   theme: {
@@ -29,10 +30,41 @@ export const TERMINAL_OPTIONS: ITerminalOptions = {
     brightCyan: '#9cd0c6',
     brightWhite: '#fcf7ec',
   },
-  fontFamily: "'IBM Plex Mono', ui-monospace, Menlo, monospace",
+  fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace",
   fontSize: 13,
-  lineHeight: 1.2,
+  lineHeight: 1.25,
   cursorBlink: false,
   allowProposedApi: true,
   scrollback: 5000,
 };
+
+export function getTerminalOptions(): ITerminalOptions {
+  const tokens = readSurfaceTokens();
+  const hasCustomTerminalSurface =
+    typeof document !== 'undefined' &&
+    typeof getComputedStyle === 'function' &&
+    getComputedStyle(document.documentElement).getPropertyValue('--surface-terminal').trim() !== '';
+
+  if (!hasCustomTerminalSurface) {
+    return TERMINAL_OPTIONS;
+  }
+
+  return {
+    ...TERMINAL_OPTIONS,
+    fontFamily: tokens.fontMono,
+    theme: {
+      ...TERMINAL_OPTIONS.theme,
+      background: tokens.surfaceTerminal,
+      foreground: tokens.textTerminal,
+      cursor: tokens.accentAmber,
+      cursorAccent: tokens.surfaceTerminal,
+      selectionBackground: 'rgba(245, 158, 11, 0.28)',
+      red: tokens.statusErr,
+      green: tokens.statusOk,
+      yellow: tokens.accentAmber,
+      cyan: tokens.accentCyan,
+      brightYellow: tokens.accentAmber,
+      brightCyan: tokens.accentCyan,
+    },
+  };
+}

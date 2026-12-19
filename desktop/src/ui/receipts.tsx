@@ -13,6 +13,8 @@ export interface Receipt {
   tone: Tone;
   title: string;
   detail?: string;
+  actionLabel?: string;
+  onAction?: () => void;
   at: number;
 }
 
@@ -31,6 +33,10 @@ export function useReceipts(): ReceiptsValue {
   const value = useContext(ReceiptsContext);
   if (!value) throw new Error('useReceipts must be used inside <ReceiptsProvider>');
   return value;
+}
+
+export function useOptionalReceipts(): ReceiptsValue | null {
+  return useContext(ReceiptsContext);
 }
 
 const HISTORY_LIMIT = 50;
@@ -140,9 +146,28 @@ function ReceiptItem({ receipt, onDismiss }: { receipt: Receipt; onDismiss: (id:
       onBlur={() => setHeld(false)}
     >
       <p className={styles.receiptTitle}>{receipt.title}</p>
-      <Button variant="ghost" size="sm" onClick={() => onDismiss(receipt.id)} aria-label={`Dismiss: ${receipt.title}`}>
-        Dismiss
-      </Button>
+      <div className={styles.receiptButtons}>
+        {receipt.actionLabel && receipt.onAction ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              receipt.onAction?.();
+              onDismiss(receipt.id);
+            }}
+          >
+            {receipt.actionLabel}
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => onDismiss(receipt.id)}
+          aria-label={`Dismiss: ${receipt.title}`}
+        >
+          Dismiss
+        </Button>
+      </div>
       {receipt.detail ? <p className={styles.receiptDetail}>{receipt.detail}</p> : null}
       <p className={styles.receiptMeta}>
         <time dateTime={new Date(receipt.at).toISOString()}>{time}</time>

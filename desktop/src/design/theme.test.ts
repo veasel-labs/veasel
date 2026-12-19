@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { readSurfaceTokens } from './surfaceTheme';
 import {
   getChatWidth,
   getContrastMode,
+  getDensity,
   getDiffColorScheme,
   getNotificationSound,
   initAppearance,
   nextChatWidth,
+  nextDensity,
   parseChatWidth,
   parseContrastMode,
+  parseDensityMode,
   parseDiffColorScheme,
   parseMotionPreference,
   parseNotificationSound,
@@ -15,6 +19,7 @@ import {
   resolveTheme,
   setChatWidth,
   setContrastMode,
+  setDensity,
   setDiffColorScheme,
   setNotificationSound,
 } from './theme';
@@ -28,6 +33,7 @@ describe('appearance preferences', () => {
     delete document.documentElement.dataset.contrast;
     delete document.documentElement.dataset.diffColorScheme;
     delete document.documentElement.dataset.chatWidth;
+    delete document.documentElement.dataset.density;
   });
 
   it('falls back to safe defaults for unknown stored values', () => {
@@ -87,5 +93,19 @@ describe('appearance preferences', () => {
     setDiffColorScheme('default');
     expect(document.documentElement.dataset.contrast).toBeUndefined();
     expect(document.documentElement.dataset.diffColorScheme).toBeUndefined();
+
+    expect(parseDensityMode(null)).toBe('comfortable');
+    expect(parseDensityMode('compact')).toBe('compact');
+    expect(getDensity()).toBe('comfortable');
+    expect(nextDensity('comfortable')).toBe('compact');
+    expect(nextDensity('compact')).toBe('comfortable');
+    setDensity('compact');
+    expect(getDensity()).toBe('compact');
+    expect(document.documentElement.dataset.density).toBe('compact');
+    expect(window.localStorage.getItem('atk.appearance.density')).toBe('compact');
+
+    const surface = readSurfaceTokens();
+    expect(surface.accentAmber).toBeTruthy();
+    expect(surface.fontMono).toContain('JetBrains Mono');
   });
 });

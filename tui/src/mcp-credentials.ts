@@ -1,4 +1,4 @@
-// Named MCP HTTP credentials: header names only — secret values never appear.
+// Named MCP HTTP credentials: header names only; secret values never appear.
 
 export type McpCredentialView = {
   name: string

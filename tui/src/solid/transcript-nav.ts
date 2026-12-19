@@ -1,5 +1,5 @@
 /**
- * Transcript message navigation — jump previous/next user (or any) message.
+ * Transcript message navigation: jump previous/next user (or any) message.
  * Engineering pattern from OpenCode message-navigation / anchors; Veasel-owned
  * ids, shortcuts, and mint chrome (no opencode.* keys).
  */
@@ -14,7 +14,7 @@ export type TranscriptNavMessage = {
 
 export type TranscriptNavDirection = "next" | "prev"
 
-/** Discoverable bindings — Alt matches LiveApp sidebar resize chords. */
+/** Discoverable bindings; Alt matches LiveApp sidebar resize chords. */
 export const messageNavShortcut = {
   previousUser: { name: "[", meta: true, label: "Alt+[" },
   nextUser: { name: "]", meta: true, label: "Alt+]" },

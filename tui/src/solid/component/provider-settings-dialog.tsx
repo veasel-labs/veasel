@@ -28,7 +28,7 @@ const LIST_PAGE = 12
  * This dialog carries more fixed chrome than the shared compact threshold
  * (height < 24) accounts for: at 24 rows the wrapped step prompt, intro,
  * and count lines plus gaps already exceed the content height, so rows
- * overdraw each other. Treat 24 rows as compact here too — the descriptive
+ * overdraw each other. Treat 24 rows as compact here too; the descriptive
  * blocks hide and the list gets the space.
  */
 export function providerDialogCompact(columns: number, rows: number): boolean {
@@ -74,7 +74,7 @@ export type ProviderSettingsDialogProps = {
   providers: ModelProvider[]
   configuredProviders?: string[]
   activeProvider?: string
-  /** Quick connect vs full provider cockpit — title and intro copy. */
+  /** Quick connect vs full provider cockpit: title and intro copy. */
   mode?: SettingsWizardMode
   /** When true, Esc pops only this dialog instead of clearing the dialog stack. */
   stacked?: boolean

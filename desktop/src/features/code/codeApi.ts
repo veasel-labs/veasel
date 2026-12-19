@@ -252,7 +252,11 @@ async function veaselRequest<T>(path: string, init: RequestInit = {}, fetcher: t
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetcher(`${base.replace(/\/$/, '')}${path}`, { ...init, headers });
+  const response = await fetcher(`${base.replace(/\/$/, '')}${path}`, {
+    ...init,
+    credentials: init.credentials ?? 'same-origin',
+    headers,
+  });
   const text = await response.text();
   let parsed: unknown = null;
   if (text.trim().length > 0) {

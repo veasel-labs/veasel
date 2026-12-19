@@ -266,7 +266,7 @@ function AppShell(props: SolidAppProps) {
         openDialogHelp(dialog, { compact: compact ?? true })
       },
       runSlash: (command) => {
-        setNotice(`Slash · ${command} (Solid stub — wire to session handler next)`)
+        setNotice(`Slash · ${command} (Solid stub; wire to session handler next)`)
       },
       cycleTheme: () => {
         const next = nextBuiltinThemeId(themeId())
@@ -403,7 +403,7 @@ function AppShell(props: SolidAppProps) {
         openSkillDialog(dialog, {
           skills: demoSkills(),
           onSelect: (skill) => {
-            setNotice(`Skill · $${skill.key} (Solid stub — composer insert next)`)
+            setNotice(`Skill · $${skill.key} (Solid stub; composer insert next)`)
             toast.success(`Selected · $${skill.key}`, "Skills")
           },
         })
@@ -440,7 +440,7 @@ function AppShell(props: SolidAppProps) {
             toast.info(`Opened · ${session.title}`, "Open")
           },
           onOpenWorktree: (worktree) => {
-            setNotice(`Worktree · ${worktree.path} (fixture stub — LiveApp uses session HTTP)`)
+            setNotice(`Worktree · ${worktree.path} (fixture stub; LiveApp uses session HTTP)`)
             toast.success(`Opened worktree · ${worktree.name}`, "Open")
           },
         })

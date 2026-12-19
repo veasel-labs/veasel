@@ -23,6 +23,7 @@ import {
   type VeaselAssistantState,
 } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
+import { formatWhen } from '../../lib/format';
 import { Button, StatusBadge, VectorIcon } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { Markdown } from '../focus/Markdown';
@@ -576,7 +577,7 @@ export function AssistantWorkspace({
           <div className={styles.emptyCard}>
             <p className={styles.emptyTitle}>Scoped exclusively to Veasel management &amp; Q&amp;A</p>
             <p className={styles.emptyHint}>
-              Ask about projects, repositories, groups, sessions, presets, automations, studios, or configuration — or
+              Ask about projects, repositories, groups, sessions, presets, automations, studios, or configuration - or
               use deterministic offline commands like <code>/overview</code>, <code>/projects</code>,{' '}
               <code>/sessions</code>, <code>/config</code>, and <code>/sync-manifest</code>.
             </p>
@@ -590,7 +591,11 @@ export function AssistantWorkspace({
               <div className={styles.messageMeta}>
                 <span>{msg.role === 'user' ? 'You' : 'Veasel Assistant'}</span>
                 <span className={styles.messageMetaActions}>
-                  {msg.created_at ? <time dateTime={msg.created_at}>{msg.created_at}</time> : null}
+                  {msg.created_at ? (
+                    <time dateTime={msg.created_at} title={msg.created_at}>
+                      {formatWhen(msg.created_at)}
+                    </time>
+                  ) : null}
                   {msg.role === 'assistant' ? <CopyButton text={msg.content} label="Copy assistant reply" /> : null}
                 </span>
               </div>
@@ -658,7 +663,7 @@ export function AssistantWorkspace({
                 <details key={entry.id} className={styles.toolReceipt}>
                   <summary className={styles.toolReceiptSummary}>
                     <span>{toolDisplayName(entry)}</span>
-                    <span>{entry.created_at}</span>
+                    <span title={entry.created_at}>{formatWhen(entry.created_at)}</span>
                   </summary>
                   <div className={styles.toolReceiptHeader}>
                     <span className={styles.sideItemMono}>{entry.event_kind}</span>

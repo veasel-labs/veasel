@@ -2,7 +2,7 @@
 import type { useDialog } from "../ui/dialog"
 import { openDialogAlert } from "../ui/dialog-alert"
 
-/** OpenCode pairs mobile/desktop via server.pair — Veasel has no equivalent HTTP surface. */
+/** OpenCode pairs mobile/desktop via server.pair; Veasel has no equivalent HTTP surface. */
 export const PAIRING_DOC = "docs/compatibility/tui-device-pairing.md"
 
 export function openPairDialog(dialog: ReturnType<typeof useDialog>) {

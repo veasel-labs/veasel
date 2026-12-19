@@ -40,7 +40,7 @@ export function statusDialogCompact(columns: number, rows: number): boolean {
  * the MCP section margin. One extra row is reserved for the "+N more"
  * summary whenever the list is truncated, so hidden servers are
  * acknowledged instead of silently dropped. At tiny heights the fixed
- * chrome alone fills the box, so zero rows is a valid result — the
+ * chrome alone fills the box, so zero rows is a valid result; the
  * "MCP (N)" header plus summary still state the true total.
  */
 export function statusMcpVisibleCount(
@@ -121,7 +121,7 @@ export function StatusDialog(props: StatusDialogSnapshot) {
   const showUsage = () => !!props.usageLine && !tiny()
   // Model and usage lines word-wrap at narrow widths (the usage tail
   // carries the cost, so truncating it loses information). Charge
-  // their wrap-continuation lines — plus a wrapped footer's — against
+  // their wrap-continuation lines (plus a wrapped footer's) against
   // the MCP budget instead of assuming one line each. At tiny heights
   // the model line truncates to one line instead (see render below).
   const modelLine = () =>

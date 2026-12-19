@@ -28,7 +28,14 @@ import {
 import { useTerminalSessions } from '../../data/terminal';
 import { OPEN_TERMINAL_DOCK_EVENT, SELECT_FOCUS_THREAD_INDEX_EVENT, TOGGLE_FOCUS_RAIL_EVENT } from '../../shell/events';
 import type { FocusPermissionMode, FocusProviderStatus, FocusThread } from '../../types/focus';
-import { AgentPortrait, Button, ConfirmAction, PixelIcon, type AgentPortraitStatus } from '../../ui';
+import {
+  AgentPortrait,
+  Button,
+  ConfirmAction,
+  PixelIcon,
+  useOptionalReceipts,
+  type AgentPortraitStatus,
+} from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { BrowserPreviewPane } from '../code/BrowserPreviewPane';
 import { NewSessionDialog } from '../terminal/NewSessionDialog';
@@ -46,11 +53,16 @@ import {
   classifySessionAttention,
   getCachedSessionSignals,
   matchesAttentionFilter,
+  readSettledThreadIds,
+  readSnoozedThreads,
+  resolveRepoGroup,
   saveLastFocusThreadId,
   summarizeFleetAttention,
   useAttentionCacheTick,
-  type FleetAttentionFilter,
+  writeSettledThreadIds,
+  writeSnoozedThreads,
   type FleetAttentionSummary,
+  type FocusRailFilter,
 } from './attentionState';
 import { TeamworkModal, TeamworkPanel, type TeamworkModalDefaults } from './TeamworkPanel';
 import styles from './focus.module.css';
@@ -94,36 +106,111 @@ function ThreadList({
   onNew: () => void;
   onToggleRail: () => void;
 }) {
-  const [filter, setFilter] = useState<FleetAttentionFilter>('all');
+  const receipts = useOptionalReceipts();
+  const [filter, setFilter] = useState<FocusRailFilter>('all');
   const [search, setSearch] = useState('');
+  const [settledIds, setSettledIds] = useState<string[]>(() => readSettledThreadIds());
+  const [snoozedMap, setSnoozedMap] = useState<Record<string, number>>(() => readSnoozedThreads());
+  const lastUndoRef = useRef<{ settled: string[]; snoozed: Record<string, number> } | null>(null);
+
+  const settledSet = useMemo(() => new Set(settledIds), [settledIds]);
+  const isArchived = useCallback(
+    (id: string) => settledSet.has(id) || (snoozedMap[id] ?? 0) > Date.now(),
+    [settledSet, snoozedMap],
+  );
+
+  const applyTriageSnapshot = useCallback(
+    (nextSettled: string[], nextSnoozed: Record<string, number>, undoTitle?: string) => {
+      const prevSettled = settledIds;
+      const prevSnoozed = snoozedMap;
+      lastUndoRef.current = { settled: prevSettled, snoozed: prevSnoozed };
+      setSettledIds(nextSettled);
+      setSnoozedMap(nextSnoozed);
+      writeSettledThreadIds(nextSettled);
+      writeSnoozedThreads(nextSnoozed);
+      if (undoTitle && receipts) {
+        receipts.push({
+          tone: 'info',
+          title: undoTitle,
+          detail: 'Press Ctrl+Z or click Undo to restore.',
+          actionLabel: 'Undo',
+          onAction: () => {
+            setSettledIds(prevSettled);
+            setSnoozedMap(prevSnoozed);
+            writeSettledThreadIds(prevSettled);
+            writeSnoozedThreads(prevSnoozed);
+          },
+        });
+      }
+    },
+    [receipts, settledIds, snoozedMap],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') {
+        const target = event.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+          return;
+        }
+        const undo = lastUndoRef.current;
+        if (!undo) return;
+        event.preventDefault();
+        lastUndoRef.current = null;
+        setSettledIds(undo.settled);
+        setSnoozedMap(undo.snoozed);
+        writeSettledThreadIds(undo.settled);
+        writeSnoozedThreads(undo.snoozed);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const [mobileListOpen, setMobileListOpen] = useState(true);
+  const activeThreads = useMemo(() => threads.filter((t) => !isArchived(t.id)), [isArchived, threads]);
+  const settledThreads = useMemo(() => threads.filter((t) => isArchived(t.id)), [isArchived, threads]);
+
   const counts = useMemo(
     () =>
       summarizeFleetAttention(
-        threads.map(
+        activeThreads.map(
           (thread) => attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status }),
         ),
       ),
-    [attentionByThreadId, threads],
+    [activeThreads, attentionByThreadId],
   );
   const visibleThreads = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return threads.filter((thread) => {
-      const summary = attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
-      if (!matchesAttentionFilter(summary, filter)) return false;
+    const pool = filter === 'settled' ? settledThreads : activeThreads;
+    return pool.filter((thread) => {
+      if (filter !== 'settled') {
+        const summary = attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
+        if (!matchesAttentionFilter(summary, filter)) return false;
+      }
       if (!query) return true;
       const hay = `${thread.title} ${thread.projectName ?? ''} ${thread.cwd}`.toLowerCase();
       return hay.includes(query);
     });
-  }, [attentionByThreadId, filter, search, threads]);
+  }, [activeThreads, attentionByThreadId, filter, search, settledThreads]);
   const groups = useMemo(() => {
-    const byProject = new Map<string, FocusThread[]>();
+    const byRepo = new Map<
+      string,
+      { label: string; items: Array<{ thread: FocusThread; worktreeLabel: string | null }> }
+    >();
     for (const thread of visibleThreads) {
-      const key = thread.projectName ?? 'Other folders';
-      const list = byProject.get(key) ?? [];
-      list.push(thread);
-      byProject.set(key, list);
+      const info = resolveRepoGroup(thread);
+      const existing = byRepo.get(info.groupKey);
+      if (existing) {
+        existing.items.push({ thread, worktreeLabel: info.worktreeLabel });
+      } else {
+        byRepo.set(info.groupKey, {
+          label: info.repoLabel,
+          items: [{ thread, worktreeLabel: info.worktreeLabel }],
+        });
+      }
     }
-    return [...byProject.entries()];
+    return [...byRepo.values()];
   }, [visibleThreads]);
 
   if (collapsed) {
@@ -152,13 +239,26 @@ function ThreadList({
   }
 
   return (
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable session rail must be keyboard-reachable
-    <nav className={styles.threads} aria-label="Sessions" tabIndex={0}>
+    <nav
+      className={styles.threads}
+      data-mobile-collapsed={!mobileListOpen || undefined}
+      aria-label="Sessions"
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable session rail must be keyboard-reachable
+      tabIndex={0}
+    >
       <div className={styles.threadsTopRow}>
         <Button variant="secondary" onClick={onNew} aria-current={activeId === null ? 'page' : undefined}>
           <PixelIcon name="plus" size={12} />
           New session
         </Button>
+        <button
+          type="button"
+          className={styles.mobileThreadsToggle}
+          aria-expanded={mobileListOpen}
+          onClick={() => setMobileListOpen((open) => !open)}
+        >
+          Sessions ({threads.length}) {mobileListOpen ? '▴' : '▾'}
+        </button>
         <button
           type="button"
           className={styles.railCollapseButton}
@@ -198,6 +298,18 @@ function ThreadList({
                 </button>
               );
             })}
+            <button
+              type="button"
+              className={styles.triageFilter}
+              data-filter="settled"
+              aria-pressed={filter === 'settled'}
+              onClick={() => setFilter('settled')}
+            >
+              <span>Settled</span>
+              {settledThreads.length > 0 ? (
+                <span className={styles.triageFilterCount}>{settledThreads.length}</span>
+              ) : null}
+            </button>
           </div>
         </>
       ) : null}
@@ -212,7 +324,9 @@ function ThreadList({
           <p className={styles.quiet}>
             {search.trim()
               ? `No sessions match “${search.trim()}”.`
-              : `No ${ATTENTION_LABEL[filter === 'all' ? 'idle' : filter].toLowerCase()} sessions.`}
+              : filter === 'settled'
+                ? 'No settled or snoozed sessions.'
+                : `No ${ATTENTION_LABEL[filter === 'all' ? 'idle' : filter].toLowerCase()} sessions.`}
           </p>
           <button
             type="button"
@@ -226,15 +340,16 @@ function ThreadList({
           </button>
         </div>
       ) : null}
-      {groups.map(([project, list]) => (
-        <section key={project} aria-label={project}>
-          <h2 className={styles.threadGroup}>{project}</h2>
+      {groups.map((group) => (
+        <section key={group.label} aria-label={group.label}>
+          <h2 className={styles.threadGroup}>{group.label}</h2>
           <ul>
-            {list.map((thread) => {
+            {group.items.map(({ thread, worktreeLabel }) => {
               const attention =
                 attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
+              const archived = isArchived(thread.id);
               return (
-                <li key={thread.id}>
+                <li key={thread.id} className={styles.threadRowWrap}>
                   <button
                     type="button"
                     className={styles.thread}
@@ -251,20 +366,77 @@ function ThreadList({
                     />
                     <span className={styles.threadBody}>
                       <span className={styles.threadTitle}>{threadTitle(thread)}</span>
-                      {attention.state !== 'idle' ? (
-                        <span
-                          className={styles.threadAttentionBadge}
-                          data-state={attention.state}
-                          data-tone={attention.tone}
-                        >
-                          {attention.label}
+                      <span className={styles.threadSubRow}>
+                        {worktreeLabel ? <span className={styles.worktreeChip}>{worktreeLabel}</span> : null}
+                        {attention.state !== 'idle' ? (
+                          <span
+                            className={styles.threadAttentionBadge}
+                            data-state={attention.state}
+                            data-tone={attention.tone}
+                          >
+                            {attention.label}
+                          </span>
+                        ) : null}
+                        <span className={styles.threadMeta}>
+                          {thread.status === 'idle' ? relativeTime(thread.updatedAt) : STATUS_LABEL[thread.status]}
                         </span>
-                      ) : null}
-                    </span>
-                    <span className={styles.threadMeta}>
-                      {thread.status === 'idle' ? relativeTime(thread.updatedAt) : STATUS_LABEL[thread.status]}
+                      </span>
                     </span>
                   </button>
+                  <div className={styles.threadRowQuickActions}>
+                    {archived ? (
+                      <button
+                        type="button"
+                        className={styles.threadQuickActionBtn}
+                        aria-label={`Restore ${threadTitle(thread)}`}
+                        title="Restore to active sessions"
+                        onClick={() => {
+                          const nextSnoozed = { ...snoozedMap };
+                          delete nextSnoozed[thread.id];
+                          applyTriageSnapshot(
+                            settledIds.filter((id) => id !== thread.id),
+                            nextSnoozed,
+                            `Restored "${threadTitle(thread)}"`,
+                          );
+                        }}
+                      >
+                        Restore
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className={styles.threadQuickActionBtn}
+                          aria-label={`Settle ${threadTitle(thread)}`}
+                          title="Mark settled"
+                          onClick={() =>
+                            applyTriageSnapshot(
+                              [...settledIds, thread.id],
+                              snoozedMap,
+                              `Settled "${threadTitle(thread)}"`,
+                            )
+                          }
+                        >
+                          Settle
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.threadQuickActionBtn}
+                          aria-label={`Snooze ${threadTitle(thread)}`}
+                          title="Snooze for 2 hours"
+                          onClick={() =>
+                            applyTriageSnapshot(
+                              settledIds,
+                              { ...snoozedMap, [thread.id]: Date.now() + 2 * 60 * 60 * 1000 },
+                              `Snoozed "${threadTitle(thread)}" (2h)`,
+                            )
+                          }
+                        >
+                          Snooze
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </li>
               );
             })}
@@ -367,7 +539,7 @@ function Header({
               <button
                 type="button"
                 onClick={() => setRenaming(true)}
-                title={`${threadTitle(thread)} — Rename this session`}
+                title={`${threadTitle(thread)} - Rename this session`}
               >
                 {threadTitle(thread)}
               </button>
@@ -491,6 +663,7 @@ function Inspector({
   projectId,
   tab,
   onTabChange,
+  onDiffLayoutChange,
   onClose,
   teamworkSnapshot,
   teamworkLoading,
@@ -504,6 +677,7 @@ function Inspector({
   projectId?: string | null;
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
+  onDiffLayoutChange?: (layout: 'unified' | 'split') => void;
   onClose: () => void;
   teamworkSnapshot: TeamworkRunSnapshot | null;
   teamworkLoading: boolean;
@@ -619,7 +793,13 @@ function Inspector({
         }
       >
         {tab === 'changes' ? (
-          <SessionChanges key={thread.id} threadId={thread.id} threadCwd={thread.cwd} projectId={projectId} />
+          <SessionChanges
+            key={thread.id}
+            threadId={thread.id}
+            threadCwd={thread.cwd}
+            projectId={projectId}
+            onDiffLayoutChange={onDiffLayoutChange}
+          />
         ) : tab === 'teamwork' ? (
           <TeamworkPanel
             key={`${thread.id}:${teamworkSnapshot?.run.id ?? 'none'}`}
@@ -702,6 +882,7 @@ export default function FocusView() {
   const terminals = useTerminalSessions();
   const bridge = useFocusBridge();
   const [error, setError] = useState<string | null>(null);
+  const [diffLayout, setDiffLayout] = useState<'unified' | 'split'>('unified');
   // Beside the conversation on a wide window; an overlay you open on demand on a compact one.
   const [inspectorOpen, setInspectorOpen] = useState(() => window.matchMedia(WIDE_WINDOW).matches);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('changes');
@@ -965,6 +1146,7 @@ export default function FocusView() {
       data-rail={railCollapsed ? 'collapsed' : 'open'}
       data-inspector={active && inspectorOpen ? 'open' : 'closed'}
       data-preview={active && previewOpen ? 'open' : 'closed'}
+      data-diff-layout={active && inspectorOpen && inspectorTab === 'changes' ? diffLayout : 'unified'}
     >
       <ThreadList
         threads={threads}
@@ -1138,6 +1320,7 @@ export default function FocusView() {
           projectId={matchedProjectId}
           tab={inspectorTab}
           onTabChange={setInspectorTab}
+          onDiffLayoutChange={setDiffLayout}
           onClose={() => setInspectorOpen(false)}
           teamworkSnapshot={teamwork.snapshot}
           teamworkLoading={teamwork.isLoading}

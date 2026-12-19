@@ -211,7 +211,7 @@ export function acceptComposerAutocomplete(
   }
   const normalized = value.trim().replace(/\s+/g, " ")
   if (normalized === completion) {
-    // Already completed — let Enter fall through to submit.
+    // Already completed; let Enter fall through to submit.
     return undefined
   }
   return { value: completion, cursor: completion.length, submit: true }

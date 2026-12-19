@@ -21,7 +21,7 @@ export function formatReportedCacheUsage(cacheReadTokens: number, cacheCreationT
 
 /**
  * Provider-reported cache-read share of (input + cache read + cache write).
- * Not a dollar savings claim — only a fraction of reported counters.
+ * Not a dollar savings claim; only a fraction of reported counters.
  */
 export function formatReportedCacheHitRatio(
   inputTokens: number,
@@ -127,7 +127,7 @@ export function formatGlobalUsageSummary(summary: GlobalUsageSummary): string {
     lines.push(
       `Prompt cache (provider-reported): ${formatReportedCacheUsage(summary.cache_read_tokens ?? 0, summary.cache_creation_tokens ?? 0)}`,
     )
-    lines.push("Cache lines are raw counters — not a dollar savings claim.")
+    lines.push("Cache lines are raw counters (not a dollar savings claim).")
   } else {
     lines.push("Prompt cache: unavailable (provider omitted cache fields)")
   }
@@ -191,7 +191,7 @@ export function formatSessionUsageSummary(summary: SessionUsageSummary): string 
     if (ratio) {
       lines.push(`Cache-read share: ${ratio} (not USD saved).`)
     }
-    lines.push("Cache lines are raw counters — not a dollar savings claim.")
+    lines.push("Cache lines are raw counters (not a dollar savings claim).")
   } else {
     lines.push("Prompt cache: unavailable (provider omitted cache fields)")
   }

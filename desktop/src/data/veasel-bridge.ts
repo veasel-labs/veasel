@@ -4,7 +4,7 @@
  * Implements the copied Focus `FocusBridge` contract against the canonical
  * Veasel session API (`/v1/sessions`, `/v1/sessions/:id/messages`,
  * `/v1/sessions/:id/events`, `/v1/sessions/:id/cli-approvals`) so the GUI and the TUI share ONE
- * persistent session store — no duplicate engine (ADR-0001 decision 1).
+ * persistent session store - no duplicate engine (ADR-0001 decision 1).
  * The copied components under `gui/focus/` are unmodified; this adapter is
  * the new wiring layer beside them.
  *
@@ -144,7 +144,7 @@ export type EventStreamFactory = (url: string, onEvent: (type: string, data: str
 /**
  * Maps one canonical Veasel SSE event to a Focus live update. Deltas are
  * live-only (history still comes from readThread); unknown or heartbeat
- * events map to null — nothing is invented. Turn outcomes map from the
+ * events map to null - nothing is invented. Turn outcomes map from the
  * recorded status; cost stays null because the event stream never
  * reports it.
  */
@@ -772,6 +772,7 @@ function createVeaselRequest(baseUrl: string, fetchImpl?: FetchLike) {
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await doFetch(`${base}${path}`, {
       ...init,
+      credentials: init?.credentials ?? 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     });
     const payload = (await response.json().catch(() => ({}))) as Record<string, unknown> | null;
@@ -1254,10 +1255,16 @@ export function createVeaselFocusBridge(options: {
       });
     },
 
-    gitDiff(id: string, path: string, staged: boolean): Promise<FocusResult<FocusGitDiff>> {
+    gitDiff(
+      id: string,
+      path: string,
+      staged: boolean,
+      scope: 'working' | 'merge-base' = 'working',
+    ): Promise<FocusResult<FocusGitDiff>> {
+      const scopeParam = scope === 'merge-base' ? '&scope=merge-base' : '';
       return result(() =>
         request<FocusGitDiff>(
-          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/diff?path=${encodeURIComponent(path)}&staged=${staged}`,
+          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/diff?path=${encodeURIComponent(path)}&staged=${staged}${scopeParam}`,
         ),
       );
     },

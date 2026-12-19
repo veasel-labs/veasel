@@ -167,10 +167,10 @@ test("truncated installed CLI arguments cannot be approved", async () => {
       }
       throw new Error(`Missing ${text}`)
     }
-    await until("INPUT TRUNCATED — APPROVAL DISABLED")
+    await until("INPUT TRUNCATED - APPROVAL DISABLED")
     setup.mockInput.pressKey("a")
     await setup.renderOnce()
-    expect(setup.captureCharFrame()).toContain("INPUT TRUNCATED — APPROVAL DISABLED")
+    expect(setup.captureCharFrame()).toContain("INPUT TRUNCATED - APPROVAL DISABLED")
     expect(requests.some((request) => request.startsWith("POST "))).toBe(false)
   } finally { setup?.renderer.destroy(); server.stop(true) }
 })

@@ -7,7 +7,7 @@ export type SessionTab = {
   unread?: boolean
 }
 
-/** Spoken unread glyph — works without color (reduced-motion / a11y). */
+/** Spoken unread glyph; works without color (reduced-motion / a11y). */
 export const sessionTabUnreadMarker = "●"
 
 export function truncateTabTitle(title: string, max = 18): string {

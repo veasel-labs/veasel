@@ -30,7 +30,7 @@ export type ToastInput = Omit<ToastOptions, "duration"> & { duration?: number }
 
 export const defaultToastDurationMs = 5000
 
-/** Semantic border color per variant — aligns with status tokens in themes.ts. */
+/** Semantic border color per variant; aligns with status tokens in themes.ts. */
 export function toastBorderColor(variant: ToastVariant, colors: Theme = themes[defaultThemeId]): string {
   switch (variant) {
     case "success":

@@ -1,5 +1,5 @@
 // Formats the extractive workspace repository map for TUI display.
-// Sizes are measured UTF-8 bytes plus a bytes/4 token bound — never provider usage.
+// Sizes are measured UTF-8 bytes plus a bytes/4 token bound; never provider usage.
 
 export type WorkspaceRepositoryMap = {
   text: string

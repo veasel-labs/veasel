@@ -383,7 +383,7 @@ export function buildPaletteCommands(handlers: PaletteActionHandlers): PaletteCo
     {
       id: "veasel.pair.dialog",
       title: "Device pairing",
-      description: "Not available — see compatibility doc",
+      description: "Not available; see compatibility doc",
       group: "guide",
       keywords: ["pair", "device", "mobile", "qr"],
       run: () => handlers.showPair(),
@@ -477,7 +477,7 @@ export type LivePaletteHandlers = {
   quit: () => void
 }
 
-/** Live HTTP shell palette — subset wired to real session/settings actions. */
+/** Live HTTP shell palette: subset wired to real session/settings actions. */
 export function buildLivePaletteCommands(handlers: LivePaletteHandlers): PaletteCommand[] {
   return [
     {

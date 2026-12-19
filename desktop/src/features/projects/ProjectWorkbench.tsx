@@ -12,6 +12,12 @@ import {
   useProjectGitStatus,
   useProjectGitUnstage,
 } from '../../data/projects';
+import {
+  useProjectSharing,
+  useSharedFleets,
+  useUpdateProjectSharing,
+  type ProjectVisibility,
+} from '../../data/enterprise';
 import { useAttentionFeed, useFeedbackList, useProjectArtifacts, useProjectDetail } from '../../data/unified';
 import {
   type ArtifactKind,
@@ -39,6 +45,8 @@ import {
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { parseUnifiedDiff } from '../code/syntaxHighlight';
+import { buildSplitDiffRows } from '../focus/diffFileActions';
+import { computeWordDiffPair, type WordDiffSegment } from '../focus/diffWord';
 import CreativeView, { isPxlSourceFile } from '../creative/CreativeView';
 import SocialView from '../social/SocialView';
 import styles from './projects.module.css';
@@ -80,21 +88,252 @@ function previewMediaKind(mime: string, relPath: string): 'image' | 'video' | 'a
   return 'other';
 }
 
-function ColoredDiffViewer({ diff }: { diff: string }) {
-  const lines = useMemo(() => parseUnifiedDiff(diff), [diff]);
+function stripLinePrefix(text: string): string {
+  return text.startsWith('+') || text.startsWith('-') || text.startsWith(' ') ? text.slice(1) : text;
+}
+
+function renderDiffSegments(text: string, segments?: readonly WordDiffSegment[], kind?: 'added' | 'removed') {
+  if (!text) return ' ';
+  if (!segments || segments.length === 0 || !kind) return text;
+  const prefix = text.startsWith('+') || text.startsWith('-') || text.startsWith(' ') ? text.slice(0, 1) : '';
+  return (
+    <>
+      {prefix}
+      {segments.map((seg, i) =>
+        seg.emphasized ? (
+          <span key={i} className={styles.diffWordEmph} data-change={kind}>
+            {seg.text}
+          </span>
+        ) : (
+          seg.text
+        ),
+      )}
+    </>
+  );
+}
+
+function ColoredDiffViewer({ diff }: { diff: string; path?: string }) {
+  const [layout, setLayout] = useState<'unified' | 'split'>('unified');
+  const [wrapLines, setWrapLines] = useState(false);
+  const [hideWhitespace, setHideWhitespace] = useState(false);
+
+  const effectiveDiff = useMemo(() => {
+    if (!hideWhitespace) return diff;
+    const raw = diff.split('\n');
+    const out: string[] = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const a = raw[i] ?? '';
+      const b = raw[i + 1] ?? '';
+      if (
+        a.startsWith('-') &&
+        !a.startsWith('---') &&
+        b.startsWith('+') &&
+        !b.startsWith('+++') &&
+        stripLinePrefix(a).replace(/\s+/g, '') === stripLinePrefix(b).replace(/\s+/g, '')
+      ) {
+        out.push(` ${stripLinePrefix(b)}`);
+        i += 1;
+        continue;
+      }
+      out.push(a);
+    }
+    return out.join('\n');
+  }, [diff, hideWhitespace]);
+
+  const lines = useMemo(() => parseUnifiedDiff(effectiveDiff), [effectiveDiff]);
+  const splitRows = useMemo(() => buildSplitDiffRows(effectiveDiff), [effectiveDiff]);
+
+  const wordMap = useMemo(() => {
+    const map = new Map<number, { segments: readonly WordDiffSegment[]; kind: 'added' | 'removed' }>();
+    for (let i = 0; i < lines.length - 1; i += 1) {
+      const a = lines[i];
+      const b = lines[i + 1];
+      if (a?.kind === 'del' && b?.kind === 'add') {
+        const pair = computeWordDiffPair(stripLinePrefix(a.text), stripLinePrefix(b.text));
+        map.set(i, { segments: pair.removed, kind: 'removed' });
+        map.set(i + 1, { segments: pair.added, kind: 'added' });
+      }
+    }
+    return map;
+  }, [lines]);
+
   if (!diff.trim() || lines.length === 0) {
     return <pre className={styles.diffPre}>(no diff output)</pre>;
   }
+
   return (
-    <div className={styles.diffSurface} role="region" aria-label="Unified diff output">
-      {lines.map((line, index) => (
-        <div key={index} className={styles.diffLine} data-kind={line.kind}>
-          <span className={styles.diffLineNum}>{line.oldLine ?? ''}</span>
-          <span className={styles.diffLineNum}>{line.newLine ?? ''}</span>
-          <span className={styles.diffLineText}>{line.text || ' '}</span>
-        </div>
-      ))}
+    <div
+      className={styles.diffSurface}
+      data-wrap={wrapLines || undefined}
+      role="region"
+      aria-label="Unified diff output"
+    >
+      <div className={styles.diffControlsBar}>
+        <Button size="sm" variant="ghost" aria-pressed={layout === 'unified'} onClick={() => setLayout('unified')}>
+          Unified
+        </Button>
+        <Button size="sm" variant="ghost" aria-pressed={layout === 'split'} onClick={() => setLayout('split')}>
+          Split
+        </Button>
+        <Button size="sm" variant="ghost" aria-pressed={wrapLines} onClick={() => setWrapLines((w) => !w)}>
+          Wrap lines
+        </Button>
+        <Button size="sm" variant="ghost" aria-pressed={hideWhitespace} onClick={() => setHideWhitespace((w) => !w)}>
+          Hide whitespace
+        </Button>
+      </div>
+      {layout === 'split'
+        ? splitRows.map((row, idx) => {
+            if (row.kind === 'hunk') {
+              return (
+                <div key={`h-${idx}`} className={styles.diffLine} data-kind="hunk">
+                  <span className={styles.diffLineNum} />
+                  <span className={styles.diffLineNum} />
+                  <span className={styles.diffLineText}>{row.header}</span>
+                </div>
+              );
+            }
+            const pair =
+              row.left?.kind === 'removed' && row.right?.kind === 'added'
+                ? computeWordDiffPair(stripLinePrefix(row.left.text), stripLinePrefix(row.right.text))
+                : null;
+            return (
+              <div key={`r-${idx}`} className={styles.splitDiffRow}>
+                <div className={styles.splitDiffLine} data-kind={row.left?.kind === 'removed' ? 'del' : row.left?.kind}>
+                  <span className={styles.diffLineNum}>{row.left?.oldLine ?? ''}</span>
+                  <span className={styles.diffLineText}>
+                    {row.left ? renderDiffSegments(row.left.text, pair?.removed, 'removed') : ' '}
+                  </span>
+                </div>
+                <div className={styles.splitDiffLine} data-kind={row.right?.kind === 'added' ? 'add' : row.right?.kind}>
+                  <span className={styles.diffLineNum}>{row.right?.newLine ?? ''}</span>
+                  <span className={styles.diffLineText}>
+                    {row.right ? renderDiffSegments(row.right.text, pair?.added, 'added') : ' '}
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        : lines.map((line, index) => {
+            const word = wordMap.get(index);
+            return (
+              <div key={index} className={styles.diffLine} data-kind={line.kind}>
+                <span className={styles.diffLineNum}>{line.oldLine ?? ''}</span>
+                <span className={styles.diffLineNum}>{line.newLine ?? ''}</span>
+                <span className={styles.diffLineText}>{renderDiffSegments(line.text, word?.segments, word?.kind)}</span>
+              </div>
+            );
+          })}
     </div>
+  );
+}
+
+function ProjectSharingPanel({ projectId }: { projectId: string }) {
+  const { push: pushReceipt } = useReceipts();
+  const sharingQuery = useProjectSharing(projectId);
+  const fleetsQuery = useSharedFleets();
+  const updateSharing = useUpdateProjectSharing(projectId);
+  const current = sharingQuery.data?.sharing;
+  const [visibility, setVisibility] = useState<ProjectVisibility | null>(null);
+  const [teamIdsInput, setTeamIdsInput] = useState<string | null>(null);
+  const [userIdsInput, setUserIdsInput] = useState<string | null>(null);
+  const [defaultFleetId, setDefaultFleetId] = useState<string | null>(null);
+
+  const effectiveVis = visibility ?? current?.visibility ?? 'private';
+  const effectiveTeams = teamIdsInput ?? (current?.shared_team_ids ?? []).join(', ');
+  const effectiveUsers = userIdsInput ?? (current?.shared_user_ids ?? []).join(', ');
+  const effectiveFleet = defaultFleetId ?? current?.default_fleet_id ?? '';
+  const fleets = fleetsQuery.data?.fleets ?? [];
+
+  const handleSaveSharing = async () => {
+    try {
+      await updateSharing.mutateAsync({
+        visibility: effectiveVis,
+        shared_team_ids: effectiveTeams
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        shared_user_ids: effectiveUsers
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        default_fleet_id: effectiveFleet || undefined,
+      });
+      pushReceipt({
+        tone: 'ok',
+        title: 'Updated project sharing policy',
+        detail: `${projectId} (${effectiveVis})`,
+      });
+    } catch (err) {
+      pushReceipt({
+        tone: 'err',
+        title: 'Could not update project sharing',
+        detail: err instanceof Error ? err.message : 'Sharing API unavailable.',
+      });
+    }
+  };
+
+  return (
+    <Panel
+      title="Sharing & Access"
+      meta={current ? `${current.visibility} · org:${current.org_id || 'default'}` : 'Team & Org RBAC'}
+      actions={
+        <Button size="sm" variant="primary" busy={updateSharing.isPending} onClick={() => void handleSaveSharing()}>
+          Save Sharing
+        </Button>
+      }
+    >
+      <div className={styles.formGrid}>
+        <Field label="Access visibility">
+          {(control) => (
+            <Select
+              {...control}
+              value={effectiveVis}
+              onChange={(e) => setVisibility(e.target.value as ProjectVisibility)}
+            >
+              <option value="private">Private (owner &amp; explicit shares only)</option>
+              <option value="team">Team (shared teams only)</option>
+              <option value="org">Organization (all org members)</option>
+              <option value="public">Public</option>
+            </Select>
+          )}
+        </Field>
+        <Field label="Default shared fleet / squad">
+          {(control) => (
+            <Select {...control} value={effectiveFleet} onChange={(e) => setDefaultFleetId(e.target.value)}>
+              <option value="">None</option>
+              {fleets.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name} ({f.handoff_mode})
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        <Field label="Shared team IDs (csv)">
+          {(control) => (
+            <TextInput
+              {...control}
+              mono
+              value={effectiveTeams}
+              placeholder="team-platform, team-qa"
+              onChange={(e) => setTeamIdsInput(e.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Explicit user IDs / guests (csv)">
+          {(control) => (
+            <TextInput
+              {...control}
+              mono
+              value={effectiveUsers}
+              placeholder="usr_alice, usr_bob"
+              onChange={(e) => setUserIdsInput(e.target.value)}
+            />
+          )}
+        </Field>
+      </div>
+    </Panel>
   );
 }
 
@@ -156,6 +395,7 @@ export default function ProjectWorkbench() {
   const diffStaged =
     diffSelection.projectId === projectId && diffSelection.repo === selectedRepo ? diffSelection.staged : false;
 
+  const [diffCompareScope, setDiffCompareScope] = useState<'working' | 'merge-base'>('working');
   const [commitSelection, setCommitSelection] = useState<{ projectId: string; repo: string; hash: string }>({
     projectId,
     repo: '',
@@ -165,7 +405,7 @@ export default function ProjectWorkbench() {
     commitSelection.projectId === projectId && commitSelection.repo === selectedRepo ? commitSelection.hash : '';
 
   const gitStatusQuery = useProjectGitStatus(workspace, projectId, activeRepo, { enabled: repoCount > 0 });
-  const diffQuery = useProjectGitDiff(workspace, projectId, diffPath, diffStaged, activeRepo, {
+  const diffQuery = useProjectGitDiff(workspace, projectId, diffPath, diffStaged, activeRepo, diffCompareScope, {
     enabled: repoCount > 0,
   });
   const gitLogQuery = useProjectGitLog(workspace, projectId, activeRepo, 25, {
@@ -605,9 +845,11 @@ export default function ProjectWorkbench() {
             </Panel>
           </div>
 
+          <ProjectSharingPanel projectId={projectId} />
+
           <Panel
             title="Project Activity & Board"
-            meta={`${activityItems.length} recent event(s) · ${boardIssues.length} board issue(s)`}
+            meta={`${activityItems.length} recent ${activityItems.length === 1 ? 'event' : 'events'} · ${boardIssues.length} board ${boardIssues.length === 1 ? 'issue' : 'issues'}`}
             actions={
               <Button
                 size="sm"
@@ -863,6 +1105,19 @@ export default function ProjectWorkbench() {
               <Panel
                 title={selectedCommitHash ? 'Commit Diff Inspector' : 'Diff Inspector'}
                 meta={selectedCommitHash ? selectedCommitHash.slice(0, 12) : diffPath || 'Select a file or commit'}
+                actions={
+                  !selectedCommitHash && diffPath ? (
+                    <select
+                      aria-label="Engineering diff scope"
+                      className={styles.tabBtn}
+                      value={diffCompareScope}
+                      onChange={(e) => setDiffCompareScope(e.target.value as 'working' | 'merge-base')}
+                    >
+                      <option value="working">Working tree</option>
+                      <option value="merge-base">Merge base ({activeRepoSpec?.default_branch || 'main'})</option>
+                    </select>
+                  ) : undefined
+                }
               >
                 {selectedCommitHash ? (
                   gitShowQuery.isPending ? (
@@ -874,7 +1129,7 @@ export default function ProjectWorkbench() {
                       onRetry={() => void gitShowQuery.refetch()}
                     />
                   ) : (
-                    <ColoredDiffViewer diff={gitShowQuery.data?.diff || ''} />
+                    <ColoredDiffViewer diff={gitShowQuery.data?.diff || ''} path={selectedCommitHash} />
                   )
                 ) : diffPath ? (
                   diffQuery.isPending ? (
@@ -886,7 +1141,7 @@ export default function ProjectWorkbench() {
                       onRetry={() => void diffQuery.refetch()}
                     />
                   ) : (
-                    <ColoredDiffViewer diff={diffQuery.data?.diff || ''} />
+                    <ColoredDiffViewer diff={diffQuery.data?.diff || ''} path={diffPath} />
                   )
                 ) : (
                   <EmptyState title="Select a changed file or commit to inspect diff." />

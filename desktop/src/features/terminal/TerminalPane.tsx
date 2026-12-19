@@ -5,7 +5,9 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import { parseOsc7Path, type SessionMetadata } from '../../data/terminal';
-import { TERMINAL_OPTIONS } from '../../design/terminalTheme';
+import { getTerminalOptions } from '../../design/terminalTheme';
+import { useAppearance } from '../../design/theme';
+import { requestOpenCodeFile } from '../../shell/events';
 import type { PtyExitEvent, PtySessionInfo, PtyVtSnapshot } from '../../types/desktop-bridge';
 import { Button, ConfirmAction, StatusBadge } from '../../ui';
 import { sessionState } from './sessionState';
@@ -55,7 +57,9 @@ export function TerminalPane({
   onRestart: () => void;
 }) {
   const bridge = window.atk;
+  const { resolvedTheme } = useAppearance();
   const containerRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const onMetadataRef = useRef(onMetadata);
   onMetadataRef.current = onMetadata;
@@ -68,12 +72,51 @@ export function TerminalPane({
   useEffect(() => {
     const container = containerRef.current;
     if (!bridge || !container) return;
-    const term = new Terminal(TERMINAL_OPTIONS);
+    const term = new Terminal(getTerminalOptions());
+    termRef.current = term;
     const fit = new FitAddon();
     const searchAddon = new SearchAddon();
     term.loadAddon(fit);
     term.loadAddon(searchAddon);
     term.loadAddon(new WebLinksAddon());
+    const filePathLinkDisposable =
+      typeof term.registerLinkProvider === 'function'
+        ? term.registerLinkProvider({
+            provideLinks: (bufferLineNumber, callback) => {
+              const line = term.buffer.active.getLine(bufferLineNumber - 1);
+              if (!line) {
+                callback(undefined);
+                return;
+              }
+              const text = line.translateToString(true);
+              const regex =
+                /((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]+|[A-Za-z0-9_.-]+\.[A-Za-z0-9]+)(?::(\d+)(?::(\d+))?)?/g;
+              const links: Array<{
+                range: { start: { x: number; y: number }; end: { x: number; y: number } };
+                text: string;
+                activate: () => void;
+              }> = [];
+              let match: RegExpExecArray | null;
+              while ((match = regex.exec(text)) !== null) {
+                const filePath = match[1];
+                if (!filePath || filePath.startsWith('http')) continue;
+                const lineNum = match[2] ? Number.parseInt(match[2], 10) : undefined;
+                const colNum = match[3] ? Number.parseInt(match[3], 10) : undefined;
+                const startX = match.index + 1;
+                const endX = match.index + match[0].length;
+                links.push({
+                  range: {
+                    start: { x: startX, y: bufferLineNumber },
+                    end: { x: endX, y: bufferLineNumber },
+                  },
+                  text: match[0],
+                  activate: () => requestOpenCodeFile({ path: filePath, line: lineNum, col: colNum }),
+                });
+              }
+              callback(links.length > 0 ? links : undefined);
+            },
+          })
+        : null;
     term.open(container);
     fit.fit();
     term.focus();
@@ -189,6 +232,8 @@ export function TerminalPane({
 
     return () => {
       disposed = true;
+      termRef.current = null;
+      filePathLinkDisposable?.dispose();
       observer.disconnect();
       for (const h of suppressedHandlers) h.dispose();
       onTitle.dispose();
@@ -200,6 +245,11 @@ export function TerminalPane({
       term.dispose();
     };
   }, [bridge, session.id]);
+
+  useEffect(() => {
+    if (!termRef.current?.options) return;
+    termRef.current.options.theme = getTerminalOptions().theme;
+  }, [resolvedTheme]);
 
   useEffect(() => {
     if (search) searchAddonRef.current?.findNext(search);

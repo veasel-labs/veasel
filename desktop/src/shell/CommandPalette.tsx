@@ -6,6 +6,8 @@ import { threadTitle } from '../features/focus/labels';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import { useBackend } from '../data/backend';
 import { toggleAssistantDrawer } from '../data/assistant';
+import { useRunnerNodes, useSharedFleets } from '../data/enterprise';
+import { useFocusBridge } from '../data/focus';
 import { useProjects } from '../data/projects';
 import { useEnabledStudioSurfaces } from '../data/studios';
 import { requestOpenTeamwork } from '../data/teamwork';
@@ -13,11 +15,14 @@ import { useTerminalSessions } from '../data/terminal';
 import {
   getChatWidth,
   getContrastMode,
+  getDensity,
   getDiffColorScheme,
   getNotificationSound,
   nextChatWidth,
+  nextDensity,
   setChatWidth,
   setContrastMode,
+  setDensity,
   setDiffColorScheme,
   setNotificationSound,
   setThemePreference,
@@ -39,7 +44,7 @@ import {
   type PaletteCommand,
 } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
-import { requestOpenCodeQuickOpen, toggleFocusRail } from './events';
+import { requestOpenCodeFile, requestOpenCodeQuickOpen, toggleFocusRail } from './events';
 import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
 
@@ -107,10 +112,90 @@ function CommandPaletteStudioSurfaces({
   return null;
 }
 
+function CommandPaletteEnterprise({
+  open,
+  onChange,
+}: {
+  open: boolean;
+  onChange: (commands: readonly PaletteCommand[]) => void;
+}) {
+  const fleetsQuery = useSharedFleets(undefined, { enabled: open });
+  const nodesQuery = useRunnerNodes(undefined, { enabled: open });
+
+  useEffect(() => {
+    const items: PaletteCommand[] = [];
+    for (const fleet of fleetsQuery.data?.fleets ?? []) {
+      items.push({
+        id: `fleet:${fleet.id}`,
+        group: 'Fleet',
+        title: `Fleet: ${fleet.name}`,
+        hint: `${fleet.handoff_mode} · ${fleet.members.length} member(s) · ${fleet.visibility}`,
+        keywords: ['fleet', 'squad', fleet.slug, fleet.description],
+        action: { type: 'launch-fleet', fleetId: fleet.id },
+      });
+    }
+    for (const node of nodesQuery.data?.nodes ?? []) {
+      items.push({
+        id: `node:${node.id}`,
+        group: 'Fleet',
+        title: `Node: ${node.name}`,
+        hint: `${node.status} · ${node.os}/${node.arch} · ${node.active_runs}/${node.max_concurrent_runs} runs`,
+        keywords: ['node', 'runner', node.hostname, ...(node.labels ?? [])],
+        action: { type: 'inspect-node', nodeId: node.id },
+      });
+    }
+    onChange(items);
+  }, [fleetsQuery.data?.fleets, nodesQuery.data?.nodes, onChange]);
+
+  return null;
+}
+
+function CommandPaletteFiles({
+  threadId,
+  open,
+  onChange,
+}: {
+  threadId: string | undefined;
+  open: boolean;
+  onChange: (commands: readonly PaletteCommand[]) => void;
+}) {
+  const bridge = useFocusBridge();
+  useEffect(() => {
+    if (!open || !threadId || typeof bridge?.listWorkspaceFiles !== 'function') {
+      onChange([]);
+      return;
+    }
+    let cancelled = false;
+    void bridge
+      .listWorkspaceFiles(threadId)
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        const cmds: PaletteCommand[] = res.value.slice(0, 120).map((filePath) => ({
+          id: `file:${filePath}`,
+          group: 'Files',
+          title: filePath,
+          hint: 'Open in Code Workbench',
+          keywords: ['file', ...filePath.split('/')],
+          action: { type: 'open-file', path: filePath },
+        }));
+        onChange(cmds);
+      })
+      .catch(() => {
+        if (!cancelled) onChange([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, onChange, open, threadId]);
+  return null;
+}
+
 const MODE_TABS: ReadonlyArray<{ id: CommandMode; label: string; prefix?: string }> = [
   { id: 'all', label: 'All' },
   { id: 'actions', label: 'Actions', prefix: '>' },
   { id: 'threads', label: 'Threads', prefix: '#' },
+  { id: 'files', label: 'Files', prefix: '/' },
+  { id: 'fleets', label: 'Fleets', prefix: '@' },
 ];
 
 /**
@@ -125,6 +210,8 @@ export function CommandPalette() {
   const [shortcuts, setShortcuts] = useState(false);
   const [frecency, setFrecency] = useState<FrecencyMap>({});
   const [projectCommands, setProjectCommands] = useState<readonly PaletteCommand[]>([]);
+  const [enterpriseCommands, setEnterpriseCommands] = useState<readonly PaletteCommand[]>([]);
+  const [fileCommands, setFileCommands] = useState<readonly PaletteCommand[]>([]);
   const [studioSurfaces, setStudioSurfaces] = useState({ creativeEnabled: false, socialEnabled: false });
   const inputRef = useRef<HTMLInputElement>(null);
   const restartCancelRef = useRef<HTMLButtonElement>(null);
@@ -226,8 +313,8 @@ export function CommandPalette() {
   }, [studioSurfaces]);
 
   const catalog = useMemo(
-    () => [...visiblePaletteCommands, ...sessionCommands, ...projectCommands],
-    [projectCommands, sessionCommands, visiblePaletteCommands],
+    () => [...visiblePaletteCommands, ...sessionCommands, ...fileCommands, ...enterpriseCommands, ...projectCommands],
+    [enterpriseCommands, fileCommands, projectCommands, sessionCommands, visiblePaletteCommands],
   );
   const parsedQuery = useMemo(() => parsePaletteQuery(query, mode), [mode, query]);
   const matches = useMemo(() => filterCommands(catalog, query, { mode, frecency }), [catalog, frecency, mode, query]);
@@ -240,7 +327,7 @@ export function CommandPalette() {
   const handleSelectMode = (nextMode: CommandMode) => {
     setMode(nextMode);
     const trimmed = query.trimStart();
-    if (trimmed.startsWith('>') || trimmed.startsWith('#')) {
+    if (trimmed.startsWith('>') || trimmed.startsWith('#') || trimmed.startsWith('/') || trimmed.startsWith('@')) {
       setQuery(trimmed.slice(1).trimStart());
     }
     inputRef.current?.focus();
@@ -270,6 +357,14 @@ export function CommandPalette() {
         navigate(href('/code'));
         requestOpenCodeQuickOpen();
         return;
+      case 'open-file':
+        navigate(href('/code', { file: action.path }));
+        requestOpenCodeFile({ path: action.path });
+        return;
+      case 'launch-fleet':
+      case 'inspect-node':
+        navigate(href('/mission-control', { tab: 'sharing' }));
+        return;
       case 'toggle-assistant':
         toggleAssistantDrawer();
         return;
@@ -278,6 +373,9 @@ export function CommandPalette() {
         return;
       case 'cycle-chat-width':
         setChatWidth(nextChatWidth(getChatWidth()));
+        return;
+      case 'toggle-density':
+        setDensity(nextDensity(getDensity()));
         return;
       case 'toggle-diff-scheme':
         setDiffColorScheme(getDiffColorScheme() === 'blue-orange' ? 'default' : 'blue-orange');
@@ -353,6 +451,8 @@ export function CommandPalette() {
         <>
           <CommandPaletteProjects workspace={context.workspace} open={open} onChange={setProjectCommands} />
           <CommandPaletteStudioSurfaces workspace={context.workspace} onChange={setStudioSurfaces} />
+          <CommandPaletteEnterprise open={open} onChange={setEnterpriseCommands} />
+          <CommandPaletteFiles threadId={fleet.items[0]?.thread.id} open={open} onChange={setFileCommands} />
         </>
       ) : null}
       <Dialog
@@ -362,7 +462,7 @@ export function CommandPalette() {
         description={
           shortcuts
             ? 'Global chords, g-navigation sequences, and workbench shortcuts.'
-            : 'Jump to a destination, thread, or action. Prefix with > for actions or # for threads.'
+            : 'Jump to a destination, thread, file, or fleet. Prefix with > actions, # threads, / files, or @ fleets.'
         }
         initialFocus={inputRef}
         size="wide"
@@ -374,7 +474,8 @@ export function CommandPalette() {
           ) : (
             <p className={styles.paletteHint}>
               <Kbd keys={['↑']} /> <Kbd keys={['↓']} /> move · <Kbd keys={['Enter']} /> run · <Kbd keys={['>']} />{' '}
-              actions · <Kbd keys={['#']} /> threads · <Kbd keys={['Esc']} /> close
+              actions · <Kbd keys={['#']} /> threads · <Kbd keys={['/']} /> files · <Kbd keys={['@']} /> fleets ·{' '}
+              <Kbd keys={['Esc']} /> close
             </p>
           )
         }
@@ -456,7 +557,7 @@ export function CommandPalette() {
                   run(active);
                 }
               }}
-              placeholder="Filter commands, > actions, or # threads…"
+              placeholder="Filter commands, > actions, # threads, / files, or @ fleets…"
               aria-label="Filter commands"
               aria-controls="command-palette-list"
               aria-activedescendant={active ? `command-${active.id}` : undefined}

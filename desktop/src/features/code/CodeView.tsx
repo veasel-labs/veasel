@@ -33,6 +33,7 @@ import {
 } from './codeApi';
 import { BrowserPreviewPane } from './BrowserPreviewPane';
 import { CodeEditorSurface, GitDiffSurface } from './CodeEditorSurface';
+import { MarkdownPreviewCard } from '../focus/MarkdownPreviewCard';
 import { applyReverseHunkToText, HunkStagingPanel, type UnifiedDiffHunk } from './HunkStagingPanel';
 import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge, type FileTreeNode } from './fileTree';
 import styles from './code.module.css';
@@ -148,6 +149,8 @@ export default function CodeView() {
 
   const requestedSession = searchParams.get('session') ?? searchParams.get('thread');
   const requestedFile = searchParams.get('file');
+  const requestedLine = searchParams.get('line');
+  const requestedCol = searchParams.get('col');
   const requestedProject = searchParams.get('project');
   const requestedPreviewPng = searchParams.get('preview');
   const autoOpenedFileRef = useRef<string | null>(null);
@@ -216,9 +219,11 @@ export default function CodeView() {
 
   // Quick-open (Ctrl+P)
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [quickOpenTab, setQuickOpenTab] = useState<'files' | 'search' | 'commands'>('files');
   const [quickOpenQuery, setQuickOpenQuery] = useState('');
   const [quickOpenIndex, setQuickOpenIndex] = useState(0);
   const quickOpenInputRef = useRef<HTMLInputElement | null>(null);
+  const [mdPreviewOpen, setMdPreviewOpen] = useState(false);
 
   // Bottom drawer (Terminal / Diagnostics / Extensions)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -352,14 +357,22 @@ export default function CodeView() {
 
   useEffect(() => {
     if (!requestedFile || !selectedSessionId) return;
-    if (autoOpenedFileRef.current === `${selectedSessionId}:${requestedFile}`) return;
-    autoOpenedFileRef.current = `${selectedSessionId}:${requestedFile}`;
-    void openFile(requestedFile);
-  }, [openFile, requestedFile, selectedSessionId]);
+    const key = `${selectedSessionId}:${requestedFile}:${requestedLine ?? ''}:${requestedCol ?? ''}`;
+    if (autoOpenedFileRef.current === key) return;
+    autoOpenedFileRef.current = key;
+    void openFile(requestedFile).then(() => {
+      if (requestedLine) {
+        const lineNum = Math.max(1, Number.parseInt(requestedLine, 10) || 1);
+        const colNum = Math.max(1, Number.parseInt(requestedCol ?? '1', 10) || 1);
+        setCursor({ line: lineNum, col: colNum });
+      }
+    });
+  }, [openFile, requestedCol, requestedFile, requestedLine, selectedSessionId]);
 
   const activeTabDirty = Boolean(activeTab && !activeTab.loading && activeTab.content !== activeTab.savedContent);
   const activeTabGitChange = activeTab ? changesByPath.get(activeTab.path) : undefined;
   const activeLanguage = activeTab ? detectLanguage(activeTab.path) : 'Plain Text';
+  const isActiveMarkdown = Boolean(activeTab && /\.(?:md|mdx)$/i.test(activeTab.path));
   const isPxlScript = Boolean((activeTab?.path ?? requestedFile ?? '').toLowerCase().endsWith('.px.js'));
   const pxlPreviewSrc = useMemo(() => {
     if (!isPxlScript || !client || !requestedProject || !requestedPreviewPng) return null;
@@ -706,6 +719,51 @@ export default function CodeView() {
 
   const quickOpenMatches = useMemo(() => filterQuickOpenFiles(files, quickOpenQuery, 50), [files, quickOpenQuery]);
 
+  const quickOpenSearchMatches = useMemo(() => {
+    const q = quickOpenQuery.trim().toLowerCase();
+    const results: Array<{ path: string; line: number; preview: string }> = [];
+    for (const tab of tabs) {
+      if (tab.loading || tab.error) continue;
+      const lines = tab.content.split('\n');
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i] ?? '';
+        if (!q || line.toLowerCase().includes(q)) {
+          results.push({ path: tab.path, line: i + 1, preview: line.trim() || '(blank line)' });
+          if (results.length >= 40) return results;
+        }
+      }
+    }
+    if (results.length === 0) {
+      for (const f of filterQuickOpenFiles(files, quickOpenQuery, 20)) {
+        results.push({ path: f.path, line: 1, preview: `Open ${f.path}` });
+      }
+    }
+    return results;
+  }, [files, quickOpenQuery, tabs]);
+
+  const quickOpenCommands = useMemo(() => {
+    const all = [
+      { id: 'save', label: 'Save active buffer', hint: 'Ctrl+S', run: () => void handleSave() },
+      { id: 'diff', label: 'Toggle Git Diff view', hint: 'Diff / Editor', run: () => setDiffMode((m) => !m) },
+      { id: 'pty', label: 'Toggle Integrated PTY', hint: 'Ctrl+Shift+T', run: () => setPtyMode((m) => !m) },
+      { id: 'preview', label: 'Toggle Browser Preview', hint: 'Split preview', run: () => setPreviewOpen((m) => !m) },
+      {
+        id: 'drawer',
+        label: 'Toggle Diagnostics / Terminal Drawer',
+        hint: 'Ctrl+`',
+        run: () => setDrawerOpen((m) => !m),
+      },
+      {
+        id: 'refresh',
+        label: 'Refresh workspace files & git status',
+        hint: 'Explorer',
+        run: () => selectedSessionId && void loadWorkspace(selectedSessionId),
+      },
+    ];
+    const q = quickOpenQuery.trim().toLowerCase();
+    return q ? all.filter((c) => `${c.label} ${c.hint}`.toLowerCase().includes(q)) : all;
+  }, [handleSave, loadWorkspace, quickOpenQuery, selectedSessionId]);
+
   const toggleDir = useCallback((dirPath: string) => {
     setExpandedDirs((prev) => {
       const next = new Set(prev);
@@ -880,7 +938,7 @@ export default function CodeView() {
             ) : treeNodes.length === 0 ? (
               <p className={styles.explorerEmpty}>
                 {explorerMode === 'changed'
-                  ? 'Working tree is clean — no modified Git files.'
+                  ? 'Working tree is clean - no modified Git files.'
                   : 'No matching files in this workspace.'}
               </p>
             ) : (
@@ -952,6 +1010,16 @@ export default function CodeView() {
               </span>
               <div className={styles.toolbarActions}>
                 <StatusBadge tone="idle" label={activeLanguage} />
+                {isActiveMarkdown && !diffMode ? (
+                  <Button
+                    size="sm"
+                    variant={mdPreviewOpen ? 'primary' : 'ghost'}
+                    aria-pressed={mdPreviewOpen}
+                    onClick={() => setMdPreviewOpen((v) => !v)}
+                  >
+                    {mdPreviewOpen ? 'Editor' : 'Preview'}
+                  </Button>
+                ) : null}
                 {activeTabGitChange ? (
                   <>
                     <Button
@@ -1032,7 +1100,7 @@ export default function CodeView() {
                 }}
               >
                 <div>
-                  <strong>PXL Pixel-Art Script</strong> — opened safely in Code (never auto-executed). Edit sprites and
+                  <strong>PXL Pixel-Art Script</strong> - opened safely in Code (never auto-executed). Edit sprites and
                   inspect companion PNG renders without launching `.px.js` directly.
                 </div>
                 {pxlPreviewSrc ? (
@@ -1100,6 +1168,10 @@ export default function CodeView() {
                   error={diffState?.error}
                 />
               )
+            ) : isActiveMarkdown && mdPreviewOpen ? (
+              <div style={{ padding: 'var(--space-4)', overflow: 'auto', flex: 1 }}>
+                <MarkdownPreviewCard path={activeTab.path} source={activeTab.content} />
+              </div>
             ) : (
               <CodeEditorSurface
                 path={activeTab.path}
@@ -1385,7 +1457,7 @@ export default function CodeView() {
                       <p className={styles.explorerEmpty}>
                         {capabilities.lsp
                           ? 'No diagnostics reported by /v1/lsp/diagnostics.'
-                          : 'No workbench errors. Backend LSP (/v1/lsp/*) is not active on this server yet — diagnostics will populate automatically when enabled.'}
+                          : 'No workbench errors. Backend LSP (/v1/lsp/*) is not active on this server yet - diagnostics will populate automatically when enabled.'}
                       </p>
                     ) : null}
                   </div>
@@ -1452,29 +1524,69 @@ export default function CodeView() {
             onClick={() => setQuickOpenVisible(false)}
           />
           <div className={styles.quickOpenDialog}>
+            <div className={styles.quickOpenTabs} role="tablist" aria-label="Quick Open mode">
+              {(['files', 'search', 'commands'] as const).map((tabKey) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  role="tab"
+                  aria-selected={quickOpenTab === tabKey}
+                  className={styles.quickOpenTab}
+                  data-active={quickOpenTab === tabKey}
+                  onClick={() => {
+                    setQuickOpenTab(tabKey);
+                    setQuickOpenIndex(0);
+                    quickOpenInputRef.current?.focus();
+                  }}
+                >
+                  {tabKey === 'files' ? 'Files' : tabKey === 'search' ? 'Search' : 'Commands'}
+                </button>
+              ))}
+            </div>
             <input
               ref={quickOpenInputRef}
               type="text"
               className={styles.quickOpenInput}
               aria-label="Search workspace files by name or path"
-              placeholder="Type a file name or path to open…"
+              placeholder={
+                quickOpenTab === 'files'
+                  ? 'Type a file name or path to open…'
+                  : quickOpenTab === 'search'
+                    ? 'Search open buffers and workspace paths…'
+                    : 'Filter workbench commands…'
+              }
               value={quickOpenQuery}
               onChange={(e) => {
                 setQuickOpenQuery(e.target.value);
                 setQuickOpenIndex(0);
               }}
               onKeyDown={(e) => {
+                const listLen =
+                  quickOpenTab === 'files'
+                    ? quickOpenMatches.length
+                    : quickOpenTab === 'search'
+                      ? quickOpenSearchMatches.length
+                      : quickOpenCommands.length;
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
-                  setQuickOpenIndex((i) => Math.min(i + 1, Math.max(0, quickOpenMatches.length - 1)));
+                  setQuickOpenIndex((i) => Math.min(i + 1, Math.max(0, listLen - 1)));
                 } else if (e.key === 'ArrowUp') {
                   e.preventDefault();
                   setQuickOpenIndex((i) => Math.max(0, i - 1));
-                } else if (e.key === 'Enter' && quickOpenMatches[quickOpenIndex]) {
+                } else if (e.key === 'Enter') {
                   e.preventDefault();
-                  const chosen = quickOpenMatches[quickOpenIndex];
-                  setQuickOpenVisible(false);
-                  void openFile(chosen.path);
+                  if (quickOpenTab === 'files' && quickOpenMatches[quickOpenIndex]) {
+                    const chosen = quickOpenMatches[quickOpenIndex];
+                    setQuickOpenVisible(false);
+                    void openFile(chosen.path);
+                  } else if (quickOpenTab === 'search' && quickOpenSearchMatches[quickOpenIndex]) {
+                    const chosen = quickOpenSearchMatches[quickOpenIndex];
+                    setQuickOpenVisible(false);
+                    void openFile(chosen.path).then(() => setCursor({ line: chosen.line, col: 1 }));
+                  } else if (quickOpenTab === 'commands' && quickOpenCommands[quickOpenIndex]) {
+                    setQuickOpenVisible(false);
+                    quickOpenCommands[quickOpenIndex].run();
+                  }
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   setQuickOpenVisible(false);
@@ -1482,14 +1594,46 @@ export default function CodeView() {
               }}
             />
             <div className={styles.quickOpenList} role="listbox" aria-label="Matching workspace files">
-              {quickOpenMatches.length === 0 ? (
-                <p className={styles.explorerEmpty}>No files match &ldquo;{quickOpenQuery}&rdquo;.</p>
-              ) : (
-                quickOpenMatches.map((match, idx) => {
-                  const badge = gitStatusBadge(changesByPath.get(match.path));
-                  return (
+              {quickOpenTab === 'files' ? (
+                quickOpenMatches.length === 0 ? (
+                  <p className={styles.explorerEmpty}>No files match &ldquo;{quickOpenQuery}&rdquo;.</p>
+                ) : (
+                  quickOpenMatches.map((match, idx) => {
+                    const badge = gitStatusBadge(changesByPath.get(match.path));
+                    return (
+                      <button
+                        key={match.path}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === quickOpenIndex}
+                        className={styles.quickOpenItem}
+                        data-selected={idx === quickOpenIndex}
+                        onMouseEnter={() => setQuickOpenIndex(idx)}
+                        onClick={() => {
+                          setQuickOpenVisible(false);
+                          void openFile(match.path);
+                        }}
+                      >
+                        <span>{match.name}</span>
+                        <span className={styles.quickOpenDir}>
+                          {match.dir || '.'}{' '}
+                          {badge ? (
+                            <span className={styles.gitBadge} data-status={badge}>
+                              {badge}
+                            </span>
+                          ) : null}
+                        </span>
+                      </button>
+                    );
+                  })
+                )
+              ) : quickOpenTab === 'search' ? (
+                quickOpenSearchMatches.length === 0 ? (
+                  <p className={styles.explorerEmpty}>No matching lines or files.</p>
+                ) : (
+                  quickOpenSearchMatches.map((hit, idx) => (
                     <button
-                      key={match.path}
+                      key={`${hit.path}:${hit.line}:${idx}`}
                       type="button"
                       role="option"
                       aria-selected={idx === quickOpenIndex}
@@ -1498,21 +1642,37 @@ export default function CodeView() {
                       onMouseEnter={() => setQuickOpenIndex(idx)}
                       onClick={() => {
                         setQuickOpenVisible(false);
-                        void openFile(match.path);
+                        void openFile(hit.path).then(() => setCursor({ line: hit.line, col: 1 }));
                       }}
                     >
-                      <span>{match.name}</span>
+                      <span>{hit.preview}</span>
                       <span className={styles.quickOpenDir}>
-                        {match.dir || '.'}{' '}
-                        {badge ? (
-                          <span className={styles.gitBadge} data-status={badge}>
-                            {badge}
-                          </span>
-                        ) : null}
+                        {hit.path}:{hit.line}
                       </span>
                     </button>
-                  );
-                })
+                  ))
+                )
+              ) : quickOpenCommands.length === 0 ? (
+                <p className={styles.explorerEmpty}>No commands match.</p>
+              ) : (
+                quickOpenCommands.map((cmd, idx) => (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === quickOpenIndex}
+                    className={styles.quickOpenItem}
+                    data-selected={idx === quickOpenIndex}
+                    onMouseEnter={() => setQuickOpenIndex(idx)}
+                    onClick={() => {
+                      setQuickOpenVisible(false);
+                      cmd.run();
+                    }}
+                  >
+                    <span>{cmd.label}</span>
+                    <span className={styles.quickOpenDir}>{cmd.hint}</span>
+                  </button>
+                ))
               )}
             </div>
           </div>

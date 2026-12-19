@@ -283,7 +283,7 @@ export function NewSession({
               value={selectValue}
               onChange={(event) => setProject(event.target.value || AUTO_CONTEXT_VALUE)}
             >
-              <option value={AUTO_CONTEXT_VALUE}>✦ Auto — Veasel decides</option>
+              <option value={AUTO_CONTEXT_VALUE}>✦ Auto - Veasel decides</option>
               {selectableProjects.map((entry) => {
                 const repoCount = entry.repositories?.length ?? 0;
                 const suffix = repoCount > 1 ? ` (${repoCount} repos)` : '';

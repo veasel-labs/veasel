@@ -144,7 +144,7 @@ export function sharedPathFrecencyStore(): PathFrecencyStore {
   return sharedStore
 }
 
-/** Test helper — reset the process singleton. */
+/** Test helper: reset the process singleton. */
 export function resetSharedPathFrecencyStoreForTests(): void {
   sharedStore = undefined
 }

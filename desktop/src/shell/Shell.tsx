@@ -7,13 +7,23 @@ import {
   TOGGLE_ASSISTANT_DRAWER_EVENT,
 } from '../data/assistant';
 import { useBackend, useHealth } from '../data/backend';
+import { useOrganizations, useRunnerNodes } from '../data/enterprise';
 import { FocusProvider, useFocusOperations } from '../data/focus';
 import { LiveProvider } from '../data/live';
 import { useProjects } from '../data/projects';
 import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
-import { getChatWidth, nextChatWidth, setChatWidth, setThemePreference, useAppearance } from '../design/theme';
+import {
+  getChatWidth,
+  getDensity,
+  nextChatWidth,
+  nextDensity,
+  setChatWidth,
+  setDensity,
+  setThemePreference,
+  useAppearance,
+} from '../design/theme';
 import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDrawer';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
@@ -29,8 +39,9 @@ import {
 import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { CHORD_DESTINATIONS } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
-import { selectFocusThreadIndex, toggleFocusRail } from './events';
+import { OPEN_CODE_FILE_EVENT, selectFocusThreadIndex, toggleFocusRail, type OpenCodeFileDetail } from './events';
 import { HOME_PATH } from './home';
+import { SelfHostedAuthGate } from './SelfHostedAuthGate';
 import styles from './shell.module.css';
 import { ThreadNotifications } from './ThreadNotifications';
 import { useSessionContext } from './useSessionContext';
@@ -133,6 +144,29 @@ function TopBarProjectSwitcher({
   );
 }
 
+function TopBarEnterpriseChip({ onOpenSharing }: { onOpenSharing: () => void }) {
+  const orgsQuery = useOrganizations();
+  const nodesQuery = useRunnerNodes();
+  const orgs = orgsQuery.data?.orgs ?? [];
+  const nodes = nodesQuery.data?.nodes ?? [];
+  if (orgs.length === 0 && nodes.length === 0) return null;
+  const orgLabel = orgs[0]?.name || orgs[0]?.slug || '';
+  const onlineNodes = nodes.filter((n) => n.status === 'online' || n.status === 'busy').length;
+  const nodeLabel = nodes.length > 0 ? `${onlineNodes}/${nodes.length} nodes` : '';
+  return (
+    <button
+      type="button"
+      className={styles.enterpriseChip}
+      onClick={onOpenSharing}
+      title="Open Organization, Shared Fleets & Runner Nodes"
+    >
+      {orgLabel ? <span className={styles.enterpriseChipOrg}>{orgLabel}</span> : null}
+      {orgLabel && nodeLabel ? <span className={styles.contextPillSep}>·</span> : null}
+      {nodeLabel ? <span className={styles.enterpriseChipNodes}>{nodeLabel}</span> : null}
+    </button>
+  );
+}
+
 function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; onToggleAssistant: () => void }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -199,6 +233,9 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
             selectedProject={context.project ?? ''}
             onSelect={handleProjectSelect}
           />
+        ) : null}
+        {queryClient ? (
+          <TopBarEnterpriseChip onOpenSharing={() => navigate(href('/mission-control', { tab: 'sharing' }))} />
         ) : null}
       </div>
 
@@ -322,7 +359,7 @@ function LeftRail() {
               <Link
                 to={href(destination.path)}
                 className={`${styles.railLink}${isActive ? ' active' : ''}`}
-                aria-label={`${destination.label} — ${destination.question}`}
+                aria-label={`${destination.label} - ${destination.question}`}
                 data-tooltip={destination.label}
                 aria-current={isActive ? 'page' : undefined}
               >
@@ -526,7 +563,7 @@ function ShellFrame() {
       const modalOpen = hasOpenModal();
       const inFocusComposer = targetEl?.id === 'focus-composer' || targetEl?.id === 'focus-start-task';
 
-      // Global Veasel Assistant drawer toggle (Ctrl+Shift+A) — allowed when #focus-composer is auto-focused
+      // Global Veasel Assistant drawer toggle (Ctrl+Shift+A) - allowed when #focus-composer is auto-focused
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
         if (modalOpen || (inEditable && !inFocusComposer)) return;
         event.preventDefault();
@@ -560,7 +597,20 @@ function ShellFrame() {
         }
       }
 
-      // Cycle Focus reading width (Alt+Shift+W) — distinct from Alt+W & Ctrl+Shift+W
+      // Toggle density (Alt+Shift+D)
+      if (
+        event.altKey &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key.toLowerCase() === 'd' || event.code === 'KeyD')
+      ) {
+        event.preventDefault();
+        setDensity(nextDensity(getDensity()));
+        return;
+      }
+
+      // Cycle Focus reading width (Alt+Shift+W) - distinct from Alt+W & Ctrl+Shift+W
       if (
         event.altKey &&
         event.shiftKey &&
@@ -601,6 +651,22 @@ function ShellFrame() {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [fleet.items, fleet.nextUrgentThread, href, location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    const onOpenFile = (event: Event) => {
+      const detail = (event as CustomEvent<OpenCodeFileDetail | undefined>).detail;
+      if (!detail?.path) return;
+      navigate(
+        href('/code', {
+          file: detail.path,
+          ...(detail.line ? { line: String(detail.line) } : {}),
+          ...(detail.col ? { col: String(detail.col) } : {}),
+        }),
+      );
+    };
+    window.addEventListener(OPEN_CODE_FILE_EVENT, onOpenFile);
+    return () => window.removeEventListener(OPEN_CODE_FILE_EVENT, onOpenFile);
+  }, [href, navigate]);
 
   return (
     <div className={styles.shell} data-destination={location.pathname}>
@@ -647,6 +713,7 @@ function ShellFrame() {
       <CommandPalette />
       <ChordHud visible={chordPending} />
       <ThreadNotifications />
+      {queryClient ? <SelfHostedAuthGate /> : null}
       {queryClient ? <FocusOperationsSync /> : null}
     </div>
   );

@@ -22,8 +22,15 @@ const product_version = $d('veasel_version', '0.1.0-dev')
 // remains for a port taken in between.
 struct ServeOptions {
 	bind_ip         string = '127.0.0.1'
+	port_override   int
 	pair_qr         bool
 	pair_ttl        int = default_pairing_ttl_seconds
+	self_hosted     bool
+	allow_hosts     []string
+	allow_origins   []string
+	public_url      string
+	web_dir         string
+	trusted_proxies []string
 	tls_cert        string
 	tls_key         string
 	notify_webhooks []string
@@ -70,12 +77,126 @@ fn is_valid_bind_ip(ip string) bool {
 	return false
 }
 
+fn parse_csv_flag_values(raw string) []string {
+	mut out := []string{}
+	for item in raw.split(',') {
+		trimmed := item.trim_space()
+		if trimmed.len > 0 && trimmed !in out {
+			out << trimmed
+		}
+	}
+	return out
+}
+
 fn parse_serve_options(args []string) !ServeOptions {
-	mut opts := ServeOptions{}
+	env_self_hosted := (os.getenv_opt('VEASEL_SELF_HOSTED') or { '' }).trim_space().to_lower() in [
+		'1',
+		'true',
+		'yes',
+	]
+	mut opts := ServeOptions{
+		self_hosted:     env_self_hosted
+		allow_hosts:     parse_csv_flag_values(os.getenv_opt('VEASEL_ALLOW_HOSTS') or { '' })
+		allow_origins:   parse_csv_flag_values(os.getenv_opt('VEASEL_ALLOW_ORIGINS') or { '' })
+		public_url:      (os.getenv_opt('VEASEL_PUBLIC_URL') or { '' }).trim_space()
+		web_dir:         (os.getenv_opt('VEASEL_WEB_DIR') or { '' }).trim_space()
+		trusted_proxies: parse_csv_flag_values(os.getenv_opt('VEASEL_TRUSTED_PROXIES') or { '' })
+	}
 	mut i := 0
 	for i < args.len {
 		arg := args[i]
 		match arg {
+			'--self-hosted' {
+				opts = ServeOptions{
+					...opts
+					self_hosted: true
+				}
+			}
+			'--allow-hosts' {
+				i++
+				if i >= args.len {
+					return error('--allow-hosts requires a comma-separated host list')
+				}
+				mut hosts := opts.allow_hosts.clone()
+				for h in parse_csv_flag_values(args[i]) {
+					if h !in hosts {
+						hosts << h
+					}
+				}
+				opts = ServeOptions{
+					...opts
+					allow_hosts: hosts
+				}
+			}
+			'--allow-origins' {
+				i++
+				if i >= args.len {
+					return error('--allow-origins requires a comma-separated origin list')
+				}
+				mut origins := opts.allow_origins.clone()
+				for o in parse_csv_flag_values(args[i]) {
+					if o !in origins {
+						origins << o
+					}
+				}
+				opts = ServeOptions{
+					...opts
+					allow_origins: origins
+				}
+			}
+			'--public-url' {
+				i++
+				if i >= args.len {
+					return error('--public-url requires an http(s):// URL')
+				}
+				validated := validate_notification_url(args[i])!
+				opts = ServeOptions{
+					...opts
+					public_url: validated
+				}
+			}
+			'--web-dir' {
+				i++
+				if i >= args.len || args[i].trim_space().len == 0 {
+					return error('--web-dir requires a directory path')
+				}
+				opts = ServeOptions{
+					...opts
+					web_dir: args[i].trim_space()
+				}
+			}
+			'--trusted-proxies' {
+				i++
+				if i >= args.len {
+					return error('--trusted-proxies requires a comma-separated IP/CIDR list')
+				}
+				mut proxies := opts.trusted_proxies.clone()
+				for p in parse_csv_flag_values(args[i]) {
+					if p !in proxies {
+						proxies << p
+					}
+				}
+				opts = ServeOptions{
+					...opts
+					trusted_proxies: proxies
+				}
+			}
+			'--port' {
+				i++
+				if i >= args.len {
+					return error('--port requires a port number (1 to 65535)')
+				}
+				p := strconv.atoi(args[i]) or {
+					return error('--port must be an integer between 1 and 65535')
+				}
+				if p < 1 || p > 65535 {
+					return error('--port must be between 1 and 65535')
+				}
+				opts = ServeOptions{
+					...opts
+					port_override: p
+				}
+			}
 			'--pair-qr' {
 				opts = ServeOptions{
 					...opts
@@ -191,8 +312,16 @@ fn parse_serve_options(args []string) !ServeOptions {
 			return error('TLS private key file not found: ${opts.tls_key}')
 		}
 	}
-	if !opts.pair_qr && opts.bind_ip != '127.0.0.1' && opts.bind_ip != '::1' {
-		return error('non-loopback --bind ${opts.bind_ip} requires --pair-qr opt-in')
+	if opts.web_dir.len > 0 {
+		if !opts.self_hosted {
+			return error('--web-dir requires --self-hosted')
+		}
+		if !os.is_dir(opts.web_dir) || os.is_link(opts.web_dir) {
+			return error('--web-dir must be an existing non-symlink directory: ${opts.web_dir}')
+		}
+	}
+	if !opts.pair_qr && !opts.self_hosted && opts.bind_ip != '127.0.0.1' && opts.bind_ip != '::1' {
+		return error('non-loopback --bind ${opts.bind_ip} requires --pair-qr or --self-hosted opt-in')
 	}
 	return opts
 }
@@ -222,12 +351,15 @@ fn serve(port int, data_dir string) ! {
 }
 
 fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
-	check_port_available_on(opts.bind_ip, port)!
+	eff_port := if opts.port_override > 0 { opts.port_override } else { port }
+	check_port_available_on(opts.bind_ip, eff_port)!
 	// Fail closed: no token, no server. Done before the store opens so a
 	// refused (e.g. group-readable) token file never starts a listener.
 	init_api_auth(data_dir)!
 	mut mobile := mobile_auth_state()
 	mobile.reset()
+	mut enterprise := enterprise_auth_state()
+	enterprise.reset()
 	// One owner per data directory (SQLite recovery and queues assume it). The
 	// advisory lock is released by the OS when this process exits.
 	ensure_directory(data_dir)!
@@ -238,17 +370,40 @@ fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
 	defer {
 		owner.release()
 		mobile.reset()
+		enterprise.reset()
 	}
 	mut store := open_store(os.join_path(data_dir, 'veasel.sqlite3'))!
 	defer {
 		store.close() or { eprintln('veasel: unable to close session store') }
+	}
+	verify_enterprise_secrets_startup(mut store, data_dir)!
+	scheme := if opts.tls_cert.len > 0 { 'https' } else { 'http' }
+	if opts.self_hosted {
+		enterprise.configure(EnterpriseAuthConfig{
+			self_hosted:         true
+			scheme:              scheme
+			allowed_hosts:       opts.allow_hosts
+			allowed_origins:     opts.allow_origins
+			public_url:          opts.public_url
+			web_dir:             opts.web_dir
+			trusted_proxies:     opts.trusted_proxies
+			auto_provision_role: os.getenv_opt('VEASEL_AUTO_PROVISION_ROLE') or { 'member' }
+			oidc_issuer:         os.getenv_opt('VEASEL_OIDC_ISSUER') or { '' }
+			oidc_client_id:      os.getenv_opt('VEASEL_OIDC_CLIENT_ID') or { '' }
+			oidc_hs256_secret:   os.getenv_opt('VEASEL_OIDC_HS256_SECRET') or { '' }
+			oidc_es256_pubkey:   os.getenv_opt('VEASEL_OIDC_ES256_PUBLIC_KEY') or {
+				os.getenv_opt('VEASEL_OIDC_JWKS_JSON') or { '' }
+			}
+			data_dir:            data_dir
+			store:               store
+		})
 	}
 	plugin_directory := os.getenv_opt('VEASEL_PLUGIN_DIR') or {
 		os.join_path(data_dir, 'plugins')
 	}
 	ensure_directory(plugin_directory)!
 	mut app := new_app(store, plugin_directory)
-	app.listen_port = port
+	app.listen_port = eff_port
 	defer {
 		app.close()
 	}
@@ -276,12 +431,11 @@ fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
 		app.notifications = dispatcher
 		dispatcher.start()
 	}
-	scheme := if opts.tls_cert.len > 0 { 'https' } else { 'http' }
 	if opts.pair_qr {
 		priv_seed, pub_b64u := load_or_create_mobile_server_key(data_dir)!
-		mobile.configure_pairing(opts.bind_ip, port, scheme, store, priv_seed, pub_b64u)
+		mobile.configure_pairing(opts.bind_ip, eff_port, scheme, store, priv_seed, pub_b64u)
 		nonce := store.create_pairing_nonce(opts.pair_ttl)!
-		pair_url := mobile_pairing_url(scheme, opts.bind_ip, port, nonce.code, pub_b64u)
+		pair_url := mobile_pairing_url(scheme, opts.bind_ip, eff_port, nonce.code, pub_b64u)
 		println('Veasel Mobile E2E Triage Pairing')
 		if qr := render_qr_terminal(pair_url) {
 			println(qr)
@@ -307,14 +461,14 @@ fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
 		veb.run_at[App, Context](mut app,
 			host:       opts.bind_ip
 			family:     family
-			port:       port
+			port:       eff_port
 			ssl_config: ssl.SSLConnectConfig{
 				cert:     opts.tls_cert
 				cert_key: opts.tls_key
 			}.SSLConnectConfig
 		)!
 	} else {
-		veb.run_at[App, Context](mut app, host: opts.bind_ip, family: family, port: port)!
+		veb.run_at[App, Context](mut app, host: opts.bind_ip, family: family, port: eff_port)!
 	}
 }
 
@@ -595,7 +749,19 @@ fn launch_tui(port int, data_dir string) {
 fn command_help(command string) string {
 	match command {
 		'serve' {
-			return 'Usage: veasel serve\n\nStart the local V backend only. Defaults strictly to 127.0.0.1 loopback.\n\nOptions:\n  --exthost-runtime=<mode>  Select VS Code extension host runtime (auto, bun, node)\n  --pair-qr                 Enable mobile E2E triage and print a single-use pairing QR code (5m default TTL)\n  --bind <ip>               Bind IP address (requires --pair-qr for non-loopback LAN/Tailscale IPs)\n  --tls-cert <path>         TLS certificate chain path (requires --tls-key)\n  --tls-key <path>          TLS private key path (requires --tls-cert)\n  --notify-webhook <url>    POST redacted needs_you/failed/ready_to_merge events to webhook URL\n  --ntfy-topic <url>        POST redacted notifications to an ntfy topic URL\n  --pair-ttl <seconds>      Pairing code TTL in seconds (default 300, max 3600)\n\nEvery API request except GET /v1/health needs "Authorization: Bearer <token>". The token lives in \$VEASEL_DATA_DIR/api-token (created 0600 on first start) or comes from VEASEL_API_TOKEN.\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR, VEASEL_API_TOKEN, VEASEL_EXTHOST_RUNTIME'
+			return 'Usage: veasel serve\n\nStart the V backend server. Defaults strictly to 127.0.0.1 loopback.\n\nOptions:\n  --exthost-runtime=<mode>  Select VS Code extension host runtime (auto, bun, node)\n  --port <port>             Listen port (overrides VEASEL_PORT, default 4097)\n  --self-hosted             Enable self-hosted multi-user orgs, RBAC, cookies, OIDC, and runner nodes\n  --allow-hosts <csv>       Comma-separated allowed Host headers in --self-hosted mode\n  --allow-origins <csv>     Comma-separated allowed browser Origin headers in --self-hosted mode\n  --public-url <url>        Public base URL (auto-populates allowed host and origin)\n  --web-dir <path>          Serve compiled SPA assets from this directory (requires --self-hosted)\n  --trusted-proxies <csv>   Comma-separated reverse-proxy IPs or CIDRs for forwarded identity headers\n  --pair-qr                 Enable mobile E2E triage and print a single-use pairing QR code (5m default TTL)\n  --bind <ip>               Bind IP address (requires --pair-qr or --self-hosted for non-loopback IPs)\n  --tls-cert <path>         TLS certificate chain path (requires --tls-key)\n  --tls-key <path>          TLS private key path (requires --tls-cert)\n  --notify-webhook <url>    POST redacted needs_you/failed/ready_to_merge events to webhook URL\n  --ntfy-topic <url>        POST redacted notifications to an ntfy topic URL\n  --pair-ttl <seconds>      Pairing code TTL in seconds (default 300, max 3600)\n\nEvery API request except GET /v1/health (and /v1/readyz or web assets when --self-hosted) needs authentication. The local token lives in \$VEASEL_DATA_DIR/api-token (created 0600 on first start) or comes from VEASEL_API_TOKEN.\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR, VEASEL_API_TOKEN, VEASEL_SELF_HOSTED, VEASEL_ALLOW_HOSTS, VEASEL_ALLOW_ORIGINS, VEASEL_PUBLIC_URL, VEASEL_WEB_DIR, VEASEL_TRUSTED_PROXIES, VEASEL_MASTER_KEY, VEASEL_EXTHOST_RUNTIME'
+		}
+		'org' {
+			return enterprise_org_help
+		}
+		'fleet' {
+			return enterprise_fleet_help
+		}
+		'project' {
+			return enterprise_project_help
+		}
+		'node' {
+			return enterprise_node_help
 		}
 		'token' {
 			return 'Usage: veasel token <path|rotate|list|revoke> [options]\n\n  path                Print the API token file location (never the token)\n  rotate              Replace the API token; clients holding the old one are rejected\n  list [--json]       List paired mobile devices and their revocation status\n  revoke <device-id>  Immediately revoke a paired mobile device token\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_API_TOKEN'
@@ -743,6 +909,18 @@ fn main() {
 		}
 		'checkpoint' {
 			execute_checkpoint_command(data_dir, args[1..])
+		}
+		'org' {
+			execute_enterprise_org_command(port, args[1..])
+		}
+		'fleet' {
+			execute_enterprise_fleet_command(port, args[1..])
+		}
+		'project' {
+			execute_enterprise_project_command(port, args[1..])
+		}
+		'node' {
+			execute_enterprise_node_command(port, data_dir, args[1..])
 		}
 		else {
 			eprintln('unknown command: ${command}')

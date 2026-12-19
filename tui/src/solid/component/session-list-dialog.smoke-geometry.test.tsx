@@ -49,7 +49,7 @@ test("session list fits 100x24 with many sessions", async () => {
     expect(footerIndex).toBeGreaterThan(-1)
     expect(borderIndex).toBeGreaterThan(footerIndex)
     // The selected row renders its full title on its own line and its
-    // directory on the next line — not squashed into one overdrawn line
+    // directory on the next line, not squashed into one overdrawn line
     // ("▸ Se~/work/project-0").
     const titleIndex = lines.findIndex((line) => line.includes("▸ Session 0"))
     expect(titleIndex).toBeGreaterThan(-1)

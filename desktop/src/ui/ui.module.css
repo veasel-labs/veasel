@@ -720,6 +720,12 @@
   font-weight: 600;
 }
 
+.receiptButtons {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .receiptDetail {
   grid-column: 1 / -1;
   font-size: var(--text-sm);

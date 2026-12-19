@@ -24,13 +24,15 @@ pub:
 
 pub struct ProjectGitDiffResponse {
 pub:
-	ok        bool
-	project   string
-	path      string
-	staged    bool
-	diff      string
-	truncated bool
-	detail    string
+	ok         bool
+	project    string
+	path       string
+	staged     bool
+	scope      string @[omitempty]
+	merge_base string @[json: 'merge_base'; omitempty]
+	diff       string
+	truncated  bool
+	detail     string
 }
 
 pub struct GitCommitInfo {
@@ -166,11 +168,39 @@ fn extract_diff_hunk_patch(full_diff string, hunk_index int) !string {
 
 // --- Universal Project Routes ---
 
+fn (app &App) authorize_project_access(mut ctx Context, id string, require_write bool) (bool, veb.Result) {
+	if !enterprise_auth_state().is_self_hosted() || (ctx.is_instance_admin && ctx.org_id == '') {
+		return true, veb.no_result()
+	}
+	mut store := app.store
+	proj := store.get_universal_project(id) or {
+		ctx.res.set_status(.not_found)
+		return false, ctx.json(APIError{
+			error: 'project not found'
+		})
+	}
+	share := store.get_project_share(proj.id)
+	allowed, eff_role := app.can_view_project_with_role(ctx, proj, share)
+	if !allowed {
+		ctx.res.set_status(.forbidden)
+		return false, ctx.json(APIError{
+			error: 'not authorized to access this project'
+		})
+	}
+	if require_write && eff_role in ['viewer', 'guest'] {
+		ctx.res.set_status(.forbidden)
+		return false, ctx.json(APIError{
+			error: 'read-only role cannot modify project'
+		})
+	}
+	return true, veb.no_result()
+}
+
 @['/v1/projects'; get]
 pub fn (app &App) list_projects_route(mut ctx Context) veb.Result {
 	workspace := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
 	mut store := app.store
-	projects := if workspace.trim_space().len > 0 {
+	raw_projects := if workspace.trim_space().len > 0 {
 		store.reconcile_workspace_projects(workspace) or {
 			store.list_universal_projects('') or {
 				return json_server_error(mut ctx, 'Unable to list projects')
@@ -181,6 +211,19 @@ pub fn (app &App) list_projects_route(mut ctx Context) veb.Result {
 			return json_server_error(mut ctx, 'Unable to list projects')
 		}
 	}
+	mut projects := raw_projects
+	if enterprise_auth_state().is_self_hosted() && !(ctx.is_instance_admin && ctx.org_id == '') {
+		shares := store.list_project_shares_map()
+		mut filtered := []UniversalProject{}
+		for p in raw_projects {
+			share := if s := shares[p.id] { ?ProjectShare(s) } else { ?ProjectShare(none) }
+			allowed, _ := app.can_view_project_with_role(ctx, p, share)
+			if allowed {
+				filtered << p
+			}
+		}
+		projects = filtered.clone()
+	}
 	return ctx.json(ProjectListResponse{
 		ok:        true
 		workspace: workspace
@@ -190,6 +233,10 @@ pub fn (app &App) list_projects_route(mut ctx Context) veb.Result {
 
 @['/v1/projects'; post]
 pub fn (app &App) create_project_route(mut ctx Context) veb.Result {
+	if enterprise_auth_state().is_self_hosted() && !(ctx.is_instance_admin && ctx.org_id == '')
+		&& ctx.org_role in ['viewer', 'guest'] {
+		return json_forbidden(mut ctx, 'viewer and guest accounts cannot create projects')
+	}
 	if ctx.req.data.len > max_project_file_bytes {
 		return json_request_error(mut ctx, 'Project request exceeds 64 KiB limit')
 	}
@@ -197,8 +244,41 @@ pub fn (app &App) create_project_route(mut ctx Context) veb.Result {
 		return json_request_error(mut ctx, 'Expected universal project JSON')
 	}
 	mut store := app.store
+	target_id := if input.id.trim_space().len > 0 {
+		input.id.trim_space().to_lower()
+	} else {
+		person_slugify(input.name.trim_space())
+	}
+	if target_id.len > 0 {
+		if _ := store.get_universal_project(target_id) {
+			ok, err_res := app.authorize_project_access(mut ctx, target_id, true)
+			if !ok {
+				return err_res
+			}
+			if enterprise_auth_state().is_self_hosted()
+				&& !(ctx.is_instance_admin && ctx.org_id == '') {
+				if existing_share := store.get_project_share(target_id) {
+					if ctx.org_id.len > 0 && existing_share.org_id.len > 0
+						&& existing_share.org_id != ctx.org_id {
+						return json_forbidden(mut ctx, 'cannot overwrite a project belonging to another organization')
+					}
+					if ctx.org_role == 'member' && existing_share.owner_user_id.len > 0
+						&& existing_share.owner_user_id != ctx.user_id {
+						return json_forbidden(mut ctx, 'only the project owner or org admin can overwrite this project')
+					}
+				}
+			}
+		}
+	}
 	saved := store.upsert_universal_project(input) or {
 		return json_request_error(mut ctx, err.msg())
+	}
+	if enterprise_auth_state().is_self_hosted() && store.get_project_share(saved.id) == none {
+		org_id := app.resolve_target_org_id(ctx, '')
+		owner := if ctx.user_id.len > 0 { ctx.user_id } else { ctx.actor_id }
+		vis := if saved.public_visibility == 'public' { 'public' } else { 'private' }
+		_ = store.upsert_project_share(saved.id, org_id, vis, []string{}, []string{}, '',
+			owner, 'member') or { ProjectShare{} }
 	}
 	ctx.res.set_status(.created)
 	return ctx.json(ProjectResponse{
@@ -209,13 +289,30 @@ pub fn (app &App) create_project_route(mut ctx Context) veb.Result {
 
 @['/v1/projects/sync'; post]
 pub fn (app &App) sync_projects_route(mut ctx Context) veb.Result {
+	if enterprise_auth_state().is_self_hosted() && !(ctx.is_instance_admin && ctx.org_id == '')
+		&& ctx.org_role in ['viewer', 'guest'] {
+		return json_forbidden(mut ctx, 'viewer and guest accounts cannot sync projects')
+	}
 	ws := extract_workspace_from_query_or_body(ctx, ctx.req.data)
 	if ws.len == 0 {
 		return json_request_error(mut ctx, 'workspace is required')
 	}
 	mut store := app.store
-	projects := store.reconcile_workspace_projects(ws) or {
+	raw_projects := store.reconcile_workspace_projects(ws) or {
 		return json_request_error(mut ctx, err.msg())
+	}
+	mut projects := raw_projects
+	if enterprise_auth_state().is_self_hosted() && !(ctx.is_instance_admin && ctx.org_id == '') {
+		shares := store.list_project_shares_map()
+		mut filtered := []UniversalProject{}
+		for p in raw_projects {
+			share := if s := shares[p.id] { ?ProjectShare(s) } else { ?ProjectShare(none) }
+			allowed, _ := app.can_view_project_with_role(ctx, p, share)
+			if allowed {
+				filtered << p
+			}
+		}
+		projects = filtered.clone()
 	}
 	return ctx.json(ProjectListResponse{
 		ok:        true
@@ -237,6 +334,13 @@ pub fn (app &App) get_project_route(mut ctx Context, id string) veb.Result {
 			error: 'project not found'
 		})
 	}
+	if enterprise_auth_state().is_self_hosted() && !(ctx.is_instance_admin && ctx.org_id == '') {
+		share := store.get_project_share(proj.id)
+		allowed, _ := app.can_view_project_with_role(ctx, proj, share)
+		if !allowed {
+			return json_forbidden(mut ctx, 'not authorized to access this project')
+		}
+	}
 	return ctx.json(ProjectResponse{
 		ok:      true
 		project: proj
@@ -245,6 +349,10 @@ pub fn (app &App) get_project_route(mut ctx Context, id string) veb.Result {
 
 @['/v1/projects/:id'; patch]
 pub fn (app &App) patch_project_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, true)
+	if !ok {
+		return err_res
+	}
 	if ctx.req.data.len > max_project_file_bytes {
 		return json_request_error(mut ctx, 'Project patch exceeds 64 KiB limit')
 	}
@@ -282,6 +390,10 @@ pub fn (app &App) patch_project_route(mut ctx Context, id string) veb.Result {
 
 @['/v1/projects/:id'; delete]
 pub fn (app &App) delete_project_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, true)
+	if !ok {
+		return err_res
+	}
 	mut store := app.store
 	deleted := store.delete_universal_project(id) or {
 		return json_server_error(mut ctx, 'Unable to delete project')
@@ -310,6 +422,10 @@ fn extract_project_git_repo(ctx &Context, fields map[string]json2.Any) string {
 
 @['/v1/projects/:id/git/status'; get]
 pub fn (app &App) project_git_status_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, false)
+	if !ok {
+		return err_res
+	}
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
 	repo := (ctx.query['repo'] or { '' }).trim_space()
 	mut store := app.store
@@ -324,10 +440,19 @@ pub fn (app &App) project_git_status_route(mut ctx Context, id string) veb.Resul
 
 @['/v1/projects/:id/git/diff'; get]
 pub fn (app &App) project_git_diff_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, false)
+	if !ok {
+		return err_res
+	}
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
 	repo := (ctx.query['repo'] or { '' }).trim_space()
 	path := ctx.query['path'] or { '' }
 	staged := (ctx.query['staged'] or { '0' }) in ['1', 'true']
+	raw_scope := (ctx.query['scope'] or { 'working' }).trim_space().to_lower()
+	if raw_scope !in ['', 'working', 'merge-base'] {
+		return json_request_error(mut ctx, 'scope must be working or merge-base')
+	}
+	scope := if raw_scope.len > 0 { raw_scope } else { 'working' }
 	if !valid_goal_relative_path(path) {
 		return json_request_error(mut ctx, 'invalid relative path')
 	}
@@ -339,7 +464,13 @@ pub fn (app &App) project_git_diff_route(mut ctx Context, id string) veb.Result 
 		return json_request_error(mut ctx, err.msg())
 	}
 	mut args := ['diff', '--no-ext-diff', '--no-textconv']
-	if staged {
+	mut merge_base := ''
+	if scope == 'merge-base' {
+		merge_base = resolve_git_merge_base(root)
+	}
+	if merge_base.len > 0 {
+		args << merge_base
+	} else if staged {
 		args << '--cached'
 	}
 	args << '--'
@@ -348,18 +479,24 @@ pub fn (app &App) project_git_diff_route(mut ctx Context, id string) veb.Result 
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(ProjectGitDiffResponse{
-		ok:        true
-		project:   id
-		path:      path
-		staged:    staged
-		diff:      out
-		truncated: truncated
-		detail:    ''
+		ok:         true
+		project:    id
+		path:       path
+		staged:     staged
+		scope:      if scope == 'merge-base' { 'merge-base' } else { '' }
+		merge_base: merge_base
+		diff:       out
+		truncated:  truncated
+		detail:     ''
 	})
 }
 
 @['/v1/projects/:id/git/stage'; post]
 pub fn (app &App) project_git_stage_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, true)
+	if !ok {
+		return err_res
+	}
 	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with paths')
 	}
@@ -402,6 +539,10 @@ pub fn (app &App) project_git_stage_route(mut ctx Context, id string) veb.Result
 
 @['/v1/projects/:id/git/unstage'; post]
 pub fn (app &App) project_git_unstage_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, true)
+	if !ok {
+		return err_res
+	}
 	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with paths')
 	}
@@ -444,6 +585,10 @@ pub fn (app &App) project_git_unstage_route(mut ctx Context, id string) veb.Resu
 
 @['/v1/projects/:id/git/log'; get]
 pub fn (app &App) project_git_log_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, false)
+	if !ok {
+		return err_res
+	}
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
 	repo := (ctx.query['repo'] or { '' }).trim_space()
 	raw_limit := (ctx.query['limit'] or { '50' }).int()
@@ -486,6 +631,10 @@ pub fn (app &App) project_git_log_route(mut ctx Context, id string) veb.Result {
 
 @['/v1/projects/:id/git/show'; get]
 pub fn (app &App) project_git_show_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, false)
+	if !ok {
+		return err_res
+	}
 	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
 	repo := (ctx.query['repo'] or { '' }).trim_space()
 	hash := (ctx.query['hash'] or { '' }).trim_space()
@@ -519,6 +668,10 @@ pub fn (app &App) project_git_show_route(mut ctx Context, id string) veb.Result 
 
 @['/v1/projects/:id/git/stage-hunk'; post]
 pub fn (app &App) project_git_stage_hunk_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, true)
+	if !ok {
+		return err_res
+	}
 	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with path, staged, and hunk')
 	}
@@ -577,6 +730,10 @@ pub fn (app &App) project_git_stage_hunk_route(mut ctx Context, id string) veb.R
 
 @['/v1/projects/:id/git/commit'; post]
 pub fn (app &App) project_git_commit_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, true)
+	if !ok {
+		return err_res
+	}
 	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with message')
 	}

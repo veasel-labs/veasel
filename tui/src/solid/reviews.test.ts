@@ -69,7 +69,7 @@ describe("Solid reviews helpers", () => {
     expect(body).toContain("REVIEW INSTALLED CLI TOOL  /  PENDING")
     expect(body).toContain("Edit\\u001b[2J")
     expect(body).not.toContain("\u001b[2J")
-    expect(body).toContain("INPUT TRUNCATED — APPROVAL DISABLED")
+    expect(body).toContain("INPUT TRUNCATED - APPROVAL DISABLED")
     expect(countsFromReviews([approval])).toEqual({ edits: 0, commands: 0, mcp: 0, cli: 1 })
     expect(reviewKindLabel("cli")).toBe("installed CLI")
   })

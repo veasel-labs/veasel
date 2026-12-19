@@ -193,7 +193,7 @@ export default function ProjectsView() {
 
         {!projectsQuery.isPending && filtered.length === 0 ? (
           <EmptyState title="No projects match this filter.">
-            Create a project — including 0-repository creative or research projects — to start tracking work, artifacts,
+            Create a project (including 0-repository creative or research projects) to start tracking work, artifacts,
             and feedback in one workbench.
           </EmptyState>
         ) : (

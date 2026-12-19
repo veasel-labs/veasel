@@ -3,7 +3,7 @@ import { createEffect, createSignal } from "solid-js"
 
 /**
  * Drag/double-click resize controller for a column pane.
- * Engineering pattern adapted from OpenCode `ui/pane-resize.ts` (MIT) —
+ * Engineering pattern adapted from OpenCode `ui/pane-resize.ts` (MIT);
  * see `docs/compatibility/opentui-solid.md`. Veasel-owned clamp/persist live in
  * `pane-layout.ts`.
  */

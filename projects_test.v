@@ -402,6 +402,11 @@ pub fn (mut s ProjectsGitHTTPServer) git_diff(mut ctx Context, id string) veb.Re
 	return s.app.project_git_diff_route(mut ctx, id)
 }
 
+@['/v1/sessions/:id/workspace/git/diff'; get]
+pub fn (mut s ProjectsGitHTTPServer) session_git_diff(mut ctx Context, id string) veb.Result {
+	return s.app.read_session_git_diff(mut ctx, id)
+}
+
 @['/v1/projects/:id/git/stage'; post]
 pub fn (mut s ProjectsGitHTTPServer) git_stage(mut ctx Context, id string) veb.Result {
 	return s.app.project_git_stage_route(mut ctx, id)
@@ -620,4 +625,50 @@ fn test_multi_repo_project_git_resolution_and_http_routes() {
 	log1 := json2.decode[ProjectGitLogResponse](log1_res.body) or { panic(err) }
 	assert log1.commits.len == 1
 	assert log1.commits[0].subject == 'init'
+
+	// Gate 2: Test ?scope=merge-base on both project git diff and session workspace git diff.
+	for git_args in [
+		['checkout', '-B', 'main'],
+		['checkout', '-b', 'feat-branch'],
+	] {
+		run_workspace_git_command_output(repo1_dir, git_args, 4096) or { panic(err) }
+	}
+	os.write_file(os.join_path(repo1_dir, 'README.md'), 'repo1\nbranch commit line\n') or {
+		panic(err)
+	}
+	for git_args in [
+		['add', 'README.md'],
+		['-c', 'commit.gpgsign=false', 'commit', '--no-gpg-sign', '-m', 'feat commit'],
+	] {
+		run_workspace_git_command_output(repo1_dir, git_args, 4096) or { panic(err) }
+	}
+	os.write_file(os.join_path(repo1_dir, 'README.md'), 'repo1\nbranch commit line\nworking edit line\n') or {
+		panic(err)
+	}
+
+	mb_proj_res := http.fetch(
+		url:    '${base}/diff?path=README.md&scope=merge-base'
+		header: hdr
+	) or { panic(err) }
+	assert mb_proj_res.status_code == 200
+	mb_proj := json2.decode[ProjectGitDiffResponse](mb_proj_res.body) or { panic(err) }
+	assert mb_proj.scope == 'merge-base'
+	assert mb_proj.merge_base.len >= 7
+	assert mb_proj.diff.contains('branch commit line')
+	assert mb_proj.diff.contains('working edit line')
+
+	sess := store.create_session(SessionInput{
+		title:     'merge-base diff session'
+		directory: repo1_dir
+	}) or { panic(err) }
+	mb_sess_res := http.fetch(
+		url:    'http://127.0.0.1:${port}/v1/sessions/${sess.id}/workspace/git/diff?path=README.md&scope=merge-base'
+		header: hdr
+	) or { panic(err) }
+	assert mb_sess_res.status_code == 200
+	mb_sess := json2.decode[WorkspaceGitDiff](mb_sess_res.body) or { panic(err) }
+	assert mb_sess.scope == 'merge-base'
+	assert mb_sess.merge_base == mb_proj.merge_base
+	assert mb_sess.diff.contains('branch commit line')
+	assert mb_sess.diff.contains('working edit line')
 }

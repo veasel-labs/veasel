@@ -397,7 +397,12 @@ export interface FocusBridge {
   interrupt: (id: string) => Promise<FocusResult<true>>;
   /** Read-only git working-tree view of the session's own directory. */
   gitChanges: (id: string) => Promise<FocusResult<FocusGitChanges>>;
-  gitDiff: (id: string, path: string, staged: boolean) => Promise<FocusResult<FocusGitDiff>>;
+  gitDiff: (
+    id: string,
+    path: string,
+    staged: boolean,
+    scope?: 'working' | 'merge-base',
+  ) => Promise<FocusResult<FocusGitDiff>>;
   gitWorktrees?: (id: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
   createWorktree?: (id: string, input: FocusCreateWorktreeInput) => Promise<FocusResult<FocusGitWorktree>>;
   steer?: (

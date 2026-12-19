@@ -322,6 +322,14 @@ pub mut:
 	// vary their output by caller (the liveness endpoint) read it; every
 	// other route is unreachable without it.
 	authenticated     bool
+	auth_kind         string
+	actor_id          string
+	org_id            string
+	user_id           string
+	org_role          string
+	is_instance_admin bool
+	node_id           string
+	node_org_id       string
 	mobile_device_id  string
 	worker_token_id   string
 	worker_id         string
@@ -330,13 +338,14 @@ pub mut:
 
 // Gate for EVERY request (all methods, paths, and unknown routes): veb runs
 // this before routing and skips the handler once a response was sent.
-// Order: DNS-rebinding Host check, cross-origin check, bearer token.
+// Order: DNS-rebinding Host check, cross-origin check, bearer/cookie/proxy auth.
 pub fn (mut ctx Context) before_request() {
 	mut mobile := mobile_auth_state()
+	mut enterprise := enterprise_auth_state()
 	host := ctx.req.header.get_custom('Host', exact: false) or { '' }
-	if !mobile.is_allowed_host(host) {
+	if !mobile.is_allowed_host(host) && !enterprise.is_allowed_host(host) {
 		ctx.res.set_status(.forbidden)
-		if mobile.is_pairing_enabled() {
+		if mobile.is_pairing_enabled() || enterprise.is_self_hosted() {
 			ctx.text('The API only accepts allowed Host values')
 		} else {
 			ctx.text('The API only accepts loopback Host values')
@@ -344,9 +353,9 @@ pub fn (mut ctx Context) before_request() {
 		return
 	}
 	if origin := ctx.req.header.get_custom('Origin', exact: false) {
-		if !mobile.is_allowed_origin(origin) {
+		if !mobile.is_allowed_origin(origin) && !enterprise.is_allowed_origin(origin) {
 			ctx.res.set_status(.forbidden)
-			if mobile.is_pairing_enabled() {
+			if mobile.is_pairing_enabled() || enterprise.is_self_hosted() {
 				ctx.text('The API only accepts allowed browser origins')
 			} else {
 				ctx.text('The API only accepts loopback browser origins')
@@ -358,6 +367,11 @@ pub fn (mut ctx Context) before_request() {
 	mut state := api_auth_state()
 	if state.verify(bearer) {
 		ctx.authenticated = true
+		ctx.auth_kind = 'local_owner'
+		ctx.actor_id = 'local-owner'
+		ctx.user_id = 'local-owner'
+		ctx.org_role = 'owner'
+		ctx.is_instance_admin = true
 		return
 	}
 	ok, device_id := mobile.verify_device_token(bearer)
@@ -370,6 +384,8 @@ pub fn (mut ctx Context) before_request() {
 			return
 		}
 		ctx.authenticated = true
+		ctx.auth_kind = 'mobile_device'
+		ctx.actor_id = 'mobile:${device_id}'
 		ctx.mobile_device_id = device_id
 		return
 	}
@@ -384,10 +400,97 @@ pub fn (mut ctx Context) before_request() {
 			return
 		}
 		ctx.authenticated = true
+		ctx.auth_kind = 'worker'
+		ctx.actor_id = 'worker:${w_claims.worker_id}'
 		ctx.worker_token_id = w_claims.token_id
 		ctx.worker_id = w_claims.worker_id
 		ctx.worker_session_id = w_claims.session_id
 		return
+	}
+	if enterprise.is_self_hosted() && bearer.len > 0 {
+		res := enterprise.resolve_bearer(bearer, ctx.req.header, ctx.req.method, ctx.req.url)
+		if res.matched {
+			if res.status_code == 403 {
+				ctx.res.set_status(.forbidden)
+				ctx.json(APIError{
+					error: res.error_msg
+				})
+				return
+			}
+			if res.status_code == 401 {
+				if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url) {
+					return
+				}
+				reject_unauthenticated(mut ctx)
+				return
+			}
+			ctx.authenticated = true
+			ctx.auth_kind = res.auth_kind
+			ctx.actor_id = res.actor_id
+			ctx.org_id = res.org_id
+			ctx.user_id = res.user_id
+			ctx.org_role = res.org_role
+			ctx.is_instance_admin = res.is_instance_admin
+			ctx.node_id = res.node_id
+			ctx.node_org_id = res.node_org_id
+			return
+		}
+	}
+	if enterprise.is_self_hosted() && bearer.len == 0 {
+		if cookie_val := ctx.get_cookie(enterprise_session_cookie_name) {
+			if claims := enterprise.resolve_session_cookie(cookie_val) {
+				if ctx.req.method !in [.get, .head, .options] {
+					origin_hdr := ctx.req.header.get_custom('Origin', exact: false) or { '' }
+					if origin_hdr.trim_space().len == 0 {
+						ctx.res.set_status(.forbidden)
+						ctx.json(APIError{
+							error: 'Origin header is required for cookie-authenticated mutating requests'
+						})
+						return
+					}
+				}
+				ctx.authenticated = true
+				ctx.auth_kind = 'session_cookie'
+				ctx.actor_id = claims.actor_id
+				ctx.org_id = claims.org_id
+				ctx.user_id = claims.user_id
+				ctx.org_role = claims.org_role
+				ctx.is_instance_admin = claims.is_instance_admin
+				return
+			}
+		}
+		if enterprise.has_trusted_proxies() {
+			peer_ip := ctx.ip()
+			proxy_res := enterprise.resolve_proxy_headers(peer_ip, ctx.req.header)
+			if proxy_res.matched {
+				if proxy_res.status_code == 403 {
+					if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url)
+						|| enterprise.is_self_hosted_exempt_request(ctx.req.method, ctx.req.url) {
+						return
+					}
+					ctx.res.set_status(.forbidden)
+					ctx.json(APIError{
+						error: proxy_res.error_msg
+					})
+					return
+				}
+				if proxy_res.status_code == 401 {
+					if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url)
+						|| enterprise.is_self_hosted_exempt_request(ctx.req.method, ctx.req.url) {
+						return
+					}
+					reject_unauthenticated(mut ctx)
+					return
+				}
+				ctx.authenticated = true
+				ctx.auth_kind = proxy_res.auth_kind
+				ctx.actor_id = proxy_res.actor_id
+				ctx.org_id = proxy_res.org_id
+				ctx.user_id = proxy_res.user_id
+				ctx.org_role = proxy_res.org_role
+				return
+			}
+		}
 	}
 	if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url) {
 		return
@@ -401,6 +504,9 @@ pub fn (mut ctx Context) before_request() {
 		}
 	}
 	if mobile.is_pairing_exempt_request(ctx.req.method, ctx.req.url) {
+		return
+	}
+	if enterprise.is_self_hosted_exempt_request(ctx.req.method, ctx.req.url) {
 		return
 	}
 	reject_unauthenticated(mut ctx)
@@ -1116,9 +1222,10 @@ pub fn (app &App) read_session_git_diff(mut ctx Context, id string) veb.Result {
 			error: 'session not found'
 		})
 	}
-	diff := workspace_git_diff(session.directory, ctx.query['path'] or { '' }, (ctx.query['staged'] or {
-		''
-	}) == 'true') or { return json_request_error(mut ctx, err.msg()) }
+	diff := workspace_git_diff_with_scope(session.directory, ctx.query['path'] or { '' },
+		(ctx.query['staged'] or { '' }) == 'true', ctx.query['scope'] or { 'working' }) or {
+		return json_request_error(mut ctx, err.msg())
+	}
 	return ctx.json(diff)
 }
 

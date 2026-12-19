@@ -222,19 +222,18 @@ export function AutopilotsTab() {
                   <div key={auto.id} className={styles.rowCard} data-selected={isSelected}>
                     <div className={styles.rowMain}>
                       <div className={styles.rowTitleLine}>
-                        <StatusBadge
-                          tone={auto.enabled ? 'ok' : 'idle'}
-                          label={auto.enabled ? 'enabled' : 'disabled'}
-                        />
+                        <StatusBadge tone={auto.enabled ? 'ok' : 'idle'} label={auto.enabled ? 'enabled' : 'paused'} />
                         <StatusBadge tone={triggerTone(auto.trigger_kind)} label={auto.trigger_kind} />
+                        {auto.trigger_kind === 'webhook' ? <StatusBadge tone="info" label="replay ready" /> : null}
                         <button type="button" className={styles.inlineLinkBtn} onClick={() => setSelectedId(auto.id)}>
                           {auto.name}
                         </button>
                       </div>
                       <span className={styles.rowDetail}>
                         {auto.project_id ? `project:${auto.project_id} · ` : ''}
-                        {auto.schedule ? `schedule:${auto.schedule} · ` : ''}
+                        {auto.schedule ? `schedule:${auto.schedule} (UTC) · ` : ''}
                         {auto.preset_id ? `preset:${auto.preset_id} · ` : ''}
+                        {auto.enabled ? 'auto-pause:armed · ' : 'auto-pause:standby · '}
                         last run: {formatUnixTime(auto.last_run_at)}
                       </span>
                     </div>

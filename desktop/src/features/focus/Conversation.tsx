@@ -7,11 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
 } from 'react';
 import { useFocusBridge, useFocusStore, useFocusTimeline } from '../../data/focus';
-import { parseTeamworkCommand, type TeamworkParsedCommand } from '../../data/teamwork';
+import { parseTeamworkCommand, type TeamworkParsedCommand, type TeamworkRunSnapshot } from '../../data/teamwork';
 import { nextChatWidth, setChatWidth, setDiffColorScheme, useAppearance } from '../../design/theme';
 import type {
   FocusApprovalDecision,
@@ -21,10 +22,12 @@ import type {
   FocusSessionTree,
   FocusSessionTreeNode,
   FocusSteeringDirective,
+  FocusSubagentRun,
   FocusThread,
 } from '../../types/focus';
 import { Button, Dialog, PixelIcon } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
+import { AssistantSelectionToolbar } from './AssistantSelectionToolbar';
 import {
   appendPromptText,
   consumePendingPromptInjection,
@@ -39,6 +42,7 @@ import {
   type ComposerSuggestionItem,
   type ComposerTriggerMatch,
 } from './composerMentions';
+import { detectPastedSecret, redactSecretsInText, type SecretMatch } from './composerSecrets';
 import { ComposerTriggerMenu } from './ComposerTriggerMenu';
 import { approvalQuestion, MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels';
 import { Markdown } from './Markdown';
@@ -51,6 +55,7 @@ import {
   buildTimeline,
   formatDuration,
   formatTokens,
+  groupTurnTimelineItems,
   pendingApproval,
   pendingUserInput,
   type TimelineItem,
@@ -59,9 +64,17 @@ import {
 } from './timeline';
 import { TimelineMinimap } from './TimelineMinimap';
 import { ToolDetail, ToolRow } from './ToolRow';
+import { WorkGroupRow } from './WorkGroupRow';
 import { appendDroppedFilesToDraft, makeWorkspaceFileDropHandlers } from './workspaceFileDrop';
 import { WorkspaceFileDropOverlay } from './WorkspaceFileDropOverlay';
 import styles from './focus.module.css';
+
+interface StagedClipboardImage {
+  id: string;
+  name: string;
+  sizeLabel: string;
+  previewUrl: string;
+}
 
 export const OPEN_THREAD_FIND_EVENT = 'veasel:focus-find';
 
@@ -168,7 +181,7 @@ function Reasoning({ text, streaming }: { text: string; streaming: boolean }) {
   );
 }
 
-function Item({ item, providerLabel }: { item: TimelineItem; providerLabel: string }) {
+function Item({ item, providerLabel, turnNumber }: { item: TimelineItem; providerLabel: string; turnNumber?: number }) {
   switch (item.kind) {
     case 'user':
       return (
@@ -178,7 +191,11 @@ function Item({ item, providerLabel }: { item: TimelineItem; providerLabel: stri
       );
     case 'assistant':
       return (
-        <div className={styles.assistantMessage} data-streaming={item.streaming || undefined}>
+        <div
+          className={styles.assistantMessage}
+          data-assistant-turn={turnNumber ?? 1}
+          data-streaming={item.streaming || undefined}
+        >
           <Markdown source={item.text} />
         </div>
       );
@@ -219,10 +236,12 @@ function Item({ item, providerLabel }: { item: TimelineItem; providerLabel: stri
 function UserInputBar({
   request,
   providerLabel,
+  blockedDependents = [],
   onSubmit,
 }: {
   request: Extract<TimelineItem, { kind: 'user-input' }>;
   providerLabel: string;
+  blockedDependents?: readonly string[];
   onSubmit: (answers: Record<string, string[]>) => Promise<boolean>;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -292,6 +311,11 @@ function UserInputBar({
       }}
     >
       <strong className={styles.approvalQuestion}>{providerLabel} needs your input</strong>
+      {blockedDependents.length > 0 ? (
+        <p className={styles.approvalCascade} role="status">
+          Blocked downstream: {blockedDependents.join(', ')}
+        </p>
+      ) : null}
       {request.questions.map((question, questionIndex) => {
         return (
           <fieldset className={styles.userInputQuestion} key={question.id}>
@@ -375,6 +399,7 @@ function UserInputBar({
 function Turn({
   turn,
   providerLabel,
+  hasActiveApproval,
   isMatch,
   isActiveMatch,
   canFork,
@@ -388,6 +413,7 @@ function Turn({
 }: {
   turn: TimelineTurn;
   providerLabel: string;
+  hasActiveApproval: boolean;
   isMatch: boolean;
   isActiveMatch: boolean;
   canFork: boolean;
@@ -400,6 +426,7 @@ function Turn({
   registerRef: (turnNumber: number, node: HTMLElement | null) => void;
 }) {
   const copyable = turn.items.some((item) => (item.kind === 'user' || item.kind === 'assistant') && item.text.trim());
+  const groupedItems = useMemo(() => groupTurnTimelineItems(turn.items), [turn.items]);
   return (
     <section
       ref={(node) => registerRef(turn.turn, node)}
@@ -446,9 +473,13 @@ function Turn({
           ) : null}
         </div>
       </div>
-      {turn.items.map((item) => (
-        <Item key={item.key} item={item} providerLabel={providerLabel} />
-      ))}
+      {groupedItems.map((entry) =>
+        entry.kind === 'work-group' ? (
+          <WorkGroupRow key={entry.key} group={entry} hasActiveApproval={hasActiveApproval} />
+        ) : (
+          <Item key={entry.key} item={entry} providerLabel={providerLabel} turnNumber={turn.turn} />
+        ),
+      )}
     </section>
   );
 }
@@ -456,10 +487,12 @@ function Turn({
 function ApprovalBar({
   item,
   providerLabel,
+  blockedDependents = [],
   onDecide,
 }: {
   item: ToolItem;
   providerLabel: string;
+  blockedDependents?: readonly string[];
   onDecide: (decision: FocusApprovalDecision) => void;
 }) {
   return (
@@ -475,6 +508,11 @@ function ApprovalBar({
         <p id="focus-approval-what" className={item.toolKind === 'command' ? styles.srOnly : styles.approvalTitle}>
           {item.title}
         </p>
+        {blockedDependents.length > 0 ? (
+          <p className={styles.approvalCascade} role="status">
+            Blocked downstream: {blockedDependents.join(', ')}
+          </p>
+        ) : null}
       </div>
       <ToolDetail item={{ ...item, output: '', children: [] }} />
       <div className={styles.approvalActions}>
@@ -550,6 +588,8 @@ export function Conversation({
   const [rewindError, setRewindError] = useState<{ message: string; missingCheckpoint: boolean } | null>(null);
   const [steerReceipts, setSteerReceipts] = useState<FocusSteeringDirective[]>([]);
   const [steerBusy, setSteerBusy] = useState(false);
+  const [secretWarning, setSecretWarning] = useState<SecretMatch | null>(null);
+  const [stagedImages, setStagedImages] = useState<StagedClipboardImage[]>([]);
   const [viewportRatio, setViewportRatio] = useState(0);
   const [activeMinimapTurn, setActiveMinimapTurn] = useState<number | null>(null);
   const { entries: stashEntries, stash: stashPrompt, take: takeStash, remove: removeStash } = usePromptStash(thread.id);
@@ -711,6 +751,13 @@ export function Conversation({
     setRewindError(null);
     setSteerReceipts([]);
     setSteerBusy(false);
+    setSecretWarning(null);
+    setStagedImages((prev) => {
+      for (const img of prev) {
+        if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+      }
+      return [];
+    });
     pinned.current = true;
     composer.current?.focus();
   }, [focusStore, thread.id]);
@@ -782,6 +829,79 @@ export function Conversation({
     const node = turnRefs.current.get(activeMatch.turn);
     node?.scrollIntoView?.({ block: 'nearest' });
   }, [activeMatch, findOpen]);
+
+  // CSS Custom Highlight API for Find-in-Thread (graceful no-op if unsupported)
+  useEffect(() => {
+    const cssApi = typeof CSS !== 'undefined' ? (CSS as unknown as { highlights?: Map<string, unknown> }) : null;
+    const HighlightCtor = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+    const highlights = cssApi?.highlights;
+    if (!highlights || !HighlightCtor) return;
+
+    const clearHighlights = () => {
+      highlights.delete('veasel-thread-find');
+      highlights.delete('veasel-thread-find-active');
+    };
+
+    const container = scroller.current;
+    const needle = findQuery.trim().toLowerCase();
+    if (!findOpen || !needle || !container || typeof document.createTreeWalker !== 'function') {
+      clearHighlights();
+      return;
+    }
+
+    try {
+      const ranges: Range[] = [];
+      const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node) {
+        const text = node.textContent ?? '';
+        const lower = text.toLowerCase();
+        let offset = 0;
+        while (offset <= lower.length - needle.length) {
+          const idx = lower.indexOf(needle, offset);
+          if (idx === -1) break;
+          const range = document.createRange();
+          range.setStart(node, idx);
+          range.setEnd(node, idx + needle.length);
+          ranges.push(range);
+          offset = idx + needle.length;
+          if (ranges.length >= 250) break;
+        }
+        if (ranges.length >= 250) break;
+        node = walker.nextNode();
+      }
+      if (ranges.length > 0) {
+        highlights.set('veasel-thread-find', new HighlightCtor(...ranges));
+        const activeRange = ranges[Math.min(clampedFindIndex, ranges.length - 1)];
+        if (activeRange) {
+          highlights.set('veasel-thread-find-active', new HighlightCtor(activeRange));
+        }
+      } else {
+        clearHighlights();
+      }
+    } catch {
+      clearHighlights();
+    }
+    return clearHighlights;
+  }, [clampedFindIndex, findOpen, findQuery, turns]);
+
+  const blockedDependents = useMemo(() => {
+    if (!queryClient || (!approval && !userInput)) return [];
+    const items: string[] = [];
+    const teamworkSnap = queryClient.getQueryData<TeamworkRunSnapshot | null>(['teamwork', thread.id]);
+    for (const task of teamworkSnap?.tasks ?? []) {
+      if (task.status === 'blocked' || task.status === 'pending') {
+        items.push(task.title || task.id);
+      }
+    }
+    const subagents = queryClient.getQueryData<FocusSubagentRun[]>(['focus', 'subagents', thread.id]);
+    for (const sub of subagents ?? []) {
+      if (sub.status === 'queued' || sub.status === 'running') {
+        items.push(`@${sub.agent_id || sub.requested_title || sub.id}`);
+      }
+    }
+    return items.slice(0, 4);
+  }, [approval, queryClient, thread.id, userInput]);
 
   const run = useCallback(
     async (action: Promise<{ ok: true } | { ok: false; error: string }> | undefined) => {
@@ -1045,7 +1165,12 @@ export function Conversation({
 
   const send = async () => {
     const text = draft.trim();
-    if (!text) return;
+    const imageNotes =
+      stagedImages.length > 0
+        ? `\n\n${stagedImages.map((img) => `[Attached screenshot: ${img.name} (${img.sizeLabel})]`).join('\n')}`
+        : '';
+    const payloadText = `${text}${imageNotes}`.trim();
+    if (!payloadText) return;
     const parsedTeamwork = parseTeamworkCommand(text);
     if (parsedTeamwork && onTeamworkCommand) {
       updateDraft('', 0);
@@ -1083,9 +1208,16 @@ export function Conversation({
     const threadId = thread.id;
     setDraft('');
     setCursorPos(0);
+    setSecretWarning(null);
+    setStagedImages((prev) => {
+      for (const img of prev) {
+        if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+      }
+      return [];
+    });
     focusStore.setDraft(threadId, '');
     pinned.current = true;
-    const sent = await run(bridge.send(threadId, text));
+    const sent = await run(bridge.send(threadId, payloadText));
     if (!sent) {
       focusStore.setDraft(threadId, text);
       if (activeThreadId.current === threadId) setDraft(text);
@@ -1164,6 +1296,16 @@ export function Conversation({
       return;
     }
 
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'ArrowUp') {
+      const lastQueued =
+        combinedSteerReceipts.filter((item) => item.status === 'queued').at(-1) ?? combinedSteerReceipts.at(-1);
+      if (lastQueued && !draft.trim()) {
+        event.preventDefault();
+        updateDraft(`/steer ${lastQueued.directive}`, `/steer ${lastQueued.directive}`.length);
+        return;
+      }
+    }
+
     if (
       event.key === 'Enter' &&
       (event.ctrlKey || event.metaKey) &&
@@ -1192,6 +1334,61 @@ export function Conversation({
     }
   };
 
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = event.clipboardData?.getData('text/plain') ?? '';
+    if (pastedText) {
+      const match = detectPastedSecret(pastedText);
+      if (match) {
+        setSecretWarning(match);
+      }
+    }
+    const items = event.clipboardData?.items ? Array.from(event.clipboardData.items) : [];
+    const imageItems = items.filter((item) => item.type.startsWith('image/'));
+    if (imageItems.length > 0) {
+      event.preventDefault();
+      const added: StagedClipboardImage[] = [];
+      for (const item of imageItems) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        const sizeKb = Math.max(1, Math.round(file.size / 1024));
+        const previewUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '';
+        added.push({
+          id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name || `screenshot-${added.length + 1}.png`,
+          sizeLabel: `${sizeKb} KB`,
+          previewUrl,
+        });
+      }
+      if (added.length > 0) {
+        setStagedImages((prev) => [...prev, ...added]);
+      }
+    }
+  };
+
+  const handleCiteSelection = useCallback(
+    (quote: string, turnNumber: number) => {
+      const formatted = quote
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n');
+      const block = `${formatted}\n> (Turn ${turnNumber})\n\n`;
+      const next = appendPromptText(draft, block);
+      updateDraft(next, next.length);
+      composer.current?.focus();
+    },
+    [draft, updateDraft],
+  );
+
+  const handleAskSideChatSelection = useCallback(
+    (quote: string, turnNumber: number) => {
+      const next = appendPromptText(draft, `> ${quote} (Turn ${turnNumber})\n\n`);
+      updateDraft(next, next.length);
+      onOpenSubagents?.();
+      composer.current?.focus();
+    },
+    [draft, onOpenSubagents, updateDraft],
+  );
+
   const scrollToTurn = useCallback((turnNumber: number) => {
     const node = turnRefs.current.get(turnNumber);
     node?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
@@ -1209,7 +1406,7 @@ export function Conversation({
     draft.trim() === '/rewind' ||
     (draft.trim().startsWith('/steer ') && canSteerBridge);
   const sendDisabled =
-    !draft.trim() ||
+    (!draft.trim() && stagedImages.length === 0) ||
     Boolean(approval || userInput) ||
     (waitingForTurn && !(parsedTeamworkDraft && onTeamworkCommand) && !isSpecialSlash);
   const models = (provider?.models ?? []).filter((m) => m.id !== 'default');
@@ -1273,6 +1470,7 @@ export function Conversation({
                 key={turn.turn}
                 turn={turn}
                 providerLabel={providerLabel}
+                hasActiveApproval={Boolean(approval)}
                 isMatch={findOpen && Boolean(findQuery.trim()) && matchingTurns.has(turn.turn)}
                 isActiveMatch={findOpen && activeMatch?.turn === turn.turn}
                 canFork={canForkBridge}
@@ -1308,6 +1506,11 @@ export function Conversation({
               </p>
             ) : null}
           </div>
+          <AssistantSelectionToolbar
+            containerRef={scroller}
+            onCite={handleCiteSelection}
+            onAskSideChat={handleAskSideChatSelection}
+          />
         </div>
         <TimelineMinimap
           turns={visibleTurns}
@@ -1321,6 +1524,7 @@ export function Conversation({
         <ApprovalBar
           item={approval}
           providerLabel={providerLabel}
+          blockedDependents={blockedDependents}
           onDecide={(decision) =>
             void run(bridge?.respondApproval(thread.id, approval.approval?.requestId ?? '', decision))
           }
@@ -1331,6 +1535,7 @@ export function Conversation({
           key={userInput.requestId}
           request={userInput}
           providerLabel={providerLabel}
+          blockedDependents={blockedDependents}
           onSubmit={(answers) => run(bridge?.respondUserInput(thread.id, userInput.requestId, answers))}
         />
       ) : null}
@@ -1397,6 +1602,55 @@ export function Conversation({
             </ul>
           </div>
         ) : null}
+        {secretWarning ? (
+          <div className={styles.secretWarningChip} role="status" aria-label="Pasted secret detected">
+            <span>
+              Possible {secretWarning.kind} detected ({secretWarning.preview})
+            </span>
+            <div className={styles.secretWarningActions}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const redacted = redactSecretsInText(draft);
+                  updateDraft(redacted, redacted.length);
+                  setSecretWarning(null);
+                  composer.current?.focus();
+                }}
+              >
+                Redact secret
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setSecretWarning(null)}>
+                Keep
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {stagedImages.length > 0 ? (
+          <div className={styles.stagedImagesRow} aria-label="Staged clipboard images">
+            {stagedImages.map((img) => (
+              <div key={img.id} className={styles.stagedImageChip}>
+                {img.previewUrl ? (
+                  <img src={img.previewUrl} alt={img.name} className={styles.stagedImageThumb} />
+                ) : null}
+                <span>
+                  {img.name} ({img.sizeLabel})
+                </span>
+                <button
+                  type="button"
+                  className={styles.stagedImageRemove}
+                  aria-label={`Remove ${img.name}`}
+                  onClick={() => {
+                    if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+                    setStagedImages((prev) => prev.filter((item) => item.id !== img.id));
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <label className={styles.srOnly} htmlFor="focus-composer">
           Message
         </label>
@@ -1415,12 +1669,13 @@ export function Conversation({
                   ? 'Draft your next message. Send it when the agent finishes, or stop the current turn'
                   : running
                     ? 'Add a note for the agent. It is delivered when the current step ends'
-                    : 'Describe the next change — type @ for files, / for commands, $ for skills'
+                    : 'Describe the next change - type @ for files, / for commands, $ for skills'
           }
           disabled={Boolean(approval || userInput)}
           onChange={(event) =>
             updateDraft(event.target.value, event.target.selectionStart ?? event.target.value.length)
           }
+          onPaste={handlePaste}
           onSelect={(event) => setCursorPos(event.currentTarget.selectionStart ?? draft.length)}
           onKeyDown={onKeyDown}
         />

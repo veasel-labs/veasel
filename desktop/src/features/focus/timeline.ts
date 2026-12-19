@@ -5,6 +5,7 @@ import type {
   FocusUsage,
   FocusUserInputQuestion,
 } from '../../types/focus';
+import type { WorkGroupData } from './WorkGroupRow';
 
 /**
  * Pure projection from the journal (plus live-only deltas) to what Focus
@@ -294,6 +295,77 @@ export function pendingUserInput(turns: readonly TimelineTurn[]): Extract<Timeli
         (item): item is Extract<TimelineItem, { kind: 'user-input' }> => item.kind === 'user-input' && item.pending,
       ) ?? null
   );
+}
+
+export type GroupedTimelineEntry = TimelineItem | WorkGroupData;
+
+/**
+ * Collapse 2+ consecutive reasoning/tool steps into a compact expandable
+ * Work Group bar so multi-step turns keep assistant prose front-and-center.
+ * Single reasoning/tool calls stay ungrouped for instant visibility.
+ */
+export function groupTurnTimelineItems(items: readonly TimelineItem[]): GroupedTimelineEntry[] {
+  const result: GroupedTimelineEntry[] = [];
+  let buffer: Array<Extract<TimelineItem, { kind: 'reasoning' | 'tool' }>> = [];
+
+  const flush = () => {
+    if (buffer.length === 0) return;
+    if (buffer.length === 1) {
+      result.push(buffer[0]!);
+      buffer = [];
+      return;
+    }
+    let reasoningCount = 0;
+    let toolCount = 0;
+    let okCount = 0;
+    let failedCount = 0;
+    let totalDurationMs = 0;
+    let running = false;
+    let hasPendingApproval = false;
+
+    for (const step of buffer) {
+      if (step.kind === 'reasoning') {
+        reasoningCount += 1;
+        if (step.streaming) running = true;
+      } else {
+        toolCount += 1;
+        if (step.durationMs && step.durationMs > 0) totalDurationMs += step.durationMs;
+        if (step.state === 'ok') okCount += 1;
+        else if (step.state === 'failed' || step.state === 'denied') failedCount += 1;
+        else if (step.state === 'running') running = true;
+        else if (step.state === 'awaiting-approval') {
+          running = true;
+          hasPendingApproval = true;
+        }
+      }
+    }
+
+    result.push({
+      kind: 'work-group',
+      key: `wg:${buffer[0]!.key}:${buffer.length}`,
+      items: buffer,
+      stepCount: buffer.length,
+      reasoningCount,
+      toolCount,
+      okCount,
+      failedCount,
+      totalDurationMs,
+      running,
+      hasPendingApproval,
+    });
+    buffer = [];
+  };
+
+  for (const item of items) {
+    if (item.kind === 'reasoning' || item.kind === 'tool') {
+      buffer.push(item);
+    } else {
+      flush();
+      result.push(item);
+    }
+  }
+  flush();
+  return result;
 }
 
 export function formatDuration(ms: number | null): string {

@@ -260,6 +260,16 @@ pub fn (mut app PeopleHTTPServer) create_person_ep(mut ctx Context) veb.Result {
 	return app.app.create_person(mut ctx)
 }
 
+@['/v1/people/org-chart'; get]
+pub fn (mut app PeopleHTTPServer) org_chart_ep(mut ctx Context) veb.Result {
+	return app.app.get_people_org_chart(mut ctx)
+}
+
+@['/api/v1/people/org-chart'; get]
+pub fn (mut app PeopleHTTPServer) org_chart_api_ep(mut ctx Context) veb.Result {
+	return app.app.get_people_org_chart_api(mut ctx)
+}
+
 @['/v1/people/:id'; get]
 pub fn (mut app PeopleHTTPServer) get_person_ep(mut ctx Context, id string) veb.Result {
 	return app.app.get_person_route(mut ctx, id)
@@ -721,4 +731,170 @@ fn test_person_permissions_explicit_false_persists_and_clamps_execution_policy()
 		execution_policy: 'auto-edit'
 	})
 	assert clamped_auto_edit.mode == .ask
+}
+
+fn test_people_org_chart_cycles_helpers_and_http_endpoint() {
+	root := people_test_temp_dir('veasel-people-org-chart')
+	defer { os.rmdir_all(root) or {} }
+	ws := os.join_path(root, 'ws')
+	os.mkdir_all(ws, mode: 0o700) or { panic(err) }
+
+	// 1. Pure helpers: org_chart_nodes and escalation_chain, including cycle safety.
+	ceo := Person{
+		spec:       person_spec_id
+		id:         'ceo-ada'
+		name:       'Ada'
+		role:       'executive'
+		goal:       'Lead company strategy.'
+		department: 'executive'
+		title:      'Chief Executive Officer'
+		org_id:     'org-acme'
+	}
+	vp_eng := Person{
+		spec:       person_spec_id
+		id:         'vp-eng'
+		name:       'Bram'
+		role:       'vp-engineering'
+		goal:       'Lead engineering delivery.'
+		reports_to: 'ceo-ada'
+		department: 'engineering'
+		title:      'VP of Engineering'
+		org_id:     'org-acme'
+	}
+	staff_eng := Person{
+		spec:       person_spec_id
+		id:         'staff-eng'
+		name:       'Cora'
+		role:       'architect'
+		goal:       'Design backend systems.'
+		reports_to: 'vp-eng'
+		department: 'engineering'
+		title:      'Staff Backend Engineer'
+		org_id:     'org-acme'
+	}
+	solo := Person{
+		spec: person_spec_id
+		id:   'solo-helper'
+		name: 'Solo'
+		role: 'helper'
+		goal: 'Individual zero-friction profile.'
+	}
+	assert solo.reports_to == ''
+	assert solo.department == ''
+	assert solo.title == ''
+	assert solo.org_id == ''
+
+	nodes := org_chart_nodes([staff_eng, vp_eng, ceo, solo])
+	assert nodes.len == 4
+	mut depth_map := map[string]int{}
+	mut direct_map := map[string]int{}
+	for n in nodes {
+		depth_map[n.person.id] = n.depth
+		direct_map[n.person.id] = n.direct_reports_count
+	}
+	assert depth_map['ceo-ada'] == 0
+	assert depth_map['solo-helper'] == 0
+	assert depth_map['vp-eng'] == 1
+	assert depth_map['staff-eng'] == 2
+	assert direct_map['ceo-ada'] == 1
+	assert direct_map['vp-eng'] == 1
+	assert direct_map['staff-eng'] == 0
+
+	chain := escalation_chain([ceo, vp_eng, staff_eng], 'staff-eng')
+	assert chain.len == 2
+	assert chain[0].id == 'vp-eng'
+	assert chain[1].id == 'ceo-ada'
+	assert escalation_chain([ceo, vp_eng, staff_eng], 'ceo-ada').len == 0
+	assert escalation_chain([ceo, vp_eng, staff_eng], 'unknown').len == 0
+
+	// Cycle-safe pure helpers even if caller constructs raw cyclic slice.
+	cyc_a := Person{
+		spec:       person_spec_id
+		id:         'cyc-a'
+		name:       'A'
+		role:       'eng'
+		goal:       'G'
+		reports_to: 'cyc-b'
+	}
+	cyc_b := Person{
+		spec:       person_spec_id
+		id:         'cyc-b'
+		name:       'B'
+		role:       'eng'
+		goal:       'G'
+		reports_to: 'cyc-a'
+	}
+	cyc_nodes := org_chart_nodes([cyc_a, cyc_b])
+	assert cyc_nodes.len == 2
+	cyc_chain := escalation_chain([cyc_a, cyc_b], 'cyc-a')
+	assert cyc_chain.len == 1
+	assert cyc_chain[0].id == 'cyc-b'
+
+	// 2. Store persistence + cycle rejection + strict disk JSON preservation.
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir, mode: 0o700) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	server, server_thread, port := people_start_http(app)
+	defer {
+		server.shutdown(timeout: 5 * time.second) or {}
+		server_thread.wait()
+		app.close()
+		store.close() or {}
+	}
+	base := 'http://127.0.0.1:${port}'
+
+	for p in [ceo, vp_eng, staff_eng, solo] {
+		_ = save_workspace_person_with_store(mut store, ws, p, true, false) or { panic(err) }
+	}
+	// Disk JSON must remain strict agent-toolkit/person@1 without org extensions.
+	disk_raw := os.read_file(os.join_path(ws, 'people', 'staff-eng.json')) or { panic(err) }
+	disk_obj := json2.decode[map[string]json2.Any](disk_raw) or { panic(err) }
+	for ext_key in ['reports_to', 'department', 'title', 'org_id'] {
+		assert ext_key !in disk_obj
+	}
+
+	// Self-report and multi-hop cycle must be rejected via API.
+	self_rep := people_http_request(.post, '${base}/v1/people', json2.encode({
+		'workspace':  json2.Any(ws)
+		'spec':       json2.Any(person_spec_id)
+		'id':         json2.Any('self-mgr')
+		'name':       json2.Any('Self Mgr')
+		'role':       json2.Any('eng')
+		'goal':       json2.Any('Invalid self manager.')
+		'reports_to': json2.Any('self-mgr')
+	}))
+	assert self_rep.status_code == 400, self_rep.body
+
+	cycle_put := people_http_request(.put, '${base}/v1/people/ceo-ada', json2.encode({
+		'workspace':  json2.Any(ws)
+		'spec':       json2.Any(person_spec_id)
+		'id':         json2.Any('ceo-ada')
+		'name':       json2.Any('Ada')
+		'role':       json2.Any('executive')
+		'goal':       json2.Any('Lead company strategy.')
+		'reports_to': json2.Any('staff-eng')
+		'department': json2.Any('executive')
+		'title':      json2.Any('Chief Executive Officer')
+		'org_id':     json2.Any('org-acme')
+	}))
+	assert cycle_put.status_code == 400, cycle_put.body
+
+	// Query GET /api/v1/people/org-chart and /v1/people/org-chart.
+	chart_resp := people_http_request(.get, '${base}/api/v1/people/org-chart?workspace=${ws}&org_id=org-acme&person_id=staff-eng',
+		'')
+	assert chart_resp.status_code == 200, chart_resp.body
+	chart := json2.decode[PeopleOrgChartResponse](chart_resp.body) or { panic(err) }
+	assert chart.ok
+	assert chart.total == 3
+	assert chart.nodes.len == 3
+	assert chart.escalation_chain.len == 2
+	assert chart.escalation_chain[0].id == 'vp-eng'
+	assert chart.escalation_chain[1].id == 'ceo-ada'
+
+	chart_v1 := people_http_request(.get, '${base}/v1/people/org-chart?workspace=${ws}&department=engineering',
+		'')
+	assert chart_v1.status_code == 200, chart_v1.body
+	chart_v1_dec := json2.decode[PeopleOrgChartResponse](chart_v1.body) or { panic(err) }
+	assert chart_v1_dec.total == 2
 }

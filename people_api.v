@@ -42,6 +42,14 @@ pub:
 	veasel_session Session @[json: 'veasel_session']
 }
 
+pub struct PeopleOrgChartResponse {
+pub:
+	ok               bool
+	nodes            []OrgChartNode
+	escalation_chain []Person @[json: 'escalation_chain'; omitempty]
+	total            int
+}
+
 fn extract_workspace_from_query_or_body(ctx &Context, raw_body string) string {
 	q_ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }.trim_space()
 	if q_ws.len > 0 {
@@ -432,6 +440,50 @@ pub fn (app &App) stop_person_session_route(mut ctx Context, id string) veb.Resu
 		ok:      true
 		session: updated
 	})
+}
+
+@['/v1/people/org-chart'; get]
+pub fn (app &App) get_people_org_chart(mut ctx Context) veb.Result {
+	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }.trim_space()
+	if ws.len == 0 {
+		return json_request_error(mut ctx, 'workspace or directory query parameter is required')
+	}
+	mut store := app.store
+	people := list_workspace_people_with_store(mut store, ws) or {
+		if err.msg().contains('does not exist') {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	org_filter := ctx.query['org_id'] or { '' }.trim_space()
+	dept_filter := ctx.query['department'] or { '' }.trim_space()
+	person_id := ctx.query['person_id'] or { '' }.trim_space()
+	mut filtered := []Person{cap: people.len}
+	for p in people {
+		if org_filter.len > 0 && p.org_id.trim_space() != org_filter {
+			continue
+		}
+		if dept_filter.len > 0 && p.department.trim_space() != dept_filter {
+			continue
+		}
+		filtered << p
+	}
+	nodes := org_chart_nodes(filtered)
+	chain := if person_id.len > 0 { escalation_chain(filtered, person_id) } else { []Person{} }
+	return ctx.json(PeopleOrgChartResponse{
+		ok:               true
+		nodes:            nodes
+		escalation_chain: chain
+		total:            nodes.len
+	})
+}
+
+@['/api/v1/people/org-chart'; get]
+pub fn (app &App) get_people_org_chart_api(mut ctx Context) veb.Result {
+	return app.get_people_org_chart(mut ctx)
 }
 
 @['/v1/people/:id'; get]

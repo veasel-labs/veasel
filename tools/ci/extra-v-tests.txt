@@ -13,6 +13,7 @@ attention_artifacts_test.v
 autopilots_test.v
 ci_remediation_test.v
 clean_slate_core_test.v
+company_blueprint_test.v
 configured_mcp_test.v
 context_handoff_runtime_test.v
 context_handoff_test.v

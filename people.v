@@ -78,6 +78,23 @@ pub:
 	isolation          string              @[omitempty]
 	budget             ?PersonBudget       @[omitempty]
 	import_source      ?PersonImportSource @[omitempty]
+	reports_to         string              @[json: 'reports_to'; omitempty]
+	department         string              @[omitempty]
+	title              string              @[omitempty]
+	org_id             string              @[json: 'org_id'; omitempty]
+}
+
+pub struct OrgChartNode {
+pub:
+	person               Person
+	reports_to           string @[json: 'reports_to'; omitempty]
+	department           string @[omitempty]
+	title                string @[omitempty]
+	org_id               string @[json: 'org_id'; omitempty]
+	depth                int
+	direct_reports_count int      @[json: 'direct_reports_count']
+	direct_report_ids    []string @[json: 'direct_report_ids']
+	manager_missing      bool     @[json: 'manager_missing'; omitempty]
 }
 
 struct PersonDiskAvatar {
@@ -332,7 +349,8 @@ fn validate_person_json_internal(raw string, allow_extended bool, confirm_bypass
 		'isolation', 'budget', 'import_source']
 	if allow_extended {
 		allowed_top << ['harness', 'custom_command', 'cli_flags', 'system_prompt', 'permission_mode',
-			'permissions', 'studio_bindings', 'project_bindings']
+			'permissions', 'studio_bindings', 'project_bindings', 'reports_to', 'department', 'title',
+			'org_id']
 	}
 	for k, _ in fields {
 		if k !in allowed_top {
@@ -494,6 +512,37 @@ fn validate_person_struct_with_bypass(p Person, confirm_bypass bool) ! {
 	}
 	if p.preferred_model.len > 0 && !is_valid_person_ref(p.preferred_model) {
 		return error('Person preferred_model is invalid')
+	}
+	if p.org_id.len > 0 {
+		if !is_valid_person_ref(p.org_id) || contains_secret_like_token(p.org_id) {
+			return error('Person org_id is invalid')
+		}
+	}
+	if p.reports_to.len > 0 {
+		if !is_valid_person_slug(p.reports_to) {
+			return error('Person reports_to must match ^[a-z0-9][a-z0-9_-]*$ (max 64 chars)')
+		}
+		if p.reports_to == p.id {
+			return error('Person cannot report to self')
+		}
+	}
+	if p.department.len > 0 {
+		dept := p.department.trim_space()
+		if dept.len == 0 || p.department.len > 128 || has_control_or_nul(p.department) {
+			return error('Person department must be 1 to 128 printable characters')
+		}
+		if contains_secret_like_token(dept) {
+			return error('Person fields must not contain API keys or secrets')
+		}
+	}
+	if p.title.len > 0 {
+		title := p.title.trim_space()
+		if title.len == 0 || p.title.len > 128 || has_control_or_nul(p.title) {
+			return error('Person title must be 1 to 128 printable characters')
+		}
+		if contains_secret_like_token(title) {
+			return error('Person fields must not contain API keys or secrets')
+		}
 	}
 	if p.isolation.len > 0 && p.isolation !in ['inherited', 'worktree', 'session'] {
 		return error('Person isolation must be inherited, worktree, or session')
@@ -763,6 +812,18 @@ fn merge_person_with_config(person Person, cfg PersonConfigRecord) Person {
 		} else {
 			person.project_bindings
 		}
+		reports_to:       if cfg.reports_to.len > 0 {
+			cfg.reports_to
+		} else {
+			person.reports_to
+		}
+		department:       if cfg.department.len > 0 {
+			cfg.department
+		} else {
+			person.department
+		}
+		title:            if cfg.title.len > 0 { cfg.title } else { person.title }
+		org_id:           if cfg.org_id.len > 0 { cfg.org_id } else { person.org_id }
 	}
 }
 
@@ -792,9 +853,169 @@ fn get_workspace_person_with_store(mut store Store, workspace string, id string)
 }
 
 fn save_workspace_person_with_store(mut store Store, workspace string, person Person, expect_create bool, confirm_bypass bool) !Person {
+	existing_people := list_workspace_people_with_store(mut store, workspace) or { []Person{} }
+	validate_reports_to_no_cycle(existing_people, person)!
 	saved := save_workspace_person_internal(workspace, person, expect_create, confirm_bypass)!
 	store.upsert_person_config(workspace, saved)!
 	return saved
+}
+
+// validate_reports_to_no_cycle ensures adding or updating `candidate` does not
+// introduce a self-report or multi-hop reporting cycle.
+fn validate_reports_to_no_cycle(people []Person, candidate Person) ! {
+	target_mgr := candidate.reports_to.trim_space()
+	if target_mgr.len == 0 {
+		return
+	}
+	if target_mgr == candidate.id {
+		return error('Person cannot report to self')
+	}
+	mut parent_by_id := map[string]string{}
+	for p in people {
+		parent_by_id[p.id] = p.reports_to.trim_space()
+	}
+	parent_by_id[candidate.id] = target_mgr
+	mut visited := map[string]bool{}
+	visited[candidate.id] = true
+	mut cur := target_mgr
+	for cur.len > 0 {
+		if visited[cur] {
+			return error('Person reports_to creates a reporting cycle')
+		}
+		visited[cur] = true
+		cur = parent_by_id[cur] or { '' }
+	}
+}
+
+fn validate_people_org_cycles(people []Person) ! {
+	mut parent_by_id := map[string]string{}
+	for p in people {
+		mgr := p.reports_to.trim_space()
+		if mgr.len > 0 && mgr == p.id {
+			return error('Person ${p.id} cannot report to self')
+		}
+		parent_by_id[p.id] = mgr
+	}
+	for p in people {
+		mut visited := map[string]bool{}
+		visited[p.id] = true
+		mut cur := parent_by_id[p.id] or { '' }
+		for cur.len > 0 {
+			if visited[cur] {
+				return error('Person ${p.id} reports_to creates a reporting cycle')
+			}
+			visited[cur] = true
+			cur = parent_by_id[cur] or { '' }
+		}
+	}
+}
+
+// org_chart_nodes computes a cycle-safe reporting tree projection with node
+// depth and direct-report counts.
+pub fn org_chart_nodes(people []Person) []OrgChartNode {
+	mut by_id := map[string]Person{}
+	mut direct_reports := map[string][]string{}
+	for p in people {
+		by_id[p.id] = p
+	}
+	for p in people {
+		mgr := p.reports_to.trim_space()
+		if mgr.len > 0 && mgr != p.id && mgr in by_id {
+			mut kids := direct_reports[mgr] or { []string{} }
+			if p.id !in kids {
+				kids << p.id
+			}
+			direct_reports[mgr] = kids
+		}
+	}
+	for mgr_id, kids in direct_reports {
+		mut sorted_kids := kids.clone()
+		sorted_kids.sort()
+		direct_reports[mgr_id] = sorted_kids
+	}
+	mut depth_by_id := map[string]int{}
+	mut missing_mgr_by_id := map[string]bool{}
+	for p in people {
+		mut visited := map[string]bool{}
+		visited[p.id] = true
+		mut cur := p.reports_to.trim_space()
+		mut depth := 0
+		mut missing := false
+		for cur.len > 0 {
+			if visited[cur] {
+				break
+			}
+			if mgr := by_id[cur] {
+				visited[cur] = true
+				depth++
+				cur = mgr.reports_to.trim_space()
+			} else {
+				missing = true
+				break
+			}
+		}
+		depth_by_id[p.id] = depth
+		missing_mgr_by_id[p.id] = missing
+	}
+	mut nodes := []OrgChartNode{cap: people.len}
+	for p in people {
+		kids := direct_reports[p.id] or { []string{} }
+		nodes << OrgChartNode{
+			person:               p
+			reports_to:           p.reports_to.trim_space()
+			department:           p.department.trim_space()
+			title:                p.title.trim_space()
+			org_id:               p.org_id.trim_space()
+			depth:                depth_by_id[p.id] or { 0 }
+			direct_reports_count: kids.len
+			direct_report_ids:    kids
+			manager_missing:      missing_mgr_by_id[p.id] or { false }
+		}
+	}
+	nodes.sort_with_compare(fn (a &OrgChartNode, b &OrgChartNode) int {
+		if a.depth != b.depth {
+			return if a.depth < b.depth { -1 } else { 1 }
+		}
+		if a.department != b.department {
+			return if a.department < b.department { -1 } else { 1 }
+		}
+		return if a.person.id < b.person.id {
+			-1
+		} else if a.person.id > b.person.id {
+			1
+		} else {
+			0
+		}
+	})
+	return nodes
+}
+
+// escalation_chain returns the ordered upward manager chain for person_id,
+// stopping safely if a manager is missing or a cycle exists.
+pub fn escalation_chain(people []Person, person_id string) []Person {
+	target_id := person_id.trim_space()
+	if target_id.len == 0 {
+		return []Person{}
+	}
+	mut by_id := map[string]Person{}
+	for p in people {
+		by_id[p.id] = p
+	}
+	start := by_id[target_id] or { return []Person{} }
+	mut visited := map[string]bool{}
+	visited[start.id] = true
+	mut chain := []Person{}
+	mut cur := start.reports_to.trim_space()
+	for cur.len > 0 {
+		if visited[cur] {
+			break
+		}
+		visited[cur] = true
+		mgr := by_id[cur] or { break }
+		chain << mgr
+		cur = mgr.reports_to.trim_space()
+	}
+	return chain
 }
 
 fn load_workspace_person_bindings(workspace string) ![]PersonRoleBinding {

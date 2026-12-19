@@ -58,7 +58,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 69
+const latest_schema_version = 70
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -1650,6 +1650,12 @@ fn open_store_at(path string) !&Store {
 		migrate_enterprise_tables(mut db) or {
 			db.close() or {}
 			return error('unable to migrate enterprise tables: ${err}')
+		}
+	}
+	if current < 70 {
+		migrate_people_org_and_company_blueprints(mut db) or {
+			db.close() or {}
+			return error('unable to migrate people org chart and company blueprint tables: ${err}')
 		}
 	}
 	recover_interrupted_person_sessions(mut db) or {
@@ -4546,7 +4552,46 @@ struct PersonConfigRecord {
 	studio_bindings  []string
 	project_bindings []string
 	avatar_ext       PersonAvatarExt
+	reports_to       string
+	department       string
+	title            string
+	org_id           string
 	updated_at       string
+}
+
+fn migrate_people_org_and_company_blueprints(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	add_column_if_missing(db, 'person_configs', 'reports_to', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'person_configs', 'department', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'person_configs', 'title', "TEXT NOT NULL DEFAULT ''")!
+	add_column_if_missing(db, 'person_configs', 'org_id', "TEXT NOT NULL DEFAULT ''")!
+	db.exec("CREATE TABLE IF NOT EXISTS company_budget_policies (
+		scope_key TEXT NOT NULL,
+		id TEXT NOT NULL,
+		scope TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		max_tokens INTEGER,
+		max_cost_usd REAL,
+		max_seconds INTEGER,
+		max_daily_posts INTEGER,
+		notes TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (scope_key, id)
+	)")!
+	db.exec("CREATE TABLE IF NOT EXISTS company_starter_goals (
+		scope_key TEXT NOT NULL,
+		id TEXT NOT NULL,
+		title TEXT NOT NULL,
+		description TEXT NOT NULL DEFAULT '',
+		department TEXT NOT NULL DEFAULT '',
+		owner_person_id TEXT NOT NULL DEFAULT '',
+		acceptance_criteria_json TEXT NOT NULL DEFAULT '[]',
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (scope_key, id)
+	)")!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (70)')!
+	db.commit()!
 }
 
 fn migrate_person_configs_and_sessions(mut db sqlite.DB) ! {
@@ -4598,7 +4643,11 @@ fn person_config_from_row(row sqlite.Row) PersonConfigRecord {
 		studio_bindings:  decode_session_string_array_json(row.val(8))
 		project_bindings: decode_session_string_array_json(row.val(9))
 		avatar_ext:       avatar_ext
-		updated_at:       row.val(11)
+		reports_to:       row.val(11)
+		department:       row.val(12)
+		title:            row.val(13)
+		org_id:           row.val(14)
+		updated_at:       row.val(15)
 	}
 }
 
@@ -4634,16 +4683,18 @@ fn (mut store Store) upsert_person_config(workspace string, person Person) ! {
 	}
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	_ = store.db.exec_param_many('INSERT INTO person_configs (workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(workspace, person_id) DO UPDATE SET harness = excluded.harness, custom_command = excluded.custom_command, cli_flags_json = excluded.cli_flags_json, system_prompt = excluded.system_prompt, permission_mode = excluded.permission_mode, permissions_json = excluded.permissions_json, studio_bindings_json = excluded.studio_bindings_json, project_bindings_json = excluded.project_bindings_json, avatar_ext_json = excluded.avatar_ext_json, updated_at = CURRENT_TIMESTAMP',
+	_ = store.db.exec_param_many('INSERT INTO person_configs (workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(workspace, person_id) DO UPDATE SET harness = excluded.harness, custom_command = excluded.custom_command, cli_flags_json = excluded.cli_flags_json, system_prompt = excluded.system_prompt, permission_mode = excluded.permission_mode, permissions_json = excluded.permissions_json, studio_bindings_json = excluded.studio_bindings_json, project_bindings_json = excluded.project_bindings_json, avatar_ext_json = excluded.avatar_ext_json, reports_to = excluded.reports_to, department = excluded.department, title = excluded.title, org_id = excluded.org_id, updated_at = CURRENT_TIMESTAMP',
 		[ws, person.id, person.harness, person.custom_command, cli_flags_json, person.system_prompt,
-			person.permission_mode, permissions_json, studio_json, project_json, avatar_ext_json])!
+			person.permission_mode, permissions_json, studio_json, project_json, avatar_ext_json,
+			person.reports_to.trim_space(), person.department.trim_space(), person.title.trim_space(),
+			person.org_id.trim_space()])!
 }
 
 fn (mut store Store) get_person_config(workspace string, person_id string) ?PersonConfigRecord {
 	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	rows := store.db.exec_param_many('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at FROM person_configs WHERE workspace = ? AND person_id = ?',
+	rows := store.db.exec_param_many('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, updated_at FROM person_configs WHERE workspace = ? AND person_id = ?',
 		[ws, person_id]) or { return none }
 	if rows.len != 1 {
 		return none
@@ -4655,7 +4706,7 @@ fn (mut store Store) list_person_configs(workspace string) map[string]PersonConf
 	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	rows := store.db.exec_param('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, updated_at FROM person_configs WHERE workspace = ?',
+	rows := store.db.exec_param('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, updated_at FROM person_configs WHERE workspace = ?',
 		ws) or { return map[string]PersonConfigRecord{} }
 	mut out := map[string]PersonConfigRecord{}
 	for row in rows {

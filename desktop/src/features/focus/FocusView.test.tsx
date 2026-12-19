@@ -181,4 +181,106 @@ describe('FocusView M2 rail, search, hotkeys, and Subagents tab', () => {
       expect(screen.getByRole('heading', { level: 1, name: 'Beta billing cleanup' })).toBeInTheDocument(),
     );
   });
+
+  it('supports mid-thread Header provider switching and BranchToolbar Push + Create PR', async () => {
+    const t1 = makeThread('th-1', 'Alpha auth refactor', { provider: 'claude' });
+    const updateThread = vi.fn(async () => ({
+      ok: true as const,
+      value: makeThread('th-1', 'Alpha auth refactor', { provider: 'codex' }),
+    }));
+    const gitPush = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true, remote: 'origin', branch: 'feat/alpha' },
+    }));
+    const gitCreatePr = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true, number: 99, title: 'feat: alpha', base: 'main', head: 'feat/alpha', draft: false },
+    }));
+
+    const bridge: FocusBridge = {
+      ...makeBridge([t1]),
+      providers: async () => [
+        {
+          id: 'claude',
+          label: 'Claude',
+          installed: true,
+          binary: '/usr/bin/claude',
+          version: '1.0',
+          auth: 'ready',
+          authDetail: 'ok',
+          signInHint: null,
+          launchable: true,
+          capabilities: {
+            sessions: true,
+            approvals: true,
+            interrupt: true,
+            resume: true,
+            modelSwitch: true,
+            sendWhileRunning: true,
+          },
+          models: [{ id: 'sonnet', label: 'Sonnet' }],
+          checkedAt: '2026-12-17T00:00:00Z',
+        },
+        {
+          id: 'codex',
+          label: 'Codex',
+          installed: true,
+          binary: '/usr/bin/codex',
+          version: '1.0',
+          auth: 'ready',
+          authDetail: 'ok',
+          signInHint: null,
+          launchable: true,
+          capabilities: {
+            sessions: true,
+            approvals: true,
+            interrupt: true,
+            resume: true,
+            modelSwitch: true,
+            sendWhileRunning: true,
+          },
+          models: [{ id: 'o3', label: 'o3' }],
+          checkedAt: '2026-12-17T00:00:00Z',
+        },
+      ],
+      updateThread,
+      gitChanges: async () => ({ ok: true, value: { branch: 'feat/alpha', changes: [], truncated: false } }),
+      gitPush,
+      gitCreatePr,
+    };
+
+    const store = new FocusStore(bridge);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/focus?thread=th-1']}>
+          <TerminalProvider>
+            <FocusProvider store={store}>
+              <Routes>
+                <Route path="/focus" element={<FocusView />} />
+              </Routes>
+            </FocusProvider>
+          </TerminalProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const providerSelect = await screen.findByLabelText('Provider');
+    await user.selectOptions(providerSelect, 'codex');
+    expect(updateThread).toHaveBeenCalledWith('th-1', { provider: 'codex', model: null });
+    expect(await screen.findByText('Switched to Codex')).toBeInTheDocument();
+
+    const pushBtn = await screen.findByRole('button', { name: 'Push' });
+    await user.click(pushBtn);
+    expect(gitPush).toHaveBeenCalledWith('th-1', { branch: 'feat/alpha', confirmDefaultBranch: false });
+    expect(await screen.findByText('Pushed feat/alpha')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Create PR' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create Pull Request' });
+    await user.click(within(dialog).getByRole('button', { name: 'Create PR' }));
+    expect(gitCreatePr).toHaveBeenCalled();
+    expect(await screen.findByText('PR #99 opened')).toBeInTheDocument();
+  });
 });

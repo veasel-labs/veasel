@@ -356,6 +356,9 @@ export interface GitCommitInfo {
   subject: string;
   author: string;
   date: string;
+  parents?: string[];
+  refs?: string[];
+  lane?: number;
 }
 
 export interface ProjectGitLogResponse {
@@ -363,6 +366,53 @@ export interface ProjectGitLogResponse {
   project: string;
   commits: GitCommitInfo[];
   detail: string;
+}
+
+export interface ProjectGitGraphResponse {
+  ok: boolean;
+  project: string;
+  commits: GitCommitInfo[];
+  detail?: string;
+}
+
+export interface ProjectGitPushInput {
+  workspace: string;
+  repo?: string;
+  remote?: string;
+  branch?: string;
+  force_with_lease?: boolean;
+  confirm_default_branch?: boolean;
+}
+
+export interface ProjectGitPushResponse {
+  ok: boolean;
+  project?: string;
+  remote?: string;
+  branch?: string;
+  requires_confirmation?: boolean;
+  pre_push_hook_output?: string;
+  detail: string;
+}
+
+export interface ProjectGitPrInput {
+  workspace: string;
+  repo?: string;
+  title: string;
+  body: string;
+  base?: string;
+  head?: string;
+  draft?: boolean;
+}
+
+export interface ProjectGitPrResponse {
+  ok: boolean;
+  url?: string;
+  number?: number;
+  title: string;
+  base: string;
+  head: string;
+  draft: boolean;
+  detail?: string;
 }
 
 export interface ProjectGitShowResponse {
@@ -649,6 +699,20 @@ export interface ModelProfileState {
   max_output_tokens: number;
 }
 
+export interface ProviderCliQuota {
+  provider_id: string;
+  window_5h_pct?: number;
+  window_weekly_pct?: number;
+  resets_at?: string;
+  source?: string;
+  status: 'live' | 'unavailable' | string;
+}
+
+export interface ProviderCliQuotasResponse {
+  ok?: boolean;
+  quotas: ProviderCliQuota[];
+}
+
 export interface ModelSettingsCliStatus {
   id: string;
   name: string;
@@ -667,6 +731,7 @@ export interface ModelSettingsCliStatus {
   status?: 'verified' | 'experimental' | 'blocked' | string;
   launchable?: boolean;
   launch_reason?: string;
+  quota?: ProviderCliQuota | null;
 }
 
 export interface ModelSettingsView {
@@ -1689,59 +1754,120 @@ export interface ProjectMemorySettingsResponse {
   synced_path?: string;
 }
 
+export type AutopilotFilterOp = 'equals' | 'not_equals' | 'contains' | 'in' | 'exists';
+
+export interface AutopilotWebhookCondition {
+  path: string;
+  op: AutopilotFilterOp;
+  value?: string;
+  values?: string[];
+}
+
+export interface AutopilotWebhookFilters {
+  event?: string;
+  action?: string;
+  conditions?: AutopilotWebhookCondition[];
+}
+
+export type AutopilotTriggerKind = 'cron' | 'webhook' | 'ci_failure' | 'pr_comment' | 'git' | 'manual';
+
+export type AutopilotRunMode = 'create_issue' | 'run_only';
+
+export type AutopilotDeliveryStatus =
+  'queued' | 'running' | 'succeeded' | 'failed' | 'rate_limited' | 'needs_you' | 'filtered';
+
 export interface Automation {
   id: string;
   project_id: string;
   name: string;
-  schedule: string;
-  trigger_kind: string;
+  trigger_kind: AutopilotTriggerKind | string;
+  cron_expr: string;
+  timezone?: string;
+  webhook_filters?: AutopilotWebhookFilters;
+  has_webhook_secret?: boolean;
+  mode?: AutopilotRunMode | string;
   prompt: string;
   preset_id: string;
+  max_runs_per_hour?: number;
   enabled: boolean;
-  last_run_at: number;
-  updated_at: number;
+  consecutive_failures?: number;
+  auto_paused_reason?: string;
+  last_triggered_at?: string;
+  created_at?: string;
+  updated_at?: string | number;
 }
 
 export interface AutomationInput {
   id?: string;
   project_id?: string;
   name: string;
-  schedule?: string;
-  trigger_kind?: string;
+  trigger_kind?: AutopilotTriggerKind | string;
+  cron_expr?: string;
+  timezone?: string;
+  webhook_filters?: AutopilotWebhookFilters;
+  webhook_secret?: string;
+  mode?: AutopilotRunMode | string;
   prompt?: string;
   preset_id?: string;
+  max_runs_per_hour?: number;
   enabled?: boolean;
 }
 
 export interface AutomationRun {
   id: string;
-  automation_id: string;
-  project_id: string;
-  status: string;
-  summary: string;
-  artifact_path: string;
-  started_at: number;
-  finished_at: number;
+  autopilot_id?: string;
+  trigger_source?: string;
+  status: AutopilotDeliveryStatus | string;
+  payload_summary?: string;
+  summary?: string;
+  artifact_path?: string;
+  created_issue_id?: string;
+  session_id?: string;
+  started_at: string | number;
+  finished_at?: string | number;
+}
+
+export interface AutopilotNextRunsResponse {
+  ok: boolean;
+  autopilot_id?: string;
+  timezone: string;
+  jitter_seconds?: number;
+  next_runs: string[];
+}
+
+export interface AutopilotRotateSecretResponse {
+  ok: boolean;
+  webhook_secret?: string;
+  webhook_signing_key?: string;
+  hmac_key_preview?: string;
+  has_webhook_secret?: boolean;
 }
 
 export interface AutomationListResponse {
-  ok: boolean;
-  automations: Automation[];
+  ok?: boolean;
+  automations?: Automation[];
+  autopilots?: Automation[];
 }
 
 export interface AutomationResponse {
-  ok: boolean;
-  automation: Automation;
+  ok?: boolean;
+  automation?: Automation;
+  autopilot?: Automation;
+  webhook_signing_key?: string;
 }
 
 export interface AutomationRunResponse {
-  ok: boolean;
-  automation: Automation;
+  ok?: boolean;
+  automation?: Automation;
+  autopilot?: Automation;
   run: AutomationRun;
+  framed_prompt?: string;
+  rate_limited?: boolean;
+  filtered?: boolean;
 }
 
 export interface AutomationRunsResponse {
-  ok: boolean;
+  ok?: boolean;
   runs: AutomationRun[];
 }
 
@@ -2008,6 +2134,8 @@ export interface BoardIssue {
   updated_at: string;
 }
 
+export type BoardDeliveryMode = 'add_to_run' | 'after_run' | 'restart' | 'comment_only';
+
 export interface BoardIssueComment {
   id: string;
   issue_id: string;
@@ -2015,6 +2143,8 @@ export interface BoardIssueComment {
   author_id: string;
   body: string;
   mentions: string[];
+  delivery_mode?: BoardDeliveryMode | string;
+  read_by_agent_at?: string;
   created_at: string;
 }
 
@@ -2046,6 +2176,66 @@ export interface CreateBoardIssueCommentInput {
   author_kind?: BoardIssueAuthorKind | string;
   author_id?: string;
   body: string;
+  delivery_mode?: BoardDeliveryMode | string;
+  suppress_targets?: string[];
+}
+
+export interface BoardWorkflowStep {
+  id: string;
+  status: BoardIssueStatus | string;
+  label?: string;
+  auto_handoff_target?: string;
+  target_kind?: 'preset' | 'fleet' | 'member' | string;
+  on_done_status?: BoardIssueStatus | string;
+  on_reject_status?: BoardIssueStatus | string;
+  instructions?: string;
+}
+
+export interface BoardProjectWorkflow {
+  project_id: string;
+  steps: BoardWorkflowStep[];
+  updated_at: string;
+}
+
+export interface BoardWorkflowResponse {
+  ok: boolean;
+  workflow: BoardProjectWorkflow;
+}
+
+export interface BoardIssueTransitionInput {
+  to_status?: BoardIssueStatus | string;
+  outcome?: string;
+  reason?: string;
+}
+
+export interface BoardIssueTransitionResponse {
+  ok: boolean;
+  issue: BoardIssue;
+  handoff_target?: string;
+  ping_pong_rounds: number;
+  handoffs_24h: number;
+  wakeup_triggered: boolean;
+}
+
+export interface BoardTriggerPreviewInput {
+  body?: string;
+  mentions?: string[];
+  suppressed_targets?: string[];
+}
+
+export interface BoardTriggerPreviewTarget {
+  id: string;
+  kind: 'preset' | 'fleet' | 'member' | string;
+  name: string;
+  will_trigger: boolean;
+  reason: string;
+  active_run_id?: string;
+}
+
+export interface BoardTriggerPreviewResponse {
+  ok: boolean;
+  issue_id: string;
+  targets: BoardTriggerPreviewTarget[];
 }
 
 export interface ScheduleBoardIssueWakeupInput {
@@ -2154,4 +2344,28 @@ export interface GovernanceBreakersResponse {
 export interface GovernanceBreakerEventResponse {
   ok: boolean;
   event: CircuitBreakerEvent;
+}
+
+// --- Analytics Summary (/api/v1/analytics/summary) ---
+
+export interface AnalyticsDailyActivity {
+  date: string;
+  runs: number;
+  tokens: number;
+}
+
+export interface AnalyticsErrorBucket {
+  kind: string;
+  count: number;
+}
+
+export interface AnalyticsSummaryResponse {
+  ok?: boolean;
+  window: string;
+  total_runs: number;
+  total_tokens: number;
+  total_cost_cents: number;
+  failed_runs: number;
+  error_buckets: AnalyticsErrorBucket[];
+  daily_activity: AnalyticsDailyActivity[];
 }

@@ -16,6 +16,7 @@ import { parseTeamworkCommand, type TeamworkParsedCommand, type TeamworkRunSnaps
 import { nextChatWidth, setChatWidth, setDiffColorScheme, useAppearance } from '../../design/theme';
 import type {
   FocusApprovalDecision,
+  FocusApprovalRule,
   FocusEvent,
   FocusPermissionMode,
   FocusProviderStatus,
@@ -74,6 +75,21 @@ interface StagedClipboardImage {
   name: string;
   sizeLabel: string;
   previewUrl: string;
+}
+
+interface StagedTextAttachment {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  sizeLabel: string;
+  text: string;
+}
+
+export const LARGE_PASTE_BYTES = 32 * 1024;
+
+function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).byteLength;
+  return text.length;
 }
 
 export const OPEN_THREAD_FIND_EVENT = 'veasel:focus-find';
@@ -520,9 +536,14 @@ function ApprovalBar({
           Don’t allow
         </Button>
         {item.approval?.canAllowForSession ? (
-          <Button variant="secondary" onClick={() => onDecide('allow-session')}>
-            Allow for this session
-          </Button>
+          <>
+            <Button variant="secondary" onClick={() => onDecide('allow-session')}>
+              Allow for this session
+            </Button>
+            <Button variant="secondary" onClick={() => onDecide('allow-project')}>
+              Allow in this project
+            </Button>
+          </>
         ) : null}
         <Button variant="primary" onClick={() => onDecide('allow')}>
           Allow once
@@ -535,6 +556,7 @@ function ApprovalBar({
 export function Conversation({
   thread,
   provider,
+  providers = [],
   projects = [],
   threads = [],
   people = [],
@@ -546,6 +568,7 @@ export function Conversation({
 }: {
   thread: FocusThread;
   provider: FocusProviderStatus | undefined;
+  providers?: readonly FocusProviderStatus[];
   projects?: readonly StartProject[];
   threads?: readonly FocusThread[];
   people?: readonly { id: string; name: string; role?: string }[];
@@ -590,6 +613,13 @@ export function Conversation({
   const [steerBusy, setSteerBusy] = useState(false);
   const [secretWarning, setSecretWarning] = useState<SecretMatch | null>(null);
   const [stagedImages, setStagedImages] = useState<StagedClipboardImage[]>([]);
+  const [stagedTextAttachments, setStagedTextAttachments] = useState<StagedTextAttachment[]>([]);
+  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [sentHistory, setSentHistory] = useState<string[]>([]);
+  const [approvalRules, setApprovalRules] = useState<FocusApprovalRule[]>([]);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [handoffProviderNotice, setHandoffProviderNotice] = useState<string | null>(null);
+  const pasteInlineNextRef = useRef(false);
   const [viewportRatio, setViewportRatio] = useState(0);
   const [activeMinimapTurn, setActiveMinimapTurn] = useState<number | null>(null);
   const { entries: stashEntries, stash: stashPrompt, take: takeStash, remove: removeStash } = usePromptStash(thread.id);
@@ -635,7 +665,29 @@ export function Conversation({
     setTreeData(null);
     setWorkspaceFiles([]);
     setPolledSteerDirectives([]);
+    setApprovalRules([]);
+    setRulesOpen(false);
+    setHandoffProviderNotice(null);
+    setHistoryIndex(-1);
+    setStagedTextAttachments([]);
   }, [thread.id]);
+
+  const refreshApprovalRules = useCallback(() => {
+    if (typeof bridge?.listApprovalRules !== 'function') return;
+    void bridge
+      .listApprovalRules(thread.id)
+      .then((res) => {
+        if (res.ok && activeThreadId.current === thread.id) {
+          setApprovalRules(res.value);
+        }
+      })
+      .catch(() => undefined);
+  }, [bridge, thread.id]);
+
+  useEffect(() => {
+    if (!timeline.loaded) return;
+    refreshApprovalRules();
+  }, [refreshApprovalRules, timeline.loaded, turns.length]);
 
   useEffect(() => {
     if (typeof bridge?.getThreadTree !== 'function' || !timeline.loaded) return;
@@ -1163,13 +1215,31 @@ export function Conversation({
     [bridge, draft, fetchSteerQueue, focusStore, onError, steerBusy, thread.id],
   );
 
+  const promptHistory = useMemo(() => {
+    const items: string[] = [];
+    for (const turn of turns) {
+      const prompt = turnPromptText(turn).trim();
+      if (prompt) items.push(prompt);
+    }
+    for (const prompt of sentHistory) {
+      if (prompt.trim() && items.at(-1) !== prompt.trim()) items.push(prompt.trim());
+    }
+    return items;
+  }, [sentHistory, turns]);
+
   const send = async () => {
     const text = draft.trim();
+    const attachmentBlocks =
+      stagedTextAttachments.length > 0
+        ? `\n\n${stagedTextAttachments
+            .map((att) => `[Attached text: ${att.name} (${att.sizeLabel})]\n\`\`\`\n${att.text}\n\`\`\``)
+            .join('\n\n')}`
+        : '';
     const imageNotes =
       stagedImages.length > 0
         ? `\n\n${stagedImages.map((img) => `[Attached screenshot: ${img.name} (${img.sizeLabel})]`).join('\n')}`
         : '';
-    const payloadText = `${text}${imageNotes}`.trim();
+    const payloadText = `${text}${attachmentBlocks}${imageNotes}`.trim();
     if (!payloadText) return;
     const parsedTeamwork = parseTeamworkCommand(text);
     if (parsedTeamwork && onTeamworkCommand) {
@@ -1206,9 +1276,12 @@ export function Conversation({
     }
     if (!bridge || waitingForTurn) return;
     const threadId = thread.id;
+    if (text) setSentHistory((prev) => [...prev, text]);
+    setHistoryIndex(-1);
     setDraft('');
     setCursorPos(0);
     setSecretWarning(null);
+    setStagedTextAttachments([]);
     setStagedImages((prev) => {
       for (const img of prev) {
         if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
@@ -1306,6 +1379,46 @@ export function Conversation({
       }
     }
 
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && promptHistory.length > 0) {
+      const selStart = event.currentTarget.selectionStart ?? 0;
+      const selEnd = event.currentTarget.selectionEnd ?? selStart;
+      if (event.key === 'ArrowUp' && (draft === '' || (historyIndex >= 0 && selStart === 0 && selEnd === 0))) {
+        event.preventDefault();
+        const nextIndex = historyIndex < 0 ? promptHistory.length - 1 : Math.max(0, historyIndex - 1);
+        const entry = promptHistory[nextIndex] ?? '';
+        setHistoryIndex(nextIndex);
+        updateDraft(entry, entry.length);
+        return;
+      }
+      if (event.key === 'ArrowDown' && historyIndex >= 0) {
+        event.preventDefault();
+        const nextIndex = historyIndex + 1;
+        if (nextIndex >= promptHistory.length) {
+          setHistoryIndex(-1);
+          updateDraft('', 0);
+        } else {
+          const entry = promptHistory[nextIndex] ?? '';
+          setHistoryIndex(nextIndex);
+          updateDraft(entry, entry.length);
+        }
+        return;
+      }
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'v') {
+      if (stagedTextAttachments.length > 0) {
+        event.preventDefault();
+        const last = stagedTextAttachments[stagedTextAttachments.length - 1];
+        if (last) {
+          setStagedTextAttachments((prev) => prev.slice(0, -1));
+          const next = appendPromptText(draft, last.text);
+          updateDraft(next, next.length);
+        }
+        return;
+      }
+      pasteInlineNextRef.current = true;
+    }
+
     if (
       event.key === 'Enter' &&
       (event.ctrlKey || event.metaKey) &&
@@ -1340,6 +1453,24 @@ export function Conversation({
       const match = detectPastedSecret(pastedText);
       if (match) {
         setSecretWarning(match);
+      }
+      const byteSize = utf8ByteLength(pastedText);
+      const forceInline = pasteInlineNextRef.current;
+      pasteInlineNextRef.current = false;
+      if (!forceInline && byteSize >= LARGE_PASTE_BYTES) {
+        event.preventDefault();
+        const kb = Math.round(byteSize / 1024);
+        setStagedTextAttachments((prev) => [
+          ...prev,
+          {
+            id: `txt-${Date.now()}-${prev.length + 1}`,
+            name: `pasted-text-${prev.length + 1}.txt`,
+            sizeBytes: byteSize,
+            sizeLabel: `${kb} KiB`,
+            text: pastedText,
+          },
+        ]);
+        return;
       }
     }
     const items = event.clipboardData?.items ? Array.from(event.clipboardData.items) : [];
@@ -1526,9 +1657,47 @@ export function Conversation({
           providerLabel={providerLabel}
           blockedDependents={blockedDependents}
           onDecide={(decision) =>
-            void run(bridge?.respondApproval(thread.id, approval.approval?.requestId ?? '', decision))
+            void run(bridge?.respondApproval(thread.id, approval.approval?.requestId ?? '', decision)).then(() => {
+              refreshApprovalRules();
+            })
           }
         />
+      ) : null}
+      {approvalRules.length > 0 ? (
+        <div className={styles.approvalRulesBar} aria-label="Scoped approval rules">
+          <button
+            type="button"
+            className={styles.composerFooterPill}
+            aria-expanded={rulesOpen}
+            onClick={() => setRulesOpen((open) => !open)}
+          >
+            Approval rules ({approvalRules.length})
+          </button>
+          {rulesOpen ? (
+            <ul className={styles.approvalRulesList}>
+              {approvalRules.map((rule) => (
+                <li key={rule.id} className={styles.approvalRuleItem}>
+                  <span>
+                    {rule.tool_name || rule.tool} ({rule.scope_kind || rule.scope})
+                  </span>
+                  {typeof bridge?.revokeApprovalRule === 'function' ? (
+                    <button
+                      type="button"
+                      className={styles.branchMiniAction}
+                      onClick={() => {
+                        void bridge.revokeApprovalRule?.(thread.id, rule.id).then((res) => {
+                          if (res.ok) refreshApprovalRules();
+                        });
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
       {userInput ? (
         <UserInputBar
@@ -1626,6 +1795,37 @@ export function Conversation({
             </div>
           </div>
         ) : null}
+        {stagedTextAttachments.length > 0 ? (
+          <div className={styles.stagedImagesRow} aria-label="Large paste attachments">
+            {stagedTextAttachments.map((att) => (
+              <div key={att.id} className={styles.stagedImageChip}>
+                <span>
+                  {att.name} ({att.sizeLabel})
+                </span>
+                <button
+                  type="button"
+                  className={styles.branchMiniAction}
+                  onClick={() => {
+                    setStagedTextAttachments((prev) => prev.filter((item) => item.id !== att.id));
+                    const next = appendPromptText(draft, att.text);
+                    updateDraft(next, next.length);
+                    composer.current?.focus();
+                  }}
+                >
+                  Paste inline (Ctrl+Shift+V)
+                </button>
+                <button
+                  type="button"
+                  className={styles.stagedImageRemove}
+                  aria-label={`Remove ${att.name}`}
+                  onClick={() => setStagedTextAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {stagedImages.length > 0 ? (
           <div className={styles.stagedImagesRow} aria-label="Staged clipboard images">
             {stagedImages.map((img) => (
@@ -1694,7 +1894,7 @@ export function Conversation({
                     <option
                       key={option.id}
                       value={option.id}
-                      disabled={provider?.capabilities.permissionModes?.includes(option.id) === false}
+                      disabled={provider?.capabilities?.permissionModes?.includes(option.id) === false}
                     >
                       {SHORT_MODE_LABEL[option.id]}
                     </option>
@@ -1704,6 +1904,39 @@ export function Conversation({
             ) : (
               <span>{mode?.label}</span>
             )}
+            {canSwitchPrefs && providers.length > 0 ? (
+              <label className={styles.composerInlineSelect}>
+                <span className={styles.srOnly}>Composer provider</span>
+                <select
+                  aria-label="Composer provider"
+                  value={thread.provider === 'unknown' ? '' : thread.provider}
+                  onChange={(event) => {
+                    const nextProvider = event.target.value;
+                    if (!nextProvider) return;
+                    void bridge?.updateThread(thread.id, { provider: nextProvider, model: null }).then((res) => {
+                      if (!res.ok) {
+                        onError(res.error);
+                      } else {
+                        const lbl = providers.find((p) => p.id === nextProvider)?.label ?? nextProvider;
+                        setHandoffProviderNotice(`Handoff: ${lbl}`);
+                      }
+                    });
+                  }}
+                >
+                  {thread.provider === 'unknown' ? <option value="">Provider</option> : null}
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id} disabled={p.installed === false || p.auth === 'signed-out'}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {handoffProviderNotice ? (
+              <span className={styles.handoffBadge} role="status">
+                {handoffProviderNotice}
+              </span>
+            ) : null}
             {canSwitchPrefs && models.length > 0 ? (
               <label className={styles.composerInlineSelect}>
                 <span className={styles.srOnly}>Composer model</span>

@@ -4015,3 +4015,114 @@
   max-height: 22rem;
   overflow: auto;
 }
+
+.handoffBadge {
+  font-size: var(--text-2xs);
+  padding: 0.15rem 0.45rem;
+  border-radius: var(--radius-xs);
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
+}
+
+.approvalRulesBar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.35rem 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+}
+
+.approvalRulesList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.approvalRuleItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+  font-size: var(--text-2xs);
+}
+
+.fanoutPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.fanoutList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+.fanoutChoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.branchStatusTag {
+  font-size: var(--text-2xs);
+  padding: 0.15rem 0.45rem;
+  border-radius: var(--radius-xs);
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.changesHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.diffSearchBar,
+.diffCompareBar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.5rem;
+  margin-bottom: 0.4rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+.diffSearchBar input,
+.diffCompareBar input {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xs);
+  padding: 0.2rem 0.4rem;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-xs);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+}
+
+.diffSearchCount,
+.diffAheadBehind {
+  font-size: var(--text-2xs);
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.diffLineRow[data-search-match='true'] {
+  background: var(--accent-amber-subtle);
+}

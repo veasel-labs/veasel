@@ -247,12 +247,17 @@ function buildUnifiedLineMeta(diff: string): UnifiedLineMeta[] {
   });
 }
 
+export function isTestFilePath(filePath: string): boolean {
+  return /(?:\.test\.|\.spec\.|_test\.|\/__tests__\/|^__tests__\/|^test_)/i.test(filePath);
+}
+
 export function DiffLines({
   path,
   diff,
   selectedLine,
   wrapLines = false,
   hideWhitespace = false,
+  searchQuery = '',
   onSelectLine,
 }: {
   path: string;
@@ -260,6 +265,7 @@ export function DiffLines({
   selectedLine?: SelectedDiffLine | null;
   wrapLines?: boolean;
   hideWhitespace?: boolean;
+  searchQuery?: string;
   onSelectLine?: (line: SelectedDiffLine) => void;
 }) {
   const effectiveDiff = useMemo(
@@ -267,6 +273,7 @@ export function DiffLines({
     [diff, hideWhitespace],
   );
   const lines = useMemo(() => buildUnifiedLineMeta(effectiveDiff), [effectiveDiff]);
+  const needle = searchQuery.trim().toLowerCase();
   const wordSegmentsByIndex = useMemo(() => {
     const map = new Map<number, { segments: readonly WordDiffSegment[]; kind: 'added' | 'removed' }>();
     for (let i = 0; i < lines.length - 1; i += 1) {
@@ -292,12 +299,14 @@ export function DiffLines({
           selectedLine.preview === entry.text;
         const isCodeLine = !entry.isHeader;
         const wordInfo = wordSegmentsByIndex.get(entry.index);
+        const isSearchMatch = Boolean(needle && entry.text.toLowerCase().includes(needle));
         return onSelectLine ? (
           <div
             key={entry.index}
             className={styles.diffLineRow}
             data-change={entry.change}
             data-selected={active ? 'true' : undefined}
+            data-search-match={isSearchMatch ? 'true' : undefined}
           >
             <button
               type="button"
@@ -526,7 +535,13 @@ export function SessionChanges({
   const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
   const [wrapLines, setWrapLines] = useState(false);
   const [hideWhitespace, setHideWhitespace] = useState(false);
-  const [diffScope, setDiffScope] = useState<'working' | 'merge-base'>('working');
+  const [hideTestFiles, setHideTestFiles] = useState(false);
+  const [diffScope, setDiffScope] = useState<'working' | 'merge-base' | 'turn' | 'compare'>('working');
+  const [compareBase, setCompareBase] = useState('main');
+  const [compareHead, setCompareHead] = useState('HEAD');
+  const [compareMode, setCompareMode] = useState<'three' | 'two'>('three');
+  const [diffSearchOpen, setDiffSearchOpen] = useState(false);
+  const [diffSearchQuery, setDiffSearchQuery] = useState('');
   const [mdMode, setMdMode] = useState<'preview' | 'diff'>('preview');
   const [hunkBusyIndex, setHunkBusyIndex] = useState<number | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
@@ -535,6 +550,21 @@ export function SessionChanges({
   const [commentError, setCommentError] = useState<string | null>(null);
   const [commentReceipt, setCommentReceipt] = useState<DiffCommentCreateResponse | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        event.stopPropagation();
+        setDiffSearchOpen(true);
+      }
+    };
+    el.addEventListener('keydown', onKeyDown);
+    return () => el.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     setSelected(null);
@@ -683,7 +713,24 @@ export function SessionChanges({
   const diff = useQuery({
     queryKey: ['focus', 'git', threadId, 'diff', active?.path ?? '', active?.staged ?? false, diffScope],
     queryFn: async () => {
-      const result = await bridge?.gitDiff(threadId, active?.path ?? '', active?.staged ?? false, diffScope);
+      if (diffScope === 'turn' && active?.path) {
+        const turnEdit = (edits.data ?? []).find((entry) => entry.path === active.path);
+        if (turnEdit && baseUrl) {
+          const detail = await getWorkspaceEdit(threadId, turnEdit.id, { baseUrl });
+          return {
+            path: active.path,
+            staged: false,
+            diff: detail.diff ?? '',
+            truncated: false,
+          };
+        }
+        const turnFallback = await bridge?.gitDiff(threadId, active.path, false, 'merge-base');
+        if (!turnFallback) throw new Error('Sessions run inside the Veasel Desktop app.');
+        if (!turnFallback.ok) throw new Error(turnFallback.error);
+        return turnFallback.value;
+      }
+      const apiScope = diffScope === 'merge-base' ? 'merge-base' : 'working';
+      const result = await bridge?.gitDiff(threadId, active?.path ?? '', active?.staged ?? false, apiScope);
       if (!result) throw new Error('Sessions run inside the Veasel Desktop app.');
       if (!result.ok) throw new Error(result.error);
       return result.value;
@@ -691,8 +738,27 @@ export function SessionChanges({
     enabled:
       bridge !== undefined &&
       active !== null &&
+      diffScope !== 'compare' &&
       !(changes.data?.changes.find((c) => c.path === active.path)?.untracked ?? false),
     staleTime: 0,
+    retry: false,
+  });
+
+  const compareQuery = useQuery({
+    queryKey: ['focus', 'git', threadId, 'compare', compareBase, compareHead, compareMode],
+    queryFn: async () => {
+      if (!bridge?.gitCompare) throw new Error('Ref compare requires the Veasel git compare bridge.');
+      const res = await bridge.gitCompare(
+        threadId,
+        compareBase.trim() || 'main',
+        compareHead.trim() || 'HEAD',
+        compareMode,
+      );
+      if (!res.ok) throw new Error(res.error);
+      return res.value;
+    },
+    enabled: bridge !== undefined && diffScope === 'compare' && typeof bridge?.gitCompare === 'function',
+    staleTime: 10_000,
     retry: false,
   });
 
@@ -846,6 +912,16 @@ export function SessionChanges({
       </section>
     ) : null;
 
+  const activeDiffText =
+    diffScope === 'compare'
+      ? (compareQuery.data?.files.find((f) => f.path === active?.path)?.diff ?? compareQuery.data?.diff ?? '')
+      : (diff.data?.diff ?? '');
+  const diffSearchMatchCount = useMemo(() => {
+    const q = diffSearchQuery.trim().toLowerCase();
+    if (!q || !activeDiffText) return 0;
+    return activeDiffText.split('\n').filter((line) => line.toLowerCase().includes(q)).length;
+  }, [activeDiffText, diffSearchQuery]);
+
   if (changes.isPending && pendingProposals.length === 0)
     return (
       <div className={styles.changesSkeleton} aria-label="Reading working tree">
@@ -861,7 +937,9 @@ export function SessionChanges({
     );
   }
 
-  const gitChanges = changes.data?.changes ?? [];
+  const allGitChanges = changes.data?.changes ?? [];
+  const gitChanges = hideTestFiles ? allGitChanges.filter((c) => !isTestFilePath(c.path)) : allGitChanges;
+  const hiddenTestCount = allGitChanges.length - gitChanges.length;
   const workbenchHeader = projectId ? (
     <div className={styles.changesWorkbenchBar}>
       <Link className={styles.worldToggleLink} to={`/projects/${encodeURIComponent(projectId)}`}>
@@ -869,42 +947,66 @@ export function SessionChanges({
       </Link>
     </div>
   ) : null;
-  if (gitChanges.length === 0) {
-    return (
-      <>
-        {workbenchHeader}
-        {pendingSection}
-        <p className={styles.quiet} role="status">
-          No changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}.
-        </p>
-      </>
-    );
-  }
-
   const activeEntry = active ? gitChanges.find((entry) => entry.path === active.path) : undefined;
+  const compareActivePath = active?.path ?? compareQuery.data?.files?.[0]?.path ?? `${compareBase}..${compareHead}`;
+  const hasCompareOutput = diffScope === 'compare' && Boolean(compareQuery.data);
+
   return (
-    <>
+    <div ref={containerRef}>
       {workbenchHeader}
       {pendingSection}
       <section aria-label="Changes">
-        <h2 className={styles.threadGroup}>Changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}</h2>
-        <ul className={styles.changeFilesList}>
-          {gitChanges.map((change) => (
-            <li key={`${change.index}${change.worktree}${change.path}`}>
-              <button
-                type="button"
-                className={styles.changeFileRow}
-                aria-pressed={active?.path === change.path}
-                onClick={() => setSelected({ path: change.path, staged: change.worktree === ' ' })}
+        <div className={styles.changesHeaderRow}>
+          <h2 className={styles.threadGroup}>Changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}</h2>
+          <div className={styles.diffToolbarGroup}>
+            <select
+              aria-label="Diff compare scope"
+              className={styles.compactSelect}
+              value={diffScope}
+              onChange={(event) => setDiffScope(event.target.value as 'working' | 'merge-base' | 'turn' | 'compare')}
+            >
+              <option value="working">Working tree</option>
+              <option value="merge-base">Merge base</option>
+              <option value="turn">Turn changes</option>
+              <option value="compare">Compare refs</option>
+            </select>
+            {allGitChanges.length > 0 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={hideTestFiles}
+                onClick={() => setHideTestFiles((v) => !v)}
+                title="Hide test and spec files"
               >
-                <span className={styles.changeFilePath} title={change.path}>
-                  {change.path}
-                </span>
-                <span className={styles.changeFileStatus}>{describe(change)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+                {hideTestFiles ? `Show tests (${hiddenTestCount})` : 'Hide test files'}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+        {allGitChanges.length === 0 && diffScope !== 'compare' ? (
+          <p className={styles.quiet} role="status">
+            No changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}.
+          </p>
+        ) : null}
+        {allGitChanges.length > 0 ? (
+          <ul className={styles.changeFilesList}>
+            {gitChanges.map((change) => (
+              <li key={`${change.index}${change.worktree}${change.path}`}>
+                <button
+                  type="button"
+                  className={styles.changeFileRow}
+                  aria-pressed={active?.path === change.path}
+                  onClick={() => setSelected({ path: change.path, staged: change.worktree === ' ' })}
+                >
+                  <span className={styles.changeFilePath} title={change.path}>
+                    {change.path}
+                  </span>
+                  <span className={styles.changeFileStatus}>{describe(change)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {changes.data?.truncated ? <p className={styles.toolNote}>Only the first changes are listed.</p> : null}
         {active ? (
           <div className={styles.diffToolbar} role="toolbar" aria-label="File diff actions">
@@ -939,15 +1041,15 @@ export function SessionChanges({
               ) : null}
             </div>
             <div className={styles.diffToolbarGroup}>
-              <select
-                aria-label="Diff compare scope"
-                className={styles.compactSelect}
-                value={diffScope}
-                onChange={(event) => setDiffScope(event.target.value as 'working' | 'merge-base')}
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={diffSearchOpen}
+                onClick={() => setDiffSearchOpen((open) => !open)}
+                title="Find in diff (Ctrl+F)"
               >
-                <option value="working">Working tree</option>
-                <option value="merge-base">Merge base</option>
-              </select>
+                Find in diff
+              </Button>
               <Button variant="ghost" size="sm" aria-pressed={wrapLines} onClick={() => setWrapLines((w) => !w)}>
                 Wrap lines
               </Button>
@@ -993,6 +1095,63 @@ export function SessionChanges({
             </div>
           </div>
         ) : null}
+        {diffSearchOpen ? (
+          <div className={styles.diffSearchBar} role="search" aria-label="Search diff">
+            <input
+              type="search"
+              aria-label="Search diff query"
+              placeholder="Find text in diff..."
+              value={diffSearchQuery}
+              onChange={(event) => setDiffSearchQuery(event.target.value)}
+            />
+            {diffSearchQuery.trim() ? (
+              <span className={styles.diffSearchCount}>
+                {diffSearchMatchCount} match{diffSearchMatchCount === 1 ? '' : 'es'}
+              </span>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setDiffSearchOpen(false);
+                setDiffSearchQuery('');
+              }}
+            >
+              Close
+            </Button>
+          </div>
+        ) : null}
+        {diffScope === 'compare' ? (
+          <div className={styles.diffCompareBar} aria-label="Compare git refs">
+            <input
+              type="text"
+              aria-label="Base ref"
+              value={compareBase}
+              onChange={(event) => setCompareBase(event.target.value)}
+              placeholder="main"
+            />
+            <button
+              type="button"
+              className={styles.branchMiniAction}
+              onClick={() => setCompareMode((m) => (m === 'three' ? 'two' : 'three'))}
+              title="Toggle between two-dot (two) and three-dot (three) comparison"
+            >
+              {compareMode === 'three' ? '...' : '..'}
+            </button>
+            <input
+              type="text"
+              aria-label="Head ref"
+              value={compareHead}
+              onChange={(event) => setCompareHead(event.target.value)}
+              placeholder="HEAD"
+            />
+            {compareQuery.data ? (
+              <span className={styles.diffAheadBehind} role="status">
+                +{compareQuery.data.ahead} / -{compareQuery.data.behind}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         {copyFeedback ? (
           <p className={styles.diffFeedback} role="status" aria-live="polite">
             Copied {copyFeedback}
@@ -1011,9 +1170,14 @@ export function SessionChanges({
             {diff.error.message}
           </p>
         ) : null}
-        {diff.data && active ? (
+        {compareQuery.isError ? (
+          <p className={styles.quiet} role="alert">
+            {compareQuery.error.message}
+          </p>
+        ) : null}
+        {(diff.data && active) || hasCompareOutput ? (
           <>
-            {isMarkdownFile && mdMode === 'preview' ? (
+            {active && isMarkdownFile && mdMode === 'preview' ? (
               <MarkdownPreviewCard
                 path={active.path}
                 source={markdownContentQuery.data || markdownFallbackSource || '(empty markdown document)'}
@@ -1054,10 +1218,10 @@ export function SessionChanges({
                     ))}
                   </div>
                 ) : null}
-                {diffMode === 'split' && diff.data.diff ? (
+                {diffMode === 'split' && activeDiffText ? (
                   <SplitDiffPreview
-                    path={active.path}
-                    diff={diff.data.diff}
+                    path={compareActivePath}
+                    diff={activeDiffText}
                     selectedLine={selectedLine}
                     wrapLines={wrapLines}
                     hideWhitespace={hideWhitespace}
@@ -1065,11 +1229,12 @@ export function SessionChanges({
                   />
                 ) : (
                   <DiffLines
-                    path={active.path}
-                    diff={diff.data.diff || '(no textual changes)'}
+                    path={compareActivePath}
+                    diff={activeDiffText || '(no textual changes)'}
                     selectedLine={selectedLine}
                     wrapLines={wrapLines}
                     hideWhitespace={hideWhitespace}
+                    searchQuery={diffSearchOpen ? diffSearchQuery : ''}
                     onSelectLine={handleSelectLine}
                   />
                 )}
@@ -1160,7 +1325,7 @@ export function SessionChanges({
           </>
         ) : null}
       </section>
-    </>
+    </div>
   );
 }
 

@@ -132,7 +132,7 @@ describe('veasel Focus bridge mapping', () => {
     if (event.type === 'approval.requested') {
       expect(event.requestId).toBe('a1');
       expect(event.kind).toBe('edit');
-      expect(event.canAllowForSession).toBe(false);
+      expect(event.canAllowForSession).toBe(true);
       expect(event.input).toEqual({ file_path: '/x/note.txt' });
     }
   });
@@ -484,13 +484,27 @@ describe('veasel Focus bridge HTTP behavior', () => {
     }
   });
 
-  it('never widens a session-wide approval decision', async () => {
+  it('submits scoped allow-session and allow-project approvals via respond endpoint', async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
     const bridge = createVeaselFocusBridge({
       baseUrl: 'http://veasel.test',
-      fetch: fakeFetch({}),
+      fetch: (async (input: string, init?: { body?: string }) => {
+        const path = input.replace('http://veasel.test', '');
+        calls.push({ path, body: init?.body ? JSON.parse(init.body) : null });
+        if (path === '/v1/sessions/s1/cli-approvals/a1/respond') {
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+      }) as FetchLike,
     });
-    const outcome = await bridge.respondApproval('s1', 'a1', 'allow-session');
-    expect(outcome.ok).toBe(false);
+    const sessionRes = await bridge.respondApproval('s1', 'a1', 'allow-session');
+    const projectRes = await bridge.respondApproval('s1', 'a1', 'allow-project');
+    expect(sessionRes.ok).toBe(true);
+    expect(projectRes.ok).toBe(true);
+    expect(calls).toEqual([
+      { path: '/v1/sessions/s1/cli-approvals/a1/respond', body: { decision: 'approve', scope: 'session' } },
+      { path: '/v1/sessions/s1/cli-approvals/a1/respond', body: { decision: 'approve', scope: 'project' } },
+    ]);
   });
 
   it('reports provider auth as unknown instead of ready', async () => {
@@ -1478,5 +1492,142 @@ describe('veasel Focus bridge M2 steering, tree, fork, rewind, worktree, subagen
     expect(steerNull).toMatchObject({ ok: false, error: 'Invalid steering response from server.' });
     const listNull = await bridge.listSteer?.('s1');
     expect(listNull).toMatchObject({ ok: false, error: 'Invalid steering queue response from server.' });
+  });
+
+  it('supports mid-thread provider switching, approval rule revocation, gitCompare, gitPush, and gitCreatePr', async () => {
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: { method?: string; body?: string }) => {
+        const path = input.replace('http://veasel.test', '');
+        const method = init?.method ?? 'GET';
+        const body = init?.body ? JSON.parse(init.body) : undefined;
+        requests.push({ method, path, body });
+        if (path === '/v1/sessions/s1' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 's1',
+              title: 'Session',
+              preferred_provider: 'claude',
+              preferred_model: 'sonnet',
+              prefs_version: 3,
+              status: 'idle',
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1' && method === 'PATCH') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 's1',
+              title: 'Session',
+              preferred_provider: 'codex',
+              preferred_model: 'o3',
+              prefs_version: 4,
+              status: 'idle',
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:01Z',
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1/approval-rules' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              rules: [
+                {
+                  id: 'r1',
+                  scope_kind: 'session',
+                  scope_id: 's1',
+                  tool_name: 'Bash',
+                  created_at: '2026-01-01T00:00:00Z',
+                },
+              ],
+            }),
+          };
+        }
+        if (path === '/v1/approval-rules/r1' && method === 'DELETE') {
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        if (path.startsWith('/v1/sessions/s1/workspace/git/compare') && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              base: 'main',
+              head: 'feat/m2',
+              mode: 'three',
+              ahead: 2,
+              behind: 1,
+              files: [{ path: 'src/a.ts', status: 'M' }],
+              commits: [{ hash: 'abc', short: 'abc', subject: 'work', author: 'dev', date: '2026-01-01' }],
+            }),
+          };
+        }
+        if (path === '/v1/sessions/s1/workspace/git/push' && method === 'POST') {
+          const parsedBody = body as Record<string, unknown> | undefined;
+          if (!parsedBody?.confirm_push_hooks) {
+            return {
+              ok: false,
+              status: 400,
+              json: async () => ({ error: 'push_hooks_confirmation_required: repository defines a pre-push hook' }),
+            };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true, remote: 'origin', branch: 'feat/m2' }) };
+        }
+        if (path === '/v1/sessions/s1/workspace/git/pr' && method === 'POST') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              title: 'feat: m2',
+              base: 'main',
+              head: 'feat/m2',
+              draft: false,
+              number: 42,
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+      }) as FetchLike,
+    });
+
+    const patched = await bridge.updateThread('s1', { provider: 'codex', model: 'o3' });
+    expect(patched.ok).toBe(true);
+    if (patched.ok) {
+      expect(patched.value.provider).toBe('codex');
+      expect(patched.value.model).toBe('o3');
+    }
+    expect(requests.find((r) => r.method === 'PATCH')?.body).toEqual({
+      expected_prefs_version: 3,
+      preferred_provider: 'codex',
+      preferred_model: 'o3',
+    });
+
+    const rules = await bridge.listApprovalRules?.('s1');
+    expect(rules).toMatchObject({ ok: true, value: [{ id: 'r1', tool: 'Bash', scope_kind: 'session' }] });
+    expect(await bridge.revokeApprovalRule?.('s1', 'r1')).toEqual({ ok: true, value: true });
+
+    const cmp = await bridge.gitCompare?.('s1', 'main', 'feat/m2', 'three');
+    expect(cmp).toMatchObject({ ok: true, value: { ahead: 2, behind: 1 } });
+
+    const pushNeedsConfirm = await bridge.gitPush?.('s1', { remote: 'origin', branch: 'feat/m2' });
+    expect(pushNeedsConfirm).toMatchObject({
+      ok: true,
+      value: { ok: false, requiresConfirmation: true, confirmationKind: 'push_hooks' },
+    });
+
+    const pushed = await bridge.gitPush?.('s1', { remote: 'origin', branch: 'feat/m2', confirmPushHooks: true });
+    expect(pushed).toMatchObject({ ok: true, value: { ok: true, branch: 'feat/m2' } });
+
+    const pr = await bridge.gitCreatePr?.('s1', { title: 'feat: m2', body: 'Details', base: 'main', draft: false });
+    expect(pr).toMatchObject({ ok: true, value: { ok: true, number: 42 } });
   });
 });

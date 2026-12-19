@@ -1,18 +1,27 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useBackend } from '../../data/backend';
 import {
   useAddBoardIssueComment,
   useBoardIssueComments,
   useBoardIssues,
+  useBoardWorkflow,
   useCreateBoardIssue,
   useDeleteBoardIssue,
+  usePreviewBoardIssueTrigger,
   useScheduleBoardIssueWakeup,
+  useTransitionBoardIssue,
   useUpdateBoardIssue,
 } from '../../data/board';
 import { useSharedFleets } from '../../data/enterprise';
 import { useUniversalProjects } from '../../data/unified';
-import { errorMessage, type BoardIssue, type BoardIssuePriority, type BoardIssueStatus } from '../../lib/api';
+import {
+  errorMessage,
+  type BoardDeliveryMode,
+  type BoardIssue,
+  type BoardIssuePriority,
+  type BoardIssueStatus,
+} from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
   Button,
@@ -30,6 +39,14 @@ import {
   type Tone,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
+import {
+  applyComposerCompletion,
+  detectComposerTrigger,
+  filterComposerSuggestions,
+  type ComposerSuggestionItem,
+} from '../focus/composerMentions';
+import { ComposerTriggerMenu } from '../focus/ComposerTriggerMenu';
+import { AnalyticsSummary } from './AnalyticsSummary';
 import styles from './missionControl.module.css';
 
 const KANBAN_COLUMNS: ReadonlyArray<{ id: BoardIssueStatus; label: string }> = [
@@ -46,6 +63,45 @@ const ALL_STATUSES: ReadonlyArray<{ id: BoardIssueStatus; label: string }> = [
 ];
 
 const PRIORITIES: readonly BoardIssuePriority[] = ['urgent', 'high', 'medium', 'low', 'p0', 'p1', 'p2', 'p3'];
+
+type BoardLayoutMode = 'board' | 'list' | 'table' | 'timeline';
+type TableSortField = 'title' | 'status' | 'priority' | 'project_id' | 'assignee_preset_id' | 'updated_at';
+
+interface SavedBoardView {
+  id: string;
+  name: string;
+  viewMode: BoardLayoutMode;
+  projectFilter: string;
+  showCancelled: boolean;
+}
+
+const SAVED_VIEWS_KEY = 'veasel.board.savedViews';
+
+const DELIVERY_MODE_OPTIONS: ReadonlyArray<{ value: BoardDeliveryMode; label: string }> = [
+  { value: 'after_run', label: 'Queue after current run' },
+  { value: 'add_to_run', label: 'Add to active run' },
+  { value: 'restart', label: 'Stop & restart run' },
+  { value: 'comment_only', label: 'Comment only (no wakeup)' },
+];
+
+function readSavedViews(): SavedBoardView[] {
+  try {
+    const raw = window.localStorage.getItem(SAVED_VIEWS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as SavedBoardView[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedViews(views: SavedBoardView[]): void {
+  try {
+    window.localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(views));
+  } catch {
+    // ignore storage failures
+  }
+}
 
 function priorityTone(priority: string): Tone {
   const p = priority.toLowerCase();
@@ -76,10 +132,24 @@ export function OpsBoardTab() {
   const { context, setContext, href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
-  const [viewMode, setViewMode] = useState<'board' | 'list'>('board');
+  const [viewMode, setViewMode] = useState<BoardLayoutMode>('board');
   const [projectFilter, setProjectFilter] = useState<string>('');
   const [showCancelled, setShowCancelled] = useState(false);
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
+  const [draggingIssueId, setDraggingIssueId] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
+  const [tableSort, setTableSort] = useState<{ field: TableSortField; dir: 'asc' | 'desc' }>({
+    field: 'updated_at',
+    dir: 'desc',
+  });
+  const [savedViews, setSavedViews] = useState<SavedBoardView[]>(() => readSavedViews());
+  const [saveViewName, setSaveViewName] = useState('');
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [rejectionDraft, setRejectionDraft] = useState<{ issue: BoardIssue; nextStatus: BoardIssueStatus } | null>(
+    null,
+  );
+  const [rejectionReason, setRejectionReason] = useState('');
 
   // Create modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -92,8 +162,17 @@ export function OpsBoardTab() {
 
   // Drawer comment & wakeup state
   const [commentBody, setCommentBody] = useState('');
+  const [commentCursor, setCommentCursor] = useState(0);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [deliveryMode, setDeliveryMode] = useState<BoardDeliveryMode>('after_run');
+  const [suppressedTargets, setSuppressedTargets] = useState<string[]>([]);
   const [wakeupReason, setWakeupReason] = useState('');
   const [wakeupAt, setWakeupAt] = useState('');
+
+  const workflowQuery = useBoardWorkflow(projectFilter);
+  const triggerPreviewQuery = usePreviewBoardIssueTrigger(selectedIssueId ?? '', commentBody, {
+    enabled: Boolean(selectedIssueId && commentBody.includes('@')),
+  });
 
   const projectsQuery = useUniversalProjects(context.workspace, {
     enabled: typeof client?.projects === 'function',
@@ -107,6 +186,7 @@ export function OpsBoardTab() {
 
   const createIssue = useCreateBoardIssue();
   const updateIssue = useUpdateBoardIssue();
+  const transitionIssue = useTransitionBoardIssue();
   const deleteIssue = useDeleteBoardIssue();
   const addComment = useAddBoardIssueComment();
   const scheduleWakeup = useScheduleBoardIssueWakeup();
@@ -139,6 +219,78 @@ export function OpsBoardTab() {
     () => (showCancelled ? issues : issues.filter((iss) => iss.status !== 'cancelled')),
     [issues, showCancelled],
   );
+
+  const sortedTableIssues = useMemo(() => {
+    const items = [...visibleIssues];
+    const mult = tableSort.dir === 'asc' ? 1 : -1;
+    items.sort((a, b) => {
+      const av = String(a[tableSort.field] ?? '');
+      const bv = String(b[tableSort.field] ?? '');
+      return av.localeCompare(bv) * mult;
+    });
+    return items;
+  }, [tableSort.dir, tableSort.field, visibleIssues]);
+
+  const timelineIssues = useMemo(() => {
+    return [...visibleIssues].sort((a, b) => {
+      const at = Date.parse(a.wakeup_at || a.updated_at || a.created_at || '');
+      const bt = Date.parse(b.wakeup_at || b.updated_at || b.created_at || '');
+      if (Number.isFinite(at) && Number.isFinite(bt)) return at - bt;
+      if (Number.isFinite(at)) return -1;
+      if (Number.isFinite(bt)) return 1;
+      return a.title.localeCompare(b.title);
+    });
+  }, [visibleIssues]);
+
+  const mentionItems = useMemo<ComposerSuggestionItem[]>(() => {
+    const seen = new Map<string, ComposerSuggestionItem>();
+    for (const f of sharedFleets) {
+      const id = `squad:${f.slug}`;
+      seen.set(id, {
+        id: `fleet:${id}`,
+        trigger: '@',
+        category: 'agent',
+        label: `@${id}`,
+        detail: `${f.name} (squad)`,
+        insertText: `@${id}`,
+      });
+    }
+    for (const iss of issues) {
+      if (iss.assignee_preset_id && !seen.has(iss.assignee_preset_id)) {
+        seen.set(iss.assignee_preset_id, {
+          id: `assignee:${iss.assignee_preset_id}`,
+          trigger: '@',
+          category: 'agent',
+          label: `@${iss.assignee_preset_id}`,
+          detail: 'assignee',
+          insertText: `@${iss.assignee_preset_id}`,
+        });
+      }
+    }
+    for (const preset of ['reviewer', 'architect', 'implementer', 'security']) {
+      if (!seen.has(preset)) {
+        seen.set(preset, {
+          id: `preset:${preset}`,
+          trigger: '@',
+          category: 'agent',
+          label: `@${preset}`,
+          detail: 'preset',
+          insertText: `@${preset}`,
+        });
+      }
+    }
+    return [...seen.values()];
+  }, [issues, sharedFleets]);
+
+  const commentTrigger = useMemo(() => detectComposerTrigger(commentBody, commentCursor), [commentBody, commentCursor]);
+  const mentionSuggestions = useMemo(() => {
+    if (!commentTrigger || commentTrigger.trigger !== '@') return [] as ComposerSuggestionItem[];
+    return filterComposerSuggestions(mentionItems, '@', commentTrigger.query);
+  }, [commentTrigger, mentionItems]);
+
+  useEffect(() => {
+    setSuppressedTargets([]);
+  }, [selectedIssueId]);
 
   const handleOpenCreate = () => {
     setNewProjectId(projectFilter || context.project || projectOptions[0]?.id || 'veasel');
@@ -173,13 +325,34 @@ export function OpsBoardTab() {
     }
   };
 
-  const handleTransition = async (issue: BoardIssue, nextStatus: BoardIssueStatus) => {
+  const executeTransition = async (issue: BoardIssue, nextStatus: BoardIssueStatus, reasonNote?: string) => {
     if (issue.status === nextStatus) return;
     try {
-      const res = await updateIssue.mutateAsync({
-        id: issue.id,
-        patch: { status: nextStatus },
-      });
+      const trimmedReason = reasonNote?.trim();
+      const res =
+        typeof client?.transitionBoardIssue === 'function'
+          ? await transitionIssue.mutateAsync({
+              issueId: issue.id,
+              input: {
+                to_status: nextStatus,
+                outcome: trimmedReason ? 'reject' : undefined,
+                reason: trimmedReason || undefined,
+              },
+            })
+          : await updateIssue.mutateAsync({
+              id: issue.id,
+              patch: { status: nextStatus },
+            });
+      if (trimmedReason) {
+        await addComment.mutateAsync({
+          issueId: issue.id,
+          input: {
+            body: `Transition (${issue.status} -> ${nextStatus}): ${trimmedReason}`,
+            author_kind: 'human',
+            author_id: 'operator',
+          },
+        });
+      }
       pushReceipt({
         tone: res.wakeup_triggered ? 'info' : 'ok',
         title: `Moved "${issue.title}" to ${nextStatus.replace('_', ' ')}`,
@@ -188,6 +361,19 @@ export function OpsBoardTab() {
     } catch (err) {
       pushReceipt({ tone: 'err', title: 'Failed to update issue status', detail: errorMessage(err) });
     }
+  };
+
+  const handleTransition = async (issue: BoardIssue, nextStatus: BoardIssueStatus) => {
+    if (issue.status === nextStatus) return;
+    const step = (workflowQuery.data?.workflow?.steps ?? []).find((s) => s.status === issue.status);
+    const isRejection =
+      step?.on_reject_status === nextStatus || (issue.status === 'in_review' && nextStatus === 'in_progress');
+    if (isRejection) {
+      setRejectionDraft({ issue, nextStatus });
+      setRejectionReason('');
+      return;
+    }
+    await executeTransition(issue, nextStatus);
   };
 
   const handlePriorityChange = async (issue: BoardIssue, nextPriority: BoardIssuePriority) => {
@@ -211,9 +397,16 @@ export function OpsBoardTab() {
     try {
       const res = await addComment.mutateAsync({
         issueId: selectedIssue.id,
-        input: { body: commentBody.trim(), author_kind: 'human', author_id: 'operator' },
+        input: {
+          body: commentBody.trim(),
+          author_kind: 'human',
+          author_id: 'operator',
+          delivery_mode: deliveryMode,
+          ...(suppressedTargets.length > 0 ? { suppress_targets: suppressedTargets } : {}),
+        },
       });
       setCommentBody('');
+      setSuppressedTargets([]);
       pushReceipt({
         tone: res.wakeup_triggered ? 'info' : 'ok',
         title: 'Added issue comment',
@@ -224,6 +417,38 @@ export function OpsBoardTab() {
     } catch (err) {
       pushReceipt({ tone: 'err', title: 'Failed to post comment', detail: errorMessage(err) });
     }
+  };
+
+  const handleSaveView = () => {
+    const name = saveViewName.trim();
+    if (!name) return;
+    const next: SavedBoardView[] = [
+      ...savedViews,
+      {
+        id: `view-${Date.now()}`,
+        name,
+        viewMode,
+        projectFilter,
+        showCancelled,
+      },
+    ];
+    setSavedViews(next);
+    writeSavedViews(next);
+    setSaveViewName('');
+    setSaveViewOpen(false);
+    pushReceipt({ tone: 'ok', title: `Saved view "${name}"` });
+  };
+
+  const applySavedView = (view: SavedBoardView) => {
+    setViewMode(view.viewMode);
+    setProjectFilter(view.projectFilter);
+    setShowCancelled(view.showCancelled);
+  };
+
+  const deleteSavedView = (id: string) => {
+    const next = savedViews.filter((v) => v.id !== id);
+    setSavedViews(next);
+    writeSavedViews(next);
   };
 
   const handleScheduleWakeup = async () => {
@@ -290,6 +515,22 @@ export function OpsBoardTab() {
             >
               List
             </button>
+            <button
+              type="button"
+              className={styles.segmentedBtn}
+              data-active={viewMode === 'table'}
+              onClick={() => setViewMode('table')}
+            >
+              Table
+            </button>
+            <button
+              type="button"
+              className={styles.segmentedBtn}
+              data-active={viewMode === 'timeline'}
+              onClick={() => setViewMode('timeline')}
+            >
+              Timeline
+            </button>
           </div>
           <label className={styles.inlineFilter}>
             <span className={styles.inlineFilterLabel}>Project</span>
@@ -318,12 +559,59 @@ export function OpsBoardTab() {
           </button>
         </div>
         <div className={styles.toolbarRight}>
+          <Button size="sm" variant="ghost" onClick={() => setSaveViewOpen((v) => !v)}>
+            Save View
+          </Button>
+          <Button
+            size="sm"
+            variant={showAnalytics ? 'secondary' : 'ghost'}
+            aria-pressed={showAnalytics}
+            onClick={() => setShowAnalytics((v) => !v)}
+          >
+            Analytics
+          </Button>
           <StatusBadge tone="idle" label={`${visibleIssues.length} issues`} />
           <Button size="sm" variant="primary" disabled={!client} onClick={handleOpenCreate}>
             + New Issue
           </Button>
         </div>
       </div>
+
+      {savedViews.length > 0 || saveViewOpen ? (
+        <div className={styles.savedViewsBar} aria-label="Saved board views">
+          {savedViews.map((view) => (
+            <div key={view.id} className={styles.savedViewChip}>
+              <button type="button" className={styles.savedViewBtn} onClick={() => applySavedView(view)}>
+                {view.name} ({view.viewMode})
+              </button>
+              <button
+                type="button"
+                className={styles.savedViewRemove}
+                aria-label={`Delete saved view ${view.name}`}
+                onClick={() => deleteSavedView(view.id)}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          {saveViewOpen ? (
+            <div className={styles.savedViewForm}>
+              <input
+                type="text"
+                aria-label="Saved view name"
+                placeholder="View name..."
+                value={saveViewName}
+                onChange={(e) => setSaveViewName(e.target.value)}
+              />
+              <Button size="sm" variant="primary" disabled={!saveViewName.trim()} onClick={handleSaveView}>
+                Save
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showAnalytics ? <AnalyticsSummary projectId={projectFilter || undefined} /> : null}
 
       {issuesQuery.isLoading ? (
         <div className={styles.kanbanGrid} aria-label="Loading Ops Board">
@@ -348,7 +636,29 @@ export function OpsBoardTab() {
           {visibleColumns.map((col) => {
             const colIssues = visibleIssues.filter((iss) => iss.status === col.id);
             return (
-              <section key={col.id} className={styles.kanbanColumn} aria-label={`${col.label} column`}>
+              <section
+                key={col.id}
+                className={styles.kanbanColumn}
+                data-drag-over={dragOverColumn === col.id || undefined}
+                aria-label={`${col.label} column`}
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragOverColumn(col.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverColumn === col.id) setDragOverColumn(null);
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragOverColumn(null);
+                  const droppedId = event.dataTransfer?.getData('text/plain') || draggingIssueId;
+                  setDraggingIssueId(null);
+                  const issue = issues.find((item) => item.id === droppedId);
+                  if (issue && issue.status !== col.id) {
+                    void handleTransition(issue, col.id);
+                  }
+                }}
+              >
                 <header className={styles.kanbanColumnHeader}>
                   <span className={styles.kanbanColumnTitle}>{col.label}</span>
                   <span className={styles.kanbanCount}>{colIssues.length}</span>
@@ -358,7 +668,20 @@ export function OpsBoardTab() {
                     <p className={styles.kanbanEmpty}>No issues</p>
                   ) : (
                     colIssues.map((issue) => (
-                      <article key={issue.id} className={styles.issueCard} data-selected={selectedIssueId === issue.id}>
+                      <article
+                        key={issue.id}
+                        draggable
+                        onDragStart={(event) => {
+                          setDraggingIssueId(issue.id);
+                          event.dataTransfer?.setData('text/plain', issue.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingIssueId(null);
+                          setDragOverColumn(null);
+                        }}
+                        className={styles.issueCard}
+                        data-selected={selectedIssueId === issue.id}
+                      >
                         <div className={styles.issueCardTop}>
                           <StatusBadge tone={priorityTone(issue.priority)} label={issue.priority} />
                           {issue.wakeup_at ? <StatusBadge tone="info" label="Wakeup" live /> : null}
@@ -407,6 +730,102 @@ export function OpsBoardTab() {
             );
           })}
         </div>
+      ) : viewMode === 'table' ? (
+        <Panel title="Ops Board Table" meta={`${sortedTableIssues.length} issue(s)`}>
+          <div className={styles.boardTableWrap}>
+            <table className={styles.boardTable} aria-label="Ops Board table">
+              <thead>
+                <tr>
+                  {(
+                    [
+                      ['title', 'Title'],
+                      ['status', 'Status'],
+                      ['priority', 'Priority'],
+                      ['project_id', 'Project'],
+                      ['assignee_preset_id', 'Assignee'],
+                      ['updated_at', 'Updated'],
+                    ] as const
+                  ).map(([field, label]) => (
+                    <th key={field}>
+                      <button
+                        type="button"
+                        className={styles.tableSortBtn}
+                        onClick={() =>
+                          setTableSort((prev) => ({
+                            field,
+                            dir: prev.field === field && prev.dir === 'asc' ? 'desc' : 'asc',
+                          }))
+                        }
+                      >
+                        {label} {tableSort.field === field ? (tableSort.dir === 'asc' ? '↑' : '↓') : ''}
+                      </button>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {sortedTableIssues.map((issue) => (
+                  <tr key={issue.id} data-selected={selectedIssueId === issue.id || undefined}>
+                    <td>
+                      <button
+                        type="button"
+                        className={styles.inlineLinkBtn}
+                        onClick={() => setSelectedIssueId(issue.id)}
+                      >
+                        {issue.title}
+                      </button>
+                    </td>
+                    <td>
+                      <StatusBadge tone={statusTone(issue.status)} label={issue.status.replace('_', ' ')} />
+                    </td>
+                    <td>
+                      <StatusBadge tone={priorityTone(issue.priority)} label={issue.priority} />
+                    </td>
+                    <td className={styles.mono}>{issue.project_id}</td>
+                    <td className={styles.mono}>
+                      {issue.assignee_preset_id ? `@${issue.assignee_preset_id}` : 'Unassigned'}
+                    </td>
+                    <td className={styles.mono}>{formatIsoShort(issue.updated_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      ) : viewMode === 'timeline' ? (
+        <Panel title="Wakeup & Schedule Timeline" meta="Chronological date and wakeup span view">
+          {timelineIssues.length === 0 ? (
+            <EmptyState title="No scheduled or active issues in timeline." icon="mission" />
+          ) : (
+            <ul className={styles.boardTimelineList} aria-label="Ops Board schedule timeline">
+              {timelineIssues.map((issue) => {
+                const spanDate = issue.wakeup_at || issue.updated_at || issue.created_at;
+                return (
+                  <li key={issue.id} className={styles.boardTimelineRow}>
+                    <div className={styles.boardTimelineStamp}>
+                      <span className={styles.mono}>{formatIsoShort(spanDate) || 'Unscheduled'}</span>
+                      {issue.wakeup_at ? <StatusBadge tone="info" label="Wakeup" live /> : null}
+                    </div>
+                    <div className={styles.boardTimelineBar}>
+                      <button
+                        type="button"
+                        className={styles.inlineLinkBtn}
+                        onClick={() => setSelectedIssueId(issue.id)}
+                      >
+                        {issue.title}
+                      </button>
+                      <div className={styles.rowTitleLine}>
+                        <StatusBadge tone={statusTone(issue.status)} label={issue.status.replace('_', ' ')} />
+                        <StatusBadge tone={priorityTone(issue.priority)} label={issue.priority} />
+                        {issue.wakeup_reason ? <span className={styles.rowDetail}>{issue.wakeup_reason}</span> : null}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Panel>
       ) : (
         <Panel title="Ops Board Issues" meta={`${visibleIssues.length} issue(s)`}>
           {visibleIssues.length === 0 ? (
@@ -623,6 +1042,11 @@ export function OpsBoardTab() {
                           <span className={styles.mono}>{formatIsoShort(comment.created_at)}</span>
                         </div>
                         <p className={styles.commentBody}>{comment.body}</p>
+                        {comment.read_by_agent_at ? (
+                          <span className={styles.readReceiptBadge}>
+                            Read by agent {formatIsoShort(comment.read_by_agent_at)}
+                          </span>
+                        ) : null}
                         {comment.mentions.length > 0 ? (
                           <div className={styles.mentionRow}>
                             {comment.mentions.map((m) => (
@@ -637,26 +1061,118 @@ export function OpsBoardTab() {
                   </ul>
                 )}
 
-                <Field label="Add comment">
-                  {(control) => (
-                    <TextArea
-                      {...control}
-                      rows={3}
-                      value={commentBody}
-                      placeholder="Leave an update or @mention an agent preset..."
-                      onChange={(event) => setCommentBody(event.target.value)}
-                    />
-                  )}
-                </Field>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={!commentBody.trim()}
-                  busy={addComment.isPending}
-                  onClick={() => void handleAddComment()}
-                >
-                  Post Comment
-                </Button>
+                <div className={styles.commentComposerWrap}>
+                  <ComposerTriggerMenu
+                    open={Boolean(commentTrigger && commentTrigger.trigger === '@' && mentionSuggestions.length > 0)}
+                    trigger="@"
+                    query={commentTrigger?.query ?? ''}
+                    items={mentionSuggestions}
+                    activeIndex={Math.min(mentionIdx, Math.max(0, mentionSuggestions.length - 1))}
+                    onHover={setMentionIdx}
+                    onSelect={(item: ComposerSuggestionItem) => {
+                      if (!commentTrigger) return;
+                      const applied = applyComposerCompletion(commentBody, commentTrigger, item);
+                      setCommentBody(applied.nextText);
+                      setCommentCursor(applied.nextCursor);
+                      setMentionIdx(0);
+                    }}
+                  />
+                  <Field label="Add comment">
+                    {(control) => (
+                      <TextArea
+                        {...control}
+                        rows={3}
+                        value={commentBody}
+                        placeholder="Leave an update or @mention an agent preset..."
+                        onChange={(event) => {
+                          setCommentBody(event.target.value);
+                          setCommentCursor(event.target.selectionStart ?? event.target.value.length);
+                          setMentionIdx(0);
+                        }}
+                        onSelect={(event) => setCommentCursor(event.currentTarget.selectionStart ?? commentBody.length)}
+                        onKeyDown={(event) => {
+                          if (commentTrigger?.trigger === '@' && mentionSuggestions.length > 0) {
+                            if (event.key === 'ArrowDown') {
+                              event.preventDefault();
+                              setMentionIdx((i) => (i + 1) % mentionSuggestions.length);
+                            } else if (event.key === 'ArrowUp') {
+                              event.preventDefault();
+                              setMentionIdx((i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length);
+                            } else if (event.key === 'Enter' && !event.shiftKey) {
+                              const picked = mentionSuggestions[Math.min(mentionIdx, mentionSuggestions.length - 1)];
+                              if (picked) {
+                                event.preventDefault();
+                                const applied = applyComposerCompletion(commentBody, commentTrigger, picked);
+                                setCommentBody(applied.nextText);
+                                setCommentCursor(applied.nextCursor);
+                              }
+                            }
+                          }
+                        }}
+                      />
+                    )}
+                  </Field>
+                </div>
+
+                {triggerPreviewQuery.data?.targets && triggerPreviewQuery.data.targets.length > 0 ? (
+                  <div className={styles.triggerPreviewBox} aria-label="Trigger preview">
+                    <span className={styles.drawerLabel}>Trigger preview</span>
+                    <ul className={styles.triggerPreviewList}>
+                      {triggerPreviewQuery.data.targets.map((target) => {
+                        const suppressed = suppressedTargets.includes(target.id);
+                        return (
+                          <li key={target.id} className={styles.triggerPreviewRow}>
+                            <label className={styles.checkboxLabel}>
+                              <input
+                                type="checkbox"
+                                checked={!suppressed && target.will_trigger}
+                                onChange={(e) => {
+                                  if (!e.target.checked) {
+                                    setSuppressedTargets((prev) =>
+                                      prev.includes(target.id) ? prev : [...prev, target.id],
+                                    );
+                                  } else {
+                                    setSuppressedTargets((prev) => prev.filter((id) => id !== target.id));
+                                  }
+                                }}
+                              />
+                              <span>
+                                Wake @{target.name} ({target.kind})
+                              </span>
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ) : null}
+
+                <div className={styles.commentFooterRow}>
+                  <label className={styles.inlineFilter}>
+                    <span className={styles.inlineFilterLabel}>Delivery</span>
+                    <select
+                      aria-label="Active run delivery mode"
+                      className={styles.compactSelect}
+                      value={deliveryMode}
+                      onChange={(e) => setDeliveryMode(e.target.value as BoardDeliveryMode)}
+                    >
+                      {DELIVERY_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!commentBody.trim()}
+                    busy={addComment.isPending}
+                    onClick={() => void handleAddComment()}
+                  >
+                    Post Comment
+                  </Button>
+                </div>
               </div>
             </div>
           </aside>
@@ -781,6 +1297,48 @@ export function OpsBoardTab() {
             )}
           </Field>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(rejectionDraft)}
+        onClose={() => setRejectionDraft(null)}
+        title="Return issue to In Progress"
+        description={
+          rejectionDraft
+            ? `Record a reason for moving "${rejectionDraft.issue.title}" back from ${rejectionDraft.issue.status.replace('_', ' ')} to ${rejectionDraft.nextStatus.replace('_', ' ')}.`
+            : undefined
+        }
+        footer={
+          <ButtonRow>
+            <Button size="sm" variant="ghost" onClick={() => setRejectionDraft(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                if (!rejectionDraft) return;
+                const { issue, nextStatus } = rejectionDraft;
+                setRejectionDraft(null);
+                void executeTransition(issue, nextStatus, rejectionReason);
+              }}
+            >
+              Confirm Rejection
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <Field label="Rejection reason (optional)">
+          {(control) => (
+            <TextArea
+              {...control}
+              rows={3}
+              value={rejectionReason}
+              placeholder="Explain what needs revision..."
+              onChange={(e) => setRejectionReason(e.target.value)}
+            />
+          )}
+        </Field>
       </Dialog>
     </div>
   );

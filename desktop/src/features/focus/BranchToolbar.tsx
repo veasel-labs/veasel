@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import type { FocusGitChanges, FocusGitWorktree, FocusThread } from '../../types/focus';
-import { Button, PixelIcon } from '../../ui';
+import { Button, Dialog, PixelIcon } from '../../ui';
 import styles from './focus.module.css';
 
 export interface ResolvedBranchEnvironment {
@@ -131,6 +131,20 @@ export function BranchToolbar({
   const [wtError, setWtError] = useState<string | null>(null);
   const [wtBusy, setWtBusy] = useState(false);
   const [openingPath, setOpeningPath] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushStatus, setPushStatus] = useState<string | null>(null);
+  const [pushConfirmOpen, setPushConfirmOpen] = useState(false);
+  const [pushHookWarning, setPushHookWarning] = useState<string | null>(null);
+  const [pushConfirmKind, setPushConfirmKind] = useState<'push_hooks' | 'default_branch' | null>(null);
+  const [pushConfirmedDefault, setPushConfirmedDefault] = useState(false);
+  const [pushConfirmedHooks, setPushConfirmedHooks] = useState(false);
+  const [prDialogOpen, setPrDialogOpen] = useState(false);
+  const [prTitle, setPrTitle] = useState('');
+  const [prBody, setPrBody] = useState('');
+  const [prBase, setPrBase] = useState('main');
+  const [prDraft, setPrDraft] = useState(false);
+  const [prBusy, setPrBusy] = useState(false);
+  const [prStatus, setPrStatus] = useState<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const worktreeWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -215,6 +229,83 @@ export function BranchToolbar({
   const hasCreateWorktree = typeof bridge?.createWorktree === 'function';
   const showWorktreePicker =
     env.worktrees.length > 1 || (env.isGitRepo && hasCreateWorktree && env.worktrees.length >= 1);
+
+  const handleGitPush = async (confirmStep = false) => {
+    if (!bridge?.gitPush || pushBusy) return;
+    setPushBusy(true);
+    setPushStatus(null);
+    const nextConfirmDefault = confirmStep
+      ? pushConfirmedDefault || pushConfirmKind === 'default_branch' || pushConfirmKind === null
+      : false;
+    const nextConfirmHooks = confirmStep ? pushConfirmedHooks || pushConfirmKind === 'push_hooks' : false;
+    if (confirmStep) {
+      setPushConfirmedDefault(nextConfirmDefault);
+      setPushConfirmedHooks(nextConfirmHooks);
+    } else {
+      setPushConfirmedDefault(false);
+      setPushConfirmedHooks(false);
+      setPushConfirmKind(null);
+    }
+    try {
+      const res = await bridge.gitPush(thread.id, {
+        branch: env.branch || undefined,
+        confirmDefaultBranch: nextConfirmDefault,
+        ...(nextConfirmHooks ? { confirmPushHooks: true } : {}),
+      });
+      if (!res.ok) {
+        const isHooks = res.error.includes('push_hooks_confirmation_required');
+        const isDefault = res.error.includes('default_branch_push_confirmation_required');
+        if (isHooks || isDefault) {
+          setPushConfirmKind(isHooks ? 'push_hooks' : 'default_branch');
+          setPushHookWarning(res.error);
+          setPushConfirmOpen(true);
+          return;
+        }
+        setPushStatus(res.error);
+        return;
+      }
+      if (res.value.requiresConfirmation) {
+        const kind =
+          res.value.confirmationKind ??
+          (res.value.prePushHookOutput?.includes('push_hooks_confirmation_required') ? 'push_hooks' : 'default_branch');
+        if ((kind === 'push_hooks' && !nextConfirmHooks) || (kind === 'default_branch' && !nextConfirmDefault)) {
+          setPushConfirmKind(kind);
+          setPushHookWarning(res.value.prePushHookOutput || `Confirm pushing directly to ${res.value.branch}.`);
+          setPushConfirmOpen(true);
+          return;
+        }
+      }
+      setPushConfirmOpen(false);
+      setPushConfirmKind(null);
+      setPushHookWarning(null);
+      setPushStatus(`Pushed ${res.value.branch}`);
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleCreatePr = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!bridge?.gitCreatePr || prBusy || !prTitle.trim()) return;
+    setPrBusy(true);
+    setPrStatus(null);
+    try {
+      const res = await bridge.gitCreatePr(thread.id, {
+        title: prTitle.trim(),
+        body: prBody.trim(),
+        base: prBase.trim() || 'main',
+        draft: prDraft,
+      });
+      if (!res.ok) {
+        setPrStatus(res.error);
+        return;
+      }
+      setPrDialogOpen(false);
+      setPushStatus(res.value.number ? `PR #${res.value.number} opened` : `PR created: ${res.value.title}`);
+    } finally {
+      setPrBusy(false);
+    }
+  };
 
   const openSessionInWorktree = async (wtPath: string, branchName?: string) => {
     if (!bridge || openingPath) return;
@@ -432,6 +523,36 @@ export function BranchToolbar({
       </div>
 
       <div className={styles.branchStripActions}>
+        {env.isGitRepo && typeof bridge?.gitPush === 'function' ? (
+          <button
+            type="button"
+            className={styles.branchPillButton}
+            disabled={pushBusy}
+            onClick={() => void handleGitPush(false)}
+            title="Push branch to remote"
+          >
+            <span>{pushBusy ? 'Pushing…' : 'Push'}</span>
+          </button>
+        ) : null}
+        {env.isGitRepo && typeof bridge?.gitCreatePr === 'function' ? (
+          <button
+            type="button"
+            className={styles.branchPillButton}
+            onClick={() => {
+              setPrTitle(thread.title || env.branch || 'Update');
+              setPrStatus(null);
+              setPrDialogOpen(true);
+            }}
+            title="Create Pull Request"
+          >
+            <span>Create PR</span>
+          </button>
+        ) : null}
+        {pushStatus ? (
+          <span className={styles.branchStatusTag} role="status">
+            {pushStatus}
+          </span>
+        ) : null}
         {env.isGitRepo && changesQuery.isSuccess ? (
           <button
             type="button"
@@ -457,6 +578,69 @@ export function BranchToolbar({
           <span>Find</span>
         </button>
       </div>
+      <Dialog
+        open={pushConfirmOpen}
+        onClose={() => setPushConfirmOpen(false)}
+        title="Confirm branch push"
+        description={pushHookWarning ?? 'Confirm pushing to protected or default branch.'}
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setPushConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" busy={pushBusy} onClick={() => void handleGitPush(true)}>
+              Confirm Push
+            </Button>
+          </>
+        }
+      />
+      <Dialog
+        open={prDialogOpen}
+        onClose={() => setPrDialogOpen(false)}
+        title="Create Pull Request"
+        description={`Open a PR from ${env.branch || 'current branch'}.`}
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setPrDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="branch-create-pr-form"
+              variant="primary"
+              size="sm"
+              busy={prBusy}
+              disabled={!prTitle.trim()}
+            >
+              Create PR
+            </Button>
+          </>
+        }
+      >
+        <form id="branch-create-pr-form" className={styles.worktreeCreateForm} onSubmit={(e) => void handleCreatePr(e)}>
+          <label className={styles.worktreeCreateField}>
+            <span>Title</span>
+            <input type="text" value={prTitle} onChange={(e) => setPrTitle(e.target.value)} required />
+          </label>
+          <label className={styles.worktreeCreateField}>
+            <span>Base branch</span>
+            <input type="text" value={prBase} onChange={(e) => setPrBase(e.target.value)} />
+          </label>
+          <label className={styles.worktreeCreateField}>
+            <span>Description</span>
+            <textarea rows={3} value={prBody} onChange={(e) => setPrBody(e.target.value)} />
+          </label>
+          <label className={styles.teamworkPolicyToggle}>
+            <input type="checkbox" checked={prDraft} onChange={(e) => setPrDraft(e.target.checked)} />
+            <span>Create as draft PR</span>
+          </label>
+          {prStatus ? (
+            <p className={styles.proposalError} role="alert">
+              {prStatus}
+            </p>
+          ) : null}
+        </form>
+      </Dialog>
     </div>
   );
 }

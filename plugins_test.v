@@ -824,3 +824,116 @@ fn assert_fixture_diagnostics(fixture_name string, expected []string, actual []P
 		assert actual.any(it.message.contains(fragment) || it.component.contains(fragment)), '${fixture_name}: missing diagnostic `${fragment}`'
 	}
 }
+
+fn test_url_skill_import_pinning_ssrf_and_refresh() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-url-skill-${os.getpid()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+	mut store := open_store(os.join_path(tmp, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	data_dir := os.join_path(tmp, 'plugin-data')
+	os.mkdir_all(data_dir) or { panic(err) }
+
+	// SSRF & scheme checks fail closed
+	for bad_url in ['http://example.com/SKILL.md', 'https://localhost/SKILL.md',
+		'https://127.0.0.1/SKILL.md', 'https://169.254.169.254/latest', 'https://10.0.0.1/SKILL.md'] {
+		if _ := validate_skill_import_url(bad_url) {
+			panic('expected unsafe URL rejection for ${bad_url}')
+		}
+	}
+
+	commit_sha := '0123456789abcdef0123456789abcdef01234567'
+	skill_url := 'https://raw.githubusercontent.com/veasel-labs/agent-toolkit/${commit_sha}/skills/deploy-check/SKILL.md'
+	sample_md := '---\nname: deploy-check\ndescription: Verify deployment gates\nallowed-tools: read_file\n---\n\nCheck deploy health.\n'
+
+	// Unpinned URL without sha and without accept_unreviewed fails closed
+	unpinned_url := 'https://example.com/skills/deploy-check/SKILL.md'
+	if _ := import_url_skill_with_fetcher(mut store, data_dir, 'tester', SkillUrlImportInput{
+		url: unpinned_url
+	}, fn (u string) !string {
+		return '---\nname: deploy-check\ndescription: Test\n---\nbody\n'
+	}) {
+		panic('expected unpinned URL import without accept_unreviewed to fail')
+	}
+
+	// Pinned URL succeeds, stores SKILL.md & import-manifest.json with script_execution: denied
+	rec := import_url_skill_with_fetcher(mut store, data_dir, 'tester', SkillUrlImportInput{
+		url: skill_url
+		sha: commit_sha
+	}, fn [sample_md] (u string) !string {
+		return sample_md
+	}) or { panic(err) }
+	assert rec.schema_version == 1
+	assert rec.skill_name == 'deploy-check'
+	assert rec.resolved_sha == commit_sha
+	assert rec.script_execution == 'denied'
+	assert rec.permissions.allowed_tools == ['read_file']
+	assert rec.permissions.filesystem == 'workspace-read'
+	assert !rec.permissions.shell && !rec.permissions.network
+	assert rec.provenance.review_status == 'pending-initial-review'
+	assert os.is_file(rec.local_path)
+	manifest_path := os.join_path(os.dir(rec.local_path), 'import-manifest.json')
+	assert os.is_file(manifest_path)
+	manifest_raw := os.read_file(manifest_path) or { panic(err) }
+	assert manifest_raw.contains('"schema_version":1')
+	assert manifest_raw.contains('"script_execution":"denied"')
+
+	// JSON manifest trying to enable script_execution is rejected fail-closed
+	bad_manifest := '{"schema_version":1,"source_url":"${skill_url}","resolved_sha":"${commit_sha}","skill_name":"deploy-check","script_execution":"allowed","skill_markdown":"---\\nname: deploy-check\\ndescription: bad\\n---\\nhi"}'
+	if _ := import_url_skill_with_fetcher(mut store, data_dir, 'tester', SkillUrlImportInput{
+		url: 'https://example.com/deploy-check/manifest.json'
+	}, fn [bad_manifest] (u string) !string {
+		return bad_manifest
+	}) {
+		panic('expected non-denied script_execution manifest to be rejected')
+	}
+
+	// Refresh re-fetches and updates content_sha256 cleanly while preserving pin
+	updated_md := '---\nname: deploy-check\ndescription: Updated description\nallowed-tools: read_file\n---\n\nCheck deploy health v2.\n'
+	refreshed := refresh_imported_url_skill_with_fetcher(mut store, data_dir, rec.id,
+		fn [updated_md] (u string) !string {
+			return updated_md
+		}) or { panic(err) }
+	assert refreshed.id == rec.id
+	assert refreshed.resolved_sha == commit_sha
+	assert refreshed.content_sha256 != rec.content_sha256
+	assert refreshed.script_execution == 'denied'
+	assert refreshed.provenance.refreshed_at.len > 0
+
+	listed := list_imported_url_skills(mut store) or { panic(err) }
+	assert listed.len == 1 && listed[0].id == rec.id
+}
+
+fn test_url_skill_import_rejects_userinfo_ipv6_ssrf_and_zero_sha() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-url-skill-sec-${os.getpid()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+	mut store := open_store(os.join_path(tmp, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	data_dir := os.join_path(tmp, 'plugin-data')
+	os.mkdir_all(data_dir) or { panic(err) }
+
+	// Embedded userinfo credentials and IPv6/IPv4-mapped SSRF targets must fail closed
+	for bad_url in [
+		'https://user:pass@example.com/SKILL.md',
+		'https://[::ffff:127.0.0.1]/SKILL.md',
+		'https://[::]/SKILL.md',
+		'https://[fe80::1]/SKILL.md',
+		'https://[fd00::1]/SKILL.md',
+	] {
+		if _ := validate_skill_import_url(bad_url) {
+			panic('expected unsafe URL rejection for ${bad_url}')
+		}
+	}
+
+	// All-zero 40-char commit SHA must not be accepted as a valid pinned commit
+	zero_sha := '0'.repeat(40)
+	if _ := import_url_skill_with_fetcher(mut store, data_dir, 'tester', SkillUrlImportInput{
+		url: 'https://raw.githubusercontent.com/veasel-labs/agent-toolkit/${zero_sha}/skills/deploy-check/SKILL.md'
+		sha: zero_sha
+	}, fn (u string) !string {
+		return '---\nname: deploy-check\ndescription: Zero SHA test\n---\nbody\n'
+	}) {
+		panic('expected all-zero commit SHA to be rejected')
+	}
+}

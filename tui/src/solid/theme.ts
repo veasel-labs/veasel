@@ -2,6 +2,7 @@ import {
   defaultThemeId,
   isThemeId,
   loadThemeId,
+  normalizeThemeAlias,
   resolveTheme,
   themes,
   type BuiltinThemeId,
@@ -22,7 +23,7 @@ const ThemeContext = createContext<SolidThemeState>()
 
 /** One reactive theme per application root, including overlays and notifications. */
 export function SolidThemeProvider(props: ParentProps<{ initialTheme?: ThemeId }>) {
-  const saved = props.initialTheme ?? loadThemeId()
+  const saved = normalizeThemeAlias(props.initialTheme ?? loadThemeId())
   const [themeId, setThemeId] = createSignal<ThemeId>(isThemeId(saved) ? saved : defaultThemeId)
   const colors = new Proxy(themes[defaultThemeId], {
     get(_target, key: keyof Theme) {
@@ -35,7 +36,7 @@ export function SolidThemeProvider(props: ParentProps<{ initialTheme?: ThemeId }
       // Existing palette/dialog callers narrow `themeId()` as BuiltinThemeId while
       // custom JSON themes resolve dynamically via `resolveTheme(themeId())`.
       themeId: themeId as () => BuiltinThemeId,
-      setThemeId,
+      setThemeId: (nextId: ThemeId) => setThemeId(normalizeThemeAlias(nextId)),
     },
     get children() { return props.children },
   })

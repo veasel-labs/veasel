@@ -213,6 +213,90 @@ export async function deleteAuthSession(): Promise<{ ok: boolean }> {
   });
 }
 
+export interface PkceApproveResponse {
+  ok: boolean;
+  status?: string;
+  user_code?: string;
+}
+
+export async function approvePkceChallenge(userCode: string): Promise<PkceApproveResponse> {
+  return enterpriseRequest<PkceApproveResponse>('/v1/auth/pkce/approve', {
+    method: 'POST',
+    body: JSON.stringify({ user_code: userCode.trim() }),
+  });
+}
+
+export interface MagicCodeRequestResponse {
+  ok: boolean;
+  email?: string;
+  expires_in_sec?: number;
+  detail?: string;
+}
+
+const PKCE_VERIFIER_STORAGE_KEY = 'veasel.auth.pkce_verifier';
+
+function randomBase64Url(bytes = 32): string {
+  const arr = new Uint8Array(bytes);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < bytes; i++) arr[i] = Math.floor(Math.random() * 256);
+  }
+  let bin = '';
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i] ?? 0);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function createPkceChallenge(verifier: string): Promise<string | undefined> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return undefined;
+  const encoded = new TextEncoder().encode(verifier);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  const bytes = new Uint8Array(digest);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i] ?? 0);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function requestMagicCode(email: string): Promise<MagicCodeRequestResponse> {
+  const verifier = randomBase64Url(32);
+  try {
+    window.sessionStorage.setItem(PKCE_VERIFIER_STORAGE_KEY, verifier);
+  } catch {
+    // ignore storage errors
+  }
+  const codeChallenge = await createPkceChallenge(verifier);
+  return enterpriseRequest<MagicCodeRequestResponse>('/v1/auth/magic-code/request', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: email.trim(),
+      ...(codeChallenge ? { code_challenge: codeChallenge, code_challenge_method: 'S256' } : {}),
+    }),
+  });
+}
+
+export async function verifyMagicCode(email: string, code: string): Promise<AuthSessionState> {
+  let codeVerifier: string | undefined;
+  try {
+    codeVerifier = window.sessionStorage.getItem(PKCE_VERIFIER_STORAGE_KEY) ?? undefined;
+  } catch {
+    codeVerifier = undefined;
+  }
+  const session = await enterpriseRequest<AuthSessionState>('/v1/auth/magic-code/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: email.trim(),
+      code: code.trim(),
+      ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
+    }),
+  });
+  try {
+    window.sessionStorage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  return session;
+}
+
 // --- Orgs, Teams, Members, Invites ---
 
 export async function listOrgs(): Promise<{ orgs: OrganizationRecord[] }> {

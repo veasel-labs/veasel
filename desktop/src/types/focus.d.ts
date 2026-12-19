@@ -119,7 +119,67 @@ export interface FocusOperation {
 
 export type FocusToolKind = 'command' | 'edit' | 'read' | 'search' | 'web' | 'agent' | 'other';
 
-export type FocusApprovalDecision = 'allow' | 'allow-session' | 'deny';
+export type FocusApprovalDecision = 'allow' | 'allow-session' | 'allow-project' | 'deny';
+
+export interface FocusApprovalRule {
+  id: string;
+  scope: 'session' | 'project' | string;
+  scope_kind?: 'session' | 'project' | string;
+  scope_id?: string;
+  tool: string;
+  tool_name?: string;
+  pattern?: string;
+  createdAt: string;
+}
+
+export interface FocusGitCompareCommit {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface FocusGitCompareResult {
+  base: string;
+  head: string;
+  mode: 'two' | 'three';
+  merge_base?: string;
+  ahead: number;
+  behind: number;
+  files: Array<{
+    path: string;
+    status: string;
+    additions?: number;
+    deletions?: number;
+    diff?: string;
+  }>;
+  commits?: FocusGitCompareCommit[];
+  diff?: string;
+  truncated?: boolean;
+}
+
+export interface FocusGitPushResult {
+  ok: boolean;
+  remote: string;
+  branch: string;
+  requiresConfirmation?: boolean;
+  confirmationKind?: 'push_hooks' | 'default_branch';
+  prePushHookOutput?: string;
+  detail?: string;
+  output?: string;
+}
+
+export interface FocusGitPrResult {
+  ok: boolean;
+  url?: string;
+  number?: number;
+  title: string;
+  base: string;
+  head: string;
+  draft: boolean;
+  detail?: string;
+}
 
 export interface FocusUserInputOption {
   label: string;
@@ -216,6 +276,7 @@ export interface FocusCreateThreadInput {
 
 export interface FocusThreadPatch {
   title?: string;
+  provider?: FocusProviderId | string | null;
   model?: string | null;
   permissionMode?: FocusPermissionMode;
 }
@@ -393,6 +454,8 @@ export interface FocusBridge {
   deleteThread: (id: string) => Promise<FocusResult<true>>;
   send: (id: string, text: string) => Promise<FocusResult<true>>;
   respondApproval: (id: string, requestId: string, decision: FocusApprovalDecision) => Promise<FocusResult<true>>;
+  listApprovalRules?: (id: string) => Promise<FocusResult<FocusApprovalRule[]>>;
+  revokeApprovalRule?: (id: string, ruleId: string) => Promise<FocusResult<true>>;
   respondUserInput: (id: string, requestId: string, answers: Record<string, string[]>) => Promise<FocusResult<true>>;
   interrupt: (id: string) => Promise<FocusResult<true>>;
   /** Read-only git working-tree view of the session's own directory. */
@@ -403,6 +466,35 @@ export interface FocusBridge {
     staged: boolean,
     scope?: 'working' | 'merge-base',
   ) => Promise<FocusResult<FocusGitDiff>>;
+  gitGraph?: (id: string, limit?: number) => Promise<FocusResult<Array<{
+    hash: string;
+    short: string;
+    parents: string[];
+    author: string;
+    date: string;
+    subject: string;
+    refs: string[];
+    worktree_paths?: string[];
+  }>>>;
+  gitCompare?: (
+    id: string,
+    base: string,
+    head: string,
+    mode?: 'two' | 'three',
+  ) => Promise<FocusResult<FocusGitCompareResult>>;
+  gitPush?: (
+    id: string,
+    options?: {
+      remote?: string;
+      branch?: string;
+      confirmDefaultBranch?: boolean;
+      confirmPushHooks?: boolean;
+    },
+  ) => Promise<FocusResult<FocusGitPushResult>>;
+  gitCreatePr?: (
+    id: string,
+    input: { title: string; body: string; base?: string; draft?: boolean },
+  ) => Promise<FocusResult<FocusGitPrResult>>;
   gitWorktrees?: (id: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
   createWorktree?: (id: string, input: FocusCreateWorktreeInput) => Promise<FocusResult<FocusGitWorktree>>;
   steer?: (

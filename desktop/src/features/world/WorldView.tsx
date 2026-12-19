@@ -30,6 +30,7 @@ import {
   fetchMissionControlSnapshot,
   type PendingApprovalItem,
 } from '../mission-control/missionControlApi';
+import { MemoryGraphPanel } from './MemoryGraphPanel';
 import { MemoryRecordInspector } from './MemoryRecordInspector';
 import { ToolRecordInspector } from './ToolRecordInspector';
 import { worldDetailBackExtra, worldDetailBackLabel } from './inspectors';
@@ -159,6 +160,7 @@ export default function WorldView() {
   const [scene, setScene] = useState<DioramaSceneId>(() => parseSceneParam(sceneParam, focusProject));
   const [selection, setSelection] = useState<DioramaSelection | null>(null);
   const [tableViewOpen, setTableViewOpen] = useState(false);
+  const [memoryGraphOpen, setMemoryGraphOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<WorldDioramaSnapshot>(EMPTY_SNAPSHOT);
   const [snapshotTick, setSnapshotTick] = useState(0);
   const [studioPresence, setStudioPresence] = useState<{
@@ -711,6 +713,19 @@ export default function WorldView() {
               onToggleTableView={() => setTableViewOpen((prev) => !prev)}
               onNavigate={(to) => navigate(to)}
             />
+            <button
+              type="button"
+              className={styles.memoryGraphToggle}
+              aria-pressed={memoryGraphOpen}
+              onClick={() => setMemoryGraphOpen((open) => !open)}
+            >
+              {memoryGraphOpen ? 'Hide Memory Graph' : 'Memory Graph'}
+            </button>
+            {memoryGraphOpen ? (
+              <div className={styles.memoryGraphDrawer}>
+                <MemoryGraphPanel workspace={workspacePath} onClose={() => setMemoryGraphOpen(false)} />
+              </div>
+            ) : null}
           </>
         )}
 

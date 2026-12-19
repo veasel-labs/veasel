@@ -11,6 +11,8 @@ import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
 import {
   activateExtensionHost,
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
   discardSessionGitHunk,
   executeExtensionCommand,
   fetchExtensionHostStatus,
@@ -21,8 +23,10 @@ import {
   listSessionWorkspaceFiles,
   probeEditorCapabilities,
   readSessionWorkspaceFile,
+  renameWorkspaceEntry,
   restartExtensionHost,
   saveSessionWorkspaceFile,
+  searchSessionWorkspaceFiles,
   stageSessionGitHunk,
   stopExtensionHost,
   type EditorCapabilities,
@@ -30,9 +34,11 @@ import {
   type ExtensionHostStatus,
   type GitChangeEntry,
   type LspDiagnosticItem,
+  type WorkspaceSearchMatch,
 } from './codeApi';
 import { BrowserPreviewPane } from './BrowserPreviewPane';
 import { CodeEditorSurface, GitDiffSurface } from './CodeEditorSurface';
+import { ImagePreview, isImageFilePath } from './ImagePreview';
 import { MarkdownPreviewCard } from '../focus/MarkdownPreviewCard';
 import { applyReverseHunkToText, HunkStagingPanel, type UnifiedDiffHunk } from './HunkStagingPanel';
 import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge, type FileTreeNode } from './fileTree';
@@ -197,8 +203,21 @@ export default function CodeView() {
 
   // Explorer UI state
   const [explorerQuery, setExplorerQuery] = useState('');
-  const [explorerMode, setExplorerMode] = useState<'all' | 'changed'>('all');
+  const [explorerMode, setExplorerMode] = useState<'all' | 'changed' | 'search'>('all');
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
+  const [crudAction, setCrudAction] = useState<{
+    kind: 'create-file' | 'create-dir' | 'rename' | 'delete';
+    targetPath: string;
+  } | null>(null);
+  const [crudInput, setCrudInput] = useState('');
+  const [crudBusy, setCrudBusy] = useState(false);
+
+  // Full-repo search state
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchWholeWord, setSearchWholeWord] = useState(false);
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [repoSearchResults, setRepoSearchResults] = useState<WorkspaceSearchMatch[]>([]);
+  const [repoSearchLoading, setRepoSearchLoading] = useState(false);
 
   // Multi-tab editor state
   const [tabs, setTabs] = useState<OpenBufferTab[]>([]);
@@ -223,7 +242,7 @@ export default function CodeView() {
   const [quickOpenQuery, setQuickOpenQuery] = useState('');
   const [quickOpenIndex, setQuickOpenIndex] = useState(0);
   const quickOpenInputRef = useRef<HTMLInputElement | null>(null);
-  const [mdPreviewOpen, setMdPreviewOpen] = useState(false);
+  const [mdViewMode, setMdViewMode] = useState<'code' | 'split' | 'preview'>('preview');
 
   // Bottom drawer (Terminal / Diagnostics / Extensions)
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -313,6 +332,9 @@ export default function CodeView() {
       if (!selectedSessionId) return;
       setActiveTabPath(filePath);
       setCursor({ line: 1, col: 1 });
+      if (/\.(?:md|mdx)$/i.test(filePath)) {
+        setMdViewMode('preview');
+      }
       const existing = tabs.find((t) => t.path === filePath);
       if (existing && !existing.error) {
         if (!changesByPath.has(filePath)) setDiffMode(false);
@@ -323,6 +345,23 @@ export default function CodeView() {
         const without = prev.filter((t) => t.path !== filePath);
         return [...without, { path: filePath, content: '', savedContent: '', loading: true, error: null }];
       });
+
+      if (isImageFilePath(filePath) && !/\.svg$/i.test(filePath)) {
+        setTabs((prev) =>
+          prev.map((tab) =>
+            tab.path === filePath
+              ? {
+                  path: filePath,
+                  content: '',
+                  savedContent: '',
+                  loading: false,
+                  error: null,
+                }
+              : tab,
+          ),
+        );
+        return;
+      }
 
       try {
         const result = await readSessionWorkspaceFile(selectedSessionId, filePath, capabilities);
@@ -373,6 +412,7 @@ export default function CodeView() {
   const activeTabGitChange = activeTab ? changesByPath.get(activeTab.path) : undefined;
   const activeLanguage = activeTab ? detectLanguage(activeTab.path) : 'Plain Text';
   const isActiveMarkdown = Boolean(activeTab && /\.(?:md|mdx)$/i.test(activeTab.path));
+  const isActiveImage = Boolean(activeTab && isImageFilePath(activeTab.path));
   const isPxlScript = Boolean((activeTab?.path ?? requestedFile ?? '').toLowerCase().endsWith('.px.js'));
   const pxlPreviewSrc = useMemo(() => {
     if (!isPxlScript || !client || !requestedProject || !requestedPreviewPng) return null;
@@ -708,6 +748,82 @@ export default function CodeView() {
     [activeTab, capabilities, pushReceipt, selectedSessionId],
   );
 
+  const activeSearchQuery =
+    quickOpenVisible && quickOpenTab === 'search' ? quickOpenQuery : explorerMode === 'search' ? explorerQuery : '';
+
+  useEffect(() => {
+    const q = activeSearchQuery.trim();
+    if (!selectedSessionId || !q) {
+      setRepoSearchResults([]);
+      setRepoSearchLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setRepoSearchLoading(true);
+      void searchSessionWorkspaceFiles(selectedSessionId, q, {
+        caseSensitive: searchCaseSensitive,
+        wholeWord: searchWholeWord,
+        regex: searchRegex,
+        limit: 80,
+      })
+        .then((res) => {
+          if (!cancelled) setRepoSearchResults(res.matches);
+        })
+        .catch(() => {
+          if (!cancelled) setRepoSearchResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setRepoSearchLoading(false);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeSearchQuery, searchCaseSensitive, searchRegex, searchWholeWord, selectedSessionId]);
+
+  const handleCrudSubmit = async () => {
+    if (!selectedSessionId || !crudAction || crudBusy) return;
+    const target = crudInput.trim();
+    setCrudBusy(true);
+    try {
+      if (crudAction.kind === 'create-file' || crudAction.kind === 'create-dir') {
+        if (!target) return;
+        await createWorkspaceEntry(selectedSessionId, target, crudAction.kind === 'create-file' ? 'file' : 'dir');
+        await loadWorkspace(selectedSessionId);
+        if (crudAction.kind === 'create-file') {
+          await openFile(target);
+        }
+        pushReceipt({ tone: 'ok', title: `Created ${target}` });
+      } else if (crudAction.kind === 'rename') {
+        if (!target || target === crudAction.targetPath) return;
+        await renameWorkspaceEntry(selectedSessionId, crudAction.targetPath, target);
+        setTabs((prev) => prev.map((tab) => (tab.path === crudAction.targetPath ? { ...tab, path: target } : tab)));
+        if (activeTabPath === crudAction.targetPath) {
+          setActiveTabPath(target);
+        }
+        await loadWorkspace(selectedSessionId);
+        pushReceipt({ tone: 'ok', title: `Renamed to ${target}` });
+      } else if (crudAction.kind === 'delete') {
+        await deleteWorkspaceEntry(selectedSessionId, crudAction.targetPath);
+        closeTab(crudAction.targetPath);
+        await loadWorkspace(selectedSessionId);
+        pushReceipt({ tone: 'warn', title: `Deleted ${crudAction.targetPath}` });
+      }
+      setCrudAction(null);
+      setCrudInput('');
+    } catch (err) {
+      pushReceipt({
+        tone: 'err',
+        title: `Explorer operation failed`,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCrudBusy(false);
+    }
+  };
+
   const visibleFiles = useMemo(() => {
     const base = explorerMode === 'changed' ? gitChanges.map((c) => c.path) : files;
     const q = explorerQuery.trim().toLowerCase();
@@ -720,6 +836,9 @@ export default function CodeView() {
   const quickOpenMatches = useMemo(() => filterQuickOpenFiles(files, quickOpenQuery, 50), [files, quickOpenQuery]);
 
   const quickOpenSearchMatches = useMemo(() => {
+    if (repoSearchResults.length > 0) {
+      return repoSearchResults;
+    }
     const q = quickOpenQuery.trim().toLowerCase();
     const results: Array<{ path: string; line: number; preview: string }> = [];
     for (const tab of tabs) {
@@ -739,7 +858,7 @@ export default function CodeView() {
       }
     }
     return results;
-  }, [files, quickOpenQuery, tabs]);
+  }, [files, quickOpenQuery, repoSearchResults, tabs]);
 
   const quickOpenCommands = useMemo(() => {
     const all = [
@@ -884,25 +1003,140 @@ export default function CodeView() {
             <span className={styles.explorerTitle}>
               Explorer {files.length > 0 ? `(${files.length}${filesTruncated ? '+' : ''})` : ''}
             </span>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={!selectedSessionId || filesLoading}
-              onClick={() => selectedSessionId && void loadWorkspace(selectedSessionId)}
-              title="Refresh workspace files and git status"
-            >
-              Refresh
-            </Button>
+            <div className={styles.explorerCrudRow}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!selectedSessionId}
+                onClick={() => {
+                  const dirPrefix =
+                    activeTabPath && activeTabPath.includes('/')
+                      ? activeTabPath.slice(0, activeTabPath.lastIndexOf('/') + 1)
+                      : '';
+                  setCrudAction({ kind: 'create-file', targetPath: dirPrefix });
+                  setCrudInput(dirPrefix);
+                }}
+                title="New file"
+              >
+                + File
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!selectedSessionId}
+                onClick={() => {
+                  setCrudAction({ kind: 'create-dir', targetPath: '' });
+                  setCrudInput('');
+                }}
+                title="New folder"
+              >
+                + Folder
+              </Button>
+              {activeTabPath ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setCrudAction({ kind: 'rename', targetPath: activeTabPath });
+                      setCrudInput(activeTabPath);
+                    }}
+                    title="Rename active file"
+                  >
+                    Rename
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setCrudAction({ kind: 'delete', targetPath: activeTabPath });
+                      setCrudInput(activeTabPath);
+                    }}
+                    title="Delete active file"
+                  >
+                    Delete
+                  </Button>
+                </>
+              ) : null}
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!selectedSessionId || filesLoading}
+                onClick={() => selectedSessionId && void loadWorkspace(selectedSessionId)}
+                title="Refresh workspace files and git status"
+              >
+                Refresh
+              </Button>
+            </div>
           </div>
+          {crudAction ? (
+            <form
+              className={styles.explorerInlineForm}
+              aria-label="Explorer file operation"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleCrudSubmit();
+              }}
+            >
+              {crudAction.kind === 'delete' ? (
+                <span className={styles.explorerTitle}>Delete {crudAction.targetPath}?</span>
+              ) : (
+                <input
+                  type="text"
+                  aria-label="Target workspace path"
+                  value={crudInput}
+                  placeholder="src/newFile.ts"
+                  onChange={(e) => setCrudInput(e.target.value)}
+                />
+              )}
+              <Button size="sm" variant="primary" type="submit" busy={crudBusy}>
+                {crudAction.kind === 'delete' ? 'Confirm' : 'Apply'}
+              </Button>
+              <Button size="sm" variant="ghost" type="button" onClick={() => setCrudAction(null)}>
+                Cancel
+              </Button>
+            </form>
+          ) : null}
           <div className={styles.explorerFilterBar}>
             <input
               type="search"
               className={styles.explorerSearch}
-              aria-label="Filter workspace files"
-              placeholder="Filter files…"
+              aria-label={explorerMode === 'search' ? 'Search workspace text' : 'Filter workspace files'}
+              placeholder={explorerMode === 'search' ? 'Search across repository…' : 'Filter files…'}
               value={explorerQuery}
               onChange={(e) => setExplorerQuery(e.target.value)}
             />
+            {explorerMode === 'search' ? (
+              <div className={styles.searchFlagsRow} role="group" aria-label="Search options">
+                <button
+                  type="button"
+                  className={styles.searchFlagBtn}
+                  aria-pressed={searchCaseSensitive}
+                  title="Match case (Aa)"
+                  onClick={() => setSearchCaseSensitive((v) => !v)}
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
+                  className={styles.searchFlagBtn}
+                  aria-pressed={searchWholeWord}
+                  title="Whole word (ab)"
+                  onClick={() => setSearchWholeWord((v) => !v)}
+                >
+                  ab
+                </button>
+                <button
+                  type="button"
+                  className={styles.searchFlagBtn}
+                  aria-pressed={searchRegex}
+                  title="Regular expression (.*)"
+                  onClick={() => setSearchRegex((v) => !v)}
+                >
+                  .*
+                </button>
+              </div>
+            ) : null}
             <div className={styles.explorerModes} role="group" aria-label="Explorer filter mode">
               <button
                 type="button"
@@ -920,11 +1154,45 @@ export default function CodeView() {
               >
                 Changed ({gitChanges.length})
               </button>
+              <button
+                type="button"
+                className={styles.modeBtn}
+                data-active={explorerMode === 'search'}
+                onClick={() => setExplorerMode('search')}
+              >
+                Search
+              </button>
             </div>
           </div>
 
           <div className={styles.treeScroll} role={treeNodes.length > 0 ? 'tree' : 'region'} aria-label="Files">
-            {filesLoading ? (
+            {explorerMode === 'search' ? (
+              repoSearchLoading ? (
+                <p className={styles.explorerEmpty}>Searching repository...</p>
+              ) : !explorerQuery.trim() ? (
+                <p className={styles.explorerEmpty}>Type a query to search across repository files.</p>
+              ) : repoSearchResults.length === 0 ? (
+                <p className={styles.explorerEmpty}>No matches found.</p>
+              ) : (
+                <div role="list" aria-label="Repository search results">
+                  {repoSearchResults.map((hit, idx) => (
+                    <button
+                      key={`${hit.path}:${hit.line}:${idx}`}
+                      type="button"
+                      className={styles.quickOpenItem}
+                      onClick={() =>
+                        void openFile(hit.path).then(() => setCursor({ line: hit.line, col: hit.col ?? 1 }))
+                      }
+                    >
+                      <span>{hit.preview}</span>
+                      <span className={styles.quickOpenDir}>
+                        {hit.path}:{hit.line}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : filesLoading ? (
               <div className={styles.explorerEmpty}>
                 <Stack>
                   <Skeleton variant="row" label="Loading workspace files…" />
@@ -1005,20 +1273,67 @@ export default function CodeView() {
           {/* Active buffer toolbar */}
           {activeTab ? (
             <div className={styles.editorToolbar}>
-              <span className={styles.breadcrumb} title={activeTab.path}>
-                {activeTab.path}
-              </span>
+              <nav className={styles.breadcrumbNav} aria-label="File path breadcrumb" title={activeTab.path}>
+                {activeTab.path.split('/').map((seg, idx, parts) => {
+                  const isLast = idx === parts.length - 1;
+                  const dirPrefix = parts.slice(0, idx + 1).join('/');
+                  if (isLast) {
+                    return (
+                      <span key={dirPrefix} className={styles.breadcrumb}>
+                        {seg}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span key={dirPrefix} className={styles.breadcrumbNav}>
+                      <button
+                        type="button"
+                        className={styles.breadcrumbSegBtn}
+                        title={`Create file inside ${dirPrefix}/`}
+                        onClick={() => {
+                          setCrudAction({ kind: 'create-file', targetPath: `${dirPrefix}/` });
+                          setCrudInput(`${dirPrefix}/`);
+                        }}
+                      >
+                        {seg}
+                      </button>
+                      <span aria-hidden="true">/</span>
+                    </span>
+                  );
+                })}
+              </nav>
               <div className={styles.toolbarActions}>
                 <StatusBadge tone="idle" label={activeLanguage} />
                 {isActiveMarkdown && !diffMode ? (
-                  <Button
-                    size="sm"
-                    variant={mdPreviewOpen ? 'primary' : 'ghost'}
-                    aria-pressed={mdPreviewOpen}
-                    onClick={() => setMdPreviewOpen((v) => !v)}
-                  >
-                    {mdPreviewOpen ? 'Editor' : 'Preview'}
-                  </Button>
+                  <div className={styles.explorerModes} role="group" aria-label="Markdown view mode">
+                    <button
+                      type="button"
+                      className={styles.modeBtn}
+                      data-active={mdViewMode === 'code'}
+                      aria-pressed={mdViewMode === 'code'}
+                      onClick={() => setMdViewMode('code')}
+                    >
+                      Code
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.modeBtn}
+                      data-active={mdViewMode === 'split'}
+                      aria-pressed={mdViewMode === 'split'}
+                      onClick={() => setMdViewMode('split')}
+                    >
+                      Split
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.modeBtn}
+                      data-active={mdViewMode === 'preview'}
+                      aria-pressed={mdViewMode === 'preview'}
+                      onClick={() => setMdViewMode('preview')}
+                    >
+                      Preview
+                    </button>
+                  </div>
                 ) : null}
                 {activeTabGitChange ? (
                   <>
@@ -1168,9 +1483,32 @@ export default function CodeView() {
                   error={diffState?.error}
                 />
               )
-            ) : isActiveMarkdown && mdPreviewOpen ? (
+            ) : isActiveImage ? (
+              <ImagePreview
+                path={activeTab.path}
+                content={activeTab.content}
+                byteLen={activeTab.byteLen}
+                sessionId={selectedSessionId}
+              />
+            ) : isActiveMarkdown && mdViewMode === 'preview' ? (
               <div style={{ padding: 'var(--space-4)', overflow: 'auto', flex: 1 }}>
                 <MarkdownPreviewCard path={activeTab.path} source={activeTab.content} />
+              </div>
+            ) : isActiveMarkdown && mdViewMode === 'split' ? (
+              <div className={styles.mdSplitWrap}>
+                <CodeEditorSurface
+                  path={activeTab.path}
+                  content={activeTab.content}
+                  language={activeLanguage}
+                  onChange={(nextContent) =>
+                    setTabs((prev) => prev.map((t) => (t.path === activeTab.path ? { ...t, content: nextContent } : t)))
+                  }
+                  onCursorChange={(line, col) => setCursor({ line, col })}
+                  onSave={() => void handleSave()}
+                />
+                <div className={styles.mdSplitPreviewPane}>
+                  <MarkdownPreviewCard path={activeTab.path} source={activeTab.content} />
+                </div>
               </div>
             ) : (
               <CodeEditorSurface
@@ -1552,7 +1890,7 @@ export default function CodeView() {
                 quickOpenTab === 'files'
                   ? 'Type a file name or path to open…'
                   : quickOpenTab === 'search'
-                    ? 'Search open buffers and workspace paths…'
+                    ? 'Search across full repository…'
                     : 'Filter workbench commands…'
               }
               value={quickOpenQuery}
@@ -1593,6 +1931,34 @@ export default function CodeView() {
                 }
               }}
             />
+            {quickOpenTab === 'search' ? (
+              <div className={styles.searchFlagsRow} role="group" aria-label="Quick open search options">
+                <button
+                  type="button"
+                  className={styles.searchFlagBtn}
+                  aria-pressed={searchCaseSensitive}
+                  onClick={() => setSearchCaseSensitive((v) => !v)}
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
+                  className={styles.searchFlagBtn}
+                  aria-pressed={searchWholeWord}
+                  onClick={() => setSearchWholeWord((v) => !v)}
+                >
+                  ab
+                </button>
+                <button
+                  type="button"
+                  className={styles.searchFlagBtn}
+                  aria-pressed={searchRegex}
+                  onClick={() => setSearchRegex((v) => !v)}
+                >
+                  .*
+                </button>
+              </div>
+            ) : null}
             <div className={styles.quickOpenList} role="listbox" aria-label="Matching workspace files">
               {quickOpenTab === 'files' ? (
                 quickOpenMatches.length === 0 ? (

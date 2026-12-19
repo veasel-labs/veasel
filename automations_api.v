@@ -181,6 +181,8 @@ fn (mut store Store) upsert_automation(input AutomationInput, force_id string) !
 			updated_at = excluded.updated_at',
 		[id, project_id, name, schedule, trigger_kind, prompt, preset_id, enabled_int,
 			prev_last_run.str(), now_unix.str()])!
+	store.sync_automation_to_autopilot_unlocked(id, project_id, name, schedule, trigger_kind,
+		prompt, preset_id, enabled) or {}
 	store.mu.unlock()
 	return Automation{
 		id:           id
@@ -204,7 +206,49 @@ fn (mut store Store) delete_automation(id string) !bool {
 	store.mu.lock()
 	defer { store.mu.unlock() }
 	_ = store.db.exec_param('DELETE FROM automations WHERE id = ?', norm)!
-	return store.db.get_affected_rows_count() > 0
+	affected := store.db.get_affected_rows_count() > 0
+	if affected {
+		store.ensure_autopilot_tables_unlocked() or {}
+		_ = store.db.exec_param('DELETE FROM autopilot_runs WHERE autopilot_id = ?', norm) or {
+			[]sqlite.Row{}
+		}
+		_ = store.db.exec_param('DELETE FROM autopilot_definitions WHERE id = ?', norm) or {
+			[]sqlite.Row{}
+		}
+	}
+	return affected
+}
+
+fn map_automation_trigger_to_autopilot(trigger_kind string) string {
+	return match trigger_kind {
+		'ci' { 'ci_failure' }
+		'pr' { 'pr_comment' }
+		'cron', 'webhook', 'git', 'manual' { trigger_kind }
+		else { 'manual' }
+	}
+}
+
+fn (mut store Store) sync_automation_to_autopilot_unlocked(id string, project_id string, name string,
+	schedule string, trigger_kind string, prompt string, preset_id string, enabled bool) ! {
+	store.ensure_autopilot_tables_unlocked()!
+	ap_trigger := map_automation_trigger_to_autopilot(trigger_kind)
+	ap_prompt := if prompt.trim_space().len > 0 { prompt } else { 'Run automation "${name}"' }
+	enabled_int := if enabled { '1' } else { '0' }
+	now := time.utc().format_rfc3339()
+	_ = store.db.exec_param_many('INSERT INTO autopilot_definitions (id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			project_id = excluded.project_id,
+			name = excluded.name,
+			trigger_kind = excluded.trigger_kind,
+			cron_expr = excluded.cron_expr,
+			prompt = excluded.prompt,
+			preset_id = excluded.preset_id,
+			enabled = excluded.enabled,
+			updated_at = excluded.updated_at',
+		[id, project_id, name, ap_trigger, schedule, '', 'run_only', ap_prompt, preset_id,
+			default_autopilot_max_runs_per_hour.str(), enabled_int, '', now, now, 'UTC', '[]',
+			'{}', ''])!
 }
 
 fn (mut store Store) trigger_automation_run(id string) !(Automation, AutomationRun) {
@@ -217,6 +261,12 @@ fn (mut store Store) trigger_automation_run(id string) !(Automation, AutomationR
 		[run_id, auto.id, auto.project_id, 'queued', summary, '', now_unix.str(), '0'])!
 	_ = store.db.exec_param_many('UPDATE automations SET last_run_at = ?, updated_at = ? WHERE id = ?',
 		[now_unix.str(), now_unix.str(), auto.id])!
+	store.ensure_autopilot_tables_unlocked() or {}
+	now_rfc := time.utc().format_rfc3339()
+	_ = store.db.exec_param_many('INSERT OR IGNORE INTO autopilot_runs (id, autopilot_id, trigger_source, status, payload_summary, created_issue_id, session_id, started_at, finished_at, raw_payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		[run_id, auto.id, auto.trigger_kind, 'queued', summary, '', '', now_rfc, '', '']) or {
+		[]sqlite.Row{}
+	}
 	store.mu.unlock()
 	updated_auto := Automation{
 		...auto

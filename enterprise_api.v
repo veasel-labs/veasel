@@ -1,6 +1,8 @@
 module main
 
+import encoding.base64
 import json2
+import net
 import net.http
 import os
 import time
@@ -446,6 +448,240 @@ pub fn (app &App) delete_browser_session(mut ctx Context) veb.Result {
 	})
 	return ctx.json({
 		'ok': json2.Any(true)
+	})
+}
+
+fn send_magic_code_smtp(host string, port int, user string, pass string, from_addr string,
+	to_addr string, code string) ! {
+	mut conn := net.dial_tcp('${host}:${port}')!
+	defer { conn.close() or {} }
+	conn.set_read_timeout(5 * time.second)
+	conn.set_write_timeout(5 * time.second)
+	smtp_expect := fn (mut c net.TcpConn, expected_prefix string) ! {
+		mut buf := []u8{len: 1024}
+		n := c.read(mut buf) or { return error('SMTP read failed') }
+		resp := buf[..n].bytestr()
+		if !resp.starts_with(expected_prefix) {
+			return error('SMTP error: ${resp.trim_space()}')
+		}
+	}
+	smtp_expect(mut conn, '220')!
+	conn.write_string('EHLO veasel.local\r\n')!
+	smtp_expect(mut conn, '250')!
+	if user.len > 0 {
+		auth_raw := '\0${user}\0${pass}'
+		conn.write_string('AUTH PLAIN ${base64.encode_str(auth_raw)}\r\n')!
+		smtp_expect(mut conn, '235')!
+	}
+	conn.write_string('MAIL FROM:<${from_addr}>\r\n')!
+	smtp_expect(mut conn, '250')!
+	conn.write_string('RCPT TO:<${to_addr}>\r\n')!
+	smtp_expect(mut conn, '250')!
+	conn.write_string('DATA\r\n')!
+	smtp_expect(mut conn, '354')!
+	msg := 'From: ${from_addr}\r\nTo: ${to_addr}\r\nSubject: Your Veasel sign-in code\r\n\r\nYour 6-digit Veasel sign-in code is: ${code}\r\nIt expires in 10 minutes.\r\n.\r\n'
+	conn.write_string(msg)!
+	smtp_expect(mut conn, '250')!
+	conn.write_string('QUIT\r\n') or {}
+}
+
+@['/v1/auth/magic-code/request'; post]
+pub fn (app &App) request_magic_code_route(mut ctx Context) veb.Result {
+	mut enterprise := enterprise_auth_state()
+	if !enterprise.is_self_hosted() {
+		return json_not_found(mut ctx, 'magic code auth is only enabled with --self-hosted')
+	}
+	if (os.getenv_opt('VEASEL_AUTH_MAGIC_CODE_ENABLED') or { '1' }).trim_space() == '0' {
+		return json_forbidden(mut ctx, 'magic code authentication is disabled by configuration')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with email')
+	}
+	email := json_any_string(fields, 'email')
+	mut store := app.store
+	code, ttl := store.create_auth_magic_code(email) or {
+		if err.msg().starts_with('rate_limited:') {
+			ctx.res.set_status(.too_many_requests)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	smtp_host := (os.getenv_opt('VEASEL_SMTP_HOST') or { '' }).trim_space()
+	mut delivery := 'stdout'
+	if smtp_host.len > 0 {
+		smtp_port := (os.getenv_opt('VEASEL_SMTP_PORT') or { '587' }).int()
+		eff_port := if smtp_port > 0 && smtp_port <= 65535 { smtp_port } else { 587 }
+		smtp_user := (os.getenv_opt('VEASEL_SMTP_USER') or { '' }).trim_space()
+		smtp_pass := os.getenv_opt('VEASEL_SMTP_PASSWORD') or { '' }
+		smtp_from := (os.getenv_opt('VEASEL_SMTP_FROM') or { 'veasel@localhost' }).trim_space()
+		send_magic_code_smtp(smtp_host, eff_port, smtp_user, smtp_pass, smtp_from, email.trim_space().to_lower(),
+			code) or {
+			return json_server_error(mut ctx, 'unable to dispatch magic code email: ${err.msg()}')
+		}
+		delivery = 'smtp'
+	} else {
+		println('[veasel-auth] Magic code for ${email.trim_space().to_lower()}: ${code}')
+	}
+	ctx.res.header.set_custom('Cache-Control', 'no-store') or {}
+	return ctx.json({
+		'ok':                 json2.Any(true)
+		'delivery':           json2.Any(delivery)
+		'expires_in_seconds': json2.Any(ttl)
+	})
+}
+
+@['/v1/auth/magic-code/verify'; post]
+pub fn (app &App) verify_magic_code_route(mut ctx Context) veb.Result {
+	mut enterprise := enterprise_auth_state()
+	if !enterprise.is_self_hosted() {
+		return json_not_found(mut ctx, 'magic code auth is only enabled with --self-hosted')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with email and code')
+	}
+	email := json_any_string(fields, 'email')
+	code := json_any_string(fields, 'code')
+	issue_cli_token := json_any_bool(fields, 'issue_cli_token', false)
+	mut store := app.store
+	member, cli_token := store.verify_auth_magic_code(email, code, enterprise.auto_provision_role_name(),
+		issue_cli_token) or {
+		ctx.res.set_status(.unauthorized)
+		return ctx.json(APIError{
+			error: err.msg()
+		})
+	}
+	claims := EnterpriseSessionClaims{
+		actor_id:          member.user_id
+		org_id:            member.org_id
+		user_id:           member.user_id
+		org_role:          member.role
+		is_instance_admin: member.role == 'owner'
+		auth_kind:         'magic_code'
+		exp:               time.now().unix() + enterprise_session_ttl_seconds
+	}
+	signed := enterprise.sign_session_cookie(claims) or {
+		return json_server_error(mut ctx, 'unable to issue browser session cookie')
+	}
+	ctx.set_cookie(http.Cookie{
+		name:      enterprise_session_cookie_name
+		value:     signed
+		path:      '/'
+		http_only: true
+		secure:    enterprise.cookie_is_secure(ctx.req)
+		same_site: .same_site_lax_mode
+		max_age:   int(enterprise_session_ttl_seconds)
+	})
+	ctx.res.header.set_custom('Cache-Control', 'no-store') or {}
+	mut resp := {
+		'ok':                json2.Any(true)
+		'authenticated':     json2.Any(true)
+		'auth_kind':         json2.Any('magic_code')
+		'actor_id':          json2.Any(claims.actor_id)
+		'org_id':            json2.Any(claims.org_id)
+		'user_id':           json2.Any(claims.user_id)
+		'org_role':          json2.Any(claims.org_role)
+		'is_instance_admin': json2.Any(claims.is_instance_admin)
+		'self_hosted':       json2.Any(true)
+	}
+	if cli_token.len > 0 {
+		resp['token'] = json2.Any(cli_token)
+	}
+	return ctx.json(resp)
+}
+
+@['/v1/auth/pkce/start'; post]
+pub fn (app &App) start_pkce_auth_route(mut ctx Context) veb.Result {
+	mut enterprise := enterprise_auth_state()
+	if !enterprise.is_self_hosted() {
+		return json_not_found(mut ctx, 'PKCE auth is only enabled with --self-hosted')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with code_challenge')
+	}
+	code_challenge := json_any_string(fields, 'code_challenge')
+	mut store := app.store
+	rec := store.create_pkce_challenge(code_challenge) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	pub_base := enterprise.public_base_url()
+	verification_url := if pub_base.len > 0 {
+		'${pub_base}/?pkce_code=${rec.user_code}'
+	} else {
+		'/?pkce_code=${rec.user_code}'
+	}
+	ctx.res.header.set_custom('Cache-Control', 'no-store') or {}
+	return ctx.json({
+		'ok':                 json2.Any(true)
+		'challenge_id':       json2.Any(rec.id)
+		'user_code':          json2.Any(rec.user_code)
+		'verification_url':   json2.Any(verification_url)
+		'expires_in_seconds': json2.Any(pkce_challenge_ttl_seconds)
+	})
+}
+
+@['/v1/auth/pkce/approve'; post]
+pub fn (app &App) approve_pkce_auth_route(mut ctx Context) veb.Result {
+	mut enterprise := enterprise_auth_state()
+	if !enterprise.is_self_hosted() {
+		return json_not_found(mut ctx, 'PKCE auth is only enabled with --self-hosted')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with user_code')
+	}
+	user_code := json_any_string(fields, 'user_code')
+	mut store := app.store
+	rec := store.approve_pkce_challenge(user_code, ctx.org_id, ctx.user_id, '') or {
+		if err.msg().contains('not found') || err.msg().contains('expired') {
+			return json_not_found(mut ctx, err.msg())
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json({
+		'ok':        json2.Any(true)
+		'status':    json2.Any(rec.status)
+		'user_code': json2.Any(rec.user_code)
+		'org_id':    json2.Any(rec.org_id)
+		'user_id':   json2.Any(rec.user_id)
+	})
+}
+
+@['/v1/auth/pkce/exchange'; post]
+pub fn (app &App) exchange_pkce_auth_route(mut ctx Context) veb.Result {
+	mut enterprise := enterprise_auth_state()
+	if !enterprise.is_self_hosted() {
+		return json_not_found(mut ctx, 'PKCE auth is only enabled with --self-hosted')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with challenge_id and code_verifier')
+	}
+	challenge_id := json_any_string(fields, 'challenge_id')
+	code_verifier := json_any_string(fields, 'code_verifier')
+	mut store := app.store
+	status, rec := store.exchange_pkce_challenge(challenge_id, code_verifier) or {
+		if err.msg().contains('mismatch') {
+			ctx.res.set_status(.unauthorized)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	ctx.res.header.set_custom('Cache-Control', 'no-store') or {}
+	if status == 'pending' {
+		return ctx.json({
+			'ok':     json2.Any(true)
+			'status': json2.Any('pending')
+		})
+	}
+	return ctx.json({
+		'ok':       json2.Any(true)
+		'status':   json2.Any('approved')
+		'token':    json2.Any(rec.scoped_token)
+		'org_id':   json2.Any(rec.org_id)
+		'user_id':  json2.Any(rec.user_id)
+		'org_role': json2.Any(rec.org_role)
 	})
 }
 

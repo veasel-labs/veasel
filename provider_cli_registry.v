@@ -243,6 +243,132 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			status:                  'experimental'
 			usage_reporting:         'adapter-reported'
 		},
+		ProviderCliSpec{
+			id:                      'amp'
+			name:                    'Amp'
+			exec:                    'amp'
+			binary_names:            ['amp']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.local/share/amp/secrets.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Amp headless protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'cline'
+			name:                    'Cline'
+			exec:                    'cline'
+			binary_names:            ['cline']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.cline/data/globalState.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Cline CLI protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'crush'
+			name:                    'Crush'
+			exec:                    'crush'
+			binary_names:            ['crush']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.local/share/crush/crush.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Crush CLI protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'droid'
+			name:                    'Factory Droid'
+			exec:                    'droid'
+			binary_names:            ['droid']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.factory/auth.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Droid CLI protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'kiro'
+			name:                    'Kiro CLI'
+			exec:                    'kiro-cli'
+			binary_names:            ['kiro-cli', 'kiro']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.kiro/settings/cli.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Kiro CLI protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'vibe'
+			name:                    'Mistral Vibe'
+			exec:                    'vibe'
+			binary_names:            ['vibe']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.vibe/config.toml'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Vibe CLI protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'warp'
+			name:                    'Warp Agent'
+			exec:                    'warp-cli'
+			binary_names:            ['warp-cli', 'warp']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.config/warp-terminal/user_preferences.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Warp CLI protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'windsurf'
+			name:                    'Windsurf CLI'
+			exec:                    'windsurf'
+			binary_names:            ['windsurf']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.codeium/windsurf/mcp_config.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'Windsurf CLI protocol and approval modes have not been verified in this runtime'
+		},
+		ProviderCliSpec{
+			id:                      'zcode'
+			name:                    'ZCode'
+			exec:                    'zcode'
+			binary_names:            ['zcode']
+			version_args:            ['--version']
+			protocol:                'unknown'
+			auth_probe_path:         '~/.zcode/config.json'
+			permission_modes:        []string{}
+			session_resume_verified: false
+			status:                  'blocked'
+			usage_reporting:         'unknown'
+			launch_blocked_reason:   'ZCode CLI protocol and approval modes have not been verified in this runtime'
+		},
 	]
 }
 

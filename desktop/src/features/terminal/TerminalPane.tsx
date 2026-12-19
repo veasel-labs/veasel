@@ -6,12 +6,118 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import { parseOsc7Path, type SessionMetadata } from '../../data/terminal';
 import { getTerminalOptions } from '../../design/terminalTheme';
-import { useAppearance } from '../../design/theme';
+import { isDarkTheme, useAppearance } from '../../design/theme';
 import { requestOpenCodeFile } from '../../shell/events';
 import type { PtyExitEvent, PtySessionInfo, PtyVtSnapshot } from '../../types/desktop-bridge';
 import { Button, ConfirmAction, StatusBadge } from '../../ui';
 import { sessionState } from './sessionState';
 import styles from './terminal.module.css';
+
+const SAFE_TEXT_EXTENSIONS = new Set([
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'v',
+  'rs',
+  'go',
+  'py',
+  'rb',
+  'java',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'json',
+  'yaml',
+  'yml',
+  'toml',
+  'css',
+  'scss',
+  'html',
+  'xml',
+  'txt',
+  'sh',
+  'bash',
+  'zsh',
+  'sql',
+  'env',
+  'ini',
+  'conf',
+]);
+
+export type TerminalPathSafetyAction = 'preview' | 'edit' | 'reveal';
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function classifyTerminalPath(filePath: string): TerminalPathSafetyAction {
+  if (hasControlChar(filePath)) return 'reveal';
+  const clean = (filePath.split('#')[0]?.split('?')[0] ?? filePath).trim();
+  if (!clean) return 'reveal';
+  if (clean.startsWith('/') || clean.startsWith('\\') || /^[A-Za-z]:/.test(clean)) {
+    return 'reveal';
+  }
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(clean)) {
+    return 'reveal';
+  }
+  const lower = clean.toLowerCase();
+  const dotIdx = lower.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? lower.slice(dotIdx + 1) : '';
+  if (ext === 'md' || ext === 'mdx') return 'preview';
+  if (SAFE_TEXT_EXTENSIONS.has(ext)) return 'edit';
+  return 'reveal';
+}
+
+export interface TerminalBufferLineLike {
+  isWrapped?: boolean;
+  translateToString: (trimRight?: boolean) => string;
+}
+
+export interface TerminalBufferLike {
+  length: number;
+  getLine: (index: number) => TerminalBufferLineLike | undefined;
+}
+
+export function reconstructLogicalLine(
+  buffer: TerminalBufferLike,
+  zeroBasedLineIndex: number,
+): { text: string; startLine: number; segmentOffsets: number[] } {
+  const target = buffer.getLine(zeroBasedLineIndex);
+  if (!target) return { text: '', startLine: zeroBasedLineIndex, segmentOffsets: [0] };
+
+  let start = zeroBasedLineIndex;
+  while (start > 0 && buffer.getLine(start)?.isWrapped) {
+    start -= 1;
+  }
+
+  let end = zeroBasedLineIndex;
+  while (end + 1 < buffer.length && buffer.getLine(end + 1)?.isWrapped) {
+    end += 1;
+  }
+
+  let text = '';
+  const segmentOffsets: number[] = [];
+  for (let i = start; i <= end; i += 1) {
+    segmentOffsets.push(text.length);
+    const line = buffer.getLine(i);
+    if (line) {
+      text += line.translateToString(i === end);
+    }
+  }
+  return { text, startLine: start, segmentOffsets };
+}
+
+export function dec2031Sequence(isDark: boolean): string {
+  return isDark ? '\x1b[?997;1n' : '\x1b[?997;2n';
+}
 
 function reconcileSnapshotReplay(
   term: Terminal,
@@ -58,6 +164,7 @@ export function TerminalPane({
 }) {
   const bridge = window.atk;
   const { resolvedTheme } = useAppearance();
+  const initialThemeRef = useRef(resolvedTheme);
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
@@ -83,12 +190,16 @@ export function TerminalPane({
       typeof term.registerLinkProvider === 'function'
         ? term.registerLinkProvider({
             provideLinks: (bufferLineNumber, callback) => {
-              const line = term.buffer.active.getLine(bufferLineNumber - 1);
+              const zeroIdx = bufferLineNumber - 1;
+              const buf = term.buffer.active;
+              const line = buf.getLine(zeroIdx);
               if (!line) {
                 callback(undefined);
                 return;
               }
-              const text = line.translateToString(true);
+              const logical = reconstructLogicalLine(buf, zeroIdx);
+              const rowOffsetInLogical = logical.segmentOffsets[zeroIdx - logical.startLine] ?? 0;
+              const currentRowLen = line.translateToString(false).length;
               const regex =
                 /((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]+|[A-Za-z0-9_.-]+\.[A-Za-z0-9]+)(?::(\d+)(?::(\d+))?)?/g;
               const links: Array<{
@@ -97,30 +208,61 @@ export function TerminalPane({
                 activate: () => void;
               }> = [];
               let match: RegExpExecArray | null;
-              while ((match = regex.exec(text)) !== null) {
+              while ((match = regex.exec(logical.text)) !== null) {
                 const filePath = match[1];
                 if (!filePath || filePath.startsWith('http')) continue;
+                const matchStart = match.index;
+                const matchEnd = match.index + match[0].length;
+                if (matchEnd <= rowOffsetInLogical || matchStart >= rowOffsetInLogical + currentRowLen) {
+                  continue;
+                }
                 const lineNum = match[2] ? Number.parseInt(match[2], 10) : undefined;
                 const colNum = match[3] ? Number.parseInt(match[3], 10) : undefined;
-                const startX = match.index + 1;
-                const endX = match.index + match[0].length;
+                const startX = Math.max(1, matchStart - rowOffsetInLogical + 1);
+                const endX = Math.min(currentRowLen, matchEnd - rowOffsetInLogical);
+                const safety = classifyTerminalPath(filePath);
                 links.push({
                   range: {
                     start: { x: startX, y: bufferLineNumber },
-                    end: { x: endX, y: bufferLineNumber },
+                    end: { x: Math.max(startX, endX), y: bufferLineNumber },
                   },
                   text: match[0],
-                  activate: () => requestOpenCodeFile({ path: filePath, line: lineNum, col: colNum }),
+                  activate: () => {
+                    if (safety === 'reveal') {
+                      if (bridge?.openPath) {
+                        void bridge.openPath(filePath);
+                      }
+                      return;
+                    }
+                    requestOpenCodeFile({ path: filePath, line: lineNum, col: colNum });
+                  },
                 });
               }
               callback(links.length > 0 ? links : undefined);
             },
           })
         : null;
+    if (typeof term.attachCustomKeyEventHandler === 'function') {
+      term.attachCustomKeyEventHandler((event) => {
+        if (
+          event.type === 'keydown' &&
+          event.key === 'Enter' &&
+          event.shiftKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.metaKey
+        ) {
+          void bridge.ptyWrite(session.id, '\x1b\r');
+          return false;
+        }
+        return true;
+      });
+    }
     term.open(container);
     fit.fit();
     term.focus();
     searchAddonRef.current = searchAddon;
+    void bridge.ptyWrite(session.id, dec2031Sequence(isDarkTheme(initialThemeRef.current)));
 
     let disposed = false;
     let caughtUp = false;
@@ -249,7 +391,10 @@ export function TerminalPane({
   useEffect(() => {
     if (!termRef.current?.options) return;
     termRef.current.options.theme = getTerminalOptions().theme;
-  }, [resolvedTheme]);
+    if (bridge?.ptyWrite) {
+      void bridge.ptyWrite(session.id, dec2031Sequence(isDarkTheme(resolvedTheme)));
+    }
+  }, [bridge, resolvedTheme, session.id]);
 
   useEffect(() => {
     if (search) searchAddonRef.current?.findNext(search);

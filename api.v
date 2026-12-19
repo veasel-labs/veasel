@@ -194,7 +194,10 @@ pub:
 
 struct WorkspaceSearchInput {
 pub:
-	query string
+	query          string
+	case_sensitive ?bool @[json: 'case_sensitive']
+	whole_word     bool  @[json: 'whole_word']
+	regex          bool
 }
 
 struct StructuralSearchInput {
@@ -1194,8 +1197,12 @@ pub fn (app &App) search_workspace(mut ctx Context, id string) veb.Result {
 			error: 'session not found'
 		})
 	}
-	result := workspace_search(session.directory, input.query) or {
-		return json_request_error(mut ctx, 'Search query is invalid')
+	result := workspace_search_with_options(session.directory, input.query, WorkspaceSearchOptions{
+		case_sensitive: input.case_sensitive or { true }
+		whole_word:     input.whole_word
+		regex:          input.regex
+	}) or {
+		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(result)
 }
@@ -1227,6 +1234,171 @@ pub fn (app &App) read_session_git_diff(mut ctx Context, id string) veb.Result {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(diff)
+}
+
+@['/v1/sessions/:id/workspace/fs/create'; post]
+pub fn (app &App) create_session_workspace_fs(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 1_048_576 {
+		return json_request_error(mut ctx, 'Workspace file request exceeds the size limit')
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	input := json2.decode[WorkspaceFsCreateInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with path and kind')
+	}
+	res := workspace_fs_create(session.directory, input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/workspace/fs/rename'; post]
+pub fn (app &App) rename_session_workspace_fs(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_000 {
+		return json_request_error(mut ctx, 'Workspace rename request exceeds the size limit')
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	input := json2.decode[WorkspaceFsRenameInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with from and to')
+	}
+	res := workspace_fs_rename(session.directory, input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/workspace/fs/delete'; post]
+pub fn (app &App) delete_session_workspace_fs(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_000 {
+		return json_request_error(mut ctx, 'Workspace delete request exceeds the size limit')
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	input := json2.decode[WorkspaceFsDeleteInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with path')
+	}
+	res := workspace_fs_delete(session.directory, input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/workspace/fs/raw'; get]
+pub fn (app &App) read_session_workspace_fs_raw(mut ctx Context, id string) veb.Result {
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	raw_path := ctx.query['path'] or { '' }
+	res := workspace_fs_raw_image(session.directory, raw_path) or {
+		msg := err.msg()
+		if msg == 'workspace file not found' || msg == 'workspace file does not exist' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: msg
+			})
+		}
+		if msg.contains('refused') || msg.contains('symbolic') || msg.contains('must not leave') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: msg
+			})
+		}
+		return json_request_error(mut ctx, msg)
+	}
+	ctx.res.header.add_custom('X-Content-Type-Options', 'nosniff') or {}
+	return ctx.send_response_to_client(res.content_type, res.bytes.bytestr())
+}
+
+@['/v1/sessions/:id/workspace/git/compare'; get]
+pub fn (app &App) compare_session_git_refs(mut ctx Context, id string) veb.Result {
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	base := ctx.query['base'] or { '' }
+	head := ctx.query['head'] or { 'HEAD' }
+	mode := ctx.query['mode'] or { 'three' }
+	res := workspace_git_compare(session.directory, base, head, mode) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/workspace/git/graph'; get]
+pub fn (app &App) read_session_git_graph(mut ctx Context, id string) veb.Result {
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	raw_limit := (ctx.query['limit'] or { '100' }).int()
+	res := workspace_git_graph(session.directory, raw_limit) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/workspace/git/push'; post]
+pub fn (app &App) push_session_git_branch(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_000 {
+		return json_request_error(mut ctx, 'Git push request exceeds the size limit')
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	input := if ctx.req.data.trim_space().len == 0 {
+		WorkspaceGitPushInput{}
+	} else {
+		json2.decode[WorkspaceGitPushInput](ctx.req.data) or {
+			return json_request_error(mut ctx, 'Expected a JSON object for git push')
+		}
+	}
+	res := workspace_git_push(session.directory, input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/workspace/git/pr'; post]
+pub fn (app &App) create_session_git_pr(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 65_536 {
+		return json_request_error(mut ctx, 'Pull request payload exceeds the size limit')
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	input := json2.decode[WorkspaceGitPrInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with title and optional body/base/draft')
+	}
+	res := workspace_git_create_pr(session.directory, input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
 }
 
 @['/v1/sessions/:id/workspace/git/worktrees'; get]
@@ -1295,7 +1467,9 @@ pub fn (app &App) remove_session_git_worktree(mut ctx Context, id string) veb.Re
 	_ = execute_project_config_hooks(mut store, session.directory, input.path, 'settle') or {
 		ProjectHookExecutionResult{}
 	}
-	remove_workspace_git_worktree(session.directory, input) or {
+	sessions := store.list_sessions() or { []Session{} }
+	active_cwds := sessions.map(it.directory)
+	remove_workspace_git_worktree_with_active_cwds(session.directory, input, active_cwds) or {
 		if err.msg() == 'linked worktree not found' {
 			ctx.res.set_status(.not_found)
 			return ctx.json(APIError{
@@ -1307,6 +1481,65 @@ pub fn (app &App) remove_session_git_worktree(mut ctx Context, id string) veb.Re
 	return ctx.json(WorkspaceGitWorktreeRemoval{
 		removed: input.path
 		force:   input.force
+	})
+}
+
+@['/v1/worktrees/admin'; get]
+pub fn (app &App) list_admin_worktrees(mut ctx Context) veb.Result {
+	dir_override := (ctx.query['directory'] or { ctx.query['path'] or { '' } }).trim_space()
+	project_id := (ctx.query['project_id'] or { '' }).trim_space()
+	if dir_override.len > 0 {
+		entries := list_worktrees_admin(dir_override) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return ctx.json(WorkspaceWorktreesAdminResponse{
+			ok:        true
+			worktrees: entries
+		})
+	}
+	mut store := app.store
+	if project_id.len > 0 {
+		rows := store.db.exec_param('SELECT target FROM projects WHERE id = ?', project_id) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		if rows.len == 0 || rows[0].vals.len == 0 {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'project not found'
+			})
+		}
+		entries := list_worktrees_admin(rows[0].vals[0]) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return ctx.json(WorkspaceWorktreesAdminResponse{
+			ok:        true
+			worktrees: entries
+		})
+	}
+	sessions := store.list_sessions() or { []Session{} }
+	mut seen_roots := map[string]bool{}
+	mut seen_paths := map[string]bool{}
+	mut entries := []WorkspaceWorktreeAdminEntry{}
+	for session in sessions {
+		if session.directory.len == 0 || !os.is_dir(session.directory) {
+			continue
+		}
+		root := workspace_git_main_checkout(session.directory) or { continue }
+		if root in seen_roots {
+			continue
+		}
+		seen_roots[root] = true
+		for item in (list_worktrees_admin(root) or { []WorkspaceWorktreeAdminEntry{} }) {
+			if item.path in seen_paths {
+				continue
+			}
+			seen_paths[item.path] = true
+			entries << item
+		}
+	}
+	return ctx.json(WorkspaceWorktreesAdminResponse{
+		ok:        true
+		worktrees: entries
 	})
 }
 
@@ -1868,6 +2101,42 @@ pub fn (app &App) list_discovered_skills(mut ctx Context) veb.Result {
 	project_directory := project_directory_for_skills(ctx.query['directory'] or { '' })
 	discovery := discover_standalone_agent_skills(project_directory)
 	return ctx.json(skills_catalog_from_discovery(discovery))
+}
+
+@['/v1/skills/import-url'; post]
+pub fn (app &App) import_skill_from_url(mut ctx Context) veb.Result {
+	if ctx.req.data.len > 32_768 {
+		return json_request_error(mut ctx, 'Skill import payload exceeds the size limit')
+	}
+	input := json2.decode[SkillUrlImportInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with url')
+	}
+	mut store := app.store
+	rec := import_url_skill(mut store, app.plugin_data_directory, 'api', input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(ImportedUrlSkillResponse{
+		ok:    true
+		skill: rec
+	})
+}
+
+@['/v1/skills/:id/refresh'; post]
+pub fn (app &App) refresh_imported_skill(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	rec := refresh_imported_url_skill(mut store, app.plugin_data_directory, id) or {
+		if err.msg().contains('not found') {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(ImportedUrlSkillResponse{
+		ok:    true
+		skill: rec
+	})
 }
 
 @['/v1/extensions'; get]
@@ -2592,6 +2861,72 @@ fn (app &App) decide_session_cli_approval(mut ctx Context, id string,
 	return ctx.json(approval)
 }
 
+@['/v1/sessions/:id/cli-approvals/:approval_id/respond'; post]
+pub fn (app &App) respond_session_cli_approval(mut ctx Context, id string,
+	approval_id string) veb.Result {
+	if ctx.req.data.len > 4_096 {
+		return json_request_error(mut ctx, 'Approval response exceeds size limit')
+	}
+	input := json2.decode[CliApprovalRespondInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with decision and optional scope')
+	}
+	mut store := app.store
+	approval, rule := store.respond_cli_tool_approval(id, approval_id, input.decision, input.scope,
+		input.tool_name) or {
+		if err.msg().contains('not found') {
+			ctx.res.set_status(.not_found)
+		} else if err.msg().contains('already') {
+			ctx.res.set_status(.conflict)
+		} else {
+			ctx.res.set_status(.bad_request)
+		}
+		return ctx.json(APIError{
+			error: err.msg()
+		})
+	}
+	return ctx.json(CliApprovalRespondResponse{
+		ok:       true
+		approval: approval
+		rule:     rule
+	})
+}
+
+@['/v1/sessions/:id/approval-rules'; get]
+pub fn (app &App) list_session_approval_rules(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	rules := store.list_tool_approval_rules(id) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	return ctx.json(ToolApprovalRulesResponse{
+		ok:    true
+		rules: rules
+	})
+}
+
+@['/v1/approval-rules/:rule_id'; delete]
+pub fn (app &App) delete_approval_rule(mut ctx Context, rule_id string) veb.Result {
+	mut store := app.store
+	deleted := store.delete_tool_approval_rule(rule_id) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	if !deleted {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'approval rule not found'
+		})
+	}
+	return ctx.json({
+		'ok':      json2.Any(true)
+		'deleted': json2.Any(rule_id)
+	})
+}
+
 @['/v1/sessions/:id/context-handoffs'; get]
 pub fn (app &App) list_session_context_handoffs(mut ctx Context, id string) veb.Result {
 	_ := app.store.get_session(id) or {
@@ -2798,6 +3133,94 @@ pub fn (app &App) get_activity_replay(mut ctx Context) veb.Result {
 @['/v1/projects/:id/activity'; get]
 pub fn (app &App) get_project_activity_replay(mut ctx Context, id string) veb.Result {
 	return handle_get_activity_replay(app, mut ctx, id)
+}
+
+@['/v1/projects/:id/git/graph'; get]
+pub fn (app &App) project_git_graph_route(mut ctx Context, id string) veb.Result {
+	ok, err_res := app.authorize_project_access(mut ctx, id, false)
+	if !ok {
+		return err_res
+	}
+	ws := ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
+	repo := (ctx.query['repo'] or { '' }).trim_space()
+	raw_limit := (ctx.query['limit'] or { '100' }).int()
+	mut store := app.store
+	res := project_git_graph_for_project(mut store, id, ws, repo, raw_limit) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/projects/:id/git/push'; post]
+pub fn (app &App) project_git_push_route(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_000 {
+		return json_request_error(mut ctx, 'Project git push request exceeds the size limit')
+	}
+	ok, err_res := app.authorize_project_access(mut ctx, id, false)
+	if !ok {
+		return err_res
+	}
+	raw_input := if ctx.req.data.trim_space().len == 0 {
+		ProjectGitPushApiInput{}
+	} else {
+		json2.decode[ProjectGitPushApiInput](ctx.req.data) or {
+			return json_request_error(mut ctx, 'Expected a JSON object for project git push')
+		}
+	}
+	ws := if raw_input.workspace.trim_space().len > 0 {
+		raw_input.workspace
+	} else {
+		ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
+	}
+	repo := if raw_input.repo.trim_space().len > 0 {
+		raw_input.repo
+	} else {
+		ctx.query['repo'] or { '' }
+	}
+	input := ProjectGitPushApiInput{
+		...raw_input
+		workspace: ws
+		repo:      repo
+	}
+	mut store := app.store
+	res := project_git_push_for_project(mut store, id, input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/projects/:id/git/pr'; post]
+pub fn (app &App) project_git_pr_route(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 65_536 {
+		return json_request_error(mut ctx, 'Project PR payload exceeds the size limit')
+	}
+	ok, err_res := app.authorize_project_access(mut ctx, id, false)
+	if !ok {
+		return err_res
+	}
+	raw_input := json2.decode[ProjectGitPrApiInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected a JSON object with title and optional body/base/draft')
+	}
+	ws := if raw_input.workspace.trim_space().len > 0 {
+		raw_input.workspace
+	} else {
+		ctx.query['workspace'] or { ctx.query['directory'] or { '' } }
+	}
+	repo := if raw_input.repo.trim_space().len > 0 {
+		raw_input.repo
+	} else {
+		ctx.query['repo'] or { '' }
+	}
+	input := ProjectGitPrApiInput{
+		...raw_input
+		workspace: ws
+		repo:      repo
+	}
+	mut store := app.store
+	res := project_git_create_pr_for_project(mut store, id, input) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
 }
 
 fn parse_session_history_query(query map[string]string) !(int, int) {
@@ -3730,6 +4153,21 @@ pub fn (app &App) list_cli_providers(mut ctx Context) veb.Result {
 	return ctx.json(cache.get(true))
 }
 
+@['/v1/providers/cli/quotas'; get]
+pub fn (app &App) list_cli_provider_quotas(mut ctx Context) veb.Result {
+	return ctx.json(get_provider_cli_quotas())
+}
+
+@['/v1/analytics/summary'; get]
+pub fn (app &App) read_analytics_summary(mut ctx Context) veb.Result {
+	mut store := app.store
+	window := ctx.query['window'] or { '7d' }
+	summary := store.analytics_summary(window) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(summary)
+}
+
 @['/v1/usage'; get]
 pub fn (app &App) get_usage(mut ctx Context) veb.Result {
 	mut store := app.store
@@ -4296,6 +4734,31 @@ pub fn (app &App) schedule_board_issue_wakeup(mut ctx Context, id string) veb.Re
 	return app.handle_schedule_board_issue_wakeup(mut ctx, id)
 }
 
+@['/v1/board/workflows/:project_id'; get]
+pub fn (app &App) get_board_workflow(mut ctx Context, project_id string) veb.Result {
+	return app.handle_get_board_workflow(mut ctx, project_id)
+}
+
+@['/v1/board/workflows/:project_id'; put]
+pub fn (app &App) put_board_workflow(mut ctx Context, project_id string) veb.Result {
+	return app.handle_put_board_workflow(mut ctx, project_id)
+}
+
+@['/v1/board/issues/:id/transition'; post]
+pub fn (app &App) transition_board_issue(mut ctx Context, id string) veb.Result {
+	return app.handle_transition_board_issue(mut ctx, id)
+}
+
+@['/v1/board/issues/:id/trigger-preview'; post]
+pub fn (app &App) preview_board_issue_triggers(mut ctx Context, id string) veb.Result {
+	return app.handle_preview_board_issue_triggers(mut ctx, id)
+}
+
+@['/v1/board/issues/:id/comments/:comment_id/read'; post]
+pub fn (app &App) mark_board_issue_comment_read(mut ctx Context, id string, comment_id string) veb.Result {
+	return app.handle_mark_board_comment_read(mut ctx, id, comment_id)
+}
+
 @['/v1/governance/budgets'; get]
 pub fn (app &App) governance_list_budgets(mut ctx Context) veb.Result {
 	scope_kind := ctx.query['scope_kind'] or { '' }
@@ -4795,7 +5258,10 @@ pub fn (app &App) webhook_autopilot_route(mut ctx Context, id string) veb.Result
 			error: 'invalid or missing ${autopilot_webhook_signature_header} signature'
 		})
 	}
-	res := app.execute_autopilot_trigger(id, 'webhook', ctx.req.data, '') or {
+	event_header := ctx.req.header.get_custom('X-Veasel-Event', exact: false) or {
+		ctx.req.header.get_custom('X-GitHub-Event', exact: false) or { '' }
+	}
+	res := app.execute_autopilot_webhook(id, event_header, ctx.req.data) or {
 		if err.msg().starts_with('autopilot_disabled:') {
 			return json_conflict_error(mut ctx, err.msg())
 		}
@@ -4803,6 +5269,88 @@ pub fn (app &App) webhook_autopilot_route(mut ctx Context, id string) veb.Result
 	}
 	if res.rate_limited {
 		ctx.res.set_status(.too_many_requests)
+	}
+	return ctx.json(res)
+}
+
+@['/v1/autopilots/:id/next-runs'; get]
+pub fn (app &App) next_runs_autopilot_route(mut ctx Context, id string) veb.Result {
+	count := (ctx.query['count'] or { '5' }).int()
+	mut store := app.store
+	def := store.get_autopilot(id) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
+	}
+	mut cron_expr := def.cron_expr
+	mut tz := def.timezone
+	if cron_expr.len == 0 {
+		for t in def.triggers {
+			if t.kind == 'cron' && t.cron_expr.len > 0 {
+				cron_expr = t.cron_expr
+				if t.timezone.len > 0 {
+					tz = t.timezone
+				}
+				break
+			}
+		}
+	}
+	if cron_expr.len == 0 {
+		return ctx.json(AutopilotNextRunsResponse{
+			ok:             true
+			autopilot_id:   def.id
+			timezone:       if tz.len > 0 { tz } else { 'UTC' }
+			jitter_seconds: 0
+			next_runs:      []string{}
+		})
+	}
+	runs, jitter := compute_autopilot_next_runs_from(cron_expr, tz, time.utc(), count, def.id) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(AutopilotNextRunsResponse{
+		ok:             true
+		autopilot_id:   def.id
+		timezone:       if tz.len > 0 { tz } else { 'UTC' }
+		jitter_seconds: jitter
+		next_runs:      runs
+	})
+}
+
+@['/v1/autopilots/:id/runs/:run_id/replay'; post]
+pub fn (app &App) replay_autopilot_run_route(mut ctx Context, id string, run_id string) veb.Result {
+	res := app.replay_autopilot_run(id, run_id) or {
+		if err.msg() == 'autopilot not found' || err.msg() == 'autopilot run not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		if err.msg().starts_with('autopilot_disabled:') {
+			return json_conflict_error(mut ctx, err.msg())
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	if res.rate_limited {
+		ctx.res.set_status(.too_many_requests)
+	}
+	return ctx.json(res)
+}
+
+@['/v1/autopilots/:id/rotate-secret'; post]
+pub fn (app &App) rotate_autopilot_secret_route(mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	res := store.rotate_autopilot_webhook_secret(id) or {
+		if err.msg() == 'autopilot not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_server_error(mut ctx, err.msg())
 	}
 	return ctx.json(res)
 }

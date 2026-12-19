@@ -115,15 +115,15 @@ fn (app &App) resolve_turn_preferences(session Session, input ChatMessageInput) 
 			provider = 'custom'
 			model = if session.preferred_model.len > 0 { session.preferred_model } else { cmd }
 			target_source = 'session'
-		} else if session.harness.len > 0 && session.harness != 'veasel' {
-			provider = session.harness
+		} else if session.preferred_provider.len > 0 {
+			provider = normalize_cli_provider_target(session.preferred_provider)
 			model = session.preferred_model
 			target_source = 'session'
 			app.resolve_explicit_target(provider, model) or {
 				return error('session_provider_unavailable')
 			}
-		} else if session.preferred_provider.len > 0 {
-			provider = normalize_cli_provider_target(session.preferred_provider)
+		} else if session.harness.len > 0 && session.harness != 'veasel' {
+			provider = session.harness
 			model = session.preferred_model
 			target_source = 'session'
 			app.resolve_explicit_target(provider, model) or {

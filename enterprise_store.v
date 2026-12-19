@@ -4,6 +4,7 @@ import crypto.rand
 import crypto.sha256
 import crypto.subtle
 import db.sqlite
+import encoding.base64
 import json2
 import time
 import uuid
@@ -886,14 +887,24 @@ fn (mut store Store) verify_org_member_token(candidate string) (bool, OrgMember)
 	defer { store.mu.unlock() }
 	rows := store.db.exec_param("SELECT org_id, user_id, email, display_name, role, status, token_prefix, created_at, updated_at, token_hash FROM org_members WHERE token_hash = ? AND status = 'active' LIMIT 1",
 		cand_hex) or { return false, OrgMember{} }
-	if rows.len != 1 {
+	if rows.len == 1 {
+		stored_bytes := hex_to_bytes(rows[0].val(9)) or { return false, OrgMember{} }
+		if subtle.constant_time_compare(stored_bytes, cand_bytes) == 1 {
+			return true, org_member_from_row(rows[0])
+		}
 		return false, OrgMember{}
 	}
-	stored_bytes := hex_to_bytes(rows[0].val(9)) or { return false, OrgMember{} }
-	if subtle.constant_time_compare(stored_bytes, cand_bytes) != 1 {
+	store.ensure_enterprise_auth_flows_tables_unlocked() or { return false, OrgMember{} }
+	cli_rows := store.db.exec_param("SELECT m.org_id, m.user_id, m.email, m.display_name, m.role, m.status, t.token_prefix, m.created_at, m.updated_at, t.token_hash FROM auth_cli_tokens t INNER JOIN org_members m ON m.org_id = t.org_id AND m.user_id = t.user_id WHERE t.token_hash = ? AND t.revoked_at = 0 AND m.status = 'active' LIMIT 1",
+		cand_hex) or { return false, OrgMember{} }
+	if cli_rows.len != 1 {
 		return false, OrgMember{}
 	}
-	return true, org_member_from_row(rows[0])
+	cli_stored := hex_to_bytes(cli_rows[0].val(9)) or { return false, OrgMember{} }
+	if subtle.constant_time_compare(cli_stored, cand_bytes) != 1 {
+		return false, OrgMember{}
+	}
+	return true, org_member_from_row(cli_rows[0])
 }
 
 // --- Teams ---
@@ -1781,4 +1792,405 @@ fn (mut store Store) delete_enterprise_secret(org_id string, secret_id string) !
 	_ = store.db.exec_param_many('DELETE FROM enterprise_secrets WHERE id = ? AND org_id = ?',
 		[secret_id, org_id])!
 	return store.db.get_affected_rows_count() > 0
+}
+
+// --- Passwordless Email Magic-Code & PKCE CLI Auth ---
+
+const magic_code_ttl_seconds = i64(600)
+const magic_code_max_attempts = 5
+const magic_code_rate_limit_max = 5
+const pkce_challenge_ttl_seconds = i64(600)
+
+pub struct PkceChallengeRecord {
+pub:
+	id             string
+	code_challenge string @[json: '-']
+	user_code      string @[json: 'user_code']
+	status         string
+	org_id         string @[json: 'org_id'; omitempty]
+	user_id        string @[json: 'user_id'; omitempty]
+	org_role       string @[json: 'org_role'; omitempty]
+	scoped_token   string @[json: '-']
+	expires_at     i64    @[json: 'expires_at']
+	created_at     i64    @[json: 'created_at']
+}
+
+fn (mut store Store) ensure_enterprise_auth_flows_tables_unlocked() ! {
+	store.db.exec('CREATE TABLE IF NOT EXISTS auth_magic_codes (
+		id TEXT PRIMARY KEY NOT NULL,
+		email TEXT NOT NULL,
+		code_hash TEXT NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		max_attempts INTEGER NOT NULL DEFAULT 5,
+		expires_at INTEGER NOT NULL,
+		used_at INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL
+	)')!
+	store.db.exec('CREATE INDEX IF NOT EXISTS auth_magic_codes_email_idx ON auth_magic_codes (email, created_at DESC)')!
+	store.db.exec("CREATE TABLE IF NOT EXISTS auth_pkce_challenges (
+		id TEXT PRIMARY KEY NOT NULL,
+		code_challenge TEXT NOT NULL,
+		user_code TEXT UNIQUE NOT NULL,
+		status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'consumed', 'expired')),
+		org_id TEXT NOT NULL DEFAULT '',
+		user_id TEXT NOT NULL DEFAULT '',
+		scoped_token TEXT NOT NULL DEFAULT '',
+		expires_at INTEGER NOT NULL,
+		created_at INTEGER NOT NULL
+	)")!
+	store.db.exec('CREATE INDEX IF NOT EXISTS auth_pkce_user_code_idx ON auth_pkce_challenges (user_code)')!
+	store.db.exec('CREATE TABLE IF NOT EXISTS auth_cli_tokens (
+		id TEXT PRIMARY KEY NOT NULL,
+		org_id TEXT NOT NULL,
+		user_id TEXT NOT NULL,
+		token_hash TEXT UNIQUE NOT NULL,
+		token_prefix TEXT NOT NULL,
+		revoked_at INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL
+	)')!
+}
+
+fn normalize_auth_email(raw string) !string {
+	email := raw.trim_space().to_lower()
+	if email.len < 3 || email.len > 254 || !email.contains('@') || email.contains(' ')
+		|| has_control_or_nul(email) {
+		return error('a valid email address is required')
+	}
+	local := email.all_before('@')
+	domain := email.all_after('@')
+	if local.len == 0 || domain.len < 3 || !domain.contains('.') {
+		return error('a valid email address is required')
+	}
+	return email
+}
+
+fn generate_six_digit_magic_code() !string {
+	n := int(rand.int_u64(1_000_000)!)
+	return '${n:06d}'
+}
+
+fn generate_pkce_user_code() !string {
+	alphabet := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+	raw := rand.bytes(8)!
+	mut out := []u8{cap: 9}
+	for i in 0 .. 8 {
+		if i == 4 {
+			out << `-`
+		}
+		out << alphabet[int(raw[i]) % alphabet.len]
+	}
+	return out.bytestr()
+}
+
+fn is_valid_pkce_challenge(challenge string) bool {
+	if challenge.len < 43 || challenge.len > 128 {
+		return false
+	}
+	for ch in challenge {
+		if !(ch.is_alnum() || ch == `-` || ch == `_`) {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_valid_pkce_verifier(verifier string) bool {
+	if verifier.len < 43 || verifier.len > 128 {
+		return false
+	}
+	for ch in verifier {
+		if !(ch.is_alnum() || ch in [`-`, `.`, `_`, `~`]) {
+			return false
+		}
+	}
+	return true
+}
+
+fn pkce_s256_challenge(verifier string) string {
+	digest := sha256.sum256(verifier.bytes())
+	return base64.url_encode(digest).trim_right('=')
+}
+
+fn (mut store Store) ensure_default_self_hosted_org_unlocked() !string {
+	rows := store.db.exec('SELECT id FROM organizations ORDER BY created_at ASC, id ASC LIMIT 1')!
+	if rows.len == 1 {
+		return rows[0].val(0)
+	}
+	org_id := uuid.new_v4().str()
+	_ = store.db.exec_param_many("INSERT INTO organizations (id, slug, name, sso_mode, oidc_issuer, oidc_client_id, allow_member_fleet_create, created_by) VALUES (?, 'default', 'Default Workspace', 'token', '', '', 1, 'system')",
+		[org_id])!
+	return org_id
+}
+
+fn (mut store Store) resolve_or_provision_email_member_unlocked(email string, default_role string) !OrgMember {
+	org_id := store.ensure_default_self_hosted_org_unlocked()!
+	existing_rows := store.db.exec_param_many('SELECT org_id, user_id, email, display_name, role, status, token_prefix, created_at, updated_at FROM org_members WHERE org_id = ? AND LOWER(email) = ? LIMIT 1',
+		[org_id, email])!
+	if existing_rows.len == 1 {
+		member := org_member_from_row(existing_rows[0])
+		if member.status != 'active' {
+			return error('organization member is disabled')
+		}
+		return member
+	}
+	// First member in an empty workspace becomes owner; otherwise respect invite or default role.
+	count_rows := store.db.exec_param('SELECT COUNT(*) FROM org_members WHERE org_id = ?', org_id)!
+	member_count := if count_rows.len == 1 { count_rows[0].val(0).int() } else { 0 }
+	mut role := if member_count == 0 {
+		'owner'
+	} else if default_role in ['member', 'viewer'] {
+		default_role
+	} else {
+		'member'
+	}
+	if member_count > 0 {
+		now_unix := time.now().unix()
+		inv_rows := store.db.exec_param_many('SELECT id, role FROM org_invites WHERE org_id = ? AND LOWER(email) = ? AND accepted_at = 0 AND revoked_at = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1',
+			[org_id, email, now_unix.str()])!
+		if inv_rows.len == 1 {
+			role = inv_rows[0].val(1)
+			_ = store.db.exec_param_many('UPDATE org_invites SET accepted_at = ? WHERE id = ?',
+				[now_unix.str(), inv_rows[0].val(0)])!
+		}
+	}
+	uid := 'email:${email}'
+	display_name := email.all_before('@')
+	_ = store.db.exec_param_many("INSERT INTO org_members (org_id, user_id, email, display_name, role, status, token_hash, token_prefix) VALUES (?, ?, ?, ?, ?, 'active', '', '')",
+		[org_id, uid, email, display_name, role])!
+	rows := store.db.exec_param_many('SELECT org_id, user_id, email, display_name, role, status, token_prefix, created_at, updated_at FROM org_members WHERE org_id = ? AND user_id = ?',
+		[org_id, uid])!
+	return org_member_from_row(rows[0])
+}
+
+fn (mut store Store) issue_auth_cli_token_unlocked(org_id string, user_id string) !string {
+	tok, tok_hash, tok_prefix := generate_enterprise_token(org_token_prefix)!
+	now_unix := time.now().unix()
+	_ = store.db.exec_param_many('INSERT INTO auth_cli_tokens (id, org_id, user_id, token_hash, token_prefix, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
+		[uuid.new_v4().str(), org_id, user_id, tok_hash, tok_prefix, now_unix.str()])!
+	return tok
+}
+
+pub fn (mut store Store) create_auth_magic_code(raw_email string) !(string, i64) {
+	email := normalize_auth_email(raw_email)!
+	now_unix := time.now().unix()
+	cutoff := now_unix - magic_code_ttl_seconds
+	code := generate_six_digit_magic_code()!
+	code_hash := sha256.hexhash(code)
+	expires_at := now_unix + magic_code_ttl_seconds
+	id := uuid.new_v4().str()
+
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.ensure_enterprise_auth_flows_tables_unlocked()!
+	recent_rows := store.db.exec_param_many('SELECT COUNT(*) FROM auth_magic_codes WHERE email = ? AND created_at >= ?',
+		[email, cutoff.str()])!
+	recent := if recent_rows.len == 1 { recent_rows[0].val(0).int() } else { 0 }
+	if recent >= magic_code_rate_limit_max {
+		return error('rate_limited: too many magic code requests for this email; wait before retrying')
+	}
+	_ = store.db.exec_param_many('INSERT INTO auth_magic_codes (id, email, code_hash, attempts, max_attempts, expires_at, used_at, created_at) VALUES (?, ?, ?, 0, ?, ?, 0, ?)',
+		[id, email, code_hash, magic_code_max_attempts.str(), expires_at.str(), now_unix.str()])!
+	return code, magic_code_ttl_seconds
+}
+
+pub fn (mut store Store) verify_auth_magic_code(raw_email string, raw_code string,
+	auto_provision_role string, issue_cli_token bool) !(OrgMember, string) {
+	email := normalize_auth_email(raw_email)!
+	code := raw_code.trim_space()
+	if code.len != 6 {
+		return error('invalid or expired magic code')
+	}
+	for ch in code {
+		if ch < `0` || ch > `9` {
+			return error('invalid or expired magic code')
+		}
+	}
+	now_unix := time.now().unix()
+	cand_bytes := sha256.sum256(code.bytes())
+
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.ensure_enterprise_auth_flows_tables_unlocked()!
+	rows := store.db.exec_param_many('SELECT id, code_hash, attempts, max_attempts, expires_at FROM auth_magic_codes WHERE email = ? AND used_at = 0 AND expires_at > ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+		[email, now_unix.str()])!
+	if rows.len != 1 {
+		return error('invalid or expired magic code')
+	}
+	code_id := rows[0].val(0)
+	stored_hash_bytes := hex_to_bytes(rows[0].val(1)) or {
+		return error('invalid or expired magic code')
+	}
+	attempts := rows[0].val(2).int()
+	max_attempts := rows[0].val(3).int()
+	if attempts >= max_attempts {
+		return error('magic code exceeded maximum attempts')
+	}
+	if subtle.constant_time_compare(stored_hash_bytes, cand_bytes) != 1 {
+		_ = store.db.exec_param('UPDATE auth_magic_codes SET attempts = attempts + 1 WHERE id = ?',
+			code_id)!
+		return error('invalid or expired magic code')
+	}
+	_ = store.db.exec_param_many('UPDATE auth_magic_codes SET used_at = ? WHERE id = ? AND used_at = 0',
+		[now_unix.str(), code_id])!
+	if store.db.get_affected_rows_count() != 1 {
+		return error('invalid or expired magic code')
+	}
+	member := store.resolve_or_provision_email_member_unlocked(email, auto_provision_role)!
+	mut cli_token := ''
+	if issue_cli_token {
+		cli_token = store.issue_auth_cli_token_unlocked(member.org_id, member.user_id)!
+	}
+	return member, cli_token
+}
+
+pub fn (mut store Store) create_pkce_challenge(raw_challenge string) !PkceChallengeRecord {
+	challenge := raw_challenge.trim_space()
+	if !is_valid_pkce_challenge(challenge) {
+		return error('code_challenge must be a valid 43-128 character base64url S256 string')
+	}
+	id := uuid.new_v4().str()
+	user_code := generate_pkce_user_code()!
+	now_unix := time.now().unix()
+	expires_at := now_unix + pkce_challenge_ttl_seconds
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.ensure_enterprise_auth_flows_tables_unlocked()!
+	_ = store.db.exec_param_many("INSERT INTO auth_pkce_challenges (id, code_challenge, user_code, status, org_id, user_id, scoped_token, expires_at, created_at) VALUES (?, ?, ?, 'pending', '', '', '', ?, ?)",
+		[id, challenge, user_code, expires_at.str(), now_unix.str()])!
+	return PkceChallengeRecord{
+		id:             id
+		code_challenge: challenge
+		user_code:      user_code
+		status:         'pending'
+		expires_at:     expires_at
+		created_at:     now_unix
+	}
+}
+
+pub fn (mut store Store) approve_pkce_challenge(raw_user_code string, org_id string, user_id string,
+	email string) !PkceChallengeRecord {
+	norm_code := raw_user_code.trim_space().to_upper()
+	if norm_code.len < 4 {
+		return error('user_code is required')
+	}
+	now_unix := time.now().unix()
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.ensure_enterprise_auth_flows_tables_unlocked()!
+	rows := store.db.exec_param_many("SELECT id, code_challenge, user_code, status, expires_at, created_at FROM auth_pkce_challenges WHERE user_code = ? AND status = 'pending' AND expires_at > ? LIMIT 1",
+		[norm_code, now_unix.str()])!
+	if rows.len != 1 {
+		return error('PKCE challenge not found or expired')
+	}
+	cid := rows[0].val(0)
+	mut eff_org_id := org_id.trim_space()
+	mut eff_user_id := user_id.trim_space()
+	mut eff_role := 'member'
+	if eff_org_id.len == 0 {
+		eff_org_id = store.ensure_default_self_hosted_org_unlocked()!
+		if eff_user_id.len == 0 || eff_user_id == 'local-owner' {
+			eff_user_id = 'local-owner'
+		}
+		mem_rows := store.db.exec_param_many('SELECT role, status FROM org_members WHERE org_id = ? AND user_id = ? LIMIT 1',
+			[eff_org_id, eff_user_id])!
+		if mem_rows.len == 1 {
+			if mem_rows[0].val(1) != 'active' {
+				return error('organization member is disabled')
+			}
+			eff_role = mem_rows[0].val(0)
+		} else {
+			_ = store.db.exec_param_many("INSERT INTO org_members (org_id, user_id, email, display_name, role, status, token_hash, token_prefix) VALUES (?, ?, ?, ?, 'owner', 'active', '', '')",
+				[eff_org_id, eff_user_id, email, eff_user_id])!
+			eff_role = 'owner'
+		}
+	} else {
+		mem_rows := store.db.exec_param_many('SELECT role, status FROM org_members WHERE org_id = ? AND user_id = ? LIMIT 1',
+			[eff_org_id, eff_user_id])!
+		if mem_rows.len != 1 || mem_rows[0].val(1) != 'active' {
+			return error('active organization membership is required')
+		}
+		eff_role = mem_rows[0].val(0)
+	}
+	tok := store.issue_auth_cli_token_unlocked(eff_org_id, eff_user_id)!
+	_ = store.db.exec_param_many("UPDATE auth_pkce_challenges SET status = 'approved', org_id = ?, user_id = ?, scoped_token = ? WHERE id = ? AND status = 'pending'",
+		[eff_org_id, eff_user_id, tok, cid])!
+	if store.db.get_affected_rows_count() != 1 {
+		return error('PKCE challenge already approved or expired')
+	}
+	return PkceChallengeRecord{
+		id:             cid
+		code_challenge: rows[0].val(1)
+		user_code:      rows[0].val(2)
+		status:         'approved'
+		org_id:         eff_org_id
+		user_id:        eff_user_id
+		org_role:       eff_role
+		expires_at:     rows[0].val(4).i64()
+		created_at:     rows[0].val(5).i64()
+	}
+}
+
+pub fn (mut store Store) exchange_pkce_challenge(challenge_id string, code_verifier string) !(string, PkceChallengeRecord) {
+	cid := challenge_id.trim_space()
+	verifier := code_verifier.trim_space()
+	if cid.len == 0 || !is_valid_pkce_verifier(verifier) {
+		return error('invalid PKCE challenge_id or code_verifier')
+	}
+	expected_challenge := pkce_s256_challenge(verifier)
+	now_unix := time.now().unix()
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.ensure_enterprise_auth_flows_tables_unlocked()!
+	rows := store.db.exec_param('SELECT id, code_challenge, user_code, status, org_id, user_id, scoped_token, expires_at, created_at FROM auth_pkce_challenges WHERE id = ? LIMIT 1',
+		cid)!
+	if rows.len != 1 {
+		return error('PKCE challenge not found')
+	}
+	stored_challenge := rows[0].val(1)
+	if stored_challenge.len != expected_challenge.len
+		|| subtle.constant_time_compare(stored_challenge.bytes(), expected_challenge.bytes()) != 1 {
+		return error('PKCE code_verifier mismatch')
+	}
+	expires_at := rows[0].val(7).i64()
+	if expires_at <= now_unix {
+		return error('PKCE challenge expired')
+	}
+	status := rows[0].val(3)
+	if status == 'pending' {
+		return 'pending', PkceChallengeRecord{
+			id:         cid
+			user_code:  rows[0].val(2)
+			status:     'pending'
+			expires_at: expires_at
+			created_at: rows[0].val(8).i64()
+		}
+	}
+	if status != 'approved' {
+		return error('PKCE challenge already consumed')
+	}
+	org_id := rows[0].val(4)
+	user_id := rows[0].val(5)
+	scoped_token := rows[0].val(6)
+	_ = store.db.exec_param("UPDATE auth_pkce_challenges SET status = 'consumed', scoped_token = '' WHERE id = ? AND status = 'approved'",
+		cid)!
+	if store.db.get_affected_rows_count() != 1 {
+		return error('PKCE challenge already consumed')
+	}
+	mut org_role := 'member'
+	mem_rows := store.db.exec_param_many('SELECT role FROM org_members WHERE org_id = ? AND user_id = ? LIMIT 1',
+		[org_id, user_id])!
+	if mem_rows.len == 1 {
+		org_role = mem_rows[0].val(0)
+	}
+	return 'approved', PkceChallengeRecord{
+		id:           cid
+		user_code:    rows[0].val(2)
+		status:       'approved'
+		org_id:       org_id
+		user_id:      user_id
+		org_role:     org_role
+		scoped_token: scoped_token
+		expires_at:   expires_at
+		created_at:   rows[0].val(8).i64()
+	}
 }

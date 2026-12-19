@@ -95,6 +95,8 @@ export function NewSession({
   const [task, setTask] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [fanoutOpen, setFanoutOpen] = useState(false);
+  const [fanoutTargets, setFanoutTargets] = useState<Array<{ providerId: FocusProviderId; model: string }>>([]);
   const startingRef = useRef(false);
 
   const isAutoMode = project === AUTO_CONTEXT_VALUE || project === '';
@@ -142,8 +144,79 @@ export function NewSession({
     taskRef.current?.focus();
   }, []);
 
+  const toggleFanoutTarget = (targetProviderId: FocusProviderId, targetModel: string) => {
+    setFanoutTargets((prev) => {
+      const exists = prev.some((item) => item.providerId === targetProviderId && item.model === targetModel);
+      if (exists) {
+        return prev.filter((item) => !(item.providerId === targetProviderId && item.model === targetModel));
+      }
+      return [...prev, { providerId: targetProviderId, model: targetModel }];
+    });
+  };
+
+  const launchFanout = async (targets: readonly { providerId: FocusProviderId; model: string }[]) => {
+    if (startingRef.current || !bridge || !activeProject || !task.trim() || targets.length === 0) return;
+    startingRef.current = true;
+    setError(null);
+    setStarting(true);
+    try {
+      let firstCreatedId: string | null = null;
+      const slugBase =
+        titleFromTask(task)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 24) || 'fanout';
+
+      for (let idx = 0; idx < targets.length; idx += 1) {
+        const target = targets[idx]!;
+        let targetCwd = activeProject.target;
+        if (typeof bridge.createWorktree === 'function' && firstCreatedId) {
+          const wtBranch = `fanout/${slugBase}-${target.providerId}-${idx + 1}`;
+          const wtPath = `${activeProject.target.replace(/\/$/, '')}/.worktrees/${wtBranch.replace(/\//g, '-')}`;
+          const wt = await bridge.createWorktree(firstCreatedId, {
+            path: wtPath,
+            new_branch: wtBranch,
+          });
+          if (wt.ok && wt.value.path) {
+            targetCwd = wt.value.path;
+          }
+        }
+        const created = await bridge.createThread({
+          cwd: targetCwd,
+          projectName: activeProject.name,
+          provider: target.providerId,
+          model: target.model || null,
+          permissionMode: mode,
+          title: `${titleFromTask(task)} (${target.model || target.providerId})`,
+        });
+        if (!created.ok) {
+          setError(created.error);
+          return;
+        }
+        const sent = await bridge.send(created.value.id, task.trim());
+        if (!sent.ok) {
+          setError(sent.error);
+          return;
+        }
+        focusStore?.apply({ kind: 'thread', thread: created.value });
+        if (!firstCreatedId) firstCreatedId = created.value.id;
+      }
+      if (firstCreatedId) onStarted(firstCreatedId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not launch multi-model fan-out.');
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
+    }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (fanoutTargets.length > 1) {
+      await launchFanout(fanoutTargets);
+      return;
+    }
     if (startingRef.current || !bridge || !activeProject || !activeProvider || !task.trim()) return;
     // State updates paint later. Keyboard and pointer submissions can land in
     // the same turn, so guard the async boundary synchronously as well.
@@ -492,6 +565,39 @@ export function NewSession({
           })()
         : null}
 
+      {ready.length > 1 || (activeProvider?.models?.length ?? 0) > 1 ? (
+        <div className={styles.fanoutPanel}>
+          <button
+            type="button"
+            className={styles.composerFooterPill}
+            aria-expanded={fanoutOpen}
+            onClick={() => setFanoutOpen((open) => !open)}
+          >
+            Multi-model fan-out{' '}
+            {fanoutTargets.length > 0 ? `(${fanoutTargets.length} selected)` : '(Shift+click Start)'}
+          </button>
+          {fanoutOpen ? (
+            <div className={styles.fanoutList} role="group" aria-label="Multi-model fan-out targets">
+              {ready.flatMap((prov) => {
+                const provModels = (prov.models ?? []).filter((m) => m.id !== 'default');
+                const entries = provModels.length > 0 ? provModels : [{ id: '', label: 'Default' }];
+                return entries.map((m) => {
+                  const checked = fanoutTargets.some((item) => item.providerId === prov.id && item.model === m.id);
+                  return (
+                    <label key={`${prov.id}:${m.id}`} className={styles.fanoutChoice}>
+                      <input type="checkbox" checked={checked} onChange={() => toggleFanoutTarget(prov.id, m.id)} />
+                      <span>
+                        {prov.label}: {m.label}
+                      </span>
+                    </label>
+                  );
+                });
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {error ? (
         <p className={styles.startError} role="alert">
           {error}
@@ -506,8 +612,26 @@ export function NewSession({
           busy={starting}
           busyLabel="Starting…"
           aria-describedby="focus-start-hint"
+          onClick={(event) => {
+            if (event.shiftKey) {
+              event.preventDefault();
+              if (fanoutTargets.length >= 2) {
+                void launchFanout(fanoutTargets);
+              } else if (ready.length >= 2) {
+                const defaultTargets = ready.slice(0, 3).map((p) => ({
+                  providerId: p.id,
+                  model: (p.models ?? []).find((m) => m.id !== 'default')?.id ?? '',
+                }));
+                setFanoutOpen(true);
+                setFanoutTargets(defaultTargets);
+                void launchFanout(defaultTargets);
+              } else {
+                setFanoutOpen(true);
+              }
+            }
+          }}
         >
-          Start session
+          {fanoutTargets.length > 1 ? `Fan out (${fanoutTargets.length} worktrees)` : 'Start session'}
         </Button>
         <Button
           type="button"

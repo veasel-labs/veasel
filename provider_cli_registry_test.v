@@ -2,14 +2,22 @@ module main
 
 fn test_provider_cli_registry_is_truthful() {
 	registry := provider_cli_registry()
-	assert registry.len == 11
+	assert registry.len == 20
+	unverified_ids := ['amp', 'cline', 'crush', 'droid', 'kiro', 'vibe', 'warp', 'windsurf', 'zcode']
 	for spec in registry {
 		assert spec.exec.len > 0
 		assert spec.binary_names.len > 0
 		assert spec.version_args.len > 0
 		assert spec.status in ['verified', 'experimental', 'blocked']
-		if spec.id != 'pi' {
+		if spec.id != 'pi' && spec.id !in unverified_ids {
 			assert spec.permission_modes.len > 0
+		}
+		if spec.id in unverified_ids {
+			assert spec.status == 'blocked'
+			assert spec.protocol == 'unknown'
+			assert spec.permission_modes.len == 0
+			assert spec.launch_blocked_reason.len > 0
+			assert !provider_cli_protocol_wired(spec.protocol)
 		}
 		if spec.id == 'pi' {
 			assert !spec.supports_approvals
@@ -114,6 +122,11 @@ fn test_validate_provider_cli_launch_fails_closed() {
 		panic('cursor-agent must refuse unsupported accept-edits mode')
 	}
 	_ := validate_provider_cli_launch('codex', 'plan') or { panic(err) }
+	for blocked_id in ['amp', 'cline', 'crush', 'droid', 'kiro', 'vibe', 'warp', 'windsurf', 'zcode'] {
+		if _ := validate_provider_cli_launch(blocked_id, 'ask') {
+			panic('unverified provider ${blocked_id} must fail closed')
+		}
+	}
 }
 
 fn test_custom_command_and_cli_flags_validation() {

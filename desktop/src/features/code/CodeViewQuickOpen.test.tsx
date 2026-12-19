@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { consumePendingOpenCodeQuickOpen, openCodeQuickOpen } from '../../shell/events';
@@ -61,7 +62,25 @@ vi.mock('./codeApi', async () => {
   return {
     ...actual,
     probeEditorCapabilities: vi.fn(async () => ({ editor: false, lsp: false, extensionsHost: false, checked: true })),
-    listSessionWorkspaceFiles: vi.fn(async () => ({ files: ['src/main.v'], truncated: false })),
+    listSessionWorkspaceFiles: vi.fn(async () => ({
+      files: ['README.md', 'assets/logo.svg', 'src/main.v'],
+      truncated: false,
+    })),
+    readSessionWorkspaceFile: vi.fn(async (_sid: string, filePath: string) => ({
+      path: filePath,
+      content:
+        filePath === 'README.md'
+          ? '# Hello Docs'
+          : filePath === 'assets/logo.svg'
+            ? '<svg viewBox="0 0 10 10"></svg>'
+            : 'fn main() {}',
+      mode: 'fallback' as const,
+      byteLen: 24,
+    })),
+    searchSessionWorkspaceFiles: vi.fn(async () => ({
+      matches: [{ path: 'src/main.v', line: 1, col: 1, preview: 'fn main() {}' }],
+    })),
+    createWorkspaceEntry: vi.fn(async (_sid: string, path: string) => ({ ok: true, path })),
     fetchSessionGitChanges: vi.fn(async () => ({ branch: 'main', changes: [], truncated: false })),
   };
 });
@@ -103,5 +122,41 @@ describe('CodeView Quick-Open handoff', () => {
       expect(screen.getByRole('dialog', { name: 'Go to file' })).toBeInTheDocument();
     });
     expect(consumePendingOpenCodeQuickOpen()).toBe(false);
+  });
+
+  it('defaults markdown files to rendered Preview, renders SVG ImagePreview with View Source, and supports Explorer search + create', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <ReceiptsProvider>
+          <CodeView />
+        </ReceiptsProvider>
+      </MemoryRouter>,
+    );
+
+    const readmeItem = await screen.findByRole('treeitem', { name: /README\.md/ });
+    await user.click(readmeItem);
+    expect(await screen.findByRole('heading', { name: 'Hello Docs' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Split' })).toBeInTheDocument();
+
+    const assetsDir = screen.getByRole('treeitem', { name: /assets/ });
+    if (assetsDir.getAttribute('aria-expanded') !== 'true') {
+      await user.click(assetsDir);
+    }
+    const svgItem = await screen.findByRole('treeitem', { name: /logo\.svg/ });
+    await user.click(svgItem);
+    expect(await screen.findByLabelText('Image preview for assets/logo.svg')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'View Source' }));
+    expect(await screen.findByLabelText('SVG source for assets/logo.svg')).toHaveTextContent('<svg');
+
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.click(screen.getByRole('button', { name: 'Aa' }));
+    await user.type(screen.getByLabelText('Search workspace text'), 'main');
+    expect(await screen.findByText('src/main.v:1')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '+ File' }));
+    await user.type(screen.getByLabelText('Target workspace path'), 'src/added.ts');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(await screen.findByText(/Created/i)).toBeInTheDocument();
   });
 });

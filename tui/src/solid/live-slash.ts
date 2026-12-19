@@ -2,6 +2,7 @@ import { isConnectCommand, isModelSettingsCommand } from "../help"
 import type { ActiveReviewKind } from "../active-review"
 import type { SessionKind } from "../api-client"
 import { slashCommands } from "../slash-commands"
+import { normalizeThemeAlias } from "../themes"
 import { parseTeamworkCommand } from "./teamwork"
 
 /**
@@ -312,10 +313,10 @@ export function resolveLiveSlash(input: string, context?: LiveSlashContext): Liv
     if (id === "reload" || id === "open") {
       return { kind: "unsupported", command: content }
     }
-    return { kind: "theme", mode: "id", id }
+    return { kind: "theme", mode: "id", id: normalizeThemeAlias(id) }
   }
 
-  if (content === "/usage") return { kind: "usage" }
+  if (content === "/usage" || content === "/limits") return { kind: "usage" }
   if (content === "/status") return { kind: "status" }
   if (content === "/studios" || content.startsWith("/studios ")) return { kind: "studios" }
   if (content === "/people" || content.startsWith("/people ")) return { kind: "people" }

@@ -2,6 +2,7 @@ module main
 
 import os
 import encoding.utf8
+import regex
 import strings
 
 const max_workspace_file_count = 5_000
@@ -81,6 +82,47 @@ pub struct WorkspaceSearchResult {
 pub mut:
 	matches   []WorkspaceSearchMatch
 	truncated bool
+}
+
+pub struct WorkspaceSearchOptions {
+pub:
+	case_sensitive bool = true
+	whole_word     bool
+	regex          bool
+}
+
+pub struct WorkspaceFsCreateInput {
+pub:
+	path    string
+	kind    string
+	content string @[omitempty]
+}
+
+pub struct WorkspaceFsRenameInput {
+pub:
+	from string
+	to   string
+}
+
+pub struct WorkspaceFsDeleteInput {
+pub:
+	path string
+}
+
+pub struct WorkspaceFsResult {
+pub:
+	ok   bool
+	path string
+	kind string @[omitempty]
+}
+
+const max_workspace_raw_image_bytes = 10 * 1024 * 1024
+
+pub struct WorkspaceFsRawResult {
+pub:
+	path         string
+	content_type string @[json: 'content_type']
+	bytes        []u8
 }
 
 struct WorkspaceRankedSearchMatch {
@@ -451,6 +493,322 @@ fn workspace_search(root string, query string) !WorkspaceSearchResult {
 		return result
 	}
 	return workspace_search_terms(canonical_root, terms)
+}
+
+fn is_workspace_word_byte(b u8) bool {
+	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`)
+		|| b == `_`
+}
+
+fn workspace_line_matches_literal(line string, query string, case_sensitive bool, whole_word bool) bool {
+	hay := if case_sensitive { line } else { line.to_lower() }
+	needle := if case_sensitive { query } else { query.to_lower() }
+	if needle.len == 0 || hay.len < needle.len {
+		return false
+	}
+	if !whole_word {
+		return hay.contains(needle)
+	}
+	mut pos := 0
+	for pos <= hay.len - needle.len {
+		idx := hay.index_after(needle, pos) or { break }
+		left_ok := idx == 0 || !is_workspace_word_byte(hay[idx - 1])
+		right_idx := idx + needle.len
+		right_ok := right_idx >= hay.len || !is_workspace_word_byte(hay[right_idx])
+		if left_ok && right_ok {
+			return true
+		}
+		pos = idx + 1
+	}
+	return false
+}
+
+fn workspace_line_matches_regex(line string, mut re regex.RE, case_sensitive bool, whole_word bool) bool {
+	target := if case_sensitive { line } else { line.to_lower() }
+	mut start := 0
+	for start <= target.len {
+		m_start, m_end := re.find(target[start..])
+		if m_start < 0 || m_end <= m_start {
+			break
+		}
+		abs_start := start + m_start
+		abs_end := start + m_end
+		if !whole_word {
+			return true
+		}
+		left_ok := abs_start == 0 || !is_workspace_word_byte(target[abs_start - 1])
+		right_ok := abs_end >= target.len || !is_workspace_word_byte(target[abs_end])
+		if left_ok && right_ok {
+			return true
+		}
+		start = abs_start + 1
+	}
+	return false
+}
+
+fn workspace_search_with_options(root string, query string, opts WorkspaceSearchOptions) !WorkspaceSearchResult {
+	if query.trim_space().len == 0 || query.len > max_workspace_query_bytes || query.contains('\0') {
+		return error('search query must contain 1 to ${max_workspace_query_bytes} bytes')
+	}
+	if !opts.regex && opts.case_sensitive && !opts.whole_word {
+		return workspace_search(root, query)
+	}
+	canonical_root := canonical_workspace_root(root)!
+	mut re := regex.RE{}
+	if opts.regex {
+		pat := if opts.case_sensitive { query } else { query.to_lower() }
+		re = regex.regex_opt(pat) or { return error('invalid regex pattern: ${err.msg()}') }
+	}
+	mut walker := WorkspaceWalker{
+		root:      canonical_root
+		max_files: max_workspace_file_count + 1
+		files:     []string{cap: 256}
+	}
+	os.walk_dir(canonical_root, walker.visit)!
+	walker.files.sort()
+	mut result := WorkspaceSearchResult{
+		matches: []WorkspaceSearchMatch{cap: 32}
+	}
+	mut bytes_scanned := 0
+	for relative_path in walker.files {
+		path := resolve_workspace_file_path(canonical_root, relative_path) or { continue }
+		if os.file_size(path) > max_workspace_file_bytes {
+			continue
+		}
+		content := read_workspace_text_file(path) or { continue }
+		bytes_scanned += content.len
+		if bytes_scanned > max_workspace_search_bytes {
+			result.truncated = true
+			break
+		}
+		mut line_start := 0
+		mut line_number := 1
+		mut index := 0
+		for index <= content.len {
+			if index == content.len || content[index] in [`\r`, `\n`] {
+				line := unsafe { content.substr_unsafe(line_start, index) }
+				matched := if opts.regex {
+					workspace_line_matches_regex(line, mut re, opts.case_sensitive, opts.whole_word)
+				} else {
+					workspace_line_matches_literal(line, query, opts.case_sensitive, opts.whole_word)
+				}
+				if matched {
+					result.matches << WorkspaceSearchMatch{
+						path: relative_path
+						line: line_number
+						text: workspace_excerpt(line, 2_000)
+					}
+					if result.matches.len >= max_workspace_search_results {
+						result.truncated = true
+						return result
+					}
+				}
+				if index < content.len && content[index] == `\r` && index + 1 < content.len
+					&& content[index + 1] == `\n` {
+					index++
+				}
+				line_start = index + 1
+				line_number++
+			}
+			index++
+		}
+	}
+	if walker.stopped {
+		result.truncated = true
+	}
+	return result
+}
+
+fn validate_workspace_fs_segments(relative_path string) ![]string {
+	if relative_path.len == 0 || relative_path.len > 4_096 || os.is_abs_path(relative_path)
+		|| relative_path.contains('\x00') || relative_path.contains('\\') {
+		return error('workspace path must be a relative path without backslashes or NUL bytes')
+	}
+	mut clean := []string{}
+	for seg in relative_path.split('/') {
+		if seg == '' || seg == '.' {
+			continue
+		}
+		if seg == '..' {
+			return error('workspace path must not traverse parent directories')
+		}
+		for ch in seg {
+			if ch < 32 || ch == 127 {
+				return error('workspace path contains control characters')
+			}
+		}
+		lower := seg.trim_right('. ').to_lower()
+		if lower == '.git' || lower in ignored_workspace_directories {
+			return error('workspace path targets a protected or ignored directory: ${seg}')
+		}
+		clean << seg
+	}
+	if clean.len == 0 {
+		return error('workspace path cannot be empty or root')
+	}
+	return clean
+}
+
+fn resolve_workspace_fs_target(root string, relative_path string, must_exist bool) !(string, string) {
+	canon_root := canonical_workspace_root(root)!
+	segments := validate_workspace_fs_segments(relative_path)!
+	mut cur := canon_root
+	for idx, seg in segments {
+		cur = os.join_path(cur, seg)
+		if os.is_link(cur) {
+			return error('workspace path must not traverse symbolic links')
+		}
+		if os.exists(cur) {
+			resolved := os.real_path(cur)
+			if !path_is_within(canon_root, resolved) {
+				return error('workspace path escapes repository root')
+			}
+			if idx < segments.len - 1 && !os.is_dir(resolved) {
+				return error('parent path is not a directory')
+			}
+		} else if must_exist {
+			return error('workspace path does not exist')
+		}
+	}
+	return segments.join('/'), cur
+}
+
+fn workspace_fs_create(root string, input WorkspaceFsCreateInput) !WorkspaceFsResult {
+	kind := if input.kind.trim_space().len > 0 {
+		input.kind.trim_space().to_lower()
+	} else {
+		'file'
+	}
+	if kind !in ['file', 'dir'] {
+		return error('kind must be file or dir')
+	}
+	if kind == 'file' && (input.content.len > max_workspace_file_bytes || input.content.contains('\x00')) {
+		return error('file content exceeds limit or contains NUL bytes')
+	}
+	norm_rel, abs_path := resolve_workspace_fs_target(root, input.path, false)!
+	if os.exists(abs_path) || os.is_link(abs_path) {
+		return error('target path already exists')
+	}
+	parent := os.dir(abs_path)
+	if !os.exists(parent) {
+		os.mkdir_all(parent)!
+	}
+	if !os.is_dir(parent) || os.is_link(parent) {
+		return error('parent directory is invalid')
+	}
+	if kind == 'dir' {
+		os.mkdir(abs_path)!
+	} else {
+		os.write_file(abs_path, input.content)!
+	}
+	return WorkspaceFsResult{
+		ok:   true
+		path: norm_rel
+		kind: kind
+	}
+}
+
+fn workspace_fs_rename(root string, input WorkspaceFsRenameInput) !WorkspaceFsResult {
+	_, from_abs := resolve_workspace_fs_target(root, input.from, true)!
+	to_rel, to_abs := resolve_workspace_fs_target(root, input.to, false)!
+	if os.exists(to_abs) || os.is_link(to_abs) {
+		return error('destination path already exists')
+	}
+	to_parent := os.dir(to_abs)
+	if !os.exists(to_parent) {
+		os.mkdir_all(to_parent)!
+	}
+	if !os.is_dir(to_parent) || os.is_link(to_parent) {
+		return error('destination parent is invalid')
+	}
+	kind := if os.is_dir(from_abs) { 'dir' } else { 'file' }
+	os.mv(from_abs, to_abs)!
+	return WorkspaceFsResult{
+		ok:   true
+		path: to_rel
+		kind: kind
+	}
+}
+
+fn workspace_fs_delete(root string, input WorkspaceFsDeleteInput) !WorkspaceFsResult {
+	norm_rel, abs_path := resolve_workspace_fs_target(root, input.path, true)!
+	if os.is_dir(abs_path) {
+		// Verify no symlinks exist anywhere under the directory before removing.
+		mut stack := [abs_path]
+		for stack.len > 0 {
+			dir := stack.pop()
+			entries := os.ls(dir) or { continue }
+			for entry in entries {
+				if entry == '.' || entry == '..' {
+					continue
+				}
+				child := os.join_path(dir, entry)
+				if os.is_link(child) {
+					return error('refusing to delete directory containing symbolic link')
+				}
+				if os.is_dir(child) {
+					stack << child
+				}
+			}
+		}
+		os.rmdir_all(abs_path)!
+		return WorkspaceFsResult{
+			ok:   true
+			path: norm_rel
+			kind: 'dir'
+		}
+	}
+	os.rm(abs_path)!
+	return WorkspaceFsResult{
+		ok:   true
+		path: norm_rel
+		kind: 'file'
+	}
+}
+
+fn workspace_raw_image_content_type(path string) !string {
+	lower := path.trim_space().to_lower()
+	if lower.ends_with('.png') {
+		return 'image/png'
+	}
+	if lower.ends_with('.jpg') || lower.ends_with('.jpeg') {
+		return 'image/jpeg'
+	}
+	if lower.ends_with('.webp') {
+		return 'image/webp'
+	}
+	if lower.ends_with('.gif') {
+		return 'image/gif'
+	}
+	if lower.ends_with('.ico') {
+		return 'image/x-icon'
+	}
+	if lower.ends_with('.svg') {
+		return 'image/svg+xml'
+	}
+	return error('unsupported workspace raw file type; only image files (.png, .jpg, .jpeg, .webp, .gif, .ico, .svg) are allowed')
+}
+
+fn workspace_fs_raw_image(root string, raw_path string) !WorkspaceFsRawResult {
+	canonical_root := canonical_workspace_root(root)!
+	norm_rel, _ := resolve_workspace_fs_target(canonical_root, raw_path, false)!
+	if norm_rel == '.git' || norm_rel.starts_with('.git/') {
+		return error('refused workspace raw access inside .git')
+	}
+	content_type := workspace_raw_image_content_type(norm_rel)!
+	abs_path := resolve_workspace_file_path(canonical_root, norm_rel)!
+	if !os.exists(abs_path) || !os.is_file(abs_path) {
+		return error('workspace file does not exist')
+	}
+	if os.file_size(abs_path) > max_workspace_raw_image_bytes {
+		return error('workspace raw image exceeds 10 MiB limit')
+	}
+	bytes := os.read_bytes(abs_path)!
+	return WorkspaceFsRawResult{
+		path:         norm_rel
+		content_type: content_type
+		bytes:        bytes
+	}
 }
 
 // A failed literal search falls back to the longest distinct query terms in a

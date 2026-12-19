@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseOsc7Path } from '../../data/terminal';
 import type { AtkBridge, PtyDataEvent, PtySessionInfo, PtyVtSnapshot } from '../../types/desktop-bridge';
-import { TerminalPane } from './TerminalPane';
+import { classifyTerminalPath, dec2031Sequence, reconstructLogicalLine, TerminalPane } from './TerminalPane';
 
 const mocks = vi.hoisted(() => {
   const writes: string[] = [];
@@ -205,5 +205,37 @@ describe('TerminalPane snapshot reconciliation and OSC metadata', () => {
     await waitFor(() => {
       expect(mocks.writes).toEqual(['\x1b[?1049halt-ui']);
     });
+  });
+
+  it('sends DEC 2031 sequences, reconstructs wrapped lines, and classifies hostile terminal paths safely', () => {
+    expect(dec2031Sequence(true)).toBe('\x1b[?997;1n');
+    expect(dec2031Sequence(false)).toBe('\x1b[?997;2n');
+
+    expect(classifyTerminalPath('docs/ARCHITECTURE.md')).toBe('preview');
+    expect(classifyTerminalPath('src/core/engine.ts')).toBe('edit');
+    expect(classifyTerminalPath('payload/installer.dmg')).toBe('reveal');
+    expect(classifyTerminalPath('malicious.desktop')).toBe('reveal');
+    expect(classifyTerminalPath('report.pdf')).toBe('reveal');
+    expect(classifyTerminalPath('../escape.ts')).toBe('reveal');
+    expect(classifyTerminalPath('src/../../secret.env')).toBe('reveal');
+    expect(classifyTerminalPath('/etc/passwd')).toBe('reveal');
+
+    const lines = [
+      {
+        isWrapped: false,
+        translateToString: (trimRight?: boolean) =>
+          trimRight ? 'See error in src/very/long/'.trimEnd() : 'See error in src/very/long/',
+      },
+      {
+        isWrapped: true,
+        translateToString: (trimRight?: boolean) =>
+          trimRight ? 'nested/path/handler.ts:42:5  '.trimEnd() : 'nested/path/handler.ts:42:5  ',
+      },
+    ];
+    const buf = { length: lines.length, getLine: (i: number) => lines[i] };
+    const logical = reconstructLogicalLine(buf, 1);
+    expect(logical.startLine).toBe(0);
+    expect(logical.text).toBe('See error in src/very/long/nested/path/handler.ts:42:5');
+    expect(logical.segmentOffsets).toEqual([0, 27]);
   });
 });

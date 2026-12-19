@@ -1,11 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  AnalyticsSummaryResponse,
   BoardIssueCommentsResponse,
   BoardIssueDeleteResponse,
   BoardIssuePatch,
   BoardIssueResponse,
   BoardIssuesResponse,
+  BoardIssueTransitionInput,
+  BoardIssueTransitionResponse,
+  BoardProjectWorkflow,
+  BoardTriggerPreviewResponse,
   BoardWakeupsResponse,
+  BoardWorkflowResponse,
   CreateBoardIssueCommentInput,
   CreateBoardIssueInput,
   ScheduleBoardIssueWakeupInput,
@@ -145,5 +151,76 @@ export function useScheduleBoardIssueWakeup() {
         queryClient.invalidateQueries({ queryKey: qk.domain('board') }),
       ]);
     },
+  });
+}
+
+export function useBoardWorkflow(projectId = '', options: { enabled?: boolean } = {}) {
+  const { client } = useBackend();
+  const hasMethod = typeof client?.getBoardWorkflow === 'function';
+
+  return useQuery<BoardWorkflowResponse>({
+    queryKey: ['board', 'workflow', projectId],
+    queryFn: () => requireClient(client).getBoardWorkflow(projectId),
+    enabled: client !== null && hasMethod && projectId.trim().length > 0 && (options.enabled ?? true),
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export function useUpdateBoardWorkflow() {
+  const { client } = useBackend();
+  const queryClient = useQueryClient();
+
+  return useMutation<BoardWorkflowResponse, Error, { projectId: string; workflow: Partial<BoardProjectWorkflow> }>({
+    mutationFn: ({ projectId, workflow }) => requireClient(client).updateBoardWorkflow(projectId, workflow),
+    onSuccess: async (_res, vars) => {
+      await queryClient.invalidateQueries({ queryKey: ['board', 'workflow', vars.projectId] });
+    },
+  });
+}
+
+export function useTransitionBoardIssue() {
+  const { client } = useBackend();
+  const queryClient = useQueryClient();
+
+  return useMutation<BoardIssueTransitionResponse, Error, { issueId: string; input: BoardIssueTransitionInput }>({
+    mutationFn: ({ issueId, input }) => requireClient(client).transitionBoardIssue(issueId, input),
+    onSuccess: async (_res, vars) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.domain('board') }),
+        queryClient.invalidateQueries({ queryKey: qk.board.issue(vars.issueId) }),
+      ]);
+    },
+  });
+}
+
+export function usePreviewBoardIssueTrigger(issueId: string, body: string, options: { enabled?: boolean } = {}) {
+  const { client } = useBackend();
+  const hasMethod = typeof client?.previewBoardIssueTrigger === 'function';
+
+  return useQuery<BoardTriggerPreviewResponse>({
+    queryKey: ['board', 'trigger-preview', issueId, body],
+    queryFn: () => requireClient(client).previewBoardIssueTrigger(issueId, body),
+    enabled:
+      client !== null && hasMethod && issueId.trim().length > 0 && body.trim().length > 0 && (options.enabled ?? true),
+    staleTime: 2_000,
+    retry: false,
+  });
+}
+
+export function useAnalyticsSummary(
+  params: { project_id?: string; window?: '7d' | '30d' | string } = {},
+  options: { enabled?: boolean } = {},
+) {
+  const { client } = useBackend();
+  const hasMethod = typeof client?.getAnalyticsSummary === 'function';
+  const windowParam = params.window ?? '7d';
+
+  return useQuery<AnalyticsSummaryResponse>({
+    queryKey: ['analytics', 'summary', params.project_id ?? '', windowParam],
+    queryFn: () => requireClient(client).getAnalyticsSummary({ project_id: params.project_id, window: windowParam }),
+    enabled: client !== null && hasMethod && (options.enabled ?? true),
+    staleTime: 15_000,
+    retry: false,
   });
 }

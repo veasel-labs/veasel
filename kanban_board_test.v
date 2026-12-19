@@ -63,6 +63,31 @@ pub fn (mut app KanbanBoardHTTPServer) schedule_board_issue_wakeup(mut ctx Conte
 	return app.app.schedule_board_issue_wakeup(mut ctx, id)
 }
 
+@['/v1/board/workflows/:project_id'; get]
+pub fn (mut app KanbanBoardHTTPServer) get_board_workflow(mut ctx Context, project_id string) veb.Result {
+	return app.app.get_board_workflow(mut ctx, project_id)
+}
+
+@['/v1/board/workflows/:project_id'; put]
+pub fn (mut app KanbanBoardHTTPServer) put_board_workflow(mut ctx Context, project_id string) veb.Result {
+	return app.app.put_board_workflow(mut ctx, project_id)
+}
+
+@['/v1/board/issues/:id/transition'; post]
+pub fn (mut app KanbanBoardHTTPServer) transition_board_issue(mut ctx Context, id string) veb.Result {
+	return app.app.transition_board_issue(mut ctx, id)
+}
+
+@['/v1/board/issues/:id/trigger-preview'; post]
+pub fn (mut app KanbanBoardHTTPServer) preview_board_issue_triggers(mut ctx Context, id string) veb.Result {
+	return app.app.preview_board_issue_triggers(mut ctx, id)
+}
+
+@['/v1/board/issues/:id/comments/:comment_id/read'; post]
+pub fn (mut app KanbanBoardHTTPServer) mark_board_issue_comment_read(mut ctx Context, id string, comment_id string) veb.Result {
+	return app.app.mark_board_issue_comment_read(mut ctx, id, comment_id)
+}
+
 fn run_kanban_board_http_test_server(mut app KanbanBoardHTTPServer) {
 	veb.run_at[KanbanBoardHTTPServer, Context](mut app,
 		host:   '127.0.0.1'
@@ -384,4 +409,177 @@ fn test_kanban_board_http_api_end_to_end() {
 		header: headers
 	) or { panic(err) }
 	assert missing_resp.status_code == 404
+}
+
+fn test_kanban_workflows_rejection_loops_trigger_preview_and_steering() {
+	root := os.join_path(os.temp_dir(), 'veasel-kanban-wf-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	port := listener.addr() or { panic(err) }.port() or { panic(err) }
+	listener.close() or { panic(err) }
+	mut server_app := &KanbanBoardHTTPServer{
+		app:          app
+		port:         port
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	server_thread := spawn run_kanban_board_http_test_server(mut server_app)
+	server := <-server_app.server_ready
+	server.wait_till_running() or { panic(err) }
+	defer {
+		server.shutdown(timeout: 5 * time.second) or {}
+		server_thread.wait()
+	}
+
+	base := 'http://127.0.0.1:${port}'
+	headers := kanban_test_auth_header()
+
+	// 1. Configure project workflow with auto-handoff & QA rejection loop
+	wf_put := http.fetch(
+		url:    '${base}/v1/board/workflows/proj-wf'
+		method: .put
+		header: headers
+		data:   '{"steps":[{"id":"impl","status":"in_progress","label":"Implement","auto_handoff_target":"coder-preset","target_kind":"preset","on_done_status":"in_review"},{"id":"qa","status":"in_review","label":"QA Review","auto_handoff_target":"qa-reviewer","target_kind":"preset","on_done_status":"done","on_reject_status":"in_progress"}]}'
+	) or { panic(err) }
+	assert wf_put.status_code == 200
+	wf_get := http.fetch(
+		url:    '${base}/v1/board/workflows/proj-wf'
+		method: .get
+		header: headers
+	) or { panic(err) }
+	assert wf_get.status_code == 200
+	wf_decoded := json2.decode[BoardWorkflowResponse](wf_get.body) or { panic(err) }
+	assert wf_decoded.workflow.steps.len == 2
+
+	sess := store.create_session(SessionInput{
+		title:     'wf-session'
+		directory: root
+	}) or { panic(err) }
+	issue := store.create_board_issue(CreateBoardIssueInput{
+		project_id:        'proj-wf'
+		title:             'Feature X'
+		status:            'in_progress'
+		linked_session_id: sess.id
+	}) or { panic(err) }
+
+	// 2. Transition done from in_progress -> auto-routes to in_review & assigns qa-reviewer
+	tr1 := http.fetch(
+		url:    '${base}/v1/board/issues/${issue.id}/transition'
+		method: .post
+		header: headers
+		data:   '{"outcome":"done"}'
+	) or { panic(err) }
+	assert tr1.status_code == 200
+	tr1_res := json2.decode[BoardIssueTransitionResponse](tr1.body) or { panic(err) }
+	assert tr1_res.issue.status == 'in_review'
+	assert tr1_res.handoff_target == 'qa-reviewer'
+	assert tr1_res.wakeup_triggered
+
+	// 3. Rejection loops back to in_progress & increments ping_pong_rounds (up to 3 max)
+	for round in 1 .. 4 {
+		rej := http.fetch(
+			url:    '${base}/v1/board/issues/${issue.id}/transition'
+			method: .post
+			header: headers
+			data:   '{"outcome":"rejected","reason":"failing tests"}'
+		) or { panic(err) }
+		assert rej.status_code == 200
+		rej_res := json2.decode[BoardIssueTransitionResponse](rej.body) or { panic(err) }
+		assert rej_res.issue.status == 'in_progress'
+		assert rej_res.ping_pong_rounds == round
+		if round < 3 {
+			back := http.fetch(
+				url:    '${base}/v1/board/issues/${issue.id}/transition'
+				method: .post
+				header: headers
+				data:   '{"outcome":"done"}'
+			) or { panic(err) }
+			assert back.status_code == 200
+		}
+	}
+	// Move to in_review once more, then 4th rejection must return 409 Conflict
+	_ = http.fetch(
+		url:    '${base}/v1/board/issues/${issue.id}/transition'
+		method: .post
+		header: headers
+		data:   '{"outcome":"done"}'
+	) or { panic(err) }
+	rej4 := http.fetch(
+		url:    '${base}/v1/board/issues/${issue.id}/transition'
+		method: .post
+		header: headers
+		data:   '{"outcome":"rejected"}'
+	) or { panic(err) }
+	assert rej4.status_code == 409
+
+	// 4. Trigger preview (read-only) with suppressed target
+	prev_resp := http.fetch(
+		url:    '${base}/v1/board/issues/${issue.id}/trigger-preview'
+		method: .post
+		header: headers
+		data:   '{"body":"Ping @qa-reviewer and @sec-ops","suppressed_targets":["sec-ops"]}'
+	) or { panic(err) }
+	assert prev_resp.status_code == 200
+	prev := json2.decode[BoardTriggerPreviewResponse](prev_resp.body) or { panic(err) }
+	assert prev.targets.len == 2
+	assert prev.targets[0].id == 'qa-reviewer' && prev.targets[0].will_trigger
+	assert prev.targets[1].id == 'sec-ops' && !prev.targets[1].will_trigger
+
+	// 5. Comment with delivery_mode=add_to_run + suppress_targets + read receipt
+	sub := store.subscribe_events(EventFilter{
+		topic: 'board.*'
+	})
+	defer { store.unsubscribe_events(sub.id) }
+	c_resp := http.fetch(
+		url:    '${base}/v1/board/issues/${issue.id}/comments'
+		method: .post
+		header: headers
+		data:   json2.encode(CreateBoardIssueCommentInput{
+			author_kind:      'human'
+			author_id:        'operator'
+			body:             'Focus on edge cases @qa-reviewer @sec-ops'
+			delivery_mode:    'add_to_run'
+			suppress_targets: ['sec-ops']
+		})
+	) or { panic(err) }
+	assert c_resp.status_code == 201
+	c_res := json2.decode[BoardIssueCommentResponse](c_resp.body) or { panic(err) }
+	assert c_res.comment.delivery_mode == 'add_to_run'
+	assert c_res.comment.suppressed_targets == ['sec-ops']
+	assert c_res.comment.read_by_agent_at == ''
+
+	read_resp := http.fetch(
+		url:    '${base}/v1/board/issues/${issue.id}/comments/${c_res.comment.id}/read'
+		method: .post
+		header: headers
+		data:   '{}'
+	) or { panic(err) }
+	assert read_resp.status_code == 200
+	read_res := json2.decode[BoardIssueCommentResponse](read_resp.body) or { panic(err) }
+	assert read_res.comment.read_by_agent_at.len > 0
+
+	mut saw_read_event := false
+	for _ in 0 .. 10 {
+		select {
+			ev := <-sub.ch {
+				if ev.type == 'board.comment.read' {
+					saw_read_event = true
+				}
+			}
+			50 * time.millisecond {
+				break
+			}
+		}
+		if saw_read_event {
+			break
+		}
+	}
+	assert saw_read_event
 }

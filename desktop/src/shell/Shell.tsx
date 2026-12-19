@@ -15,23 +15,32 @@ import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
 import {
+  clearCustomThemeOverrides,
   getChatWidth,
+  getCustomCss,
   getDensity,
+  importCustomThemeJson,
+  isDarkTheme,
   nextChatWidth,
   nextDensity,
   setChatWidth,
+  setCustomCss,
   setDensity,
   setThemePreference,
+  THEME_OPTIONS,
   useAppearance,
 } from '../design/theme';
 import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDrawer';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import {
+  Button,
   DestinationBoundary,
+  Dialog,
   Kbd,
   LoadingState,
   ReceiptsProvider,
+  TextArea,
   VeaselMark,
   VectorIcon,
   type VectorIconName,
@@ -41,6 +50,7 @@ import { CHORD_DESTINATIONS } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
 import { OPEN_CODE_FILE_EVENT, selectFocusThreadIndex, toggleFocusRail, type OpenCodeFileDetail } from './events';
 import { HOME_PATH } from './home';
+import { LimitsChip } from './LimitsChip';
 import { SelfHostedAuthGate } from './SelfHostedAuthGate';
 import styles from './shell.module.css';
 import { ThreadNotifications } from './ThreadNotifications';
@@ -167,6 +177,133 @@ function TopBarEnterpriseChip({ onOpenSharing }: { onOpenSharing: () => void }) 
   );
 }
 
+function ThemeStudioDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { theme } = useAppearance();
+  const [cssDraft, setCssDraft] = useState(() => getCustomCss());
+  const [jsonDraft, setJsonDraft] = useState('');
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  if (!open) return null;
+
+  const handleApplyCss = () => {
+    const res = setCustomCss(cssDraft);
+    if (!res.valid) {
+      setFeedback({ tone: 'err', text: res.errors.join(' ') || 'Invalid custom CSS.' });
+      return;
+    }
+    setFeedback({
+      tone: 'ok',
+      text: `Applied ${Object.keys(res.tokens).length} custom CSS token override${Object.keys(res.tokens).length === 1 ? '' : 's'}.`,
+    });
+  };
+
+  const handleImportJson = () => {
+    const res = importCustomThemeJson(jsonDraft);
+    if (!res.valid) {
+      setFeedback({ tone: 'err', text: res.error ?? 'Unable to import theme JSON.' });
+      return;
+    }
+    setFeedback({
+      tone: 'ok',
+      text: `Imported ${res.name ?? 'custom theme'} (${res.appliedCount} token${res.appliedCount === 1 ? '' : 's'}).`,
+    });
+  };
+
+  const handleReset = () => {
+    clearCustomThemeOverrides();
+    setCssDraft('');
+    setJsonDraft('');
+    setFeedback({ tone: 'ok', text: 'Cleared custom theme tokens and CSS overrides.' });
+  };
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Theme & Token Studio"
+      description="Switch between all 5 curated palettes or customize --surface-* and --accent-* CSS tokens safely."
+      footer={
+        <>
+          <Button variant="ghost" size="sm" onClick={handleReset}>
+            Reset custom tokens
+          </Button>
+          <Button variant="primary" size="sm" onClick={onClose}>
+            Done
+          </Button>
+        </>
+      }
+    >
+      <div className={styles.themeStudioBody}>
+        <div className={styles.themeGrid} role="radiogroup" aria-label="Theme palettes">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={theme === 'system'}
+            className={styles.themeCard}
+            data-active={theme === 'system' || undefined}
+            onClick={() => setThemePreference('system')}
+          >
+            <strong>System</strong>
+            <span>Follow OS preference</span>
+          </button>
+          {THEME_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              aria-checked={theme === opt.id}
+              className={styles.themeCard}
+              data-active={theme === opt.id || undefined}
+              onClick={() => setThemePreference(opt.id)}
+            >
+              <strong>{opt.label}</strong>
+              <span>{opt.description}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className={styles.themeField}>
+          <label htmlFor="theme-studio-css">Custom CSS token overrides (--surface-* and --accent-* only)</label>
+          <TextArea
+            id="theme-studio-css"
+            rows={4}
+            value={cssDraft}
+            onChange={(event) => setCssDraft(event.target.value)}
+            placeholder="--surface-canvas: #0f172a;&#10;--accent-amber: #38bdf8;"
+          />
+          <div className={styles.themeActions}>
+            <Button variant="secondary" size="sm" onClick={handleApplyCss}>
+              Apply CSS tokens
+            </Button>
+          </div>
+        </div>
+
+        <div className={styles.themeField}>
+          <label htmlFor="theme-studio-json">Import theme JSON</label>
+          <TextArea
+            id="theme-studio-json"
+            rows={3}
+            value={jsonDraft}
+            onChange={(event) => setJsonDraft(event.target.value)}
+            placeholder='{"name":"Slate","base":"dusk","tokens":{"--accent-amber":"#38bdf8"}}'
+          />
+          <div className={styles.themeActions}>
+            <Button variant="secondary" size="sm" onClick={handleImportJson} disabled={!jsonDraft.trim()}>
+              Import JSON
+            </Button>
+          </div>
+        </div>
+
+        {feedback ? (
+          <p className={feedback.tone === 'err' ? styles.authGateError : styles.authGateInfo} role="status">
+            {feedback.text}
+          </p>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
 function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; onToggleAssistant: () => void }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -176,13 +313,14 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
   const { counts, nextUrgentThread } = useOptionalFleetAttention();
   const { resolvedTheme } = useAppearance();
   const health = useBackendHealthIndicator();
+  const [themeStudioOpen, setThemeStudioOpen] = useState(false);
 
   const workspacePath = context.workspace || backend?.harness?.path || '';
   const workspaceLabel = workspaceBasename(workspacePath);
   const currentDest =
     DESTINATIONS.find((d) => d.path === location.pathname) ??
     (location.pathname.startsWith('/projects/') ? DESTINATIONS.find((d) => d.path === '/projects') : undefined);
-  const isDark = resolvedTheme === 'dusk';
+  const isDark = isDarkTheme(resolvedTheme);
 
   const handleProjectSelect = (projectId: string) => {
     setContext({ project: projectId });
@@ -286,6 +424,8 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
           ) : null}
         </button>
 
+        {queryClient ? <LimitsChip /> : null}
+
         <span
           className={styles.healthPill}
           role="status"
@@ -311,6 +451,16 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
         <button
           type="button"
           className={styles.iconButton}
+          onClick={() => setThemeStudioOpen(true)}
+          aria-label="Customize theme and CSS tokens"
+          title="Customize theme and CSS tokens"
+        >
+          <VectorIcon name="theme" size={15} />
+        </button>
+
+        <button
+          type="button"
+          className={styles.iconButton}
           onClick={toggleTheme}
           aria-label={isDark ? 'Switch to Daylight light theme' : 'Switch to Obsidian dark theme'}
           title={isDark ? 'Switch to Daylight light theme' : 'Switch to Obsidian dark theme'}
@@ -318,6 +468,7 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
           <VectorIcon name={isDark ? 'sun' : 'moon'} size={15} />
         </button>
       </div>
+      <ThemeStudioDialog open={themeStudioOpen} onClose={() => setThemeStudioOpen(false)} />
     </header>
   );
 }

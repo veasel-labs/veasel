@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router';
 import { requireClient, useBackend } from '../../data/backend';
+import { useFocusBridge } from '../../data/focus';
 import { useBoardIssues } from '../../data/board';
 import {
   useProjectGitCommit,
@@ -30,6 +31,7 @@ import { useSessionContext } from '../../shell/useSessionContext';
 import {
   Button,
   ButtonRow,
+  Dialog,
   EmptyState,
   ErrorState,
   Field,
@@ -39,11 +41,13 @@ import {
   Select,
   Stack,
   StatusBadge,
+  TextArea,
   TextInput,
   useReceipts,
   type Tone,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
+import { CommitGraph } from './CommitGraph';
 import { parseUnifiedDiff } from '../code/syntaxHighlight';
 import { buildSplitDiffRows } from '../focus/diffFileActions';
 import { computeWordDiffPair, type WordDiffSegment } from '../focus/diffWord';
@@ -341,6 +345,7 @@ export default function ProjectWorkbench() {
   const { id = '' } = useParams();
   const projectId = decodeURIComponent(id);
   const { backend, client } = useBackend();
+  const focusBridge = useFocusBridge();
   const { context, setContext, href } = useSessionContext();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -624,6 +629,132 @@ export default function ProjectWorkbench() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
       pushReceipt({ tone: 'ok', title: 'Project updated' });
+    },
+  });
+
+  // --- Git Graph, Push, and Create PR via active project Focus session ---
+  const sessionListQuery = useQuery({
+    queryKey: ['projects', projectId, 'focus-threads'],
+    queryFn: async () => (focusBridge ? await focusBridge.listThreads() : []),
+    enabled: Boolean(focusBridge && tab === 'engineering'),
+    staleTime: 15_000,
+    retry: false,
+  });
+  const activeSessionId = useMemo(() => {
+    const list = sessionListQuery.data ?? [];
+    const targetPath = (activeRepoSpec?.path || project?.target || '').replace(/\/+$/, '');
+    const match =
+      list.find((t) => targetPath && t.cwd.replace(/\/+$/, '') === targetPath) ??
+      list.find((t) => project?.name && t.projectName === project.name);
+    return match?.id ?? '';
+  }, [activeRepoSpec?.path, project?.name, project?.target, sessionListQuery.data]);
+
+  const gitGraphQuery = useQuery({
+    queryKey: ['projects', projectId, 'git-graph', activeSessionId],
+    queryFn: async () => {
+      if (!focusBridge?.gitGraph || !activeSessionId) return [];
+      const res = await focusBridge.gitGraph(activeSessionId, 30);
+      return res.ok ? res.value : [];
+    },
+    enabled: Boolean(
+      activeSessionId && typeof focusBridge?.gitGraph === 'function' && tab === 'engineering' && repoCount > 0,
+    ),
+    retry: false,
+  });
+
+  const [pushConfirmOpen, setPushConfirmOpen] = useState(false);
+  const [pushConfirmKind, setPushConfirmKind] = useState<'push_hooks' | 'default_branch' | null>(null);
+  const [pushConfirmedHooks, setPushConfirmedHooks] = useState(false);
+  const [pushConfirmedDefault, setPushConfirmedDefault] = useState(false);
+  const [pushWarningText, setPushWarningText] = useState('');
+  const [prDialogOpen, setPrDialogOpen] = useState(false);
+  const [prTitle, setPrTitle] = useState('');
+  const [prBody, setPrBody] = useState('');
+  const [prBase, setPrBase] = useState('main');
+  const [prDraft, setPrDraft] = useState(false);
+
+  const pushMutation = useMutation({
+    mutationFn: async (confirmStep: boolean) => {
+      if (!focusBridge?.gitPush || !activeSessionId) {
+        throw new Error('Open a session in this project repository to push from Workbench.');
+      }
+      const confirmDefault = confirmStep
+        ? pushConfirmedDefault || pushConfirmKind === 'default_branch' || pushConfirmKind === null
+        : false;
+      const confirmHooks = confirmStep ? pushConfirmedHooks || pushConfirmKind === 'push_hooks' : false;
+      if (confirmStep) {
+        setPushConfirmedDefault(confirmDefault);
+        setPushConfirmedHooks(confirmHooks);
+      } else {
+        setPushConfirmedDefault(false);
+        setPushConfirmedHooks(false);
+        setPushConfirmKind(null);
+      }
+      const res = await focusBridge.gitPush(activeSessionId, {
+        branch: gitStatusQuery.data?.branch || undefined,
+        confirmDefaultBranch: confirmDefault,
+        ...(confirmHooks ? { confirmPushHooks: true } : {}),
+      });
+      if (!res.ok) throw new Error(res.error);
+      return { res: res.value, confirmDefault, confirmHooks };
+    },
+    onSuccess: ({ res, confirmDefault, confirmHooks }) => {
+      if (res.requiresConfirmation) {
+        const kind =
+          res.confirmationKind ??
+          (res.prePushHookOutput?.includes('push_hooks_confirmation_required') ? 'push_hooks' : 'default_branch');
+        if ((kind === 'push_hooks' && !confirmHooks) || (kind === 'default_branch' && !confirmDefault)) {
+          setPushConfirmKind(kind);
+          setPushWarningText(
+            res.prePushHookOutput ||
+              `Confirm pushing directly to ${res.branch || gitStatusQuery.data?.branch || 'default branch'}.`,
+          );
+          setPushConfirmOpen(true);
+          return;
+        }
+      }
+      setPushConfirmOpen(false);
+      setPushConfirmKind(null);
+      pushReceipt({ tone: 'ok', title: `Pushed ${res.branch || 'branch'}`, detail: res.detail || res.output });
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isHooks = msg.includes('push_hooks_confirmation_required');
+      const isDefault = msg.includes('default_branch_push_confirmation_required');
+      if (isHooks || isDefault) {
+        setPushConfirmKind(isHooks ? 'push_hooks' : 'default_branch');
+        setPushWarningText(msg);
+        setPushConfirmOpen(true);
+        return;
+      }
+      pushReceipt({ tone: 'err', title: 'Git push failed', detail: msg });
+    },
+  });
+
+  const createPrMutation = useMutation({
+    mutationFn: async () => {
+      if (!focusBridge?.gitCreatePr || !activeSessionId) {
+        throw new Error('Open a session in this project repository to create a PR.');
+      }
+      const res = await focusBridge.gitCreatePr(activeSessionId, {
+        title: prTitle.trim(),
+        body: prBody.trim(),
+        base: prBase.trim() || 'main',
+        draft: prDraft,
+      });
+      if (!res.ok) throw new Error(res.error);
+      return res.value;
+    },
+    onSuccess: (res) => {
+      setPrDialogOpen(false);
+      pushReceipt({
+        tone: 'ok',
+        title: res.number ? `Opened PR #${res.number}` : 'Pull request created',
+        detail: res.url || res.title,
+      });
+    },
+    onError: (err) => {
+      pushReceipt({ tone: 'err', title: 'Create PR failed', detail: err instanceof Error ? err.message : String(err) });
     },
   });
 
@@ -964,9 +1095,34 @@ export default function ProjectWorkbench() {
                   title={`Git Changes (${selectedRepo || project.name})`}
                   meta={gitStatusQuery.data?.branch || activeRepoSpec?.default_branch || 'HEAD'}
                   actions={
-                    <Button size="sm" onClick={() => navigate(href('/code', { project: projectId }))}>
-                      Full /code Editor
-                    </Button>
+                    <ButtonRow>
+                      {activeSessionId && typeof focusBridge?.gitPush === 'function' ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          busy={pushMutation.isPending}
+                          onClick={() => pushMutation.mutate(false)}
+                        >
+                          Push
+                        </Button>
+                      ) : null}
+                      {activeSessionId && typeof focusBridge?.gitCreatePr === 'function' ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setPrTitle(gitStatusQuery.data?.branch ? `feat: ${gitStatusQuery.data.branch}` : 'Update');
+                            setPrBase(activeRepoSpec?.default_branch || 'main');
+                            setPrDialogOpen(true);
+                          }}
+                        >
+                          Create PR
+                        </Button>
+                      ) : null}
+                      <Button size="sm" onClick={() => navigate(href('/code', { project: projectId }))}>
+                        Full /code Editor
+                      </Button>
+                    </ButtonRow>
                   }
                 >
                   {gitStatusQuery.isPending ? <Skeleton variant="row" label="Reading git status" /> : null}
@@ -1072,31 +1228,23 @@ export default function ProjectWorkbench() {
                     />
                   ) : null}
                   {gitLogQuery.data ? (
-                    gitLogQuery.data.commits.length === 0 ? (
+                    (
+                      (gitGraphQuery.data && gitGraphQuery.data.length > 0 ? gitGraphQuery.data : null) ??
+                      gitLogQuery.data.commits
+                    ).length === 0 ? (
                       <EmptyState title="No commits found." />
                     ) : (
-                      <ul className={styles.list}>
-                        {gitLogQuery.data.commits.map((commit) => (
-                          <li key={commit.hash} className={styles.card}>
-                            <div className={styles.cardHeader}>
-                              <button
-                                type="button"
-                                className={styles.tabBtn}
-                                aria-pressed={selectedCommitHash === commit.hash}
-                                onClick={() => {
-                                  setDiffSelection({ projectId, repo: selectedRepo, path: '', staged: false });
-                                  setCommitSelection({ projectId, repo: selectedRepo, hash: commit.hash });
-                                }}
-                              >
-                                {commit.short || commit.hash.slice(0, 7)} · {commit.subject}
-                              </button>
-                            </div>
-                            <span className={styles.meta}>
-                              {commit.author} · {commit.date}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
+                      <CommitGraph
+                        commits={
+                          (gitGraphQuery.data && gitGraphQuery.data.length > 0 ? gitGraphQuery.data : null) ??
+                          gitLogQuery.data.commits
+                        }
+                        selectedHash={selectedCommitHash}
+                        onSelectCommit={(hash) => {
+                          setDiffSelection({ projectId, repo: selectedRepo, path: '', staged: false });
+                          setCommitSelection({ projectId, repo: selectedRepo, hash });
+                        }}
+                      />
                     )
                   ) : null}
                 </Panel>
@@ -1718,6 +1866,64 @@ export default function ProjectWorkbench() {
           </Panel>
         </div>
       ) : null}
+
+      <Dialog
+        open={pushConfirmOpen}
+        onClose={() => setPushConfirmOpen(false)}
+        title="Confirm git push"
+        description={pushWarningText || 'Confirm pushing to protected or default branch.'}
+        footer={
+          <ButtonRow>
+            <Button size="sm" variant="ghost" onClick={() => setPushConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" busy={pushMutation.isPending} onClick={() => pushMutation.mutate(true)}>
+              Confirm Push
+            </Button>
+          </ButtonRow>
+        }
+      />
+
+      <Dialog
+        open={prDialogOpen}
+        onClose={() => setPrDialogOpen(false)}
+        title="Create Pull Request"
+        description={`Open a PR for ${selectedRepo || project.name}`}
+        footer={
+          <ButtonRow>
+            <Button size="sm" variant="ghost" onClick={() => setPrDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!prTitle.trim()}
+              busy={createPrMutation.isPending}
+              onClick={() => createPrMutation.mutate()}
+            >
+              Create PR
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <div className={styles.list}>
+          <Field label="PR Title">
+            {(control) => (
+              <TextInput {...control} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} required />
+            )}
+          </Field>
+          <Field label="Base branch">
+            {(control) => <TextInput {...control} mono value={prBase} onChange={(e) => setPrBase(e.target.value)} />}
+          </Field>
+          <Field label="PR Description">
+            {(control) => <TextArea {...control} rows={3} value={prBody} onChange={(e) => setPrBody(e.target.value)} />}
+          </Field>
+          <label className={styles.checkboxLabel}>
+            <input type="checkbox" checked={prDraft} onChange={(e) => setPrDraft(e.target.checked)} />
+            <span>Create as draft PR</span>
+          </label>
+        </div>
+      </Dialog>
     </div>
   );
 }

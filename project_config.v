@@ -27,6 +27,7 @@ pub:
 	copy_files             []string               @[json: 'copy_files']
 	run_on_worktree_create []string               @[json: 'run_on_worktree_create']
 	run_on_settle          []string               @[json: 'run_on_settle']
+	stop_on_settle         bool                   @[json: 'stop_on_settle']
 	verify                 []string               @[omitempty]
 	dev_preview_url        string                 @[json: 'dev_preview_url'; omitempty]
 	dev_server             ProjectDevServerConfig @[json: 'dev_server']
@@ -302,6 +303,7 @@ fn parse_project_config_json(raw string) !ProjectConfig {
 	if dev_preview_url.len == 0 && dev_server.preview_url.len > 0 {
 		dev_preview_url = dev_server.preview_url
 	}
+	top_stop_on_settle := json_any_bool(doc, 'stop_on_settle', dev_server.stop_on_settle)
 
 	mut multi_repo_roots := []string{}
 	if mr_any := doc['multi_repo_roots'] {
@@ -359,6 +361,7 @@ fn parse_project_config_json(raw string) !ProjectConfig {
 		copy_files:             copy_files
 		run_on_worktree_create: run_on_create
 		run_on_settle:          run_on_settle
+		stop_on_settle:         top_stop_on_settle
 		verify:                 verify_hooks
 		dev_preview_url:        dev_preview_url
 		dev_server:             dev_server
@@ -367,6 +370,30 @@ fn parse_project_config_json(raw string) !ProjectConfig {
 		sparse_checkout_file:   sparse_file
 		ignore_repos:           ignore_repos
 	}
+}
+
+fn resolve_project_config_file_path(real_root string) !(string, bool) {
+	veasel_dir := os.join_path(real_root, '.veasel')
+	if os.is_link(veasel_dir) {
+		return error('.veasel directory must not be a symlink')
+	}
+	primary := os.join_path(veasel_dir, 'project.json')
+	if os.is_link(primary) {
+		return error('.veasel/project.json must not be a symlink')
+	}
+	if os.is_file(primary) {
+		return primary, true
+	}
+	for alt_name in ['veasel.json', '.veasel.json'] {
+		alt := os.join_path(real_root, alt_name)
+		if os.is_link(alt) {
+			return error('${alt_name} must not be a symlink')
+		}
+		if os.is_file(alt) {
+			return alt, true
+		}
+	}
+	return primary, false
 }
 
 fn load_project_config(repo_root string) !LoadedProjectConfig {
@@ -378,15 +405,8 @@ fn load_project_config(repo_root string) !LoadedProjectConfig {
 		return error('repository path does not exist or is not a directory')
 	}
 	real_root := os.real_path(trimmed)
-	veasel_dir := os.join_path(real_root, '.veasel')
-	if os.is_link(veasel_dir) {
-		return error('.veasel directory must not be a symlink')
-	}
-	cfg_path := os.join_path(veasel_dir, 'project.json')
-	if os.is_link(cfg_path) {
-		return error('.veasel/project.json must not be a symlink')
-	}
-	if !os.is_file(cfg_path) {
+	cfg_path, found := resolve_project_config_file_path(real_root)!
+	if !found {
 		return LoadedProjectConfig{
 			exists:      false
 			repo_root:   real_root

@@ -34,8 +34,28 @@ pub:
 
 pub struct WorkspaceGitWorktreeRemoveInput {
 pub:
-	path  string
-	force bool
+	path               string
+	force              bool
+	auto_preserve_temp bool @[json: 'auto_preserve_temp']
+}
+
+pub struct WorkspaceWorktreeAdminEntry {
+pub:
+	path        string
+	branch      string @[omitempty]
+	base_commit string @[json: 'base_commit'; omitempty]
+	is_main     bool   @[json: 'is_main']
+	locked      bool
+	missing     bool
+	dirty       bool
+	unmerged    bool
+	disk_bytes  i64 @[json: 'disk_bytes']
+}
+
+pub struct WorkspaceWorktreesAdminResponse {
+pub:
+	ok        bool
+	worktrees []WorkspaceWorktreeAdminEntry
 }
 
 pub struct WorkspaceGitWorktreeRemoval {
@@ -348,11 +368,217 @@ fn add_workspace_git_worktree(root string, input WorkspaceGitWorktreeAddInput) !
 	}
 }
 
+fn workspace_worktree_has_nested_git(worktree_root string) !bool {
+	real_root := os.real_path(worktree_root)
+	mut stack := [real_root]
+	mut visited := 0
+	for stack.len > 0 {
+		dir := stack.pop()
+		entries := os.ls(dir) or { continue }
+		for entry in entries {
+			if entry == '.' || entry == '..' {
+				continue
+			}
+			visited++
+			if visited > 50_000 {
+				return false
+			}
+			child := os.join_path(dir, entry)
+			if entry == '.git' {
+				if dir != real_root {
+					return true
+				}
+				continue
+			}
+			if os.is_link(child) {
+				continue
+			}
+			if os.is_dir(child) {
+				stack << child
+			}
+		}
+	}
+	return false
+}
+
+// unlink_worktree_symlinks_only removes symlinks/junctions strictly inside
+// worktree_root without ever following directory symlinks or touching outside targets.
+fn unlink_worktree_symlinks_only(worktree_root string) !int {
+	real_root := os.real_path(worktree_root)
+	if !os.is_dir(real_root) || os.is_link(real_root) {
+		return 0
+	}
+	mut stack := [real_root]
+	mut unlinked := 0
+	mut visited := 0
+	for stack.len > 0 {
+		dir := stack.pop()
+		entries := os.ls(dir) or { continue }
+		for entry in entries {
+			if entry == '.' || entry == '..' {
+				continue
+			}
+			visited++
+			if visited > 100_000 {
+				return unlinked
+			}
+			child := os.join_path(dir, entry)
+			if !workspace_git_path_is_within(real_root, dir) {
+				continue
+			}
+			if os.is_link(child) {
+				os.rm(child) or {
+					os.rmdir(child) or {
+						return error('unable to unlink worktree symlink ${child}: ${err.msg()}')
+					}
+				}
+				unlinked++
+				continue
+			}
+			if os.is_dir(child) {
+				stack << child
+			}
+		}
+	}
+	return unlinked
+}
+
+fn auto_preserve_worktree_dirty_edits(worktree_path string) !string {
+	status := run_workspace_git_command(worktree_path, ['status', '--porcelain=v1'])!
+	if status.trim_space().len == 0 {
+		return ''
+	}
+	short_id := os.file_name(worktree_path).replace(' ', '-').to_lower()
+	safe_suffix := if short_id.len > 0 {
+		short_id
+	} else {
+		time.utc().unix().str()
+	}
+	temp_branch := 'veasel/temp/${safe_suffix}-${time.utc().unix()}'
+	_ = run_workspace_git_command(worktree_path, ['checkout', '-B', temp_branch])!
+	_ = run_workspace_git_command(worktree_path, ['add', '-A'])!
+	_ = run_workspace_git_command(worktree_path, ['commit', '-m', 'veasel: auto-preserve temp worktree',
+		'--no-verify'])!
+	return temp_branch
+}
+
+fn workspace_worktree_disk_bytes(worktree_path string) i64 {
+	if !os.is_dir(worktree_path) || os.is_link(worktree_path) {
+		return 0
+	}
+	real_root := os.real_path(worktree_path)
+	mut total := i64(0)
+	mut stack := [real_root]
+	mut entries_seen := 0
+	for stack.len > 0 {
+		dir := stack.pop()
+		entries := os.ls(dir) or { continue }
+		for entry in entries {
+			if entry == '.' || entry == '..' {
+				continue
+			}
+			entries_seen++
+			if entries_seen > 5_000 {
+				return total
+			}
+			child := os.join_path(dir, entry)
+			if os.is_link(child) {
+				continue
+			}
+			if os.is_dir(child) {
+				if entry == '.git' {
+					continue
+				}
+				stack << child
+			} else if os.is_file(child) {
+				total += i64(os.file_size(child))
+			}
+		}
+	}
+	return total
+}
+
+fn list_worktrees_admin(root string) ![]WorkspaceWorktreeAdminEntry {
+	catalog := list_workspace_git_worktrees(root)!
+	mut main_branch := 'main'
+	for entry in catalog.worktrees {
+		if entry.is_main && entry.branch.len > 0 {
+			main_branch = entry.branch
+			break
+		}
+	}
+	mut out := []WorkspaceWorktreeAdminEntry{cap: catalog.worktrees.len}
+	for entry in catalog.worktrees {
+		mut dirty := false
+		mut unmerged := false
+		mut disk_bytes := i64(0)
+		if !entry.missing && os.is_dir(entry.path) {
+			if st := run_workspace_git_command(entry.path, ['status', '--porcelain=v1']) {
+				dirty = st.trim_space().len > 0
+			}
+			if !entry.is_main {
+				if cnt := run_workspace_git_command(entry.path, ['rev-list', '--count',
+					'${main_branch}..HEAD']) {
+					unmerged = cnt.trim_space().int() > 0
+				}
+			}
+			disk_bytes = workspace_worktree_disk_bytes(entry.path)
+		}
+		out << WorkspaceWorktreeAdminEntry{
+			path:        entry.path
+			branch:      entry.branch
+			base_commit: entry.head
+			is_main:     entry.is_main
+			locked:      entry.locked
+			missing:     entry.missing
+			dirty:       dirty
+			unmerged:    unmerged
+			disk_bytes:  disk_bytes
+		}
+	}
+	return out
+}
+
 fn remove_workspace_git_worktree(root string, input WorkspaceGitWorktreeRemoveInput) ! {
+	remove_workspace_git_worktree_with_active_cwds(root, input, []string{})!
+}
+
+fn workspace_cwd_is_within_worktree(worktree_resolved string, raw_cwd string) bool {
+	clean := raw_cwd.trim_space()
+	if clean.len == 0 {
+		return false
+	}
+	if os.exists(clean) && workspace_git_path_is_within(worktree_resolved, clean) {
+		return true
+	}
+	// Resolve deepest existing ancestor in case cwd names a non-existent subdirectory inside worktree.
+	mut probe := os.abs_path(clean)
+	for probe.len > 1 {
+		if os.exists(probe) {
+			return workspace_git_path_is_within(worktree_resolved, probe)
+		}
+		next := os.dir(probe)
+		if next == probe {
+			break
+		}
+		probe = next
+	}
+	norm_wt := worktree_resolved.replace('\\', '/').trim_right('/')
+	norm_cwd := os.abs_path(clean).replace('\\', '/').trim_right('/')
+	return norm_cwd == norm_wt || norm_cwd.starts_with(norm_wt + '/')
+}
+
+fn remove_workspace_git_worktree_with_active_cwds(root string, input WorkspaceGitWorktreeRemoveInput,
+	active_cwds []string) ! {
 	refuse_workspace_edit_while_git_locked(root)!
 	checkout := workspace_git_main_checkout(root)!
 	path := validate_workspace_git_worktree_path(input.path)!
-	resolved := os.real_path(path)
+	resolved := if os.exists(path) { os.real_path(path) } else { path }
+	for cwd in active_cwds {
+		if workspace_cwd_is_within_worktree(resolved, cwd) {
+			return error('cannot remove worktree while an active session cwd is inside it: ${resolved}')
+		}
+	}
 	catalog := list_workspace_git_worktrees(root)!
 	mut found := false
 	for entry in catalog.worktrees {
@@ -366,6 +592,15 @@ fn remove_workspace_git_worktree(root string, input WorkspaceGitWorktreeRemoveIn
 	}
 	if !found {
 		return error('linked worktree not found')
+	}
+	if os.is_dir(resolved) {
+		if workspace_worktree_has_nested_git(resolved)! {
+			return error('refusing worktree removal: nested .git repository or submodule detected inside ${resolved}')
+		}
+		_ = unlink_worktree_symlinks_only(resolved)!
+		if input.auto_preserve_temp {
+			_ = auto_preserve_worktree_dirty_edits(resolved)!
+		}
 	}
 	mut args := ['worktree', 'remove']
 	if input.force {

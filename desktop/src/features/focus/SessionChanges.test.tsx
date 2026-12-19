@@ -193,4 +193,89 @@ describe('SessionChanges quick actions', () => {
     await user.click(splitLineBtn);
     expect(screen.getByRole('form', { name: 'Ask Worker diff comment' })).toBeInTheDocument();
   });
+
+  it('supports Hide test files toggle, Find in diff search, and Compare refs', async () => {
+    const bridge = makeBridge({
+      gitChanges: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          branch: 'feat/m2',
+          truncated: false,
+          changes: [
+            { path: 'src/math.ts', index: ' ', worktree: 'M', untracked: false },
+            { path: 'src/math.test.ts', index: ' ', worktree: 'M', untracked: false },
+          ],
+        },
+      })),
+      gitCompare: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          base: 'main',
+          head: 'feat/m2',
+          mode: 'three' as const,
+          ahead: 3,
+          behind: 1,
+          files: [{ path: 'src/math.ts', status: 'M', diff: '@@ -1 +1 @@\n+export const x = 42;' }],
+          commits: [],
+        },
+      })),
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <SessionChanges threadId="th_changes_m2" threadCwd="/ws/demo" />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText('src/math.test.ts');
+    await user.click(screen.getByRole('button', { name: 'Hide test files' }));
+    expect(screen.queryByText('src/math.test.ts')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Find in diff' }));
+    await user.type(screen.getByLabelText('Search diff query'), 'return a + b');
+    expect(await screen.findByText(/1 match/)).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Diff compare scope'), 'compare');
+    expect(await screen.findByText('+3 / -1')).toBeInTheDocument();
+  });
+
+  it('allows comparing git refs even when working tree is clean', async () => {
+    const gitCompare = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        base: 'main',
+        head: 'HEAD',
+        mode: 'two' as const,
+        ahead: 1,
+        behind: 0,
+        files: [{ path: 'README.md', status: 'M' }],
+        diff: '@@ -1 +1 @@\n+Updated docs',
+        commits: [],
+      },
+    }));
+    const bridge = makeBridge({
+      gitChanges: vi.fn(async () => ({
+        ok: true as const,
+        value: { branch: 'main', truncated: false, changes: [] },
+      })),
+      gitCompare,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <SessionChanges threadId="th_clean_compare" threadCwd="/ws/demo" />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('No changes on main.')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Diff compare scope'), 'compare');
+    expect(await screen.findByText('+1 / -0')).toBeInTheDocument();
+    expect(await screen.findByText(/Updated docs/)).toBeInTheDocument();
+  });
 });

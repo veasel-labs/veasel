@@ -1088,6 +1088,20 @@ fn (mut e EnterpriseAuthState) is_static_web_request(method http.Method, raw_url
 	return false
 }
 
+fn (mut e EnterpriseAuthState) auto_provision_role_name() string {
+	e.mu.rlock()
+	role := e.auto_provision_role
+	e.mu.runlock()
+	return if role.len > 0 { role } else { 'member' }
+}
+
+fn (mut e EnterpriseAuthState) public_base_url() string {
+	e.mu.rlock()
+	pub_url := e.public_url
+	e.mu.runlock()
+	return pub_url
+}
+
 fn (mut e EnterpriseAuthState) is_self_hosted_exempt_request(method http.Method, raw_url string) bool {
 	if !e.is_self_hosted() {
 		return false
@@ -1096,7 +1110,8 @@ fn (mut e EnterpriseAuthState) is_self_hosted_exempt_request(method http.Method,
 	if method == .get && path == '/v1/readyz' {
 		return true
 	}
-	if method == .post && path == '/v1/auth/session' {
+	if method == .post && path in ['/v1/auth/session', '/v1/auth/magic-code/request',
+		'/v1/auth/magic-code/verify', '/v1/auth/pkce/start', '/v1/auth/pkce/exchange'] {
 		return true
 	}
 	return e.is_static_web_request(method, raw_url)

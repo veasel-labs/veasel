@@ -168,16 +168,43 @@ pub:
 	last_message        string @[json: 'last_message']
 }
 
+struct MobileTriageCircuitBreakerEvent {
+pub:
+	id           string
+	session_id   string @[json: 'session_id']
+	project_id   string @[json: 'project_id']
+	preset_id    string @[json: 'preset_id']
+	reason       string
+	detail       string
+	action_taken string @[json: 'action_taken']
+	created_at   string @[json: 'created_at']
+}
+
+struct MobileTriageBoardIssue {
+pub:
+	id                 string
+	project_id         string @[json: 'project_id']
+	title              string
+	status             string
+	priority           string
+	assignee_preset_id string @[json: 'assignee_preset_id']
+	linked_session_id  string @[json: 'linked_session_id']
+	wakeup_reason      string @[json: 'wakeup_reason']
+	updated_at         string @[json: 'updated_at']
+}
+
 struct MobileTriageSnapshot {
 pub:
 	needs_you_count         int    @[json: 'needs_you_count']
 	generated_at            string @[json: 'generated_at']
 	sessions                []MobileTriageSessionSummary
-	pending_workspace_edits []MobileTriageWorkspaceEdit @[json: 'pending_workspace_edits']
-	pending_shell_commands  []MobileTriageShellCommand  @[json: 'pending_shell_commands']
-	pending_cli_approvals   []MobileTriageCliApproval   @[json: 'pending_cli_approvals']
-	pending_mcp_calls       []MobileTriageMcpCall       @[json: 'pending_mcp_calls']
-	teamwork_runs           []MobileTriageTeamworkRun   @[json: 'teamwork_runs']
+	pending_workspace_edits []MobileTriageWorkspaceEdit       @[json: 'pending_workspace_edits']
+	pending_shell_commands  []MobileTriageShellCommand        @[json: 'pending_shell_commands']
+	pending_cli_approvals   []MobileTriageCliApproval         @[json: 'pending_cli_approvals']
+	pending_mcp_calls       []MobileTriageMcpCall             @[json: 'pending_mcp_calls']
+	teamwork_runs           []MobileTriageTeamworkRun         @[json: 'teamwork_runs']
+	circuit_breaker_events  []MobileTriageCircuitBreakerEvent @[json: 'circuit_breaker_events']
+	board_issues            []MobileTriageBoardIssue          @[json: 'board_issues']
 }
 
 struct MobileEncryptedAction {
@@ -699,7 +726,62 @@ fn (mut store Store) collect_mobile_triage_snapshot() !MobileTriageSnapshot {
 		}
 	}
 
-	needs_you_count := edits.len + cmds.len + clis.len + mcps.len
+	raw_breakers := store.list_circuit_breaker_events('', false) or { []CircuitBreakerEvent{} }
+	mut breaker_events := []MobileTriageCircuitBreakerEvent{cap: if raw_breakers.len > 50 {
+		50
+	} else {
+		raw_breakers.len
+	}}
+	for ev in raw_breakers {
+		if breaker_events.len >= 50 {
+			break
+		}
+		breaker_events << MobileTriageCircuitBreakerEvent{
+			id:           ev.id
+			session_id:   ev.session_id
+			project_id:   ev.project_id
+			preset_id:    ev.preset_id
+			reason:       redact_trace_text(ev.reason, secrets)
+			detail:       truncate_utf8_bytes(redact_trace_text(ev.detail, secrets), 1024)
+			action_taken: redact_trace_text(ev.action_taken, secrets)
+			created_at:   ev.created_at
+		}
+	}
+
+	raw_issues := store.list_board_issues('', '') or { []BoardIssue{} }
+	mut attention_issues := []MobileTriageBoardIssue{}
+	for issue in raw_issues {
+		st_lower := issue.status.trim_space().to_lower()
+		if st_lower in ['done', 'cancelled'] {
+			continue
+		}
+		prio_lower := issue.priority.trim_space().to_lower()
+		reason_lower := issue.wakeup_reason.trim_space().to_lower()
+		is_review_or_blocked := st_lower in ['in_review', 'blocked']
+			|| reason_lower.contains('block')
+		is_urgent_priority := prio_lower in ['urgent', 'p0']
+		if !is_review_or_blocked && !is_urgent_priority {
+			continue
+		}
+		attention_issues << MobileTriageBoardIssue{
+			id:                 issue.id
+			project_id:         issue.project_id
+			title:              redact_trace_text(issue.title, secrets)
+			status:             issue.status
+			priority:           issue.priority
+			assignee_preset_id: issue.assignee_preset_id
+			linked_session_id:  issue.linked_session_id
+			wakeup_reason:      truncate_utf8_bytes(redact_trace_text(issue.wakeup_reason,
+				secrets), 256)
+			updated_at:         issue.updated_at
+		}
+		if attention_issues.len >= 50 {
+			break
+		}
+	}
+
+	needs_you_count := edits.len + cmds.len + clis.len + mcps.len + breaker_events.len +
+		attention_issues.len
 	return MobileTriageSnapshot{
 		needs_you_count:         needs_you_count
 		generated_at:            time.utc().format_rfc3339()
@@ -709,6 +791,8 @@ fn (mut store Store) collect_mobile_triage_snapshot() !MobileTriageSnapshot {
 		pending_cli_approvals:   clis
 		pending_mcp_calls:       mcps
 		teamwork_runs:           teamworks
+		circuit_breaker_events:  breaker_events
+		board_issues:            attention_issues
 	}
 }
 
@@ -930,6 +1014,36 @@ fn (app &App) execute_mobile_action(action MobileEncryptedAction) !MobileEncrypt
 				action:  action.action
 				status:  'cancelled'
 				message: msg
+			}
+		}
+		'resolve_breaker' {
+			ev := store.resolve_circuit_breaker_event(action.target_id)!
+			return MobileEncryptedActionResult{
+				ok:     true
+				action: action.action
+				status: if ev.resolved { 'resolved' } else { 'open' }
+			}
+		}
+		'approve_board_issue' {
+			res := store.transition_board_issue(action.target_id, BoardIssueTransitionInput{
+				to_status: 'done'
+				outcome:   'done'
+			})!
+			return MobileEncryptedActionResult{
+				ok:     true
+				action: action.action
+				status: res.issue.status
+			}
+		}
+		'reject_board_issue' {
+			res := store.transition_board_issue(action.target_id, BoardIssueTransitionInput{
+				to_status: 'in_progress'
+				outcome:   'rejected'
+			})!
+			return MobileEncryptedActionResult{
+				ok:     true
+				action: action.action
+				status: res.issue.status
 			}
 		}
 		else {

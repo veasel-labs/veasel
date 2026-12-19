@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { useFocusBridge } from '../../data/focus';
+import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import {
   approveWorkspaceEdit,
   createDiffComment,
@@ -19,6 +19,14 @@ import { Button } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { discardSessionGitHunk, readSessionWorkspaceFile, stageSessionGitHunk } from '../code/codeApi';
 import { tokenizeLine } from '../code/syntaxHighlight';
+import { dispatchPromptToFocusComposer } from './composerBridge';
+import {
+  formatDiffAnnotationsPrompt,
+  matchesDiffAnnotationLine,
+  upsertDiffAnnotation,
+  type DiffAnnotation,
+  type DiffAnnotationLineTarget,
+} from './diffAnnotations';
 import { buildSplitDiffRows, parseDiffHunks, resolveSessionFilePath } from './diffFileActions';
 import { computeWordDiffPair, type WordDiffSegment } from './diffWord';
 import { MarkdownPreviewCard } from './MarkdownPreviewCard';
@@ -251,6 +259,100 @@ export function isTestFilePath(filePath: string): boolean {
   return /(?:\.test\.|\.spec\.|_test\.|\/__tests__\/|^__tests__\/|^test_)/i.test(filePath);
 }
 
+function InlineAnnotationEditor({
+  target,
+  comment,
+  hasExisting,
+  onChangeComment,
+  onSave,
+  onRemove,
+  onCancel,
+}: {
+  target: DiffAnnotationLineTarget;
+  comment: string;
+  hasExisting: boolean;
+  onChangeComment: (value: string) => void;
+  onSave: () => void;
+  onRemove?: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <form
+      className={styles.diffAnnotationEditor}
+      aria-label={`Inline note for ${target.filePath}:${target.lineNumber}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave();
+      }}
+    >
+      <div className={styles.diffAnnotationEditorHeader}>
+        <span>
+          Review note: {target.filePath}:{target.lineNumber}
+        </span>
+      </div>
+      <textarea
+        aria-label="Inline diff note"
+        rows={2}
+        value={comment}
+        onChange={(event) => onChangeComment(event.target.value)}
+        placeholder="Add a review note for this line..."
+      />
+      <div className={styles.diffAnnotationActions}>
+        <Button type="submit" variant="primary" size="sm" disabled={!comment.trim()}>
+          {hasExisting ? 'Update note' : 'Save note'}
+        </Button>
+        {hasExisting && onRemove ? (
+          <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+            Remove
+          </Button>
+        ) : null}
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function InlineAnnotationCard({
+  annotation,
+  onEdit,
+  onRemove,
+}: {
+  annotation: DiffAnnotation;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className={styles.diffAnnotationCard} data-annotation-id={annotation.id}>
+      <div className={styles.diffAnnotationText}>
+        <span className={styles.diffAnnotationLineTag}>Line {annotation.lineNumber}</span>
+        <span>{annotation.comment}</span>
+      </div>
+      <div className={styles.diffAnnotationActions}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={`Edit note on ${annotation.filePath} line ${annotation.lineNumber}`}
+          onClick={onEdit}
+        >
+          Edit
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={`Remove note on ${annotation.filePath} line ${annotation.lineNumber}`}
+          onClick={onRemove}
+        >
+          Remove
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function DiffLines({
   path,
   diff,
@@ -258,7 +360,15 @@ export function DiffLines({
   wrapLines = false,
   hideWhitespace = false,
   searchQuery = '',
+  annotations = [],
+  editingAnnotation = null,
+  editingAnnotationComment = '',
   onSelectLine,
+  onStartAnnotate,
+  onChangeAnnotationComment,
+  onSaveAnnotation,
+  onCancelAnnotation,
+  onRemoveAnnotation,
 }: {
   path: string;
   diff: string;
@@ -266,7 +376,15 @@ export function DiffLines({
   wrapLines?: boolean;
   hideWhitespace?: boolean;
   searchQuery?: string;
+  annotations?: readonly DiffAnnotation[];
+  editingAnnotation?: DiffAnnotationLineTarget | null;
+  editingAnnotationComment?: string;
   onSelectLine?: (line: SelectedDiffLine) => void;
+  onStartAnnotate?: (target: DiffAnnotationLineTarget) => void;
+  onChangeAnnotationComment?: (value: string) => void;
+  onSaveAnnotation?: () => void;
+  onCancelAnnotation?: () => void;
+  onRemoveAnnotation?: (id: string) => void;
 }) {
   const effectiveDiff = useMemo(
     () => (hideWhitespace ? filterWhitespaceOnlyLines(diff) : diff),
@@ -300,45 +418,96 @@ export function DiffLines({
         const isCodeLine = !entry.isHeader;
         const wordInfo = wordSegmentsByIndex.get(entry.index);
         const isSearchMatch = Boolean(needle && entry.text.toLowerCase().includes(needle));
+        const target: DiffAnnotationLineTarget = {
+          filePath: path,
+          lineNumber: entry.lineNumber,
+          lineContent: entry.text,
+        };
+        const lineAnnotation = isCodeLine
+          ? annotations.find((entryAnn) => matchesDiffAnnotationLine(entryAnn, target))
+          : undefined;
+        const isEditingThisLine = Boolean(
+          isCodeLine && editingAnnotation && matchesDiffAnnotationLine(editingAnnotation, target),
+        );
         return onSelectLine ? (
-          <div
-            key={entry.index}
-            className={styles.diffLineRow}
-            data-change={entry.change}
-            data-selected={active ? 'true' : undefined}
-            data-search-match={isSearchMatch ? 'true' : undefined}
-          >
-            <button
-              type="button"
-              className={styles.diffLineButton}
-              aria-label={
-                entry.isHeader
-                  ? `Ask worker about ${path} header ${entry.index + 1}`
-                  : entry.change === 'removed'
-                    ? `Ask worker about ${path} removed line ${entry.lineNumber}`
-                    : `Ask worker about ${path} line ${entry.lineNumber}`
-              }
-              onClick={() =>
-                onSelectLine({
-                  path,
-                  line: entry.lineNumber,
-                  hunk: entry.hunk,
-                  preview: entry.text,
-                })
-              }
+          <Fragment key={entry.index}>
+            <div
+              className={styles.diffLineRow}
+              data-change={entry.change}
+              data-selected={active ? 'true' : undefined}
+              data-search-match={isSearchMatch ? 'true' : undefined}
             >
-              {entry.isHeader ? '' : entry.lineNumber}
-            </button>
-            <span className={styles.diffLineCode}>
-              <HighlightedDiffText
-                text={entry.text}
-                language={language}
-                isDiffLine={isCodeLine}
-                wordSegments={wordInfo?.segments}
-                changeKind={wordInfo?.kind}
+              <button
+                type="button"
+                className={styles.diffLineButton}
+                aria-label={
+                  entry.isHeader
+                    ? `Ask worker about ${path} header ${entry.index + 1}`
+                    : entry.change === 'removed'
+                      ? `Ask worker about ${path} removed line ${entry.lineNumber}`
+                      : `Ask worker about ${path} line ${entry.lineNumber}`
+                }
+                onClick={() =>
+                  onSelectLine({
+                    path,
+                    line: entry.lineNumber,
+                    hunk: entry.hunk,
+                    preview: entry.text,
+                  })
+                }
+              >
+                {entry.isHeader ? '' : entry.lineNumber}
+              </button>
+              <span className={styles.diffLineCode}>
+                <HighlightedDiffText
+                  text={entry.text}
+                  language={language}
+                  isDiffLine={isCodeLine}
+                  wordSegments={wordInfo?.segments}
+                  changeKind={wordInfo?.kind}
+                />
+              </span>
+              {isCodeLine && onStartAnnotate ? (
+                <button
+                  type="button"
+                  className={styles.diffAnnotateButton}
+                  data-annotated={lineAnnotation ? 'true' : undefined}
+                  aria-label={
+                    entry.change === 'removed'
+                      ? `Annotate ${path} removed line ${entry.lineNumber}`
+                      : `Annotate ${path} line ${entry.lineNumber}`
+                  }
+                  title={lineAnnotation ? 'Edit inline note' : 'Add inline note'}
+                  onClick={() => onStartAnnotate(target)}
+                >
+                  {lineAnnotation ? 'Note' : '+'}
+                </button>
+              ) : null}
+            </div>
+            {isEditingThisLine &&
+            editingAnnotation &&
+            onChangeAnnotationComment &&
+            onSaveAnnotation &&
+            onCancelAnnotation ? (
+              <InlineAnnotationEditor
+                target={editingAnnotation}
+                comment={editingAnnotationComment}
+                hasExisting={Boolean(lineAnnotation)}
+                onChangeComment={onChangeAnnotationComment}
+                onSave={onSaveAnnotation}
+                onRemove={
+                  lineAnnotation && onRemoveAnnotation ? () => onRemoveAnnotation(lineAnnotation.id) : undefined
+                }
+                onCancel={onCancelAnnotation}
               />
-            </span>
-          </div>
+            ) : lineAnnotation && onStartAnnotate && onRemoveAnnotation ? (
+              <InlineAnnotationCard
+                annotation={lineAnnotation}
+                onEdit={() => onStartAnnotate(target)}
+                onRemove={() => onRemoveAnnotation(lineAnnotation.id)}
+              />
+            ) : null}
+          </Fragment>
         ) : (
           <span key={entry.index} data-change={entry.change}>
             <HighlightedDiffText
@@ -361,14 +530,30 @@ function SplitDiffPreview({
   selectedLine,
   wrapLines = false,
   hideWhitespace = false,
+  annotations = [],
+  editingAnnotation = null,
+  editingAnnotationComment = '',
   onSelectLine,
+  onStartAnnotate,
+  onChangeAnnotationComment,
+  onSaveAnnotation,
+  onCancelAnnotation,
+  onRemoveAnnotation,
 }: {
   path: string;
   diff: string;
   selectedLine?: SelectedDiffLine | null;
   wrapLines?: boolean;
   hideWhitespace?: boolean;
+  annotations?: readonly DiffAnnotation[];
+  editingAnnotation?: DiffAnnotationLineTarget | null;
+  editingAnnotationComment?: string;
   onSelectLine?: (line: SelectedDiffLine) => void;
+  onStartAnnotate?: (target: DiffAnnotationLineTarget) => void;
+  onChangeAnnotationComment?: (value: string) => void;
+  onSaveAnnotation?: () => void;
+  onCancelAnnotation?: () => void;
+  onRemoveAnnotation?: (id: string) => void;
 }) {
   const effectiveDiff = useMemo(
     () => (hideWhitespace ? filterWhitespaceOnlyLines(diff) : diff),
@@ -411,99 +596,201 @@ function SplitDiffPreview({
           selectedLine?.path === path &&
           selectedLine?.line === rightLineNum &&
           selectedLine?.preview === (row.right?.text ?? '');
+        const leftTarget: DiffAnnotationLineTarget | null = row.left
+          ? { filePath: path, lineNumber: leftLineNum, lineContent: row.left.text }
+          : null;
+        const rightTarget: DiffAnnotationLineTarget | null = row.right
+          ? { filePath: path, lineNumber: rightLineNum, lineContent: row.right.text }
+          : null;
+        const leftAnnotation = leftTarget
+          ? annotations.find((entryAnn) => matchesDiffAnnotationLine(entryAnn, leftTarget))
+          : undefined;
+        const rightAnnotation = rightTarget
+          ? annotations.find((entryAnn) => matchesDiffAnnotationLine(entryAnn, rightTarget))
+          : undefined;
+        const isEditingLeft = Boolean(
+          leftTarget && editingAnnotation && matchesDiffAnnotationLine(editingAnnotation, leftTarget),
+        );
+        const isEditingRight = Boolean(
+          rightTarget && editingAnnotation && matchesDiffAnnotationLine(editingAnnotation, rightTarget),
+        );
         return (
-          <div key={`row-${index}`} className={styles.splitDiffRow}>
-            {row.left && onSelectLine ? (
-              <div
-                className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
-                data-change={row.left.kind}
-                data-selected={leftSelected ? 'true' : undefined}
-              >
-                <button
-                  type="button"
-                  className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
-                  aria-label={`Ask worker about ${path} left line ${leftLineNum}`}
-                  onClick={() =>
-                    onSelectLine({
-                      path,
-                      line: leftLineNum,
-                      hunk: hunkPatch,
-                      preview: row.left?.text ?? '',
-                    })
-                  }
+          <Fragment key={`row-${index}`}>
+            <div className={styles.splitDiffRow}>
+              {row.left && onSelectLine ? (
+                <div
+                  className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
+                  data-change={row.left.kind}
+                  data-selected={leftSelected ? 'true' : undefined}
                 >
-                  {row.left.oldLine ?? ''}
-                </button>
-                <code>
-                  <HighlightedDiffText
-                    text={row.left.text}
-                    language={language}
-                    isDiffLine
-                    wordSegments={wordPair?.removed}
-                    changeKind={wordPair ? 'removed' : undefined}
-                  />
-                </code>
-              </div>
-            ) : (
-              <div className={styles.splitDiffCell} data-change={row.left?.kind}>
-                <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
-                <code>
-                  <HighlightedDiffText
-                    text={row.left?.text ?? ''}
-                    language={language}
-                    isDiffLine
-                    wordSegments={wordPair?.removed}
-                    changeKind={wordPair ? 'removed' : undefined}
-                  />
-                </code>
-              </div>
-            )}
-            {row.right && onSelectLine ? (
-              <div
-                className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
-                data-change={row.right.kind}
-                data-selected={rightSelected ? 'true' : undefined}
-              >
-                <button
-                  type="button"
-                  className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
-                  aria-label={`Ask worker about ${path} line ${rightLineNum}`}
-                  onClick={() =>
-                    onSelectLine({
-                      path,
-                      line: rightLineNum,
-                      hunk: hunkPatch,
-                      preview: row.right?.text ?? '',
-                    })
-                  }
+                  <button
+                    type="button"
+                    className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
+                    aria-label={`Ask worker about ${path} left line ${leftLineNum}`}
+                    onClick={() =>
+                      onSelectLine({
+                        path,
+                        line: leftLineNum,
+                        hunk: hunkPatch,
+                        preview: row.left?.text ?? '',
+                      })
+                    }
+                  >
+                    {row.left.oldLine ?? ''}
+                  </button>
+                  <code>
+                    <HighlightedDiffText
+                      text={row.left.text}
+                      language={language}
+                      isDiffLine
+                      wordSegments={wordPair?.removed}
+                      changeKind={wordPair ? 'removed' : undefined}
+                    />
+                  </code>
+                  {leftTarget && onStartAnnotate ? (
+                    <button
+                      type="button"
+                      className={styles.diffAnnotateButton}
+                      data-annotated={leftAnnotation ? 'true' : undefined}
+                      aria-label={`Annotate ${path} left line ${leftLineNum}`}
+                      title={leftAnnotation ? 'Edit inline note' : 'Add inline note'}
+                      onClick={() => onStartAnnotate(leftTarget)}
+                    >
+                      {leftAnnotation ? 'Note' : '+'}
+                    </button>
+                  ) : null}
+                </div>
+              ) : (
+                <div className={styles.splitDiffCell} data-change={row.left?.kind}>
+                  <span className={styles.splitLineNum}>{row.left?.oldLine ?? ''}</span>
+                  <code>
+                    <HighlightedDiffText
+                      text={row.left?.text ?? ''}
+                      language={language}
+                      isDiffLine
+                      wordSegments={wordPair?.removed}
+                      changeKind={wordPair ? 'removed' : undefined}
+                    />
+                  </code>
+                </div>
+              )}
+              {row.right && onSelectLine ? (
+                <div
+                  className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
+                  data-change={row.right.kind}
+                  data-selected={rightSelected ? 'true' : undefined}
                 >
-                  {row.right.newLine ?? ''}
-                </button>
-                <code>
-                  <HighlightedDiffText
-                    text={row.right.text}
-                    language={language}
-                    isDiffLine
-                    wordSegments={wordPair?.added}
-                    changeKind={wordPair ? 'added' : undefined}
-                  />
-                </code>
-              </div>
-            ) : (
-              <div className={styles.splitDiffCell} data-change={row.right?.kind}>
-                <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>
-                <code>
-                  <HighlightedDiffText
-                    text={row.right?.text ?? ''}
-                    language={language}
-                    isDiffLine
-                    wordSegments={wordPair?.added}
-                    changeKind={wordPair ? 'added' : undefined}
-                  />
-                </code>
-              </div>
-            )}
-          </div>
+                  <button
+                    type="button"
+                    className={`${styles.splitLineNum} ${styles.splitLineNumButton}`}
+                    aria-label={`Ask worker about ${path} line ${rightLineNum}`}
+                    onClick={() =>
+                      onSelectLine({
+                        path,
+                        line: rightLineNum,
+                        hunk: hunkPatch,
+                        preview: row.right?.text ?? '',
+                      })
+                    }
+                  >
+                    {row.right.newLine ?? ''}
+                  </button>
+                  <code>
+                    <HighlightedDiffText
+                      text={row.right.text}
+                      language={language}
+                      isDiffLine
+                      wordSegments={wordPair?.added}
+                      changeKind={wordPair ? 'added' : undefined}
+                    />
+                  </code>
+                  {rightTarget && onStartAnnotate ? (
+                    <button
+                      type="button"
+                      className={styles.diffAnnotateButton}
+                      data-annotated={rightAnnotation ? 'true' : undefined}
+                      aria-label={`Annotate ${path} line ${rightLineNum}`}
+                      title={rightAnnotation ? 'Edit inline note' : 'Add inline note'}
+                      onClick={() => onStartAnnotate(rightTarget)}
+                    >
+                      {rightAnnotation ? 'Note' : '+'}
+                    </button>
+                  ) : null}
+                </div>
+              ) : (
+                <div className={styles.splitDiffCell} data-change={row.right?.kind}>
+                  <span className={styles.splitLineNum}>{row.right?.newLine ?? ''}</span>
+                  <code>
+                    <HighlightedDiffText
+                      text={row.right?.text ?? ''}
+                      language={language}
+                      isDiffLine
+                      wordSegments={wordPair?.added}
+                      changeKind={wordPair ? 'added' : undefined}
+                    />
+                  </code>
+                </div>
+              )}
+            </div>
+            {isEditingLeft &&
+            editingAnnotation &&
+            onChangeAnnotationComment &&
+            onSaveAnnotation &&
+            onCancelAnnotation ? (
+              <InlineAnnotationEditor
+                target={editingAnnotation}
+                comment={editingAnnotationComment}
+                hasExisting={Boolean(leftAnnotation)}
+                onChangeComment={onChangeAnnotationComment}
+                onSave={onSaveAnnotation}
+                onRemove={
+                  leftAnnotation && onRemoveAnnotation ? () => onRemoveAnnotation(leftAnnotation.id) : undefined
+                }
+                onCancel={onCancelAnnotation}
+              />
+            ) : leftAnnotation && leftTarget && onStartAnnotate && onRemoveAnnotation ? (
+              <InlineAnnotationCard
+                annotation={leftAnnotation}
+                onEdit={() => onStartAnnotate(leftTarget)}
+                onRemove={() => onRemoveAnnotation(leftAnnotation.id)}
+              />
+            ) : null}
+            {isEditingRight &&
+            !isEditingLeft &&
+            editingAnnotation &&
+            onChangeAnnotationComment &&
+            onSaveAnnotation &&
+            onCancelAnnotation ? (
+              <InlineAnnotationEditor
+                target={editingAnnotation}
+                comment={editingAnnotationComment}
+                hasExisting={Boolean(rightAnnotation)}
+                onChangeComment={onChangeAnnotationComment}
+                onSave={onSaveAnnotation}
+                onRemove={
+                  rightAnnotation && onRemoveAnnotation ? () => onRemoveAnnotation(rightAnnotation.id) : undefined
+                }
+                onCancel={onCancelAnnotation}
+              />
+            ) : rightAnnotation && rightTarget && !leftAnnotation && onStartAnnotate && onRemoveAnnotation ? (
+              <InlineAnnotationCard
+                annotation={rightAnnotation}
+                onEdit={() => onStartAnnotate(rightTarget)}
+                onRemove={() => onRemoveAnnotation(rightAnnotation.id)}
+              />
+            ) : rightAnnotation &&
+              rightTarget &&
+              leftAnnotation &&
+              rightAnnotation.id !== leftAnnotation.id &&
+              onStartAnnotate &&
+              onRemoveAnnotation ? (
+              <InlineAnnotationCard
+                annotation={rightAnnotation}
+                onEdit={() => onStartAnnotate(rightTarget)}
+                onRemove={() => onRemoveAnnotation(rightAnnotation.id)}
+              />
+            ) : null}
+          </Fragment>
         );
       })}
     </div>
@@ -520,13 +807,16 @@ export function SessionChanges({
   threadCwd,
   projectId,
   onDiffLayoutChange,
+  onSendAnnotationsPrompt,
 }: {
   threadId: string;
   threadCwd?: string;
   projectId?: string | null;
   onDiffLayoutChange?: (layout: 'unified' | 'split') => void;
+  onSendAnnotationsPrompt?: (prompt: string) => void;
 }) {
   const bridge = useFocusBridge();
+  const focusStore = useOptionalFocusStore();
   const queryClient = useQueryClient();
   const baseUrl = useResolvedVeaselBackendUrl();
   const [selected, setSelected] = useState<{ path: string; staged: boolean } | null>(null);
@@ -549,6 +839,10 @@ export function SessionChanges({
   const [commentText, setCommentText] = useState('');
   const [commentError, setCommentError] = useState<string | null>(null);
   const [commentReceipt, setCommentReceipt] = useState<DiffCommentCreateResponse | null>(null);
+  const [annotations, setAnnotations] = useState<DiffAnnotation[]>([]);
+  const [editingAnnotation, setEditingAnnotation] = useState<DiffAnnotationLineTarget | null>(null);
+  const [editingAnnotationComment, setEditingAnnotationComment] = useState('');
+  const [annotationNotice, setAnnotationNotice] = useState<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -575,6 +869,10 @@ export function SessionChanges({
     setCommentText('');
     setCommentError(null);
     setCommentReceipt(null);
+    setAnnotations([]);
+    setEditingAnnotation(null);
+    setEditingAnnotationComment('');
+    setAnnotationNotice(null);
   }, [threadId]);
 
   useEffect(() => () => void (copyTimer.current && clearTimeout(copyTimer.current)), []);
@@ -836,6 +1134,63 @@ export function SessionChanges({
     setSelectedLine(line);
     setCommentError(null);
     setCommentReceipt(null);
+  };
+
+  const handleStartAnnotate = (target: DiffAnnotationLineTarget) => {
+    const existing = annotations.find((entry) => matchesDiffAnnotationLine(entry, target));
+    setEditingAnnotation(target);
+    setEditingAnnotationComment(existing?.comment ?? '');
+    setAnnotationNotice(null);
+  };
+
+  const handleSaveAnnotation = () => {
+    if (!editingAnnotation) return;
+    setAnnotations((prev) => upsertDiffAnnotation(prev, editingAnnotation, editingAnnotationComment));
+    setEditingAnnotation(null);
+    setEditingAnnotationComment('');
+  };
+
+  const handleCancelAnnotation = () => {
+    setEditingAnnotation(null);
+    setEditingAnnotationComment('');
+  };
+
+  const handleRemoveAnnotation = (id: string) => {
+    setAnnotations((prev) => prev.filter((entry) => entry.id !== id));
+    if (
+      editingAnnotation &&
+      annotations.some((entry) => entry.id === id && matchesDiffAnnotationLine(entry, editingAnnotation))
+    ) {
+      setEditingAnnotation(null);
+      setEditingAnnotationComment('');
+    }
+  };
+
+  const handleClearAnnotations = () => {
+    setAnnotations([]);
+    setEditingAnnotation(null);
+    setEditingAnnotationComment('');
+    setAnnotationNotice(null);
+  };
+
+  const handleSendAnnotations = () => {
+    const prompt = formatDiffAnnotationsPrompt(annotations);
+    if (!prompt) return;
+    const count = annotations.length;
+    if (onSendAnnotationsPrompt) {
+      onSendAnnotationsPrompt(prompt);
+    } else {
+      dispatchPromptToFocusComposer({
+        text: prompt,
+        focusStore,
+        threadId,
+        focusComposer: true,
+      });
+    }
+    setAnnotations([]);
+    setEditingAnnotation(null);
+    setEditingAnnotationComment('');
+    setAnnotationNotice(`Added ${count} review ${count === 1 ? 'note' : 'notes'} to Focus composer.`);
   };
 
   const pendingSection =
@@ -1225,7 +1580,15 @@ export function SessionChanges({
                     selectedLine={selectedLine}
                     wrapLines={wrapLines}
                     hideWhitespace={hideWhitespace}
+                    annotations={annotations}
+                    editingAnnotation={editingAnnotation}
+                    editingAnnotationComment={editingAnnotationComment}
                     onSelectLine={handleSelectLine}
+                    onStartAnnotate={handleStartAnnotate}
+                    onChangeAnnotationComment={setEditingAnnotationComment}
+                    onSaveAnnotation={handleSaveAnnotation}
+                    onCancelAnnotation={handleCancelAnnotation}
+                    onRemoveAnnotation={handleRemoveAnnotation}
                   />
                 ) : (
                   <DiffLines
@@ -1235,7 +1598,15 @@ export function SessionChanges({
                     wrapLines={wrapLines}
                     hideWhitespace={hideWhitespace}
                     searchQuery={diffSearchOpen ? diffSearchQuery : ''}
+                    annotations={annotations}
+                    editingAnnotation={editingAnnotation}
+                    editingAnnotationComment={editingAnnotationComment}
                     onSelectLine={handleSelectLine}
+                    onStartAnnotate={handleStartAnnotate}
+                    onChangeAnnotationComment={setEditingAnnotationComment}
+                    onSaveAnnotation={handleSaveAnnotation}
+                    onCancelAnnotation={handleCancelAnnotation}
+                    onRemoveAnnotation={handleRemoveAnnotation}
                   />
                 )}
               </>
@@ -1323,6 +1694,26 @@ export function SessionChanges({
               </section>
             ) : null}
           </>
+        ) : null}
+        {annotations.length > 0 ? (
+          <div className={styles.diffAnnotationsBar} role="region" aria-label="Diff review notes">
+            <span className={styles.diffAnnotationsCount}>
+              {annotations.length} review {annotations.length === 1 ? 'note' : 'notes'}
+            </span>
+            <div className={styles.diffAnnotationsActions}>
+              <Button variant="primary" size="sm" onClick={handleSendAnnotations}>
+                Send {annotations.length} review {annotations.length === 1 ? 'note' : 'notes'} to agent
+              </Button>
+              <Button variant="ghost" size="sm" onClick={handleClearAnnotations}>
+                Clear
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {annotationNotice ? (
+          <p className={styles.diffFeedback} role="status" aria-live="polite">
+            {annotationNotice}
+          </p>
         ) : null}
       </section>
     </div>

@@ -13,7 +13,8 @@ import uuid
 
 pub const valid_autopilot_trigger_kinds = ['cron', 'webhook', 'ci_failure', 'pr_comment', 'git',
 	'manual']
-pub const valid_autopilot_modes = ['create_issue', 'run_only']
+pub const valid_autopilot_modes = ['create_issue', 'run_only', 'spawn_session']
+pub const valid_autopilot_webhook_sources = ['veasel', 'github', 'linear', 'slack']
 pub const valid_autopilot_run_statuses = ['queued', 'running', 'succeeded', 'failed', 'rate_limited',
 	'needs_you', 'filtered']
 pub const valid_autopilot_filter_ops = ['equals', 'not_equals', 'contains', 'in', 'exists']
@@ -28,6 +29,11 @@ const max_autopilot_runs_limit = 200
 const autopilot_auto_pause_min_runs_7d = 50
 const autopilot_auto_pause_fail_rate = 0.90
 const autopilot_webhook_signature_header = 'X-Veasel-Signature-256'
+const github_webhook_signature_header = 'X-Hub-Signature-256'
+const linear_webhook_signature_header = 'Linear-Signature'
+const slack_webhook_signature_header = 'X-Slack-Signature'
+const slack_webhook_timestamp_header = 'X-Slack-Request-Timestamp'
+const slack_webhook_max_replay_skew_sec = i64(300)
 const autopilot_payload_open = '<veasel-autopilot-payload untrusted="true">'
 const autopilot_payload_close = '</veasel-autopilot-payload>'
 
@@ -56,28 +62,71 @@ pub:
 
 pub struct AutopilotDefinition {
 pub:
-	id                   string
-	project_id           string @[json: 'project_id']
-	name                 string
-	trigger_kind         string                 @[json: 'trigger_kind']
-	cron_expr            string                 @[json: 'cron_expr'; omitempty]
-	timezone             string                 @[json: 'timezone']
-	triggers_json        string                 @[json: '-']
-	triggers             []AutopilotTriggerSpec @[json: 'triggers'; omitempty]
-	webhook_filters_json string                 @[json: '-']
-	webhook_filters      AutopilotWebhookFilter @[json: 'webhook_filters'; omitempty]
-	webhook_secret_hash  string                 @[json: '-']
-	has_webhook_secret   bool                   @[json: 'has_webhook_secret']
-	mode                 string
-	prompt               string
-	preset_id            string @[json: 'preset_id'; omitempty]
-	max_runs_per_hour    int    @[json: 'max_runs_per_hour']
-	enabled              bool
-	consecutive_failures int    @[json: 'consecutive_failures']
-	auto_paused_reason   string @[json: 'auto_paused_reason'; omitempty]
-	last_triggered_at    string @[json: 'last_triggered_at'; omitempty]
-	created_at           string @[json: 'created_at']
-	updated_at           string @[json: 'updated_at']
+	id                     string
+	project_id             string @[json: 'project_id']
+	name                   string
+	trigger_kind           string                 @[json: 'trigger_kind']
+	cron_expr              string                 @[json: 'cron_expr'; omitempty]
+	timezone               string                 @[json: 'timezone']
+	triggers_json          string                 @[json: '-']
+	triggers               []AutopilotTriggerSpec @[json: 'triggers'; omitempty]
+	webhook_filters_json   string                 @[json: '-']
+	webhook_filters        AutopilotWebhookFilter @[json: 'webhook_filters'; omitempty]
+	source                 string                 @[json: 'source']
+	webhook_secret_hash    string                 @[json: '-']
+	webhook_signing_secret string                 @[json: '-']
+	has_webhook_secret     bool                   @[json: 'has_webhook_secret']
+	mode                   string
+	permission_mode        string @[json: 'permission_mode']
+	prompt                 string
+	preset_id              string @[json: 'preset_id'; omitempty]
+	max_runs_per_hour      int    @[json: 'max_runs_per_hour']
+	enabled                bool
+	consecutive_failures   int    @[json: 'consecutive_failures']
+	auto_paused_reason     string @[json: 'auto_paused_reason'; omitempty]
+	last_triggered_at      string @[json: 'last_triggered_at'; omitempty]
+	created_at             string @[json: 'created_at']
+	updated_at             string @[json: 'updated_at']
+}
+
+pub struct WebhookVerificationHeaders {
+pub:
+	veasel_signature string
+	github_signature string
+	linear_signature string
+	slack_signature  string
+	slack_timestamp  string
+}
+
+pub struct NormalizedWebhookEvent {
+pub:
+	source       string
+	event_type   string @[json: 'event_type']
+	action       string @[omitempty]
+	title        string
+	description  string
+	actor        string @[omitempty]
+	external_url string @[json: 'external_url'; omitempty]
+	external_id  string @[json: 'external_id'; omitempty]
+	repository   string @[omitempty]
+	project_key  string @[json: 'project_key'; omitempty]
+	raw_summary  string @[json: 'raw_summary'; omitempty]
+}
+
+pub struct AutopilotIssuePayload {
+pub:
+	id                 string
+	project_id         string @[json: 'project_id'; omitempty]
+	title              string
+	body               string
+	status             string
+	priority           string
+	assignee_preset_id string @[json: 'assignee_preset_id'; omitempty]
+	source             string
+	external_id        string @[json: 'external_id'; omitempty]
+	external_url       string @[json: 'external_url'; omitempty]
+	actor              string @[omitempty]
+	persisted_to_board bool   @[json: 'persisted_to_board']
 }
 
 pub struct AutopilotRun {
@@ -103,8 +152,10 @@ pub:
 	timezone          string                 @[json: 'timezone'; omitempty]
 	triggers          []AutopilotTriggerSpec @[json: 'triggers'; omitempty]
 	webhook_filters   AutopilotWebhookFilter @[json: 'webhook_filters'; omitempty]
+	source            string                 @[omitempty]
 	webhook_secret    string                 @[json: 'webhook_secret'; omitempty]
 	mode              string                 @[omitempty]
+	permission_mode   string                 @[json: 'permission_mode'; omitempty]
 	prompt            string
 	preset_id         string @[json: 'preset_id'; omitempty]
 	max_runs_per_hour int    @[json: 'max_runs_per_hour'; omitempty]
@@ -127,10 +178,14 @@ pub:
 	triggers              []AutopilotTriggerSpec
 	has_webhook_filters   bool
 	webhook_filters       AutopilotWebhookFilter
+	has_source            bool
+	source                string
 	has_webhook_secret    bool
 	webhook_secret        string
 	has_mode              bool
 	mode                  string
+	has_permission_mode   bool
+	permission_mode       string
 	has_prompt            bool
 	prompt                string
 	has_preset_id         bool
@@ -161,11 +216,15 @@ pub:
 
 pub struct AutopilotTriggerResponse {
 pub:
-	autopilot     AutopilotDefinition
-	run           AutopilotRun
-	framed_prompt string @[json: 'framed_prompt'; omitempty]
-	rate_limited  bool   @[json: 'rate_limited']
-	filtered      bool   @[json: 'filtered']
+	autopilot          AutopilotDefinition
+	run                AutopilotRun
+	framed_prompt      string                  @[json: 'framed_prompt'; omitempty]
+	rate_limited       bool                    @[json: 'rate_limited']
+	filtered           bool                    @[json: 'filtered']
+	normalized_event   ?NormalizedWebhookEvent @[json: 'normalized_event'; omitempty]
+	issue_payload      ?AutopilotIssuePayload  @[json: 'issue_payload'; omitempty]
+	spawned_session_id string                  @[json: 'spawned_session_id'; omitempty]
+	permission_mode    string                  @[json: 'permission_mode'; omitempty]
 }
 
 pub struct AutopilotNextRunsResponse {
@@ -428,7 +487,14 @@ fn json_any_scalar_text(val json2.Any) string {
 		string { val }
 		int { val.str() }
 		i64 { val.str() }
-		f64 { val.str() }
+		f64 {
+			if val >= -9007199254740991.0 && val <= 9007199254740991.0
+				&& f64(i64(val)) == val {
+				i64(val).str()
+			} else {
+				val.str()
+			}
+		}
 		bool { val.str() }
 		else { '' }
 	}
@@ -636,10 +702,26 @@ fn derive_autopilot_webhook_secret_hash(raw_secret string) !string {
 	return sha256.hexhash(hex.encode(random_bytes))
 }
 
+fn is_ascii_digits(s string) bool {
+	if s.len == 0 {
+		return false
+	}
+	for ch in s {
+		if ch < `0` || ch > `9` {
+			return false
+		}
+	}
+	return true
+}
+
+fn compute_hmac_sha256_hex(secret string, payload string) string {
+	mac := hmac.new(secret.bytes(), payload.bytes(), sha256.sum, sha256.block_size)
+	return hex.encode(mac)
+}
+
 // compute_autopilot_webhook_signature returns "sha256=<hex>" using HMAC-SHA256.
 pub fn compute_autopilot_webhook_signature(signing_key string, payload string) string {
-	mac := hmac.new(signing_key.bytes(), payload.bytes(), sha256.sum, sha256.block_size)
-	return 'sha256=' + hex.encode(mac)
+	return 'sha256=' + compute_hmac_sha256_hex(signing_key, payload)
 }
 
 // verify_autopilot_webhook_signature performs a constant-time HMAC-SHA256 check
@@ -653,12 +735,418 @@ pub fn verify_autopilot_webhook_signature(stored_secret_hash string, payload str
 		return false
 	}
 	provided_hex := sig[7..].to_lower()
-	if provided_hex.len != 64 {
+	if !is_valid_sha256_hex(provided_hex) {
 		return false
 	}
-	expected := compute_autopilot_webhook_signature(stored_secret_hash, payload)
-	expected_hex := expected[7..]
+	expected_hex := compute_hmac_sha256_hex(stored_secret_hash, payload)
 	return subtle.constant_time_compare(expected_hex.bytes(), provided_hex.bytes()) == 1
+}
+
+// verify_github_webhook_signature verifies GitHub's X-Hub-Signature-256 header
+// ("sha256=<64-hex>") in constant time. Fails closed.
+pub fn verify_github_webhook_signature(secret string, body string, sig_header string) bool {
+	if secret.len == 0 {
+		return false
+	}
+	sig := sig_header.trim_space()
+	if !sig.starts_with('sha256=') {
+		return false
+	}
+	provided_hex := sig[7..].to_lower()
+	if !is_valid_sha256_hex(provided_hex) {
+		return false
+	}
+	expected_hex := compute_hmac_sha256_hex(secret, body)
+	return subtle.constant_time_compare(expected_hex.bytes(), provided_hex.bytes()) == 1
+}
+
+// verify_linear_webhook_signature verifies Linear's Linear-Signature header
+// ("<64-hex>") in constant time. Fails closed.
+pub fn verify_linear_webhook_signature(secret string, body string, sig_header string) bool {
+	if secret.len == 0 {
+		return false
+	}
+	provided_hex := sig_header.trim_space().to_lower()
+	if !is_valid_sha256_hex(provided_hex) {
+		return false
+	}
+	expected_hex := compute_hmac_sha256_hex(secret, body)
+	return subtle.constant_time_compare(expected_hex.bytes(), provided_hex.bytes()) == 1
+}
+
+// verify_slack_webhook_signature verifies Slack's X-Slack-Signature ("v0=<64-hex>")
+// over "v0:<timestamp>:<body>" and rejects timestamps outside +/-300 seconds.
+pub fn verify_slack_webhook_signature(secret string, timestamp string, body string, sig_header string, now_unix i64) bool {
+	if secret.len == 0 || now_unix <= 0 {
+		return false
+	}
+	ts_str := timestamp.trim_space()
+	if !is_ascii_digits(ts_str) || ts_str.len > 16 {
+		return false
+	}
+	ts := ts_str.i64()
+	if ts <= 0 {
+		return false
+	}
+	skew := if now_unix >= ts { now_unix - ts } else { ts - now_unix }
+	if skew > slack_webhook_max_replay_skew_sec {
+		return false
+	}
+	sig := sig_header.trim_space()
+	if !sig.starts_with('v0=') {
+		return false
+	}
+	provided_hex := sig[3..].to_lower()
+	if !is_valid_sha256_hex(provided_hex) {
+		return false
+	}
+	base := 'v0:${ts_str}:${body}'
+	expected_hex := compute_hmac_sha256_hex(secret, base)
+	return subtle.constant_time_compare(expected_hex.bytes(), provided_hex.bytes()) == 1
+}
+
+pub fn verify_provider_webhook_signature(source string, secret string, secret_hash string, body string, headers WebhookVerificationHeaders, now_unix i64) bool {
+	norm_source := source.trim_space().to_lower()
+	return match norm_source {
+		'github' {
+			verify_github_webhook_signature(secret, body, headers.github_signature)
+		}
+		'linear' {
+			verify_linear_webhook_signature(secret, body, headers.linear_signature)
+		}
+		'slack' {
+			verify_slack_webhook_signature(secret, headers.slack_timestamp, body, headers.slack_signature,
+				now_unix)
+		}
+		'', 'veasel' {
+			verify_autopilot_webhook_signature(secret_hash, body, headers.veasel_signature)
+		}
+		else {
+			false
+		}
+	}
+}
+
+fn webhook_headers_from_http(header http.Header) WebhookVerificationHeaders {
+	return WebhookVerificationHeaders{
+		veasel_signature: header.get_custom(autopilot_webhook_signature_header, exact: false) or {
+			''
+		}
+		github_signature: header.get_custom(github_webhook_signature_header, exact: false) or {
+			''
+		}
+		linear_signature: header.get_custom(linear_webhook_signature_header, exact: false) or {
+			''
+		}
+		slack_signature:  header.get_custom(slack_webhook_signature_header, exact: false) or { '' }
+		slack_timestamp:  header.get_custom(slack_webhook_timestamp_header, exact: false) or { '' }
+	}
+}
+
+pub fn has_autopilot_webhook_auth_header(header http.Header) bool {
+	h := webhook_headers_from_http(header)
+	return h.veasel_signature.trim_space().len > 0 || h.github_signature.trim_space().len > 0
+		|| h.linear_signature.trim_space().len > 0 || h.slack_signature.trim_space().len > 0
+}
+
+pub fn verify_autopilot_http_webhook(def AutopilotDefinition, header http.Header, body string, now_unix i64) bool {
+	h := webhook_headers_from_http(header)
+	return verify_provider_webhook_signature(def.source, def.webhook_signing_secret,
+		def.webhook_secret_hash, body, h, now_unix)
+}
+
+pub fn extract_autopilot_event_header(source string, header http.Header, body string) string {
+	if v := header.get_custom('X-Veasel-Event', exact: false) {
+		if v.trim_space().len > 0 {
+			return v.trim_space()
+		}
+	}
+	if v := header.get_custom('X-GitHub-Event', exact: false) {
+		if v.trim_space().len > 0 {
+			return v.trim_space()
+		}
+	}
+	if v := header.get_custom('Linear-Event', exact: false) {
+		if v.trim_space().len > 0 {
+			return v.trim_space()
+		}
+	}
+	if parsed := json2.decode[json2.Any](body) {
+		if parsed is map[string]json2.Any {
+			root := parsed as map[string]json2.Any
+			if source.trim_space().to_lower() == 'slack' {
+				if ev_val := json_lookup_dot_path(parsed, 'event.type') {
+					t := json_any_scalar_text(ev_val).trim_space()
+					if t.len > 0 {
+						return t
+					}
+				}
+			}
+			for key in ['type', 'event'] {
+				t := json_any_string(root, key).trim_space()
+				if t.len > 0 {
+					return t
+				}
+			}
+		}
+	}
+	return ''
+}
+
+fn first_non_empty_text(candidates []string) string {
+	for c in candidates {
+		trimmed := c.trim_space()
+		if trimmed.len > 0 {
+			return trimmed
+		}
+	}
+	return ''
+}
+
+fn json_dot_text(root json2.Any, path string) string {
+	val := json_lookup_dot_path(root, path) or { return '' }
+	return json_any_scalar_text(val).trim_space()
+}
+
+fn first_line_truncated(raw string, max_bytes int) string {
+	clean := raw.trim_space()
+	if clean.len == 0 {
+		return ''
+	}
+	first := clean.split_into_lines()[0] or { clean }
+	return truncate_utf8_bytes(first.trim_space(), max_bytes)
+}
+
+// normalize_inbound_webhook_event normalizes GitHub, Linear, Slack, and Veasel
+// webhook payloads into a uniform event struct with redacted text fields.
+pub fn normalize_inbound_webhook_event(source string, event_type string, body string) NormalizedWebhookEvent {
+	clean_source := if source.trim_space().len > 0 {
+		source.trim_space().to_lower()
+	} else {
+		'veasel'
+	}
+	secrets := trace_secret_env_values()
+	bounded_body := truncate_utf8_bytes(body, max_autopilot_webhook_payload_bytes)
+	redacted_body := redact_trace_text(bounded_body, secrets)
+	raw_summary := truncate_utf8_bytes(redacted_body.trim_space(), max_autopilot_payload_summary_bytes)
+
+	parsed := json2.decode[json2.Any](redacted_body) or {
+		fallback_ev := if event_type.trim_space().len > 0 {
+			event_type.trim_space()
+		} else {
+			'webhook'
+		}
+		fallback_title := if raw_summary.len > 0 {
+			first_line_truncated(raw_summary, 140)
+		} else {
+			'${clean_source} ${fallback_ev} event'
+		}
+		return NormalizedWebhookEvent{
+			source:      clean_source
+			event_type:  fallback_ev
+			title:       fallback_title
+			description: raw_summary
+			raw_summary: raw_summary
+		}
+	}
+
+	mut eff_event := event_type.trim_space()
+	mut action := json_dot_text(parsed, 'action')
+	mut title := ''
+	mut description := ''
+	mut actor := ''
+	mut external_url := ''
+	mut external_id := ''
+	mut repository := ''
+	mut project_key := ''
+
+	match clean_source {
+		'github' {
+			if eff_event.len == 0 {
+				eff_event = first_non_empty_text([json_dot_text(parsed, 'event'), 'github_webhook'])
+			}
+			repository = first_non_empty_text([
+				json_dot_text(parsed, 'repository.full_name'),
+				json_dot_text(parsed, 'repository.name'),
+			])
+			actor = first_non_empty_text([
+				json_dot_text(parsed, 'sender.login'),
+				json_dot_text(parsed, 'pusher.name'),
+				json_dot_text(parsed, 'comment.user.login'),
+				json_dot_text(parsed, 'issue.user.login'),
+				json_dot_text(parsed, 'pull_request.user.login'),
+			])
+			external_id = first_non_empty_text([
+				json_dot_text(parsed, 'comment.id'),
+				json_dot_text(parsed, 'issue.number'),
+				json_dot_text(parsed, 'pull_request.number'),
+				json_dot_text(parsed, 'check_run.id'),
+				json_dot_text(parsed, 'workflow_run.id'),
+				json_dot_text(parsed, 'after'),
+				json_dot_text(parsed, 'number'),
+			])
+			external_url = first_non_empty_text([
+				json_dot_text(parsed, 'comment.html_url'),
+				json_dot_text(parsed, 'issue.html_url'),
+				json_dot_text(parsed, 'pull_request.html_url'),
+				json_dot_text(parsed, 'check_run.html_url'),
+				json_dot_text(parsed, 'workflow_run.html_url'),
+				json_dot_text(parsed, 'compare'),
+				json_dot_text(parsed, 'head_commit.url'),
+				json_dot_text(parsed, 'repository.html_url'),
+			])
+			title = first_non_empty_text([
+				json_dot_text(parsed, 'issue.title'),
+				json_dot_text(parsed, 'pull_request.title'),
+				json_dot_text(parsed, 'check_run.name'),
+				json_dot_text(parsed, 'workflow_run.name'),
+				first_line_truncated(json_dot_text(parsed, 'head_commit.message'), 140),
+				json_dot_text(parsed, 'title'),
+			])
+			description = first_non_empty_text([
+				json_dot_text(parsed, 'comment.body'),
+				json_dot_text(parsed, 'issue.body'),
+				json_dot_text(parsed, 'pull_request.body'),
+				json_dot_text(parsed, 'check_run.output.summary'),
+				json_dot_text(parsed, 'check_run.conclusion'),
+				json_dot_text(parsed, 'workflow_run.conclusion'),
+				json_dot_text(parsed, 'head_commit.message'),
+			])
+		}
+		'linear' {
+			if eff_event.len == 0 {
+				eff_event = first_non_empty_text([json_dot_text(parsed, 'type'), 'Issue'])
+			}
+			project_key = first_non_empty_text([
+				json_dot_text(parsed, 'data.team.key'),
+				json_dot_text(parsed, 'data.project.name'),
+			])
+			actor = first_non_empty_text([
+				json_dot_text(parsed, 'actor.name'),
+				json_dot_text(parsed, 'actor.email'),
+				json_dot_text(parsed, 'data.creator.name'),
+				json_dot_text(parsed, 'data.user.name'),
+				json_dot_text(parsed, 'actor.id'),
+			])
+			external_id = first_non_empty_text([
+				json_dot_text(parsed, 'data.identifier'),
+				json_dot_text(parsed, 'data.id'),
+				json_dot_text(parsed, 'webhookId'),
+			])
+			external_url = first_non_empty_text([
+				json_dot_text(parsed, 'data.url'),
+				json_dot_text(parsed, 'url'),
+			])
+			title = first_non_empty_text([
+				json_dot_text(parsed, 'data.title'),
+				json_dot_text(parsed, 'data.issue.title'),
+				json_dot_text(parsed, 'title'),
+			])
+			description = first_non_empty_text([
+				json_dot_text(parsed, 'data.description'),
+				json_dot_text(parsed, 'data.body'),
+				json_dot_text(parsed, 'description'),
+			])
+		}
+		'slack' {
+			if eff_event.len == 0 {
+				eff_event = first_non_empty_text([
+					json_dot_text(parsed, 'event.type'),
+					json_dot_text(parsed, 'type'),
+					'message',
+				])
+			}
+			actor = first_non_empty_text([
+				json_dot_text(parsed, 'event.user'),
+				json_dot_text(parsed, 'user_name'),
+				json_dot_text(parsed, 'user.username'),
+				json_dot_text(parsed, 'user.id'),
+				json_dot_text(parsed, 'user_id'),
+			])
+			external_id = first_non_empty_text([
+				json_dot_text(parsed, 'event_id'),
+				json_dot_text(parsed, 'event.ts'),
+				json_dot_text(parsed, 'trigger_id'),
+				json_dot_text(parsed, 'ts'),
+			])
+			external_url = first_non_empty_text([
+				json_dot_text(parsed, 'event.permalink'),
+				json_dot_text(parsed, 'response_url'),
+			])
+			project_key = first_non_empty_text([
+				json_dot_text(parsed, 'event.channel'),
+				json_dot_text(parsed, 'channel_id'),
+				json_dot_text(parsed, 'team_id'),
+			])
+			description = first_non_empty_text([
+				json_dot_text(parsed, 'event.text'),
+				json_dot_text(parsed, 'text'),
+			])
+			title = first_non_empty_text([
+				json_dot_text(parsed, 'title'),
+				first_line_truncated(description, 140),
+			])
+		}
+		else {
+			if eff_event.len == 0 {
+				eff_event = first_non_empty_text([
+					json_dot_text(parsed, 'event'),
+					json_dot_text(parsed, 'type'),
+					'webhook',
+				])
+			}
+			actor = first_non_empty_text([
+				json_dot_text(parsed, 'actor'),
+				json_dot_text(parsed, 'sender.login'),
+				json_dot_text(parsed, 'sender'),
+			])
+			external_id = first_non_empty_text([
+				json_dot_text(parsed, 'external_id'),
+				json_dot_text(parsed, 'id'),
+			])
+			external_url = first_non_empty_text([
+				json_dot_text(parsed, 'external_url'),
+				json_dot_text(parsed, 'url'),
+				json_dot_text(parsed, 'html_url'),
+			])
+			title = first_non_empty_text([
+				json_dot_text(parsed, 'title'),
+				json_dot_text(parsed, 'summary'),
+				json_dot_text(parsed, 'name'),
+			])
+			description = first_non_empty_text([
+				json_dot_text(parsed, 'description'),
+				json_dot_text(parsed, 'body'),
+				json_dot_text(parsed, 'message'),
+			])
+		}
+	}
+
+	if title.len == 0 {
+		prefix := if action.len > 0 { '${eff_event}.${action}' } else { eff_event }
+		title = if external_id.len > 0 {
+			'${clean_source} ${prefix} (${external_id})'
+		} else {
+			'${clean_source} ${prefix}'
+		}
+	}
+	if description.len == 0 {
+		description = raw_summary
+	}
+
+	return NormalizedWebhookEvent{
+		source:       clean_source
+		event_type:   eff_event
+		action:       action
+		title:        truncate_utf8_bytes(title, 256)
+		description:  truncate_utf8_bytes(description, max_autopilot_payload_summary_bytes)
+		actor:        truncate_utf8_bytes(actor, 160)
+		external_url: truncate_utf8_bytes(external_url, 512)
+		external_id:  truncate_utf8_bytes(external_id, 160)
+		repository:   truncate_utf8_bytes(repository, 200)
+		project_key:  truncate_utf8_bytes(project_key, 160)
+		raw_summary:  raw_summary
+	}
 }
 
 fn escape_autopilot_payload_tag(text string) string {
@@ -711,7 +1199,7 @@ fn build_autopilot_framed_prompt(def AutopilotDefinition, trigger_source string,
 	return prompt, summary
 }
 
-const autopilot_definition_select_cols = 'id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason'
+const autopilot_definition_select_cols = 'id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason, webhook_source, webhook_signing_secret, permission_mode'
 const autopilot_run_select_cols = 'id, autopilot_id, trigger_source, status, payload_summary, created_issue_id, session_id, started_at, finished_at, raw_payload'
 
 fn (mut store Store) ensure_autopilot_tables_unlocked() ! {
@@ -722,7 +1210,7 @@ fn (mut store Store) ensure_autopilot_tables_unlocked() ! {
 		trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('cron', 'webhook', 'ci_failure', 'pr_comment', 'git', 'manual')),
 		cron_expr TEXT NOT NULL DEFAULT '',
 		webhook_secret_hash TEXT NOT NULL DEFAULT '',
-		mode TEXT NOT NULL DEFAULT 'run_only' CHECK (mode IN ('create_issue', 'run_only')),
+		mode TEXT NOT NULL DEFAULT 'run_only' CHECK (mode IN ('create_issue', 'run_only', 'spawn_session')),
 		prompt TEXT NOT NULL,
 		preset_id TEXT NOT NULL DEFAULT '',
 		max_runs_per_hour INTEGER NOT NULL DEFAULT 12,
@@ -734,7 +1222,10 @@ fn (mut store Store) ensure_autopilot_tables_unlocked() ! {
 		triggers_json TEXT NOT NULL DEFAULT '[]',
 		webhook_filters_json TEXT NOT NULL DEFAULT '{}',
 		consecutive_failures INTEGER NOT NULL DEFAULT 0,
-		auto_paused_reason TEXT NOT NULL DEFAULT ''
+		auto_paused_reason TEXT NOT NULL DEFAULT '',
+		webhook_source TEXT NOT NULL DEFAULT 'veasel',
+		webhook_signing_secret TEXT NOT NULL DEFAULT '',
+		permission_mode TEXT NOT NULL DEFAULT 'ask'
 	)")!
 	def_cols := store.db.exec('PRAGMA table_info(autopilot_definitions)') or { []sqlite.Row{} }
 	mut has_def_col := map[string]bool{}
@@ -755,6 +1246,15 @@ fn (mut store Store) ensure_autopilot_tables_unlocked() ! {
 	}
 	if !has_def_col['auto_paused_reason'] {
 		store.db.exec("ALTER TABLE autopilot_definitions ADD COLUMN auto_paused_reason TEXT NOT NULL DEFAULT ''")!
+	}
+	if !has_def_col['webhook_source'] {
+		store.db.exec("ALTER TABLE autopilot_definitions ADD COLUMN webhook_source TEXT NOT NULL DEFAULT 'veasel'")!
+	}
+	if !has_def_col['webhook_signing_secret'] {
+		store.db.exec("ALTER TABLE autopilot_definitions ADD COLUMN webhook_signing_secret TEXT NOT NULL DEFAULT ''")!
+	}
+	if !has_def_col['permission_mode'] {
+		store.db.exec("ALTER TABLE autopilot_definitions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask'")!
 	}
 	store.db.exec('CREATE INDEX IF NOT EXISTS autopilot_definitions_project_idx ON autopilot_definitions (project_id, enabled, updated_at DESC)')!
 	store.db.exec('CREATE INDEX IF NOT EXISTS autopilot_definitions_trigger_idx ON autopilot_definitions (trigger_kind, enabled)')!
@@ -802,7 +1302,8 @@ fn (mut store Store) ensure_autopilot_tables_unlocked() ! {
 	def_schema_rows := store.db.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'autopilot_definitions'") or {
 		[]sqlite.Row{}
 	}
-	if def_schema_rows.len == 1 && !def_schema_rows[0].val(0).contains("'manual'") {
+	if def_schema_rows.len == 1 && (!def_schema_rows[0].val(0).contains("'manual'")
+		|| !def_schema_rows[0].val(0).contains("'spawn_session'")) {
 		store.db.exec('ALTER TABLE autopilot_definitions RENAME TO autopilot_definitions_legacy')!
 		store.db.exec("CREATE TABLE autopilot_definitions (
 			id TEXT PRIMARY KEY NOT NULL,
@@ -811,7 +1312,7 @@ fn (mut store Store) ensure_autopilot_tables_unlocked() ! {
 			trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('cron', 'webhook', 'ci_failure', 'pr_comment', 'git', 'manual')),
 			cron_expr TEXT NOT NULL DEFAULT '',
 			webhook_secret_hash TEXT NOT NULL DEFAULT '',
-			mode TEXT NOT NULL DEFAULT 'run_only' CHECK (mode IN ('create_issue', 'run_only')),
+			mode TEXT NOT NULL DEFAULT 'run_only' CHECK (mode IN ('create_issue', 'run_only', 'spawn_session')),
 			prompt TEXT NOT NULL,
 			preset_id TEXT NOT NULL DEFAULT '',
 			max_runs_per_hour INTEGER NOT NULL DEFAULT 12,
@@ -823,9 +1324,12 @@ fn (mut store Store) ensure_autopilot_tables_unlocked() ! {
 			triggers_json TEXT NOT NULL DEFAULT '[]',
 			webhook_filters_json TEXT NOT NULL DEFAULT '{}',
 			consecutive_failures INTEGER NOT NULL DEFAULT 0,
-			auto_paused_reason TEXT NOT NULL DEFAULT ''
+			auto_paused_reason TEXT NOT NULL DEFAULT '',
+			webhook_source TEXT NOT NULL DEFAULT 'veasel',
+			webhook_signing_secret TEXT NOT NULL DEFAULT '',
+			permission_mode TEXT NOT NULL DEFAULT 'ask'
 		)")!
-		store.db.exec('INSERT INTO autopilot_definitions (id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason) SELECT id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason FROM autopilot_definitions_legacy')!
+		store.db.exec('INSERT INTO autopilot_definitions (id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason, webhook_source, webhook_signing_secret, permission_mode) SELECT id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason, webhook_source, webhook_signing_secret, permission_mode FROM autopilot_definitions_legacy')!
 		store.db.exec('DROP TABLE autopilot_definitions_legacy')!
 		store.db.exec('CREATE INDEX IF NOT EXISTS autopilot_definitions_project_idx ON autopilot_definitions (project_id, enabled, updated_at DESC)')!
 		store.db.exec('CREATE INDEX IF NOT EXISTS autopilot_definitions_trigger_idx ON autopilot_definitions (trigger_kind, enabled)')!
@@ -838,31 +1342,37 @@ fn autopilot_definition_from_row(row sqlite.Row) AutopilotDefinition {
 	tz := if row.val(14).len > 0 { row.val(14) } else { 'UTC' }
 	t_json := if row.val(15).len > 0 { row.val(15) } else { '[]' }
 	wf_json := if row.val(16).len > 0 { row.val(16) } else { '{}' }
+	src := if row.val(19).len > 0 { row.val(19) } else { 'veasel' }
+	signing_secret := row.val(20)
+	perm := if row.val(21).len > 0 && row.val(21) != 'bypass' { row.val(21) } else { 'ask' }
 	triggers := json2.decode[[]AutopilotTriggerSpec](t_json) or { []AutopilotTriggerSpec{} }
 	wf := json2.decode[AutopilotWebhookFilter](wf_json) or { AutopilotWebhookFilter{} }
 	return AutopilotDefinition{
-		id:                   row.val(0)
-		project_id:           row.val(1)
-		name:                 row.val(2)
-		trigger_kind:         row.val(3)
-		cron_expr:            row.val(4)
-		webhook_secret_hash:  secret_hash
-		has_webhook_secret:   secret_hash.len > 0
-		mode:                 row.val(6)
-		prompt:               row.val(7)
-		preset_id:            row.val(8)
-		max_runs_per_hour:    row.val(9).int()
-		enabled:              row.val(10).int() != 0
-		last_triggered_at:    row.val(11)
-		created_at:           row.val(12)
-		updated_at:           row.val(13)
-		timezone:             tz
-		triggers_json:        t_json
-		triggers:             triggers
-		webhook_filters_json: wf_json
-		webhook_filters:      wf
-		consecutive_failures: row.val(17).int()
-		auto_paused_reason:   row.val(18)
+		id:                     row.val(0)
+		project_id:             row.val(1)
+		name:                   row.val(2)
+		trigger_kind:           row.val(3)
+		cron_expr:              row.val(4)
+		source:                 src
+		webhook_secret_hash:    secret_hash
+		webhook_signing_secret: signing_secret
+		has_webhook_secret:     secret_hash.len > 0 || signing_secret.len > 0
+		mode:                   row.val(6)
+		permission_mode:        perm
+		prompt:                 row.val(7)
+		preset_id:              row.val(8)
+		max_runs_per_hour:      row.val(9).int()
+		enabled:                row.val(10).int() != 0
+		last_triggered_at:      row.val(11)
+		created_at:             row.val(12)
+		updated_at:             row.val(13)
+		timezone:               tz
+		triggers_json:          t_json
+		triggers:               triggers
+		webhook_filters_json:   wf_json
+		webhook_filters:        wf
+		consecutive_failures:   row.val(17).int()
+		auto_paused_reason:     row.val(18)
 	}
 }
 
@@ -901,6 +1411,31 @@ fn validate_autopilot_fields(name string, trigger_kind string, cron_expr string,
 	}
 }
 
+fn normalize_autopilot_webhook_source(raw string) !string {
+	clean := raw.trim_space().to_lower()
+	if clean.len == 0 {
+		return 'veasel'
+	}
+	if clean !in valid_autopilot_webhook_sources {
+		return error('source must be one of: ${valid_autopilot_webhook_sources.join(', ')}')
+	}
+	return clean
+}
+
+fn normalize_autopilot_permission_mode(raw string) !string {
+	clean := raw.trim_space().to_lower()
+	if clean.len == 0 {
+		return 'ask'
+	}
+	if clean == 'bypass' {
+		return error('autopilot permission_mode cannot be bypass')
+	}
+	if clean !in ['ask', 'plan', 'accept-edits'] {
+		return error('permission_mode must be ask, plan, or accept-edits')
+	}
+	return clean
+}
+
 fn decode_autopilot_create_input(raw string) !AutopilotCreateInput {
 	if raw.trim_space().len == 0 {
 		return error('request body is required')
@@ -935,8 +1470,10 @@ fn decode_autopilot_create_input(raw string) !AutopilotCreateInput {
 		timezone:          json_any_string(obj, 'timezone')
 		triggers:          triggers
 		webhook_filters:   webhook_filters
+		source:            json_any_string(obj, 'source')
 		webhook_secret:    json_any_string(obj, 'webhook_secret')
 		mode:              json_any_string(obj, 'mode')
+		permission_mode:   json_any_string(obj, 'permission_mode')
 		prompt:            json_any_string(obj, 'prompt')
 		preset_id:         json_any_string(obj, 'preset_id')
 		max_runs_per_hour: max_runs
@@ -1006,6 +1543,13 @@ fn decode_autopilot_update_input(raw string) !AutopilotUpdateInput {
 			webhook_filters:     decoded_wf
 		}
 	}
+	if v := obj['source'] {
+		out = AutopilotUpdateInput{
+			...out
+			has_source: true
+			source:     v.str()
+		}
+	}
 	if v := obj['webhook_secret'] {
 		out = AutopilotUpdateInput{
 			...out
@@ -1018,6 +1562,13 @@ fn decode_autopilot_update_input(raw string) !AutopilotUpdateInput {
 			...out
 			has_mode: true
 			mode:     v.str()
+		}
+	}
+	if v := obj['permission_mode'] {
+		out = AutopilotUpdateInput{
+			...out
+			has_permission_mode: true
+			permission_mode:     v.str()
 		}
 	}
 	if v := obj['prompt'] {
@@ -1059,11 +1610,13 @@ pub fn (mut store Store) create_autopilot(input AutopilotCreateInput) !(Autopilo
 	timezone := normalize_autopilot_timezone(input.timezone)!
 	triggers := validate_autopilot_triggers(input.triggers)!
 	webhook_filters := validate_autopilot_webhook_filter(input.webhook_filters)!
+	source := normalize_autopilot_webhook_source(input.source)!
 	mode := if input.mode.trim_space().len > 0 {
 		input.mode.trim_space().to_lower()
 	} else {
 		'run_only'
 	}
+	permission_mode := normalize_autopilot_permission_mode(input.permission_mode)!
 	prompt := input.prompt.trim_space()
 	preset_id := input.preset_id.trim_space()
 	max_runs := clamp_autopilot_max_runs_per_hour(input.max_runs_per_hour)
@@ -1071,10 +1624,24 @@ pub fn (mut store Store) create_autopilot(input AutopilotCreateInput) !(Autopilo
 
 	has_webhook_trigger := trigger_kind == 'webhook' || triggers.any(it.kind == 'webhook')
 	mut secret_hash := ''
+	mut signing_secret := ''
 	mut signing_key := ''
-	if has_webhook_trigger || input.webhook_secret.trim_space().len > 0 {
-		secret_hash = derive_autopilot_webhook_secret_hash(input.webhook_secret)!
-		signing_key = secret_hash
+	trimmed_secret := input.webhook_secret.trim_space()
+	if has_webhook_trigger || trimmed_secret.len > 0 {
+		if trimmed_secret.len > 0 {
+			secret_hash = derive_autopilot_webhook_secret_hash(trimmed_secret)!
+			signing_secret = trimmed_secret
+			signing_key = if source == 'veasel' { secret_hash } else { trimmed_secret }
+		} else if source != 'veasel' {
+			random_bytes := rand.bytes(24) or { return error('failed to generate webhook secret') }
+			raw_secret := 'whsec_' + hex.encode(random_bytes)
+			secret_hash = derive_autopilot_webhook_secret_hash(raw_secret)!
+			signing_secret = raw_secret
+			signing_key = raw_secret
+		} else {
+			secret_hash = derive_autopilot_webhook_secret_hash('')!
+			signing_key = secret_hash
+		}
 	}
 
 	id := uuid.new_v4().str()
@@ -1086,9 +1653,10 @@ pub fn (mut store Store) create_autopilot(input AutopilotCreateInput) !(Autopilo
 	store.mu.lock()
 	defer { store.mu.unlock() }
 	store.ensure_autopilot_tables_unlocked()!
-	_ = store.db.exec_param_many('INSERT INTO autopilot_definitions (id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+	_ = store.db.exec_param_many('INSERT INTO autopilot_definitions (id, project_id, name, trigger_kind, cron_expr, webhook_secret_hash, mode, prompt, preset_id, max_runs_per_hour, enabled, last_triggered_at, created_at, updated_at, timezone, triggers_json, webhook_filters_json, consecutive_failures, auto_paused_reason, webhook_source, webhook_signing_secret, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
 		[id, project_id, name, trigger_kind, cron_expr, secret_hash, mode, prompt, preset_id,
-			max_runs.str(), enabled_int, '', now, now, timezone, triggers_json, wf_json, ''])!
+			max_runs.str(), enabled_int, '', now, now, timezone, triggers_json, wf_json, '', source,
+			signing_secret, permission_mode])!
 	rows := store.db.exec_param('SELECT ${autopilot_definition_select_cols} FROM autopilot_definitions WHERE id = ?',
 		id)!
 	if rows.len != 1 {
@@ -1192,10 +1760,20 @@ pub fn (mut store Store) update_autopilot(id string, input AutopilotUpdateInput)
 	} else {
 		existing.webhook_filters
 	}
+	source := if input.has_source {
+		normalize_autopilot_webhook_source(input.source)!
+	} else {
+		existing.source
+	}
 	mode := if input.has_mode {
 		input.mode.trim_space().to_lower()
 	} else {
 		existing.mode
+	}
+	permission_mode := if input.has_permission_mode {
+		normalize_autopilot_permission_mode(input.permission_mode)!
+	} else {
+		existing.permission_mode
 	}
 	prompt := if input.has_prompt { input.prompt.trim_space() } else { existing.prompt }
 	preset_id := if input.has_preset_id { input.preset_id.trim_space() } else { existing.preset_id }
@@ -1220,16 +1798,29 @@ pub fn (mut store Store) update_autopilot(id string, input AutopilotUpdateInput)
 
 	has_webhook_trigger := trigger_kind == 'webhook' || triggers.any(it.kind == 'webhook')
 	mut secret_hash := existing.webhook_secret_hash
+	mut signing_secret := existing.webhook_signing_secret
 	mut rotated_signing_key := ''
 	if input.has_webhook_secret {
-		if input.webhook_secret.trim_space().len > 0 {
-			secret_hash = derive_autopilot_webhook_secret_hash(input.webhook_secret)!
-			rotated_signing_key = secret_hash
+		trimmed_wh := input.webhook_secret.trim_space()
+		if trimmed_wh.len > 0 {
+			secret_hash = derive_autopilot_webhook_secret_hash(trimmed_wh)!
+			signing_secret = trimmed_wh
+			rotated_signing_key = if source == 'veasel' { secret_hash } else { trimmed_wh }
 		} else if has_webhook_trigger {
-			secret_hash = derive_autopilot_webhook_secret_hash('')!
-			rotated_signing_key = secret_hash
+			if source != 'veasel' {
+				random_bytes := rand.bytes(24) or { return error('failed to generate webhook secret') }
+				raw_secret := 'whsec_' + hex.encode(random_bytes)
+				secret_hash = derive_autopilot_webhook_secret_hash(raw_secret)!
+				signing_secret = raw_secret
+				rotated_signing_key = raw_secret
+			} else {
+				secret_hash = derive_autopilot_webhook_secret_hash('')!
+				signing_secret = ''
+				rotated_signing_key = secret_hash
+			}
 		} else {
 			secret_hash = ''
+			signing_secret = ''
 		}
 	} else if has_webhook_trigger && secret_hash.len == 0 {
 		secret_hash = derive_autopilot_webhook_secret_hash('')!
@@ -1240,10 +1831,10 @@ pub fn (mut store Store) update_autopilot(id string, input AutopilotUpdateInput)
 	now := time.utc().format_rfc3339()
 	triggers_json := json2.encode(triggers)
 	wf_json := json2.encode(webhook_filters)
-	_ = store.db.exec_param_many('UPDATE autopilot_definitions SET project_id = ?, name = ?, trigger_kind = ?, cron_expr = ?, webhook_secret_hash = ?, mode = ?, prompt = ?, preset_id = ?, max_runs_per_hour = ?, enabled = ?, timezone = ?, triggers_json = ?, webhook_filters_json = ?, consecutive_failures = ?, auto_paused_reason = ?, updated_at = ? WHERE id = ?',
+	_ = store.db.exec_param_many('UPDATE autopilot_definitions SET project_id = ?, name = ?, trigger_kind = ?, cron_expr = ?, webhook_secret_hash = ?, mode = ?, prompt = ?, preset_id = ?, max_runs_per_hour = ?, enabled = ?, timezone = ?, triggers_json = ?, webhook_filters_json = ?, consecutive_failures = ?, auto_paused_reason = ?, webhook_source = ?, webhook_signing_secret = ?, permission_mode = ?, updated_at = ? WHERE id = ?',
 		[project_id, name, trigger_kind, cron_expr, secret_hash, mode, prompt, preset_id,
 			max_runs.str(), enabled_int, timezone, triggers_json, wf_json, consecutive_failures.str(),
-			auto_paused_reason, now, clean_id])!
+			auto_paused_reason, source, signing_secret, permission_mode, now, clean_id])!
 	updated := store.get_autopilot_unlocked(clean_id)!
 	return updated, rotated_signing_key
 }
@@ -1263,8 +1854,8 @@ pub fn (mut store Store) rotate_autopilot_webhook_secret(id string) !AutopilotRo
 	raw_secret := 'whsec_' + hex.encode(random_bytes)
 	secret_hash := derive_autopilot_webhook_secret_hash(raw_secret)!
 	now := time.utc().format_rfc3339()
-	_ = store.db.exec_param_many('UPDATE autopilot_definitions SET webhook_secret_hash = ?, updated_at = ? WHERE id = ?',
-		[secret_hash, now, clean_id])!
+	_ = store.db.exec_param_many('UPDATE autopilot_definitions SET webhook_secret_hash = ?, webhook_signing_secret = ?, updated_at = ? WHERE id = ?',
+		[secret_hash, raw_secret, now, clean_id])!
 	preview := raw_secret[..10] + '...' + raw_secret[raw_secret.len - 4..]
 	return AutopilotRotateSecretResponse{
 		ok:                  true
@@ -1467,7 +2058,110 @@ fn (mut store Store) finish_autopilot_run(run_id string, status string) !Autopil
 	return updated_run
 }
 
+fn build_autopilot_issue_payload(def AutopilotDefinition, issue_id string, norm NormalizedWebhookEvent, payload_summary string) AutopilotIssuePayload {
+	title := if norm.title.trim_space().len > 0 {
+		truncate_utf8_bytes(norm.title.trim_space(), 200)
+	} else {
+		truncate_utf8_bytes(def.name, 200)
+	}
+	mut body_parts := []string{}
+	if norm.description.trim_space().len > 0 {
+		body_parts << norm.description.trim_space()
+	} else if payload_summary.trim_space().len > 0 {
+		body_parts << payload_summary.trim_space()
+	}
+	mut meta := []string{}
+	meta << 'source: ${norm.source}'
+	if norm.event_type.len > 0 {
+		meta << 'event: ${norm.event_type}'
+	}
+	if norm.actor.len > 0 {
+		meta << 'actor: ${norm.actor}'
+	}
+	if norm.external_id.len > 0 {
+		meta << 'external_id: ${norm.external_id}'
+	}
+	if norm.external_url.len > 0 {
+		meta << 'external_url: ${norm.external_url}'
+	}
+	if meta.len > 0 {
+		body_parts << '\n---\n' + meta.join('\n')
+	}
+	body := truncate_utf8_bytes(body_parts.join('\n'), max_board_body_len)
+	return AutopilotIssuePayload{
+		id:                 issue_id
+		project_id:         def.project_id
+		title:              title
+		body:               body
+		status:             'backlog'
+		priority:           'medium'
+		assignee_preset_id: def.preset_id
+		source:             norm.source
+		external_id:        norm.external_id
+		external_url:       norm.external_url
+		actor:              norm.actor
+		persisted_to_board: false
+	}
+}
+
+fn (mut store Store) insert_autopilot_board_issue(payload AutopilotIssuePayload) !AutopilotIssuePayload {
+	if payload.project_id.trim_space().len == 0 {
+		return payload
+	}
+	now := time.utc().format_rfc3339()
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	ensure_kanban_board_schema_unlocked(&store.db)!
+	store.db.exec_param_many('INSERT OR IGNORE INTO board_issues (id, project_id, title, body, status, priority, assignee_preset_id, linked_session_id, wakeup_at, wakeup_reason, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		[
+			payload.id,
+			payload.project_id,
+			payload.title,
+			payload.body,
+			payload.status,
+			payload.priority,
+			payload.assignee_preset_id,
+			'',
+			'',
+			'autopilot',
+			now,
+			now,
+		])!
+	return AutopilotIssuePayload{
+		...payload
+		persisted_to_board: true
+	}
+}
+
+fn (mut store Store) update_autopilot_run_session_id(run_id string, session_id string) {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	store.ensure_autopilot_tables_unlocked() or { return }
+	_ = store.db.exec_param_many('UPDATE autopilot_runs SET session_id = ? WHERE id = ?',
+		[session_id, run_id]) or { []sqlite.Row{} }
+}
+
+fn (mut store Store) resolve_autopilot_session_directory(project_id string) string {
+	clean_pid := project_id.trim_space()
+	if clean_pid.len > 0 {
+		if proj := store.get_universal_project(clean_pid) {
+			if proj.directories.len > 0 && proj.directories[0].trim_space().len > 0 {
+				return proj.directories[0].trim_space()
+			}
+			if proj.workspace.trim_space().len > 0 {
+				return proj.workspace.trim_space()
+			}
+		}
+	}
+	return '.'
+}
+
 fn (app &App) execute_autopilot_trigger(autopilot_id string, trigger_source string, raw_payload string, session_id string) !AutopilotTriggerResponse {
+	return app.execute_autopilot_trigger_with_event(autopilot_id, trigger_source, '', raw_payload,
+		session_id)
+}
+
+fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_source string, event_header string, raw_payload string, session_id string) !AutopilotTriggerResponse {
 	mut store := app.store
 	def_preview := store.get_autopilot(autopilot_id)!
 	framed_prompt, payload_summary := build_autopilot_framed_prompt(def_preview, trigger_source,
@@ -1483,18 +2177,61 @@ fn (app &App) execute_autopilot_trigger(autopilot_id string, trigger_source stri
 			rate_limited:  true
 		}
 	}
-	if clean_session.len > 0 {
-		dispatched, _ := app.dispatch_follow_up_prompt_to_session(clean_session, framed_prompt) or {
+
+	norm_event := normalize_inbound_webhook_event(updated_def.source, event_header, raw_payload)
+	mut issue_payload := ?AutopilotIssuePayload(none)
+	if updated_def.mode == 'create_issue' && run.created_issue_id.len > 0 {
+		draft := build_autopilot_issue_payload(updated_def, run.created_issue_id, norm_event,
+			payload_summary)
+		persisted := store.insert_autopilot_board_issue(draft) or { draft }
+		issue_payload = persisted
+	}
+
+	mut eff_session_id := clean_session
+	mut spawned_session_id := ''
+	// Enforce strict non-bypass posture: spawn_session defaults strictly to 'ask' and never 'bypass'.
+	mut eff_permission_mode := if updated_def.permission_mode.len > 0
+		&& updated_def.permission_mode != 'bypass' {
+		updated_def.permission_mode
+	} else {
+		'ask'
+	}
+	if updated_def.mode == 'spawn_session' && eff_session_id.len == 0 {
+		eff_permission_mode = 'ask'
+		dir := store.resolve_autopilot_session_directory(updated_def.project_id)
+		sess_title := truncate_utf8_bytes('${updated_def.name}: ${norm_event.title}', 160)
+		created_sess := store.create_session(SessionInput{
+			title:           sess_title
+			directory:       dir
+			permission_mode: 'ask'
+			confirm_bypass:  false
+			person_id:       updated_def.preset_id
+		})!
+		eff_session_id = created_sess.id
+		spawned_session_id = created_sess.id
+		store.update_autopilot_run_session_id(run.id, spawned_session_id)
+		run = AutopilotRun{
+			...run
+			session_id: spawned_session_id
+		}
+	}
+
+	if eff_session_id.len > 0 {
+		dispatched, _ := app.dispatch_follow_up_prompt_to_session(eff_session_id, framed_prompt) or {
 			false, ''
 		}
 		final_status := if dispatched { 'running' } else { 'succeeded' }
 		run = store.finish_autopilot_run(run.id, final_status) or { run }
 	}
 	return AutopilotTriggerResponse{
-		autopilot:     updated_def
-		run:           run
-		framed_prompt: framed_prompt
-		rate_limited:  false
+		autopilot:          updated_def
+		run:                run
+		framed_prompt:      framed_prompt
+		rate_limited:       false
+		normalized_event:   norm_event
+		issue_payload:      issue_payload
+		spawned_session_id: spawned_session_id
+		permission_mode:    eff_permission_mode
 	}
 }
 
@@ -1516,7 +2253,8 @@ fn (app &App) execute_autopilot_webhook(autopilot_id string, event_header string
 			filtered:      true
 		}
 	}
-	return app.execute_autopilot_trigger(autopilot_id, 'webhook', raw_payload, '')
+	return app.execute_autopilot_trigger_with_event(autopilot_id, 'webhook', event_header,
+		raw_payload, '')
 }
 
 fn (app &App) replay_autopilot_run(autopilot_id string, run_id string) !AutopilotTriggerResponse {

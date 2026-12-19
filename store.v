@@ -2410,9 +2410,14 @@ fn (mut store Store) notify_events_published() {
 }
 
 fn (mut store Store) publish_system_event(event_type string, data EventData) {
+	store.publish_scoped_system_event(event_type, '', data)
+}
+
+fn (mut store Store) publish_scoped_system_event(event_type string, session_id string, data EventData) {
 	if store.event_bus != unsafe { nil } {
 		store.event_bus.publish(Event{
 			type:       event_type
+			session_id: session_id
 			created_at: time.utc().format_rfc3339()
 			data:       data
 		})

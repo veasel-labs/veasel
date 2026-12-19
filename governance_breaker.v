@@ -2,11 +2,14 @@ module main
 
 import db.sqlite
 import json2
+import math
 import os
 import time
 import uuid
 
-pub const valid_budget_scope_kinds = ['global', 'project', 'preset', 'session']
+pub const valid_budget_scope_kinds = ['global', 'org', 'team', 'project', 'person', 'preset', 'session']
+pub const valid_budget_window_kinds = ['cumulative', 'calendar_month_utc', 'rolling_24h']
+pub const default_budget_warn_percent = 80
 pub const valid_breaker_actions = ['escalate_ask', 'pause', 'abort']
 pub const valid_breaker_event_actions = ['steer', 'escalate_ask', 'pause', 'abort']
 pub const valid_breaker_escalation_states = ['healthy', 'steering', 'constrained', 'paused']
@@ -14,15 +17,17 @@ pub const valid_breaker_escalation_states = ['healthy', 'steering', 'constrained
 pub struct BudgetPolicy {
 pub:
 	id                        string
-	scope_kind                string @[json: 'scope_kind']
-	scope_id                  string @[json: 'scope_id']
-	max_tokens                i64    @[json: 'max_tokens']
-	max_usd_cents             i64    @[json: 'max_usd_cents']
-	max_consecutive_errors    int    @[json: 'max_consecutive_errors']
-	max_identical_tool_calls  int    @[json: 'max_identical_tool_calls']
-	max_output_tokens_per_min i64    @[json: 'max_output_tokens_per_min']
-	no_progress_minutes       int    @[json: 'no_progress_minutes']
-	steer_first               bool   @[json: 'steer_first']
+	scope_kind                string                               @[json: 'scope_kind']
+	scope_id                  string                               @[json: 'scope_id']
+	max_tokens                i64                                  @[json: 'max_tokens']
+	max_usd_cents             i64                                  @[json: 'max_usd_cents']
+	max_consecutive_errors    int                                  @[json: 'max_consecutive_errors']
+	max_identical_tool_calls  int                                  @[json: 'max_identical_tool_calls']
+	max_output_tokens_per_min i64                                  @[json: 'max_output_tokens_per_min']
+	no_progress_minutes       int                                  @[json: 'no_progress_minutes']
+	steer_first               bool                                 @[json: 'steer_first']
+	window_kind               string = 'cumulative'                @[json: 'window_kind']
+	warn_percent              int    = default_budget_warn_percent @[json: 'warn_percent']
 	action_on_trip            string @[json: 'action_on_trip']
 	enabled                   bool
 	updated_at                string @[json: 'updated_at']
@@ -40,6 +45,8 @@ pub:
 	max_output_tokens_per_min i64    @[json: 'max_output_tokens_per_min'; omitempty]
 	no_progress_minutes       int    @[json: 'no_progress_minutes'; omitempty]
 	steer_first               ?bool  @[json: 'steer_first'; omitempty]
+	window_kind               string @[json: 'window_kind'; omitempty]
+	warn_percent              ?int   @[json: 'warn_percent'; omitempty]
 	action_on_trip            string @[json: 'action_on_trip'; omitempty]
 	enabled                   ?bool  @[omitempty]
 }
@@ -65,7 +72,10 @@ pub:
 pub struct CircuitBreakerState {
 pub:
 	session_id            string             @[json: 'session_id']
+	org_id                string             @[json: 'org_id']
+	team_id               string             @[json: 'team_id']
 	project_id            string             @[json: 'project_id']
+	person_id             string             @[json: 'person_id']
 	preset_id             string             @[json: 'preset_id']
 	tokens_used           i64                @[json: 'tokens_used']
 	usd_cents_used        i64                @[json: 'usd_cents_used']
@@ -83,15 +93,18 @@ pub:
 
 pub struct CircuitBreakerDecision {
 pub:
-	tripped          bool
-	reason           string
-	detail           string
-	action           string
-	policy_id        string             @[json: 'policy_id']
-	escalation_state string = 'healthy' @[json: 'escalation_state']
-	previous_state   string = 'healthy' @[json: 'previous_state']
-	steer_message    string             @[json: 'steer_message'; omitempty]
-	de_escalated     bool               @[json: 'de_escalated'; omitempty]
+	tripped           bool
+	reason            string
+	detail            string
+	action            string
+	policy_id         string             @[json: 'policy_id']
+	escalation_state  string = 'healthy' @[json: 'escalation_state']
+	previous_state    string = 'healthy' @[json: 'previous_state']
+	steer_message     string             @[json: 'steer_message'; omitempty]
+	de_escalated      bool               @[json: 'de_escalated'; omitempty]
+	soft_alert        bool               @[json: 'soft_alert'; omitempty]
+	soft_alert_reason string             @[json: 'soft_alert_reason'; omitempty]
+	soft_alert_detail string             @[json: 'soft_alert_detail'; omitempty]
 }
 
 pub struct GovernanceBudgetsResponse {
@@ -128,9 +141,48 @@ pub:
 fn normalize_budget_scope_kind(raw string) !string {
 	kind := raw.trim_space().to_lower()
 	if kind !in valid_budget_scope_kinds {
-		return error('scope_kind must be one of global, project, preset, session')
+		return error('scope_kind must be one of global, org, team, project, person, preset, session')
 	}
 	return kind
+}
+
+fn normalize_budget_window_kind(raw string) !string {
+	kind := raw.trim_space().to_lower()
+	if kind.len == 0 {
+		return 'cumulative'
+	}
+	if kind !in valid_budget_window_kinds {
+		return error('window_kind must be one of cumulative, calendar_month_utc, rolling_24h')
+	}
+	return kind
+}
+
+fn window_kind_tightness(raw string) int {
+	return match raw {
+		'rolling_24h' { 3 }
+		'calendar_month_utc' { 2 }
+		else { 1 }
+	}
+}
+
+pub fn budget_window_start_unix(window_kind string, now_unix i64) i64 {
+	ts := if now_unix > 0 { now_unix } else { time.utc().unix() }
+	return match window_kind.trim_space().to_lower() {
+		'rolling_24h' {
+			if ts > 86_400 {
+				ts - 86_400
+			} else {
+				i64(0)
+			}
+		}
+		'calendar_month_utc' {
+			t := time.unix(ts).as_utc()
+			t.unix() - i64(t.day - 1) * 86_400 - i64(t.hour) * 3_600 - i64(t.minute) * 60 - i64(t.second)
+		}
+		else {
+			i64(0)
+		}
+	}
 }
 
 fn normalize_breaker_action(raw string) !string {
@@ -225,6 +277,11 @@ fn validate_budget_policy_input(input BudgetPolicyInput) !BudgetPolicy {
 		return error('no_progress_minutes must be >= 0')
 	}
 	action := normalize_breaker_action(input.action_on_trip)!
+	window_kind := normalize_budget_window_kind(input.window_kind)!
+	warn_percent := input.warn_percent or { default_budget_warn_percent }
+	if warn_percent < 0 || warn_percent > 100 {
+		return error('warn_percent must be between 0 and 100')
+	}
 	enabled := input.enabled or { true }
 	steer_first := input.steer_first or { false }
 	return BudgetPolicy{
@@ -238,6 +295,8 @@ fn validate_budget_policy_input(input BudgetPolicyInput) !BudgetPolicy {
 		max_output_tokens_per_min: input.max_output_tokens_per_min
 		no_progress_minutes:       input.no_progress_minutes
 		steer_first:               steer_first
+		window_kind:               window_kind
+		warn_percent:              warn_percent
 		action_on_trip:            action
 		enabled:                   enabled
 		updated_at:                time.utc().format_rfc3339()
@@ -305,6 +364,8 @@ pub fn resolve_effective_budget_policy(policies []BudgetPolicy) BudgetPolicy {
 	mut max_output_tokens_per_min := i64(0)
 	mut no_progress_minutes := 0
 	mut steer_first := false
+	mut window_kind := 'cumulative'
+	mut warn_percent := 0
 	mut action_on_trip := 'escalate_ask'
 	mut max_severity := 0
 	mut updated_at := ''
@@ -327,6 +388,11 @@ pub fn resolve_effective_budget_policy(policies []BudgetPolicy) BudgetPolicy {
 			policy.max_output_tokens_per_min)
 		no_progress_minutes = narrow_positive_int(no_progress_minutes, policy.no_progress_minutes)
 		steer_first = steer_first || policy.steer_first
+		pol_window := normalize_budget_window_kind(policy.window_kind) or { 'cumulative' }
+		if window_kind_tightness(pol_window) > window_kind_tightness(window_kind) {
+			window_kind = pol_window
+		}
+		warn_percent = narrow_positive_int(warn_percent, policy.warn_percent)
 		sev := breaker_action_severity(policy.action_on_trip)
 		if sev > max_severity {
 			max_severity = sev
@@ -339,6 +405,8 @@ pub fn resolve_effective_budget_policy(policies []BudgetPolicy) BudgetPolicy {
 	if !any_enabled {
 		return BudgetPolicy{
 			scope_kind:     'global'
+			window_kind:    'cumulative'
+			warn_percent:   default_budget_warn_percent
 			action_on_trip: 'escalate_ask'
 			enabled:        false
 		}
@@ -354,6 +422,8 @@ pub fn resolve_effective_budget_policy(policies []BudgetPolicy) BudgetPolicy {
 		max_output_tokens_per_min: max_output_tokens_per_min
 		no_progress_minutes:       no_progress_minutes
 		steer_first:               steer_first
+		window_kind:               window_kind
+		warn_percent:              warn_percent
 		action_on_trip:            action_on_trip
 		enabled:                   true
 		updated_at:                updated_at
@@ -440,6 +510,33 @@ fn detect_breaker_signal(state CircuitBreakerState, policy BudgetPolicy) (bool, 
 	return false, '', '', ''
 }
 
+fn detect_budget_soft_warning(state CircuitBreakerState, policy BudgetPolicy) (bool, string, string) {
+	if !policy.enabled || policy.warn_percent <= 0 || policy.warn_percent > 100 {
+		return false, '', ''
+	}
+	if policy.max_tokens > 0 && state.tokens_used > 0 && state.tokens_used <= policy.max_tokens {
+		if f64(state.tokens_used) * 100.0 >= f64(policy.max_tokens) * f64(policy.warn_percent) {
+			pct := int(f64(state.tokens_used) * 100.0 / f64(policy.max_tokens))
+			return true, 'token_budget_soft_warning', 'Token budget at ${pct}%: used ${state.tokens_used}/${policy.max_tokens} tokens (warn threshold ${policy.warn_percent}%)'
+		}
+	}
+	if policy.max_usd_cents > 0 && state.usd_cents_used > 0
+		&& state.usd_cents_used <= policy.max_usd_cents {
+		if f64(state.usd_cents_used) * 100.0 >= f64(policy.max_usd_cents) * f64(policy.warn_percent) {
+			pct := int(f64(state.usd_cents_used) * 100.0 / f64(policy.max_usd_cents))
+			return true, 'usd_budget_soft_warning', 'USD budget at ${pct}%: spent ${state.usd_cents_used}/${policy.max_usd_cents} cents (warn threshold ${policy.warn_percent}%)'
+		}
+	}
+	return false, '', ''
+}
+
+// is_budget_soft_warning returns true when token or USD usage has reached
+// policy.warn_percent without yet exceeding the hard ceiling.
+pub fn is_budget_soft_warning(state CircuitBreakerState, policy BudgetPolicy) bool {
+	warned, _, _ := detect_budget_soft_warning(state, policy)
+	return warned
+}
+
 // evaluate_circuit_breaker checks runtime counters against a BudgetPolicy:
 //   (a) token budget exceeded (tokens_used > max_tokens)
 //   (b) USD budget exceeded (usd_cents_used > max_usd_cents)
@@ -460,19 +557,27 @@ pub fn evaluate_circuit_breaker(state CircuitBreakerState, policy BudgetPolicy) 
 	action := normalize_breaker_action(policy.action_on_trip) or { 'escalate_ask' }
 	tripped, reason, detail, steer_hint := detect_breaker_signal(state, policy)
 	if !tripped {
+		soft_warned, soft_reason, soft_detail := detect_budget_soft_warning(state, policy)
 		if policy.steer_first {
 			next_state, de_esc := de_escalate_breaker_state(prev, state.productive_progress)
 			return CircuitBreakerDecision{
-				tripped:          false
-				policy_id:        policy.id
-				escalation_state: next_state
-				previous_state:   prev
-				de_escalated:     de_esc
+				tripped:           false
+				policy_id:         policy.id
+				escalation_state:  next_state
+				previous_state:    prev
+				de_escalated:      de_esc
+				soft_alert:        soft_warned
+				soft_alert_reason: soft_reason
+				soft_alert_detail: soft_detail
 			}
 		}
 		return CircuitBreakerDecision{
-			escalation_state: 'healthy'
-			previous_state:   prev
+			policy_id:         policy.id
+			escalation_state:  'healthy'
+			previous_state:    prev
+			soft_alert:        soft_warned
+			soft_alert_reason: soft_reason
+			soft_alert_detail: soft_detail
 		}
 	}
 	if !policy.steer_first {
@@ -510,7 +615,7 @@ pub fn evaluate_circuit_breaker(state CircuitBreakerState, policy BudgetPolicy) 
 fn ensure_governance_breaker_tables_locked(mut db sqlite.DB) ! {
 	db.exec("CREATE TABLE IF NOT EXISTS budget_policies (
 		id TEXT PRIMARY KEY,
-		scope_kind TEXT NOT NULL CHECK (scope_kind IN ('global', 'project', 'preset', 'session')),
+		scope_kind TEXT NOT NULL CHECK (scope_kind IN ('global', 'org', 'team', 'project', 'person', 'preset', 'session')),
 		scope_id TEXT NOT NULL DEFAULT '',
 		max_tokens INTEGER NOT NULL DEFAULT 0,
 		max_usd_cents INTEGER NOT NULL DEFAULT 0,
@@ -522,11 +627,55 @@ fn ensure_governance_breaker_tables_locked(mut db sqlite.DB) ! {
 		action_on_trip TEXT NOT NULL DEFAULT 'escalate_ask' CHECK (action_on_trip IN ('escalate_ask', 'pause', 'abort')),
 		enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
 		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		window_kind TEXT NOT NULL DEFAULT 'cumulative' CHECK (window_kind IN ('cumulative', 'calendar_month_utc', 'rolling_24h')),
+		warn_percent INTEGER NOT NULL DEFAULT 80 CHECK (warn_percent >= 0 AND warn_percent <= 100),
 		UNIQUE (scope_kind, scope_id)
 	)")!
 	add_column_if_missing(&db, 'budget_policies', 'max_output_tokens_per_min', 'INTEGER NOT NULL DEFAULT 0')!
 	add_column_if_missing(&db, 'budget_policies', 'no_progress_minutes', 'INTEGER NOT NULL DEFAULT 0')!
 	add_column_if_missing(&db, 'budget_policies', 'steer_first', 'INTEGER NOT NULL DEFAULT 0')!
+	add_column_if_missing(&db, 'budget_policies', 'window_kind', "TEXT NOT NULL DEFAULT 'cumulative'")!
+	add_column_if_missing(&db, 'budget_policies', 'warn_percent', 'INTEGER NOT NULL DEFAULT 80')!
+	bp_schema_rows := db.exec_param("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+		'budget_policies') or { []sqlite.Row{} }
+	if bp_schema_rows.len > 0 && (!bp_schema_rows[0].val(0).contains("'org'")
+		|| !bp_schema_rows[0].val(0).contains("'rolling_24h'")) {
+		db.begin()!
+		db.exec("CREATE TABLE budget_policies_v2 (
+			id TEXT PRIMARY KEY,
+			scope_kind TEXT NOT NULL CHECK (scope_kind IN ('global', 'org', 'team', 'project', 'person', 'preset', 'session')),
+			scope_id TEXT NOT NULL DEFAULT '',
+			max_tokens INTEGER NOT NULL DEFAULT 0,
+			max_usd_cents INTEGER NOT NULL DEFAULT 0,
+			max_consecutive_errors INTEGER NOT NULL DEFAULT 0,
+			max_identical_tool_calls INTEGER NOT NULL DEFAULT 0,
+			max_output_tokens_per_min INTEGER NOT NULL DEFAULT 0,
+			no_progress_minutes INTEGER NOT NULL DEFAULT 0,
+			steer_first INTEGER NOT NULL DEFAULT 0 CHECK (steer_first IN (0, 1)),
+			action_on_trip TEXT NOT NULL DEFAULT 'escalate_ask' CHECK (action_on_trip IN ('escalate_ask', 'pause', 'abort')),
+			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+			updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			window_kind TEXT NOT NULL DEFAULT 'cumulative' CHECK (window_kind IN ('cumulative', 'calendar_month_utc', 'rolling_24h')),
+			warn_percent INTEGER NOT NULL DEFAULT 80 CHECK (warn_percent >= 0 AND warn_percent <= 100),
+			UNIQUE (scope_kind, scope_id)
+		)") or {
+			db.rollback() or {}
+			return err
+		}
+		db.exec('INSERT INTO budget_policies_v2 (id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at, window_kind, warn_percent) SELECT id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at, window_kind, warn_percent FROM budget_policies') or {
+			db.rollback() or {}
+			return err
+		}
+		db.exec('DROP TABLE budget_policies') or {
+			db.rollback() or {}
+			return err
+		}
+		db.exec('ALTER TABLE budget_policies_v2 RENAME TO budget_policies') or {
+			db.rollback() or {}
+			return err
+		}
+		db.commit()!
+	}
 	db.exec('CREATE INDEX IF NOT EXISTS budget_policies_scope ON budget_policies (scope_kind, scope_id)')!
 	db.exec("CREATE TABLE IF NOT EXISTS circuit_breaker_events (
 		id TEXT PRIMARY KEY,
@@ -575,6 +724,10 @@ fn ensure_governance_breaker_tables_locked(mut db sqlite.DB) ! {
 }
 
 fn budget_policy_from_row(row sqlite.Row) BudgetPolicy {
+	raw_window := row.val(13).trim_space().to_lower()
+	window_kind := if raw_window in valid_budget_window_kinds { raw_window } else { 'cumulative' }
+	raw_warn := row.val(14).trim_space()
+	warn_percent := if raw_warn.len > 0 { raw_warn.int() } else { default_budget_warn_percent }
 	return BudgetPolicy{
 		id:                        row.val(0)
 		scope_kind:                row.val(1)
@@ -589,6 +742,8 @@ fn budget_policy_from_row(row sqlite.Row) BudgetPolicy {
 		action_on_trip:            row.val(10)
 		enabled:                   row.val(11).int() == 1
 		updated_at:                row.val(12)
+		window_kind:               window_kind
+		warn_percent:              warn_percent
 	}
 }
 
@@ -606,14 +761,14 @@ fn circuit_breaker_event_from_row(row sqlite.Row) CircuitBreakerEvent {
 	}
 }
 
-const budget_policy_columns = 'id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at'
+const budget_policy_columns = 'id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at, window_kind, warn_percent'
 const circuit_breaker_event_columns = 'id, session_id, project_id, preset_id, reason, detail, action_taken, resolved, created_at'
 
 fn (mut store Store) list_budget_policies(scope_kind string, scope_id string) ![]BudgetPolicy {
 	sk := scope_kind.trim_space().to_lower()
 	si := scope_id.trim_space()
 	if sk.len > 0 && sk !in valid_budget_scope_kinds {
-		return error('scope_kind must be one of global, project, preset, session')
+		return error('scope_kind must be one of global, org, team, project, person, preset, session')
 	}
 	store.mu.lock()
 	defer {
@@ -631,7 +786,7 @@ fn (mut store Store) list_budget_policies(scope_kind string, scope_id string) ![
 			sk,
 		])!
 	} else {
-		rows = store.db.exec("SELECT ${budget_policy_columns} FROM budget_policies ORDER BY CASE scope_kind WHEN 'global' THEN 0 WHEN 'project' THEN 1 WHEN 'preset' THEN 2 ELSE 3 END, scope_id, id")!
+		rows = store.db.exec("SELECT ${budget_policy_columns} FROM budget_policies ORDER BY CASE scope_kind WHEN 'global' THEN 0 WHEN 'org' THEN 1 WHEN 'team' THEN 2 WHEN 'project' THEN 3 WHEN 'person' THEN 4 WHEN 'preset' THEN 5 ELSE 6 END, scope_id, id")!
 	}
 	mut policies := []BudgetPolicy{cap: rows.len}
 	for row in rows {
@@ -692,7 +847,7 @@ fn (mut store Store) create_budget_policy(input BudgetPolicyInput) !BudgetPolicy
 		return error('budget policy already exists for ${policy.scope_kind}:${policy.scope_id}')
 	}
 	store.check_global_narrowing_locked(policy)!
-	_ = store.db.exec_param_many('INSERT INTO budget_policies (id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+	_ = store.db.exec_param_many('INSERT INTO budget_policies (id, scope_kind, scope_id, max_tokens, max_usd_cents, max_consecutive_errors, max_identical_tool_calls, max_output_tokens_per_min, no_progress_minutes, steer_first, action_on_trip, enabled, updated_at, window_kind, warn_percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
 		policy.id,
 		policy.scope_kind,
 		policy.scope_id,
@@ -706,6 +861,8 @@ fn (mut store Store) create_budget_policy(input BudgetPolicyInput) !BudgetPolicy
 		policy.action_on_trip,
 		if policy.enabled { '1' } else { '0' },
 		policy.updated_at,
+		policy.window_kind,
+		policy.warn_percent.str(),
 	])!
 	return policy
 }
@@ -740,7 +897,7 @@ fn (mut store Store) update_budget_policy(input BudgetPolicyInput) !BudgetPolicy
 		id: target_id
 	}
 	store.check_global_narrowing_locked(policy)!
-	_ = store.db.exec_param_many('UPDATE budget_policies SET scope_kind = ?, scope_id = ?, max_tokens = ?, max_usd_cents = ?, max_consecutive_errors = ?, max_identical_tool_calls = ?, max_output_tokens_per_min = ?, no_progress_minutes = ?, steer_first = ?, action_on_trip = ?, enabled = ?, updated_at = ? WHERE id = ?', [
+	_ = store.db.exec_param_many('UPDATE budget_policies SET scope_kind = ?, scope_id = ?, max_tokens = ?, max_usd_cents = ?, max_consecutive_errors = ?, max_identical_tool_calls = ?, max_output_tokens_per_min = ?, no_progress_minutes = ?, steer_first = ?, action_on_trip = ?, enabled = ?, updated_at = ?, window_kind = ?, warn_percent = ? WHERE id = ?', [
 		policy.scope_kind,
 		policy.scope_id,
 		policy.max_tokens.str(),
@@ -753,6 +910,8 @@ fn (mut store Store) update_budget_policy(input BudgetPolicyInput) !BudgetPolicy
 		policy.action_on_trip,
 		if policy.enabled { '1' } else { '0' },
 		policy.updated_at,
+		policy.window_kind,
+		policy.warn_percent.str(),
 		policy.id,
 	])!
 	return policy
@@ -778,47 +937,55 @@ fn (mut store Store) delete_budget_policy(id string) !bool {
 	return true
 }
 
-fn (mut store Store) effective_budget_policy(project_id string, preset_id string, session_id string) !BudgetPolicy {
+fn (mut store Store) matching_budget_policies_locked(org_id string, team_id string, project_id string,
+	person_id string, preset_id string, session_id string) ![]BudgetPolicy {
+	mut matched := []BudgetPolicy{}
+	scope_pairs := [
+		['global', ''],
+		['org', org_id.trim_space()],
+		['team', team_id.trim_space()],
+		['project', project_id.trim_space()],
+		['person', person_id.trim_space()],
+		['preset', preset_id.trim_space()],
+		['session', session_id.trim_space()],
+	]
+	for pair in scope_pairs {
+		sk := pair[0]
+		si := pair[1]
+		if sk != 'global' && si.len == 0 {
+			continue
+		}
+		rows := if sk == 'global' {
+			store.db.exec_param_many('SELECT ${budget_policy_columns} FROM budget_policies WHERE scope_kind = ? AND enabled = 1', [
+				sk,
+			])!
+		} else {
+			store.db.exec_param_many('SELECT ${budget_policy_columns} FROM budget_policies WHERE scope_kind = ? AND scope_id = ? AND enabled = 1', [
+				sk,
+				si,
+			])!
+		}
+		for row in rows {
+			matched << budget_policy_from_row(row)
+		}
+	}
+	return matched
+}
+
+fn (mut store Store) effective_budget_policy_for_scopes(org_id string, team_id string,
+	project_id string, person_id string, preset_id string, session_id string) !BudgetPolicy {
 	store.mu.lock()
 	defer {
 		store.mu.unlock()
 	}
 	ensure_governance_breaker_tables_locked(mut store.db)!
-	mut matched := []BudgetPolicy{}
-	global_rows := store.db.exec_param_many('SELECT ${budget_policy_columns} FROM budget_policies WHERE scope_kind = ? AND enabled = 1', [
-		'global',
-	])!
-	for row in global_rows {
-		matched << budget_policy_from_row(row)
-	}
-	if project_id.trim_space().len > 0 {
-		rows := store.db.exec_param_many('SELECT ${budget_policy_columns} FROM budget_policies WHERE scope_kind = ? AND scope_id = ? AND enabled = 1', [
-			'project',
-			project_id.trim_space(),
-		])!
-		for row in rows {
-			matched << budget_policy_from_row(row)
-		}
-	}
-	if preset_id.trim_space().len > 0 {
-		rows := store.db.exec_param_many('SELECT ${budget_policy_columns} FROM budget_policies WHERE scope_kind = ? AND scope_id = ? AND enabled = 1', [
-			'preset',
-			preset_id.trim_space(),
-		])!
-		for row in rows {
-			matched << budget_policy_from_row(row)
-		}
-	}
-	if session_id.trim_space().len > 0 {
-		rows := store.db.exec_param_many('SELECT ${budget_policy_columns} FROM budget_policies WHERE scope_kind = ? AND scope_id = ? AND enabled = 1', [
-			'session',
-			session_id.trim_space(),
-		])!
-		for row in rows {
-			matched << budget_policy_from_row(row)
-		}
-	}
+	matched := store.matching_budget_policies_locked(org_id, team_id, project_id, person_id,
+		preset_id, session_id)!
 	return resolve_effective_budget_policy(matched)
+}
+
+fn (mut store Store) effective_budget_policy(project_id string, preset_id string, session_id string) !BudgetPolicy {
+	return store.effective_budget_policy_for_scopes('', '', project_id, '', preset_id, session_id)
 }
 
 fn (mut store Store) record_circuit_breaker_event(event CircuitBreakerEvent) !CircuitBreakerEvent {
@@ -865,10 +1032,36 @@ fn (mut store Store) record_circuit_breaker_event(event CircuitBreakerEvent) !Ci
 	return saved
 }
 
+fn (mut store Store) publish_governance_decision_event(state CircuitBreakerState, decision CircuitBreakerDecision) {
+	if decision.tripped {
+		store.publish_scoped_system_event('governance.breaker_tripped', state.session_id,
+			EventData{
+				project_id: state.project_id
+				person_id:  state.person_id
+				status:     decision.escalation_state
+				outcome:    decision.action
+				error:      decision.detail
+			})
+	} else if decision.soft_alert {
+		store.publish_scoped_system_event('governance.budget_soft_alert', state.session_id,
+			EventData{
+				project_id: state.project_id
+				person_id:  state.person_id
+				status:     'soft_warning'
+				outcome:    decision.soft_alert_reason
+				delta:      decision.soft_alert_detail
+			})
+	}
+}
+
 fn (mut store Store) evaluate_and_record_circuit_breaker(state CircuitBreakerState) !(CircuitBreakerDecision, ?CircuitBreakerEvent) {
-	policy := store.effective_budget_policy(state.project_id, state.preset_id, state.session_id)!
+	policy := store.effective_budget_policy_for_scopes(state.org_id, state.team_id, state.project_id,
+		state.person_id, state.preset_id, state.session_id)!
 	decision := evaluate_circuit_breaker(state, policy)
 	if !decision.tripped {
+		if decision.soft_alert {
+			store.publish_governance_decision_event(state, decision)
+		}
 		return decision, none
 	}
 	event := store.record_circuit_breaker_event(CircuitBreakerEvent{
@@ -880,6 +1073,7 @@ fn (mut store Store) evaluate_and_record_circuit_breaker(state CircuitBreakerSta
 		action_taken: decision.action
 		resolved:     false
 	})!
+	store.publish_governance_decision_event(state, decision)
 	return decision, event
 }
 
@@ -943,4 +1137,308 @@ fn decode_budget_policy_input(raw string) !BudgetPolicyInput {
 	return json2.decode[BudgetPolicyInput](raw) or {
 		return error('Expected a valid JSON budget policy payload')
 	}
+}
+
+struct GovernanceSessionScope {
+	org_id     string
+	team_id    string
+	project_id string
+	person_id  string
+	preset_id  string
+	session_id string
+}
+
+fn (mut store Store) has_any_enabled_budget_policy() bool {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	if !sqlite_table_exists(store.db, 'budget_policies') {
+		return false
+	}
+	rows := store.db.exec('SELECT 1 FROM budget_policies WHERE enabled = 1 LIMIT 1') or {
+		return false
+	}
+	return rows.len > 0
+}
+
+fn (mut store Store) resolve_governance_session_scope_locked(session Session) GovernanceSessionScope {
+	mut project_id := ''
+	mut team_id := ''
+	mut org_id := ''
+	person_id := session.person_id.trim_space()
+	sid := session.id.trim_space()
+	if sid.len > 0 && sqlite_table_exists(store.db, 'project_links') {
+		rows := store.db.exec_param_many("SELECT project_id FROM project_links WHERE link_kind = 'session' AND link_id = ? LIMIT 1", [
+			sid,
+		]) or { []sqlite.Row{} }
+		if rows.len > 0 {
+			project_id = rows[0].val(0)
+		}
+	}
+	if project_id.len == 0 && session.directory.trim_space().len > 0
+		&& sqlite_table_exists(store.db, 'projects') {
+		clean_dir := if os.exists(session.directory) {
+			os.real_path(session.directory)
+		} else {
+			session.directory.trim_space()
+		}
+		rows := store.db.exec_param_many('SELECT id FROM projects WHERE target = ? OR workspace = ? LIMIT 1', [
+			clean_dir,
+			clean_dir,
+		]) or { []sqlite.Row{} }
+		if rows.len > 0 {
+			project_id = rows[0].val(0)
+		}
+	}
+	if sid.len > 0 && sqlite_table_exists(store.db, 'teamwork_runs') {
+		rows := store.db.exec_param('SELECT id FROM teamwork_runs WHERE session_id = ? LIMIT 1',
+			sid) or { []sqlite.Row{} }
+		if rows.len > 0 {
+			team_id = rows[0].val(0)
+		}
+	}
+	if team_id.len == 0 && sid.len > 0 && sqlite_table_exists(store.db, 'work_tasks') {
+		rows := store.db.exec_param("SELECT team_id FROM work_tasks WHERE owner_session_id = ? AND team_id != '' LIMIT 1",
+			sid) or { []sqlite.Row{} }
+		if rows.len > 0 {
+			team_id = rows[0].val(0)
+		}
+	}
+	if team_id.len == 0 && person_id.len > 0 && sqlite_table_exists(store.db, 'org_team_members') {
+		rows := store.db.exec_param('SELECT team_id FROM org_team_members WHERE user_id = ? LIMIT 1',
+			person_id) or { []sqlite.Row{} }
+		if rows.len > 0 {
+			team_id = rows[0].val(0)
+		}
+	}
+	if team_id.len > 0 && sqlite_table_exists(store.db, 'org_teams') {
+		rows := store.db.exec_param('SELECT org_id FROM org_teams WHERE id = ? LIMIT 1', team_id) or {
+			[]sqlite.Row{}
+		}
+		if rows.len > 0 {
+			org_id = rows[0].val(0)
+		}
+	}
+	if org_id.len == 0 && person_id.len > 0 && sqlite_table_exists(store.db, 'org_members') {
+		rows := store.db.exec_param('SELECT org_id FROM org_members WHERE user_id = ? LIMIT 1',
+			person_id) or { []sqlite.Row{} }
+		if rows.len > 0 {
+			org_id = rows[0].val(0)
+		}
+	}
+	return GovernanceSessionScope{
+		org_id:     org_id
+		team_id:    team_id
+		project_id: project_id
+		person_id:  person_id
+		preset_id:  person_id
+		session_id: sid
+	}
+}
+
+fn (mut store Store) governance_scope_usage_locked(scope_kind string, scope_id string,
+	window_kind string, now_unix i64) (i64, i64) {
+	if !sqlite_table_exists(store.db, 'session_operations') {
+		return 0, 0
+	}
+	since_unix := budget_window_start_unix(window_kind, now_unix)
+	mut clauses := ["o.status = 'completed'"]
+	mut params := []string{}
+	if since_unix > 0 {
+		clauses << 'julianday(o.created_at) >= julianday(?)'
+		params << time.unix(since_unix).as_utc().format_rfc3339()
+	}
+	match scope_kind {
+		'global' {}
+		'session' {
+			clauses << 'o.session_id = ?'
+			params << scope_id
+		}
+		'person', 'preset' {
+			clauses << 'o.session_id IN (SELECT id FROM sessions WHERE person_id = ?)'
+			params << scope_id
+		}
+		'project' {
+			mut sub_unions := []string{}
+			if sqlite_table_exists(store.db, 'projects') {
+				sub_unions << 'SELECT s.id FROM sessions s JOIN projects p ON (p.target = s.directory OR p.workspace = s.directory) WHERE p.id = ?'
+				params << scope_id
+			}
+			if sqlite_table_exists(store.db, 'project_links') {
+				sub_unions << "SELECT link_id FROM project_links WHERE project_id = ? AND link_kind = 'session'"
+				params << scope_id
+			}
+			if sub_unions.len == 0 {
+				return 0, 0
+			}
+			clauses << 'o.session_id IN (' + sub_unions.join(' UNION ') + ')'
+		}
+		'team' {
+			mut sub_unions := []string{}
+			if sqlite_table_exists(store.db, 'teamwork_runs') {
+				sub_unions << 'SELECT session_id FROM teamwork_runs WHERE id = ?'
+				params << scope_id
+			}
+			if sqlite_table_exists(store.db, 'work_tasks') {
+				sub_unions << 'SELECT owner_session_id FROM work_tasks WHERE team_id = ?'
+				params << scope_id
+			}
+			if sqlite_table_exists(store.db, 'org_team_members') {
+				sub_unions << 'SELECT s.id FROM sessions s JOIN org_team_members m ON m.user_id = s.person_id WHERE m.team_id = ?'
+				params << scope_id
+			}
+			if sub_unions.len == 0 {
+				return 0, 0
+			}
+			clauses << 'o.session_id IN (' + sub_unions.join(' UNION ') + ')'
+		}
+		'org' {
+			if !sqlite_table_exists(store.db, 'org_members') {
+				return 0, 0
+			}
+			clauses << 'o.session_id IN (SELECT s.id FROM sessions s JOIN org_members m ON m.user_id = s.person_id WHERE m.org_id = ?)'
+			params << scope_id
+		}
+		else {
+			return 0, 0
+		}
+	}
+	sql := 'SELECT o.provider, o.model, o.input_tokens, o.output_tokens, o.usage_reported, o.cache_read_tokens, o.cache_creation_tokens, o.cache_reported, o.provider_cost_usd, o.provider_cost_reported FROM session_operations o WHERE ' +
+		clauses.join(' AND ')
+	rows := if params.len > 0 {
+		store.db.exec_param_many(sql, params) or { return 0, 0 }
+	} else {
+		store.db.exec(sql) or { return 0, 0 }
+	}
+	schedule := active_cost_schedule()
+	mut total_tokens := i64(0)
+	mut total_usd := 0.0
+	for row in rows {
+		in_tok := row.val(2).i64()
+		out_tok := row.val(3).i64()
+		reported := row.val(4).int() == 1
+		if reported {
+			total_tokens += in_tok + out_tok
+		}
+		turn := CostScheduleTurn{
+			provider:              row.val(0)
+			model:                 row.val(1)
+			input_tokens:          in_tok
+			output_tokens:         out_tok
+			usage_reported:        reported
+			cache_read_tokens:     row.val(5).i64()
+			cache_creation_tokens: row.val(6).i64()
+			cache_reported:        row.val(7).int() == 1
+			provider_cost_usd:     if row.val(9).int() == 1 {
+				row.val(8).f64()
+			} else {
+				none
+			}
+		}
+		if turn_usd := compute_turn_cost_usd(schedule, turn) {
+			total_usd += turn_usd
+		}
+	}
+	return total_tokens, i64(math.round(total_usd * 100.0))
+}
+
+fn compute_governance_usage_usd_cents(provider string, model string, usage ProviderUsage) i64 {
+	if cost := usage.reported_cost_usd {
+		if cost > 0 {
+			return i64(math.round(cost * 100.0))
+		}
+	}
+	if !usage.reported {
+		return 0
+	}
+	turn := CostScheduleTurn{
+		provider:              provider
+		model:                 model
+		input_tokens:          usage.input_tokens
+		output_tokens:         usage.output_tokens
+		usage_reported:        usage.reported
+		cache_read_tokens:     usage.cache_read_tokens
+		cache_creation_tokens: usage.cache_creation_tokens
+		cache_reported:        usage.cache_reported
+		provider_cost_usd:     usage.reported_cost_usd
+	}
+	usd := compute_turn_cost_usd(active_cost_schedule(), turn) or { return 0 }
+	return i64(math.round(usd * 100.0))
+}
+
+fn (app &App) evaluate_live_governance_for_session(session Session, extra_tokens i64,
+	extra_usd_cents i64, base_state CircuitBreakerState) !(CircuitBreakerDecision, ?CircuitBreakerEvent) {
+	mut store := app.store
+	if !store.has_any_enabled_budget_policy() {
+		return CircuitBreakerDecision{}, none
+	}
+	now_unix := if base_state.now_unix > 0 { base_state.now_unix } else { time.utc().unix() }
+	mut scope := GovernanceSessionScope{}
+	mut matched := []BudgetPolicy{}
+	mut scoped_tokens := []i64{}
+	mut scoped_usd := []i64{}
+	{
+		store.mu.lock()
+		defer {
+			store.mu.unlock()
+		}
+		ensure_governance_breaker_tables_locked(mut store.db)!
+		scope = store.resolve_governance_session_scope_locked(session)
+		matched = store.matching_budget_policies_locked(scope.org_id, scope.team_id,
+			scope.project_id, scope.person_id, scope.preset_id, scope.session_id)!
+		if matched.len == 0 {
+			return CircuitBreakerDecision{}, none
+		}
+		for pol in matched {
+			if pol.max_tokens > 0 || pol.max_usd_cents > 0 {
+				tok, cents := store.governance_scope_usage_locked(pol.scope_kind, pol.scope_id,
+					pol.window_kind, now_unix)
+				scoped_tokens << tok
+				scoped_usd << cents
+			} else {
+				scoped_tokens << 0
+				scoped_usd << 0
+			}
+		}
+	}
+	mut first_soft := ?CircuitBreakerDecision(none)
+	mut first_soft_state := CircuitBreakerState{}
+	for idx, pol in matched {
+		state := CircuitBreakerState{
+			...base_state
+			session_id:     session.id
+			org_id:         scope.org_id
+			team_id:        scope.team_id
+			project_id:     scope.project_id
+			person_id:      scope.person_id
+			preset_id:      scope.preset_id
+			tokens_used:    scoped_tokens[idx] + extra_tokens
+			usd_cents_used: scoped_usd[idx] + extra_usd_cents
+			now_unix:       now_unix
+		}
+		decision := evaluate_circuit_breaker(state, pol)
+		if decision.tripped {
+			event := store.record_circuit_breaker_event(CircuitBreakerEvent{
+				session_id:   session.id
+				project_id:   scope.project_id
+				preset_id:    scope.preset_id
+				reason:       decision.reason
+				detail:       decision.detail
+				action_taken: decision.action
+				resolved:     false
+			})!
+			store.publish_governance_decision_event(state, decision)
+			return decision, event
+		}
+		if decision.soft_alert && first_soft == none {
+			first_soft = decision
+			first_soft_state = state
+		}
+	}
+	if soft := first_soft {
+		store.publish_governance_decision_event(first_soft_state, soft)
+		return soft, none
+	}
+	return CircuitBreakerDecision{}, none
 }

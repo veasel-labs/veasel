@@ -463,3 +463,287 @@ fn test_graduated_steer_first_velocity_mtime_and_deescalation() {
 	ev := ev_opt or { panic('expected steer breaker event') }
 	assert ev.action_taken == 'steer'
 }
+
+fn test_org_team_person_scopes_window_kind_and_legacy_migration() {
+	assert valid_budget_scope_kinds == ['global', 'org', 'team', 'project', 'person', 'preset',
+		'session']
+	assert valid_budget_window_kinds == ['cumulative', 'calendar_month_utc', 'rolling_24h']
+
+	// Verify budget_window_start_unix for all three window kinds.
+	// 2026-12-19T21:32:43Z
+	sample_unix := i64(1_797_715_963)
+	assert budget_window_start_unix('cumulative', sample_unix) == 0
+	assert budget_window_start_unix('rolling_24h', sample_unix) == sample_unix - 86_400
+	month_start := budget_window_start_unix('calendar_month_utc', sample_unix)
+	month_t := time.unix(month_start).as_utc()
+	sample_t := time.unix(sample_unix).as_utc()
+	assert month_t.year == sample_t.year
+	assert month_t.month == sample_t.month
+	assert month_t.day == 1
+	assert month_t.hour == 0
+	assert month_t.minute == 0
+	assert month_t.second == 0
+
+	root := os.join_path(os.temp_dir(), 'veasel-gov-scopes-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+
+	// Seed a legacy budget_policies table (without org/team/person, window_kind, warn_percent)
+	// and verify additive + CHECK migration preserves existing rows cleanly.
+	store.mu.lock()
+	store.db.exec("CREATE TABLE budget_policies (
+		id TEXT PRIMARY KEY,
+		scope_kind TEXT NOT NULL CHECK (scope_kind IN ('global', 'project', 'preset', 'session')),
+		scope_id TEXT NOT NULL DEFAULT '',
+		max_tokens INTEGER NOT NULL DEFAULT 0,
+		max_usd_cents INTEGER NOT NULL DEFAULT 0,
+		max_consecutive_errors INTEGER NOT NULL DEFAULT 0,
+		max_identical_tool_calls INTEGER NOT NULL DEFAULT 0,
+		action_on_trip TEXT NOT NULL DEFAULT 'escalate_ask' CHECK (action_on_trip IN ('escalate_ask', 'pause', 'abort')),
+		enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+		updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE (scope_kind, scope_id)
+	)") or { panic(err) }
+	store.db.exec("INSERT INTO budget_policies (id, scope_kind, scope_id, max_tokens, max_usd_cents, action_on_trip, enabled) VALUES ('legacy-global', 'global', '', 100000, 5000, 'escalate_ask', 1)") or {
+		panic(err)
+	}
+	store.mu.unlock()
+
+	listed_after_mig := store.list_budget_policies('', '') or { panic(err) }
+	assert listed_after_mig.len == 1
+	assert listed_after_mig[0].id == 'legacy-global'
+	assert listed_after_mig[0].window_kind == 'cumulative'
+	assert listed_after_mig[0].warn_percent == 80
+
+	// Reject invalid window_kind or warn_percent.
+	if _ := store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:  'org'
+		scope_id:    'org-bad'
+		window_kind: 'weekly_invalid'
+	})
+	{
+		assert false, 'expected invalid window_kind to fail'
+	}
+	if _ := store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:   'org'
+		scope_id:     'org-bad-warn'
+		warn_percent: 120
+	})
+	{
+		assert false, 'expected warn_percent > 100 to fail'
+	}
+
+	org_pol := store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:     'org'
+		scope_id:       'org-acme'
+		max_tokens:     80000
+		max_usd_cents:  4000
+		window_kind:    'calendar_month_utc'
+		warn_percent:   75
+		action_on_trip: 'escalate_ask'
+	}) or { panic(err) }
+	assert org_pol.scope_kind == 'org'
+	assert org_pol.window_kind == 'calendar_month_utc'
+	assert org_pol.warn_percent == 75
+
+	team_pol := store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:    'team'
+		scope_id:      'team-core'
+		max_tokens:    40000
+		max_usd_cents: 2000
+	}) or { panic(err) }
+	assert team_pol.scope_kind == 'team'
+	assert team_pol.warn_percent == 80
+
+	person_pol := store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:     'person'
+		scope_id:       'alice'
+		max_tokens:     20000
+		window_kind:    'rolling_24h'
+		warn_percent:   65
+		action_on_trip: 'pause'
+	}) or { panic(err) }
+	assert person_pol.scope_kind == 'person'
+	assert person_pol.window_kind == 'rolling_24h'
+	assert person_pol.warn_percent == 65
+
+	all_policies := store.list_budget_policies('', '') or { panic(err) }
+	assert all_policies.map(it.scope_kind) == ['global', 'org', 'team', 'person']
+
+	eff := store.effective_budget_policy_for_scopes('org-acme', 'team-core', '', 'alice', '',
+		'') or { panic(err) }
+	assert eff.enabled
+	assert eff.max_tokens == 20000
+	assert eff.max_usd_cents == 2000
+	assert eff.window_kind == 'rolling_24h'
+	assert eff.warn_percent == 65
+	assert eff.action_on_trip == 'pause'
+}
+
+fn test_budget_soft_warning_and_event_bus_notifications() {
+	policy := BudgetPolicy{
+		id:             'pol-soft'
+		scope_kind:     'org'
+		scope_id:       'org-1'
+		max_tokens:     1000
+		max_usd_cents:  500
+		warn_percent:   80
+		window_kind:    'rolling_24h'
+		action_on_trip: 'pause'
+		enabled:        true
+	}
+	assert !is_budget_soft_warning(CircuitBreakerState{ tokens_used: 799 }, policy)
+	assert is_budget_soft_warning(CircuitBreakerState{ tokens_used: 800 }, policy)
+	assert is_budget_soft_warning(CircuitBreakerState{ tokens_used: 950 }, policy)
+	assert !is_budget_soft_warning(CircuitBreakerState{ tokens_used: 1001 }, policy)
+	assert is_budget_soft_warning(CircuitBreakerState{ usd_cents_used: 400 }, policy)
+
+	soft_dec := evaluate_circuit_breaker(CircuitBreakerState{
+		tokens_used: 850
+	}, policy)
+	assert !soft_dec.tripped
+	assert soft_dec.soft_alert
+	assert soft_dec.soft_alert_reason == 'token_budget_soft_warning'
+
+	root := os.join_path(os.temp_dir(), 'veasel-gov-events-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+
+	sub := store.subscribe_events(EventFilter{
+		topic: 'governance.*'
+	})
+	defer { store.unsubscribe_events(sub.id) }
+
+	_ = store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:     'person'
+		scope_id:       'person-1'
+		max_tokens:     1000
+		warn_percent:   80
+		action_on_trip: 'abort'
+	}) or { panic(err) }
+
+	// 85% triggers soft warning event on EventBus without tripping breaker.
+	dec_soft, ev_soft := store.evaluate_and_record_circuit_breaker(CircuitBreakerState{
+		session_id:  'sess-soft-1'
+		person_id:   'person-1'
+		tokens_used: 850
+	}) or { panic(err) }
+	assert !dec_soft.tripped
+	assert dec_soft.soft_alert
+	assert ev_soft == none
+	mut soft_ev := Event{}
+	assert sub.ch.try_pop(mut soft_ev) == .success
+	assert soft_ev.type == 'governance.budget_soft_alert'
+	assert soft_ev.session_id == 'sess-soft-1'
+	assert soft_ev.data.person_id == 'person-1'
+
+	// 105% trips breaker, persists circuit_breaker_events, and emits EventBus notification.
+	dec_trip, ev_trip_opt := store.evaluate_and_record_circuit_breaker(CircuitBreakerState{
+		session_id:  'sess-soft-1'
+		person_id:   'person-1'
+		tokens_used: 1050
+	}) or { panic(err) }
+	assert dec_trip.tripped
+	assert dec_trip.action == 'abort'
+	ev_trip := ev_trip_opt or { panic('expected persisted circuit breaker event') }
+	assert ev_trip.reason == 'token_budget_exceeded'
+	mut trip_ev := Event{}
+	assert sub.ch.try_pop(mut trip_ev) == .success
+	assert trip_ev.type == 'governance.breaker_tripped'
+	assert trip_ev.session_id == 'sess-soft-1'
+}
+
+fn test_live_session_turn_governance_evaluation_and_no_policy_noop() {
+	root := os.join_path(os.temp_dir(), 'veasel-gov-live-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	session := store.create_session(SessionInput{
+		title:     'Live Gov Session'
+		directory: root
+		person_id: 'bob'
+	}) or { panic(err) }
+
+	// No policies configured -> fast no-op, never trips.
+	noop_dec, noop_ev := app.evaluate_live_governance_for_session(session, 500_000, 10_000,
+		CircuitBreakerState{
+			session_id: session.id
+		}) or { panic(err) }
+	assert !noop_dec.tripped
+	assert !noop_dec.soft_alert
+	assert noop_ev == none
+
+	// Link bob to org-1 and configure org (calendar_month_utc) + person (rolling_24h) policies.
+	store.mu.lock()
+	store.db.exec("INSERT INTO organizations (id, slug, name) VALUES ('org-1', 'org-1', 'Org One')") or {
+		panic(err)
+	}
+	store.db.exec("INSERT INTO org_members (org_id, user_id, role, status) VALUES ('org-1', 'bob', 'member', 'active')") or {
+		panic(err)
+	}
+	store.db.exec("INSERT INTO session_operations (id, session_id, status, provider, model, input_tokens, output_tokens, usage_reported) VALUES ('op-1', '${session.id}', 'completed', 'openai', 'gpt-4o', 300, 120, 1)") or {
+		panic(err)
+	}
+	store.mu.unlock()
+
+	_ = store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:     'org'
+		scope_id:       'org-1'
+		max_tokens:     1000
+		window_kind:    'calendar_month_utc'
+		warn_percent:   80
+		action_on_trip: 'pause'
+	}) or { panic(err) }
+	_ = store.create_budget_policy(BudgetPolicyInput{
+		scope_kind:     'person'
+		scope_id:       'bob'
+		max_tokens:     500
+		window_kind:    'rolling_24h'
+		warn_percent:   80
+		action_on_trip: 'abort'
+	}) or { panic(err) }
+
+	sub := store.subscribe_events(EventFilter{
+		topic: 'governance.*'
+	})
+	defer { store.unsubscribe_events(sub.id) }
+
+	// Historical 420 tokens = 84% of bob's 500 token cap -> soft warning.
+	soft_dec, soft_ev := app.evaluate_live_governance_for_session(session, 0, 0, CircuitBreakerState{
+		session_id: session.id
+	}) or { panic(err) }
+	assert !soft_dec.tripped
+	assert soft_dec.soft_alert
+	assert soft_ev == none
+	mut bus_soft := Event{}
+	assert sub.ch.try_pop(mut bus_soft) == .success
+	assert bus_soft.type == 'governance.budget_soft_alert'
+
+	// Adding 100 in-flight tokens (420 + 100 = 520 > 500) trips bob's person policy.
+	trip_dec, trip_ev_opt := app.evaluate_live_governance_for_session(session, 100, 0,
+		CircuitBreakerState{
+			session_id: session.id
+		}) or { panic(err) }
+	assert trip_dec.tripped
+	assert trip_dec.reason == 'token_budget_exceeded'
+	assert trip_dec.action == 'abort'
+	trip_ev := trip_ev_opt or { panic('expected live breaker event') }
+	assert trip_ev.session_id == session.id
+	mut bus_trip := Event{}
+	assert sub.ch.try_pop(mut bus_trip) == .success
+	assert bus_trip.type == 'governance.breaker_tripped'
+
+	persisted := store.list_circuit_breaker_events(session.id, false) or { panic(err) }
+	assert persisted.len == 1
+	assert persisted[0].id == trip_ev.id
+}

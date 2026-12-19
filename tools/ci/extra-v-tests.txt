@@ -102,6 +102,7 @@ refinery_queue_test.v
 repository_map_recall_test.v
 runtime_settings_test.v
 sandbox_provider_test.v
+scheduler_daemon_test.v
 session_compaction_test.v
 session_operation_order_test.v
 session_preferences_test.v

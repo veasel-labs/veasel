@@ -1450,6 +1450,11 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	mut acceptance_review_tool_rounds := 0
 	mut read_only_tool_calls := 0
 	mut exploration_nudged := false
+	turn_started_at := time.utc()
+	mut gov_consecutive_errors := 0
+	mut gov_escalation_state := 'healthy'
+	mut gov_last_work_at_unix := turn_started_at.unix()
+	mut gov_turn_usd_cents := i64(0)
 	role_router_cfg := app.effective_model_role_router_config()
 	for round in 0 .. max_agent_turn_rounds {
 		if context_error := turn_context_error(mut turn_ctx) {
@@ -1527,6 +1532,31 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		}
 		if has_provider_usage_data(output.usage) {
 			trace_usage = add_provider_usage(trace_usage, output.usage)
+			gov_turn_usd_cents += compute_governance_usage_usd_cents(output.provider, output.model,
+				output.usage)
+		}
+		gov_turn_tokens := trace_usage.input_tokens + trace_usage.output_tokens
+		gov_elapsed_secs := f64(time.since(turn_started_at) / time.millisecond) / 1000.0
+		gov_round_dec, _ := app.evaluate_live_governance_for_session(session_record, gov_turn_tokens,
+			gov_turn_usd_cents, CircuitBreakerState{
+				session_id:           session_id
+				consecutive_errors:   gov_consecutive_errors
+				identical_tool_calls: loop_tracker.consecutive
+				last_tool_signature:  loop_tracker.last_signature
+				output_tokens_delta:  trace_usage.output_tokens
+				elapsed_seconds:      gov_elapsed_secs
+				last_work_at_unix:    gov_last_work_at_unix
+				now_unix:             time.utc().unix()
+				escalation_state:     gov_escalation_state
+			}) or {
+			CircuitBreakerDecision{}, ?CircuitBreakerEvent(none)
+		}
+		if gov_round_dec.tripped {
+			gov_escalation_state = gov_round_dec.escalation_state
+			if gov_round_dec.action in ['pause', 'abort']
+				|| (gov_round_dec.action == 'escalate_ask' && output.tool_calls.len > 0) {
+				return error('governance circuit breaker tripped (${gov_round_dec.reason}): ${gov_round_dec.detail}')
+			}
 		}
 		if acceptance_review_started {
 			acceptance_review_responses = agent_code_change_acceptance_review_response_count(acceptance_review_responses, output.tool_calls.len)
@@ -1836,6 +1866,8 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		}
 		read_paths_before_tool_batch := read_paths.clone()
 		search_performed_before_tool_batch := workspace_search_performed
+		mut batch_productive_progress := false
+		mut batch_tool_errors := 0
 		tool_results := execute_agent_tool_batch_with_mcp_catalog(app, mut turn_ctx, root,
 			session_id, operation_id, output.tool_calls, mut skill_context, mcp_bindings,
 			mut mcp_connections, mut mcp_catalog, policy, mut read_paths,
@@ -1844,6 +1876,12 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		for index, call in output.tool_calls {
 			if index < tool_results.len {
 				tool_result := tool_results[index]
+				if classify_tool_activity_kind(call.function.name, tool_result) == 'error' {
+					batch_tool_errors++
+				}
+				if agent_tool_result_applied_workspace_effect(call, tool_result) {
+					batch_productive_progress = true
+				}
 				if agent_tool_result_workspace_edit_proposal_succeeded(call, tool_result) {
 					edit_proposal_attempted = true
 				}
@@ -1975,6 +2013,50 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		}
 		append_agent_tool_loop_warnings(mut messages, mut trace_steps, loop_warnings,
 			collect_trace)
+		if batch_productive_progress {
+			gov_last_work_at_unix = time.utc().unix()
+		}
+		if batch_tool_errors > 0 {
+			gov_consecutive_errors += batch_tool_errors
+		} else if output.tool_calls.len > 0 {
+			gov_consecutive_errors = 0
+		}
+		gov_post_dec, _ := app.evaluate_live_governance_for_session(session_record, gov_turn_tokens,
+			gov_turn_usd_cents, CircuitBreakerState{
+				session_id:           session_id
+				consecutive_errors:   gov_consecutive_errors
+				identical_tool_calls: loop_tracker.consecutive
+				last_tool_signature:  loop_tracker.last_signature
+				output_tokens_delta:  trace_usage.output_tokens
+				elapsed_seconds:      gov_elapsed_secs
+				last_work_at_unix:    gov_last_work_at_unix
+				now_unix:             time.utc().unix()
+				escalation_state:     gov_escalation_state
+				productive_progress:  batch_productive_progress
+			}) or {
+			CircuitBreakerDecision{}, ?CircuitBreakerEvent(none)
+		}
+		if gov_post_dec.escalation_state.len > 0 {
+			gov_escalation_state = gov_post_dec.escalation_state
+		}
+		if gov_post_dec.tripped {
+			if gov_post_dec.action == 'steer' && gov_post_dec.steer_message.len > 0 {
+				steer_msg := '[Governance Circuit Breaker: ${gov_post_dec.reason}] ${gov_post_dec.steer_message}'
+				messages << ChatMessage{
+					role:    'user'
+					content: steer_msg
+				}
+				if collect_trace {
+					trace_steps << ATIFStep{
+						step_id: trace_steps.len + 1
+						source:  'user'
+						message: steer_msg
+					}
+				}
+			} else {
+				return error('governance circuit breaker tripped (${gov_post_dec.reason}): ${gov_post_dec.detail}')
+			}
+		}
 		if verification_required && workspace_effect_applied && !verification_succeeded
 			&& !verification_prompt_issued {
 			verification_prompt := if verification_failed {

@@ -498,13 +498,13 @@ pub fn (mut ctx Context) before_request() {
 	if is_unauthenticated_liveness_request(ctx.req.method, ctx.req.url) {
 		return
 	}
-	if is_autopilot_webhook_request(ctx.req.method, ctx.req.url) {
-		webhook_sig := ctx.req.header.get_custom(autopilot_webhook_signature_header, exact: false) or {
-			''
-		}
-		if webhook_sig.trim_space().len > 0 {
-			return
-		}
+	if is_autopilot_webhook_request(ctx.req.method, ctx.req.url)
+		&& has_autopilot_webhook_auth_header(ctx.req.header) {
+		return
+	}
+	if is_bot_inbound_webhook_request(ctx.req.method, ctx.req.url)
+		&& has_bot_inbound_auth_header(ctx.req.header) {
+		return
 	}
 	if mobile.is_pairing_exempt_request(ctx.req.method, ctx.req.url) {
 		return
@@ -5266,24 +5266,19 @@ pub fn (app &App) webhook_autopilot_route(mut ctx Context, id string) veb.Result
 		}
 		return json_server_error(mut ctx, err.msg())
 	}
-	if def.webhook_secret_hash.len == 0 {
+	if !def.has_webhook_secret {
 		ctx.res.set_status(.unauthorized)
 		return ctx.json(APIError{
 			error: 'webhook authentication is not configured for this autopilot'
 		})
 	}
-	sig_header := ctx.req.header.get_custom(autopilot_webhook_signature_header, exact: false) or {
-		''
-	}
-	if !verify_autopilot_webhook_signature(def.webhook_secret_hash, ctx.req.data, sig_header) {
+	if !verify_autopilot_http_webhook(def, ctx.req.header, ctx.req.data, time.utc().unix()) {
 		ctx.res.set_status(.unauthorized)
 		return ctx.json(APIError{
-			error: 'invalid or missing ${autopilot_webhook_signature_header} signature'
+			error: 'invalid or missing webhook signature'
 		})
 	}
-	event_header := ctx.req.header.get_custom('X-Veasel-Event', exact: false) or {
-		ctx.req.header.get_custom('X-GitHub-Event', exact: false) or { '' }
-	}
+	event_header := extract_autopilot_event_header(def.source, ctx.req.header, ctx.req.data)
 	res := app.execute_autopilot_webhook(id, event_header, ctx.req.data) or {
 		if err.msg().starts_with('autopilot_disabled:') {
 			return json_conflict_error(mut ctx, err.msg())

@@ -1,5 +1,8 @@
 module main
 
+import crypto.hmac
+import crypto.sha256
+import encoding.hex
 import json2
 import net
 import net.http
@@ -648,4 +651,261 @@ fn test_autopilot_rotate_secret_http_and_hmac() {
 		data:   payload
 	}) or { panic(err) }
 	assert new_resp.status_code == 200
+}
+
+fn test_native_github_linear_slack_hmac_verification() {
+	body := '{"action":"opened","issue":{"number":77,"title":"Fix flaky test"}}'
+
+	// GitHub: X-Hub-Signature-256: sha256=<hex>
+	gh_secret := 'gh-webhook-secret-xyz'
+	gh_mac := hex.encode(hmac.new(gh_secret.bytes(), body.bytes(), sha256.sum, sha256.block_size))
+	assert verify_github_webhook_signature(gh_secret, body, 'sha256=${gh_mac}')
+	assert verify_github_webhook_signature(gh_secret, body, 'sha256=${gh_mac.to_upper()}')
+	assert !verify_github_webhook_signature(gh_secret, body + ' ', 'sha256=${gh_mac}')
+	assert !verify_github_webhook_signature('wrong', body, 'sha256=${gh_mac}')
+	assert !verify_github_webhook_signature('', body, 'sha256=${gh_mac}')
+	assert !verify_github_webhook_signature(gh_secret, body, gh_mac)
+	assert !verify_github_webhook_signature(gh_secret, body, 'sha256=nothex')
+
+	// Linear: Linear-Signature: <hex>
+	lin_secret := 'lin-signing-secret-123'
+	lin_mac := hex.encode(hmac.new(lin_secret.bytes(), body.bytes(), sha256.sum, sha256.block_size))
+	assert verify_linear_webhook_signature(lin_secret, body, lin_mac)
+	assert verify_linear_webhook_signature(lin_secret, body, lin_mac.to_upper())
+	assert !verify_linear_webhook_signature(lin_secret, body + '!', lin_mac)
+	assert !verify_linear_webhook_signature('other', body, lin_mac)
+	assert !verify_linear_webhook_signature('', body, lin_mac)
+	assert !verify_linear_webhook_signature(lin_secret, body, 'sha256=${lin_mac}')
+
+	// Slack: v0=<hex> over v0:<ts>:<body> with +/-300s replay guard
+	slack_secret := 'slack-signing-secret-abc'
+	now_unix := i64(1750000000)
+	ts_valid := '1749999900'
+	slack_base := 'v0:${ts_valid}:${body}'
+	slack_mac := hex.encode(hmac.new(slack_secret.bytes(), slack_base.bytes(), sha256.sum,
+		sha256.block_size))
+	assert verify_slack_webhook_signature(slack_secret, ts_valid, body, 'v0=${slack_mac}',
+		now_unix)
+	assert verify_slack_webhook_signature(slack_secret, ts_valid, body, 'v0=${slack_mac.to_upper()}',
+		now_unix)
+	assert !verify_slack_webhook_signature(slack_secret, ts_valid, body + 'x', 'v0=${slack_mac}',
+		now_unix)
+	assert !verify_slack_webhook_signature('wrong', ts_valid, body, 'v0=${slack_mac}', now_unix)
+	assert !verify_slack_webhook_signature(slack_secret, ts_valid, body, slack_mac, now_unix)
+
+	// Expired (>300s older) and far-future (>300s newer) timestamps must fail
+	ts_expired := '1749999699'
+	exp_mac := hex.encode(hmac.new(slack_secret.bytes(), 'v0:${ts_expired}:${body}'.bytes(),
+		sha256.sum, sha256.block_size))
+	assert !verify_slack_webhook_signature(slack_secret, ts_expired, body, 'v0=${exp_mac}',
+		now_unix)
+
+	ts_future := '1750000301'
+	fut_mac := hex.encode(hmac.new(slack_secret.bytes(), 'v0:${ts_future}:${body}'.bytes(),
+		sha256.sum, sha256.block_size))
+	assert !verify_slack_webhook_signature(slack_secret, ts_future, body, 'v0=${fut_mac}',
+		now_unix)
+
+	// Boundary 300s exact passes; non-numeric timestamp fails
+	ts_edge := '1749999700'
+	edge_mac := hex.encode(hmac.new(slack_secret.bytes(), 'v0:${ts_edge}:${body}'.bytes(),
+		sha256.sum, sha256.block_size))
+	assert verify_slack_webhook_signature(slack_secret, ts_edge, body, 'v0=${edge_mac}', now_unix)
+	assert !verify_slack_webhook_signature(slack_secret, 'not-a-ts', body, 'v0=${edge_mac}',
+		now_unix)
+}
+
+fn test_normalize_inbound_webhook_event_across_providers() {
+	gh_body := '{"action":"opened","issue":{"number":42,"title":"Crash on startup","body":"Stack trace here","html_url":"https://github.com/veasel-labs/veasel/issues/42"},"repository":{"full_name":"veasel-labs/veasel"},"sender":{"login":"octocat"}}'
+	gh_ev := normalize_inbound_webhook_event('github', 'issues', gh_body)
+	assert gh_ev.source == 'github'
+	assert gh_ev.event_type == 'issues'
+	assert gh_ev.action == 'opened'
+	assert gh_ev.title == 'Crash on startup'
+	assert gh_ev.description == 'Stack trace here'
+	assert gh_ev.actor == 'octocat'
+	assert gh_ev.external_id == '42'
+	assert gh_ev.external_url == 'https://github.com/veasel-labs/veasel/issues/42'
+	assert gh_ev.repository == 'veasel-labs/veasel'
+
+	lin_body := '{"type":"Issue","action":"create","url":"https://linear.app/veasel/issue/ENG-101","actor":{"name":"Alice"},"data":{"id":"uuid-1","identifier":"ENG-101","title":"Add OAuth PKCE","description":"Support PKCE flow","url":"https://linear.app/veasel/issue/ENG-101","team":{"key":"ENG"}}}'
+	lin_ev := normalize_inbound_webhook_event('linear', 'Issue', lin_body)
+	assert lin_ev.source == 'linear'
+	assert lin_ev.title == 'Add OAuth PKCE'
+	assert lin_ev.description == 'Support PKCE flow'
+	assert lin_ev.actor == 'Alice'
+	assert lin_ev.external_id == 'ENG-101'
+	assert lin_ev.external_url == 'https://linear.app/veasel/issue/ENG-101'
+	assert lin_ev.project_key == 'ENG'
+
+	slack_body := '{"type":"event_callback","event_id":"Ev999","event":{"type":"app_mention","user":"U12345","channel":"C777","text":"Investigate build failure","ts":"1750000000.123"}}'
+	slack_ev := normalize_inbound_webhook_event('slack', '', slack_body)
+	assert slack_ev.source == 'slack'
+	assert slack_ev.event_type == 'app_mention'
+	assert slack_ev.title == 'Investigate build failure'
+	assert slack_ev.actor == 'U12345'
+	assert slack_ev.external_id == 'Ev999'
+	assert slack_ev.project_key == 'C777'
+}
+
+fn test_provider_webhooks_create_issue_and_spawn_session_ask_mode() {
+	root := os.join_path(os.temp_dir(), 'veasel-ap-wave5a-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	bearer := 'wave5a-autopilot-token'
+	api_auth_state().configure(bearer, '', true)
+	defer { api_auth_state().reset() }
+
+	// Reject permission_mode: 'bypass' on autopilot creation
+	mut bypass_rejected := false
+	store.create_autopilot(AutopilotCreateInput{
+		name:            'Bad Bypass'
+		trigger_kind:    'manual'
+		mode:            'spawn_session'
+		permission_mode: 'bypass'
+		prompt:          'should fail'
+	}) or { bypass_rejected = err.msg().contains('cannot be bypass') }
+	assert bypass_rejected
+
+	port := autopilot_test_free_port()
+	mut srv := &AutopilotTestHTTPServer{
+		app:          app
+		port:         port
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	spawn run_autopilot_test_http_server(mut srv)
+	mut veb_server := <-srv.server_ready
+	defer {
+		veb_server.shutdown() or {}
+	}
+	time.sleep(25 * time.millisecond)
+
+	base := 'http://127.0.0.1:${port}'
+	mut auth_header := http.new_header()
+	auth_header.add(.authorization, 'Bearer ${bearer}')
+	auth_header.add(.content_type, 'application/json')
+
+	// 1. GitHub webhook autopilot in create_issue mode inserts into board_issues
+	gh_secret := 'gh-secret-wave5a'
+	gh_create := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots'
+		method: .post
+		header: auth_header
+		data:   '{"project_id":"proj-gh","name":"GH Triage","trigger_kind":"webhook","source":"github","webhook_secret":"${gh_secret}","mode":"create_issue","preset_id":"triage-agent","prompt":"Triage GitHub issue."}'
+	}) or { panic(err) }
+	assert gh_create.status_code == 201
+	gh_def := json2.decode[AutopilotCreateResponse](gh_create.body) or { panic(err) }
+	assert gh_def.autopilot.source == 'github'
+	assert gh_def.autopilot.permission_mode == 'ask'
+
+	gh_payload := '{"action":"opened","issue":{"number":901,"title":"Memory leak in worker","body":"Observed RSS growth","html_url":"https://github.com/org/repo/issues/901"},"sender":{"login":"devuser"}}'
+	gh_sig := 'sha256=' +
+		hex.encode(hmac.new(gh_secret.bytes(), gh_payload.bytes(), sha256.sum, sha256.block_size))
+	mut gh_hdr := http.new_header()
+	gh_hdr.add(.content_type, 'application/json')
+	gh_hdr.add_custom('X-Hub-Signature-256', gh_sig) or { panic(err) }
+	gh_hdr.add_custom('X-GitHub-Event', 'issues') or { panic(err) }
+	gh_wh_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${gh_def.autopilot.id}/webhook'
+		method: .post
+		header: gh_hdr
+		data:   gh_payload
+	}) or { panic(err) }
+	assert gh_wh_resp.status_code == 200
+	gh_res := json2.decode[AutopilotTriggerResponse](gh_wh_resp.body) or { panic(err) }
+	assert gh_res.run.created_issue_id.starts_with('issue-')
+	if issue_payload := gh_res.issue_payload {
+		assert issue_payload.persisted_to_board
+		assert issue_payload.title == 'Memory leak in worker'
+		assert issue_payload.external_id == '901'
+		assert issue_payload.actor == 'devuser'
+	} else {
+		assert false, 'expected issue_payload in create_issue response'
+	}
+	board_issue := store.get_board_issue(gh_res.run.created_issue_id) or { panic(err) }
+	assert board_issue.title == 'Memory leak in worker'
+	assert board_issue.project_id == 'proj-gh'
+
+	// 2. Linear webhook autopilot in spawn_session mode creates session with permission_mode: 'ask'
+	lin_secret := 'lin-secret-wave5a'
+	lin_create := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots'
+		method: .post
+		header: auth_header
+		data:   '{"project_id":"proj-lin","name":"Linear Worker","trigger_kind":"webhook","source":"linear","webhook_secret":"${lin_secret}","mode":"spawn_session","prompt":"Handle Linear issue."}'
+	}) or { panic(err) }
+	assert lin_create.status_code == 201
+	lin_def := json2.decode[AutopilotCreateResponse](lin_create.body) or { panic(err) }
+	assert lin_def.autopilot.mode == 'spawn_session'
+	assert lin_def.autopilot.permission_mode == 'ask'
+
+	lin_payload := '{"type":"Issue","action":"create","actor":{"name":"Bob"},"data":{"identifier":"ENG-55","title":"Optimize query","description":"Slow index scan","url":"https://linear.app/acme/issue/ENG-55"}}'
+	lin_sig := hex.encode(hmac.new(lin_secret.bytes(), lin_payload.bytes(), sha256.sum,
+		sha256.block_size))
+	mut lin_hdr := http.new_header()
+	lin_hdr.add(.content_type, 'application/json')
+	lin_hdr.add_custom('Linear-Signature', lin_sig) or { panic(err) }
+	lin_wh_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${lin_def.autopilot.id}/webhook'
+		method: .post
+		header: lin_hdr
+		data:   lin_payload
+	}) or { panic(err) }
+	assert lin_wh_resp.status_code == 200
+	lin_res := json2.decode[AutopilotTriggerResponse](lin_wh_resp.body) or { panic(err) }
+	assert lin_res.spawned_session_id.len > 0
+	assert lin_res.run.session_id == lin_res.spawned_session_id
+	assert lin_res.permission_mode == 'ask'
+	spawned_sess := store.get_session(lin_res.spawned_session_id) or { panic(err) }
+	assert spawned_sess.permission_mode == 'ask'
+
+	// 3. Slack webhook autopilot verifies timestamp replay and signature
+	slack_secret := 'slack-secret-wave5a'
+	slack_create := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots'
+		method: .post
+		header: auth_header
+		data:   '{"project_id":"proj-slack","name":"Slack Hook","trigger_kind":"webhook","source":"slack","webhook_secret":"${slack_secret}","mode":"run_only","prompt":"Handle Slack event."}'
+	}) or { panic(err) }
+	assert slack_create.status_code == 201
+	slack_def := json2.decode[AutopilotCreateResponse](slack_create.body) or { panic(err) }
+
+	slack_payload := '{"type":"event_callback","event_id":"Ev55","event":{"type":"app_mention","user":"U42","channel":"C42","text":"check status"}}'
+	stale_ts := '1000000'
+	stale_sig := 'v0=' +
+		hex.encode(hmac.new(slack_secret.bytes(), 'v0:${stale_ts}:${slack_payload}'.bytes(), sha256.sum, sha256.block_size))
+	mut stale_hdr := http.new_header()
+	stale_hdr.add(.content_type, 'application/json')
+	stale_hdr.add_custom('X-Slack-Signature', stale_sig) or { panic(err) }
+	stale_hdr.add_custom('X-Slack-Request-Timestamp', stale_ts) or { panic(err) }
+	stale_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${slack_def.autopilot.id}/webhook'
+		method: .post
+		header: stale_hdr
+		data:   slack_payload
+	}) or { panic(err) }
+	assert stale_resp.status_code == 401
+
+	fresh_ts := time.utc().unix().str()
+	fresh_sig := 'v0=' +
+		hex.encode(hmac.new(slack_secret.bytes(), 'v0:${fresh_ts}:${slack_payload}'.bytes(), sha256.sum, sha256.block_size))
+	mut fresh_hdr := http.new_header()
+	fresh_hdr.add(.content_type, 'application/json')
+	fresh_hdr.add_custom('X-Slack-Signature', fresh_sig) or { panic(err) }
+	fresh_hdr.add_custom('X-Slack-Request-Timestamp', fresh_ts) or { panic(err) }
+	fresh_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${slack_def.autopilot.id}/webhook'
+		method: .post
+		header: fresh_hdr
+		data:   slack_payload
+	}) or { panic(err) }
+	assert fresh_resp.status_code == 200
 }

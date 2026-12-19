@@ -164,7 +164,9 @@ export type RuntimeSettingKey =
   | 'allow_unpriced_models'
   | 'mcp_lazy_discovery'
   | 'mcp_lazy_threshold'
-  | 'exthost_runtime';
+  | 'exthost_runtime'
+  | 'include_legacy_user_skill_roots'
+  | 'legacy_skill_sources';
 
 export interface RuntimeSettingsView {
   shell_sandbox_network: ShellSandboxNetwork;
@@ -182,6 +184,8 @@ export interface RuntimeSettingsView {
   mcp_lazy_discovery: boolean;
   mcp_lazy_threshold: number;
   exthost_runtime: ExthostRuntimeChoice;
+  include_legacy_user_skill_roots?: boolean;
+  legacy_skill_sources?: string[];
   effective_shell_sandbox_network: ShellSandboxNetwork;
   effective_sandbox_provider: SandboxProviderChoice;
   effective_mcp_stdio_sandbox: McpStdioSandboxChoice;
@@ -197,6 +201,8 @@ export interface RuntimeSettingsView {
   effective_mcp_lazy_discovery: boolean;
   effective_mcp_lazy_threshold: number;
   effective_exthost_runtime: ExthostRuntimeChoice;
+  effective_include_legacy_user_skill_roots?: boolean;
+  effective_legacy_skill_sources?: string[];
   env_overrides: string[];
 }
 
@@ -216,6 +222,8 @@ export interface RuntimeSettingsInput {
   mcp_lazy_discovery?: boolean;
   mcp_lazy_threshold?: number;
   exthost_runtime?: ExthostRuntimeChoice;
+  include_legacy_user_skill_roots?: boolean;
+  legacy_skill_sources?: string[];
 }
 
 export async function getRuntimeSettings(options?: {

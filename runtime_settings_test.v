@@ -60,6 +60,8 @@ fn clear_runtime_settings_test_envs() map[string]?string {
 		'VEASEL_MCP_LAZY_DISCOVERY',
 		'VEASEL_MCP_LAZY_THRESHOLD',
 		'VEASEL_EXTHOST_RUNTIME',
+		'VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS',
+		'VEASEL_LEGACY_SKILL_SOURCES',
 	]
 	mut saved := map[string]?string{}
 	for name in names {
@@ -347,4 +349,34 @@ fn test_runtime_settings_http_routes_live_wiring_and_env_overrides() {
 	assert pinned.exthost_runtime == 'disabled'
 	assert pinned.effective_exthost_runtime == 'node'
 	assert !approved_shell_sandbox_network_allowed()
+
+	// Legacy skill roots runtime settings and env overrides.
+	assert pinned.include_legacy_user_skill_roots
+	assert pinned.effective_include_legacy_user_skill_roots
+	skill_post := http.fetch(
+		url:    '${base}/v1/config/runtime'
+		method: .post
+		header: headers
+		data:   '{"include_legacy_user_skill_roots":false,"legacy_skill_sources":["agents","claude"]}'
+	) or { panic(err) }
+	assert skill_post.status_code == 200
+	skill_view := json2.decode[RuntimeSettingsView](skill_post.body) or { panic(err) }
+	assert !skill_view.include_legacy_user_skill_roots
+	assert !skill_view.effective_include_legacy_user_skill_roots
+	assert skill_view.legacy_skill_sources == ['agents', 'claude']
+	assert skill_view.effective_legacy_skill_sources == ['agents', 'claude']
+
+	bad_skill_post := http.fetch(
+		url:    '${base}/v1/config/runtime'
+		method: .post
+		header: headers
+		data:   '{"legacy_skill_sources":["unknown-source"]}'
+	) or { panic(err) }
+	assert bad_skill_post.status_code == 400
+
+	os.setenv('VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS', 'true', true)
+	os.setenv('VEASEL_LEGACY_SKILL_SOURCES', 'codex,gemini', true)
+	eff_include, eff_sources := effective_skill_discovery_settings()
+	assert eff_include
+	assert eff_sources == ['codex', 'gemini']
 }

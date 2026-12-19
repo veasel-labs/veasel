@@ -996,6 +996,75 @@ fn test_agent_skill_load_tool_loads_body_without_session_enable() {
 		}
 	}, mut missing_context, {}, mut mcp_connections)
 	assert missing.contains('not found')
+
+	// Out-of-scope plugin skill and social-studio skill are blocked by execute_agent_skill_load.
+	plugin_dir := os.join_path(root, 'plugins')
+	nanlabs_pkg := os.join_path(root, 'ext', 'nanlabs-core')
+	social_pkg := os.join_path(root, 'ext', social_studio_plugin_name)
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	os.mkdir_all(os.join_path(nanlabs_pkg, 'skills', 'audit')) or { panic(err) }
+	os.mkdir_all(os.join_path(social_pkg, 'skills', 'social-studio')) or { panic(err) }
+	os.write_file(os.join_path(nanlabs_pkg, 'plugin.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_manifest_schema + '","name":"nanlabs-core"}') or { panic(err) }
+	os.write_file(os.join_path(nanlabs_pkg, 'skills', 'audit', 'SKILL.md'), '---\nname: audit\ndescription: Audit.\n---\nSECRET AUDIT') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(social_pkg, 'plugin.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_manifest_schema + '","name":"' + social_studio_plugin_name + '"}') or { panic(err) }
+	os.write_file(os.join_path(social_pkg, 'skills', 'social-studio', 'SKILL.md'), '---\nname: social-studio\ndescription: Social.\n---\nSOCIAL BODY') or {
+		panic(err)
+	}
+	registry := os.join_path(root, 'plugin-links.json')
+	add_plugin_link_with_scope(plugin_dir, registry, nanlabs_pkg, true, PluginLinkScope{
+		scope:     'group'
+		group_ids: ['client-engineering']
+	}, unsafe { nil }) or { panic(err) }
+	add_plugin_link_with_scope(plugin_dir, registry, social_pkg, true, PluginLinkScope{
+		scope: 'social'
+	}, unsafe { nil }) or { panic(err) }
+
+	blocked_nanlabs, granted_nanlabs, _ := execute_agent_skill_load(plugin_dir, registry,
+		ResolvedDirectoryScope{}, project, ProviderToolCall{
+			id:       'load-nanlabs'
+			function: ProviderFunctionCall{
+				name:      'agent_skill_load'
+				arguments: '{"plugin_name":"nanlabs-core","skill_name":"audit"}'
+			}
+		}, [])
+	assert !granted_nanlabs
+	assert blocked_nanlabs.contains('not found')
+
+	blocked_social, granted_social, _ := execute_agent_skill_load(plugin_dir, registry,
+		ResolvedDirectoryScope{
+			matched:         true
+			project_id:      'nanlabs-app'
+			group_id:        'client-engineering'
+			public_social:   false
+			private_pattern: true
+		}, project, ProviderToolCall{
+			id:       'load-social'
+			function: ProviderFunctionCall{
+				name:      'agent_skill_load'
+				arguments: '{"plugin_name":"' + social_studio_plugin_name + '","skill_name":"social-studio"}'
+			}
+		}, [])
+	assert !granted_social
+	assert blocked_social.contains('not found')
+
+	allowed_nanlabs, ok_nanlabs, _ := execute_agent_skill_load(plugin_dir, registry,
+		ResolvedDirectoryScope{
+			matched:    true
+			project_id: 'nanlabs-app'
+			group_id:   'client-engineering'
+		}, project, ProviderToolCall{
+			id:       'load-nanlabs-ok'
+			function: ProviderFunctionCall{
+				name:      'agent_skill_load'
+				arguments: '{"plugin_name":"nanlabs-core","skill_name":"audit"}'
+			}
+		}, [])
+	assert ok_nanlabs
+	assert allowed_nanlabs.contains('SECRET AUDIT')
 }
 
 fn execute_test_agent_tool(app &App, root string, session_id string, call ProviderToolCall,

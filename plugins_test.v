@@ -937,3 +937,116 @@ fn test_url_skill_import_rejects_userinfo_ipv6_ssrf_and_zero_sha() {
 		panic('expected all-zero commit SHA to be rejected')
 	}
 }
+
+fn test_claude_plugin_manifest_fallback_and_agents_loading() {
+	root := os.join_path(os.temp_dir(), 'veasel-plugin-agents-${uuid.new_v4().str()}')
+	pkg_claude := os.join_path(root, 'claude-only')
+	pkg_dual := os.join_path(root, 'agent-toolkit-agents')
+	os.mkdir_all(os.join_path(pkg_claude, '.claude-plugin', 'agents')) or { panic(err) }
+	os.mkdir_all(os.join_path(pkg_claude, 'skills', 'greet')) or { panic(err) }
+	os.mkdir_all(os.join_path(pkg_dual, 'agents', 'architect')) or { panic(err) }
+	os.mkdir_all(os.join_path(pkg_dual, 'agents', 'planner')) or { panic(err) }
+	os.mkdir_all(os.join_path(pkg_dual, 'com.anthropic.claude-code', 'agents', 'reviewer')) or {
+		panic(err)
+	}
+	defer { os.rmdir_all(root) or {} }
+
+	// .claude-plugin/plugin.json fallback without $schema and .claude-plugin/agents/
+	os.write_file(os.join_path(pkg_claude, '.claude-plugin', 'plugin.json'), '{"name":"claude-only","version":"0.2.0","description":"Claude manifest fallback"}') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_claude, 'skills', 'greet', 'SKILL.md'), '---\nname: greet\ndescription: Say hi.\n---\nHi') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_claude, '.claude-plugin', 'agents', 'helper.md'), '---\nname: helper\ndescription: Helper specialist.\ntools: Read, Grep\nkind: specialist\n---\n\nHelper prompt body.') or {
+		panic(err)
+	}
+
+	claude_plugin := load_agent_plugin(pkg_claude) or { panic(err) }
+	assert claude_plugin.manifest.name == 'claude-only'
+	assert claude_plugin.skills.len == 1
+	assert claude_plugin.agents.len == 1
+	assert claude_plugin.agents[0].name == 'helper'
+	assert claude_plugin.agents[0].tools == ['Read', 'Grep']
+	assert claude_plugin.agents[0].kind == 'specialist'
+	assert claude_plugin.diagnostics.len == 0
+
+	// Dual-format agents, README.md skip, folder/<name>.md, and com.anthropic.claude-code/agents/ with trailing slash.
+	os.write_file(os.join_path(pkg_dual, 'plugin.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_manifest_schema + '","name":"agent-toolkit-agents","extensions":{"com.anthropic.claude-code":{"agents":"com.anthropic.claude-code/agents/"}}}') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_dual, 'agents', 'README.md'), '# Agents\n\nDocumentation only.') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_dual, 'agents', 'architect', 'AGENT.md'), '---\nname: architect\ndescription: Canonical architect.\nkind: holistic\nmodel_tier: orchestrator\neffort: high\n---\n\nCanonical architect body.') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_dual, 'agents', 'architect.agent.md'), '---\nname: architect\ndescription: Duplicate dot-agent.\n---\n\nDuplicate body.') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_dual, 'agents', 'planner', 'planner.md'), '---\nname: planner\ndescription: Folder named planner.\n---\n\nPlanner body.') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_dual, 'agents', 'community-manager.agent.md'), '---\nname: community-manager\ndescription: >-\n  Multi-line folded description.\n  Covers social studio.\ntools:\n  - Read\n  - Bash\nkind: specialist\nskills:\n  - social/social-studio\ncollaborates_with:\n  - designer\n---\n\nCommunity manager body.') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_dual, 'com.anthropic.claude-code', 'agents', 'reviewer', 'AGENT.md'),
+		'---\nname: reviewer\ndescription: Code reviewer from claude-code ext.\n---\n\nReviewer body.') or {
+		panic(err)
+	}
+
+	dual_plugin := load_agent_plugin(pkg_dual) or { panic(err) }
+	assert dual_plugin.diagnostics.len == 0
+	assert dual_plugin.agents.len == 4
+	names := dual_plugin.agents.map(it.name).sorted()
+	assert names == ['architect', 'community-manager', 'planner', 'reviewer']
+
+	arch := dual_plugin.agents.filter(it.name == 'architect')[0]
+	assert arch.description == 'Canonical architect.'
+	assert arch.model_tier == 'orchestrator'
+	assert arch.effort == 'high'
+	arch_body := load_plugin_agent_instructions(dual_plugin.root, arch) or { panic(err) }
+	assert arch_body.contains('Canonical architect body.')
+
+	cm := dual_plugin.agents.filter(it.name == 'community-manager')[0]
+	assert cm.description == 'Multi-line folded description. Covers social studio.'
+	assert cm.tools == ['Read', 'Bash']
+	assert cm.skills == ['social/social-studio']
+	assert cm.collaborates_with == ['designer']
+
+	catalog := discover_agent_plugins(root) or { panic(err) }
+	assert catalog.plugins.len == 2
+	encoded := json2.encode(catalog)
+	assert !encoded.contains('Canonical architect body.')
+	assert !encoded.contains('Helper prompt body.')
+
+	// Component toggle for agent kind works and updates catalog via apply_plugin_component_state.
+	mut comp_state := new_plugin_component_state('')
+	comp_state.set_enabled(PluginComponentToggleInput{
+		plugin:  'agent-toolkit-agents'
+		kind:    plugin_component_kind_agent
+		name:    'architect'
+		enabled: false
+	}) or { panic(err) }
+	assert !comp_state.is_enabled('agent-toolkit-agents', plugin_component_kind_agent, 'architect')
+	applied := apply_plugin_component_state(catalog, mut comp_state)
+	dual_entry := applied.plugins.filter(it.name == 'agent-toolkit-agents')[0]
+	assert !dual_entry.agents.filter(it.name == 'architect')[0].enabled
+	assert dual_entry.agents.filter(it.name == 'planner')[0].enabled
+
+	// .claude-plugin/plugin.json without $schema still loads mcp.json servers.
+	pkg_claude_mcp := os.join_path(root, 'claude-with-mcp')
+	os.mkdir_all(os.join_path(pkg_claude_mcp, '.claude-plugin')) or { panic(err) }
+	os.write_file(os.join_path(pkg_claude_mcp, '.claude-plugin', 'plugin.json'), '{"name":"claude-with-mcp","version":"0.1.0"}') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_claude_mcp, 'mcp.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_mcp_schema + '","mcpServers":{"helper":{"type":"stdio","command":"true"}}}') or {
+		panic(err)
+	}
+	claude_mcp_plugin := load_agent_plugin(pkg_claude_mcp) or { panic(err) }
+	assert claude_mcp_plugin.mcp_servers.len == 1
+	assert claude_mcp_plugin.mcp_servers[0].name == 'helper'
+	assert claude_mcp_plugin.mcp_servers[0].plugin_name == 'claude-with-mcp'
+}

@@ -1,9 +1,11 @@
 /** @jsxImportSource @opentui/solid */
 import { afterEach, describe, expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
+import { VeaselApiClient } from "../api-client"
 import { App } from "./app"
 import { buildModelSelectOptions, catalogEntryToSolidModel, demoFavoriteModels, demoModels, demoRecentModels } from "./component/model-dialog"
 import { demoStashEntries } from "./component/stash-dialog"
+import { LiveApp } from "./live-app"
 
 const setups: Array<Awaited<ReturnType<typeof testRender>>> = []
 
@@ -164,5 +166,132 @@ describe("Solid product dialogs", () => {
     expect(frame).toContain("Workspaces")
     expect(frame).toContain("Worktrees")
     expect(frame).toContain("tui-solid")
+  })
+
+  test("LiveApp F4 agent picker shows scoped plugin agents and presets and starts scoped sessions", async () => {
+    const controller = new AbortController()
+    const createdSessions: Array<Record<string, unknown>> = []
+    const sessions = [
+      { id: "sess-1", title: "Alpha project", directory: "/project/alpha", created_at: "2026-12-19T00:00:00Z" },
+    ]
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/v1/events") {
+        return new Response(new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode(": connected\n\n"))
+          },
+        }), { headers: { "content-type": "text/event-stream" } })
+      }
+      if (url.pathname === "/v1/sessions" && request.method === "GET") {
+        return Response.json(sessions)
+      }
+      if (url.pathname === "/v1/sessions" && request.method === "POST") {
+        const body = await request.json() as Record<string, unknown>
+        createdSessions.push(body)
+        const next = {
+          id: `sess-${createdSessions.length + 1}`,
+          title: String(body.title ?? "Scoped"),
+          directory: String(body.directory ?? "/project/alpha"),
+          created_at: "2026-12-19T00:00:01Z",
+        }
+        sessions.push(next)
+        return Response.json(next, { status: 201 })
+      }
+      if (url.pathname.endsWith("/messages")) return Response.json([])
+      if (url.pathname === "/v1/plugins/agents") {
+        expect(url.searchParams.get("directory")).toBe("/project/alpha")
+        return Response.json({
+          ok: true,
+          directory: "/project/alpha",
+          agents: [
+            {
+              id: "nanlabs-agents/nanlabs-architect",
+              plugin_name: "nanlabs-agents",
+              name: "nanlabs-architect",
+              description: "System architecture specialist",
+              scope: { scope: "group", group_ids: ["client-engineering"] },
+              enabled: true,
+            },
+            {
+              id: "nanlabs-agents/disabled-specialist",
+              plugin_name: "nanlabs-agents",
+              name: "disabled-specialist",
+              description: "Should stay hidden",
+              scope: { scope: "global" },
+              enabled: false,
+            },
+          ],
+        })
+      }
+      if (url.pathname === "/v1/presets") {
+        return Response.json({
+          ok: true,
+          presets: [
+            {
+              id: "security-auditor",
+              name: "Security Auditor",
+              goal: "Audit diffs for vulnerabilities",
+              system_prompt: "You are a security auditor.",
+              skills: ["core/security"],
+              archived: false,
+            },
+          ],
+        })
+      }
+      return Response.json({})
+    } })
+
+    const setup = await testRender(
+      () => <LiveApp api={new VeaselApiClient(server.url.origin, controller.signal)} directory="/launch" />,
+      { width: 120, height: 35, kittyKeyboard: true },
+    )
+    setups.push(setup)
+    async function until(text: string) {
+      for (let n = 0; n < 120; n++) {
+        await setup.renderOnce()
+        if (setup.captureCharFrame().includes(text)) return
+        await Bun.sleep(5)
+      }
+      throw new Error(`Missing ${text}\n${setup.captureCharFrame()}`)
+    }
+    try {
+      await until("Alpha project")
+      setup.mockInput.pressEnter()
+      await setup.renderOnce()
+
+      setup.mockInput.pressKey("F4")
+      await until("nanlabs-architect [plugin:nanlabs-agents")
+      const pickerFrame = setup.captureCharFrame()
+      expect(pickerFrame).toContain("ask")
+      expect(pickerFrame).toContain("Security Auditor [preset]")
+      expect(pickerFrame).not.toContain("disabled-specialist")
+
+      await setup.mockInput.typeText("nanlabs-architect")
+      await setup.renderOnce()
+      setup.mockInput.pressEnter()
+      await until("Agent session · nanlabs-architect")
+      expect(createdSessions[0]).toEqual({
+        title: "nanlabs-architect",
+        directory: "/project/alpha",
+        plugin_agent: "nanlabs-agents/nanlabs-architect",
+      })
+
+      setup.mockInput.pressKey("F4")
+      await until("Security Auditor [preset]")
+      await setup.mockInput.typeText("Security Auditor")
+      await setup.renderOnce()
+      setup.mockInput.pressEnter()
+      await until("Preset session · Security Auditor")
+      expect(createdSessions[1]).toEqual({
+        title: "Security Auditor",
+        directory: "/project/alpha",
+        system_prompt: "You are a security auditor.",
+        skills: ["core/security"],
+      })
+    } finally {
+      controller.abort()
+      server.stop(true)
+    }
   })
 })

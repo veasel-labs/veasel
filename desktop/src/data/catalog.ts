@@ -81,11 +81,11 @@ export function useProviderModels(provider: string, options: { enabled?: boolean
   });
 }
 
-export function useAgents() {
+export function useAgents(directory = '') {
   const { client } = useBackend();
   return useQuery({
-    queryKey: qk.catalog.agents(),
-    queryFn: () => requireClient(client).agents(),
+    queryKey: qk.catalog.agents(directory),
+    queryFn: () => requireClient(client).agents(directory || undefined),
     enabled: client !== null,
     staleTime: 5 * 60_000,
     retry: false,

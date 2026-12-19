@@ -1788,6 +1788,15 @@ pub fn (app &App) list_plugins(mut ctx Context) veb.Result {
 	return ctx.json(catalog)
 }
 
+@['/v1/plugins/agents'; get]
+pub fn (app &App) list_plugin_agents(mut ctx Context) veb.Result {
+	directory := ctx.query['directory'] or { '' }
+	catalog := app.list_scoped_plugin_agents(directory) or {
+		return json_server_error(mut ctx, 'Unable to list plugin agents')
+	}
+	return ctx.json(catalog)
+}
+
 @['/v1/plugins/components'; get]
 pub fn (app &App) list_plugin_components(mut ctx Context) veb.Result {
 	mut state := app.plugin_components
@@ -2029,8 +2038,35 @@ pub fn (app &App) add_plugin_link_route(mut ctx Context) veb.Result {
 	input := decode_plugin_link_input(ctx.req.data) or {
 		return json_request_error(mut ctx, err.msg())
 	}
-	link := add_plugin_link(app.plugin_directory, app.store.plugin_links_path(), input.path,
-		input.replace) or {
+	raw_scope := PluginLinkScope{
+		scope:                  input.scope
+		group_ids:              input.group_ids
+		project_ids:            input.project_ids
+		require_social_enabled: input.require_social_enabled
+	}
+	link := add_plugin_link_with_scope(app.plugin_directory, app.store.plugin_links_path(),
+		input.path, input.replace, raw_scope, app.store) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(link)
+}
+
+@['/v1/plugins/links/:name/scope'; patch]
+pub fn (app &App) update_plugin_link_scope_route(mut ctx Context, name string) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Plugin link scope update exceeds the size limit')
+	}
+	raw_scope := decode_plugin_link_scope_input(ctx.req.data) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	link := update_plugin_link_scope(app.plugin_directory, app.store.plugin_links_path(),
+		name, raw_scope, app.store) or {
+		if err.msg() == 'plugin link not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(link)
@@ -2337,7 +2373,17 @@ pub fn (app &App) set_session_skill(mut ctx Context, id string) veb.Result {
 			return json_request_error(mut ctx, 'Skill is disabled for this plugin')
 		}
 		project_directory := project_directory_for_skills(session.directory)
-		root, skill := find_session_skill(app.plugin_directory, project_directory, input.plugin_name, input.skill_name) or {
+		app.check_plugin_scope_for_directory(input.plugin_name.trim_space().to_lower(),
+			project_directory) or { return json_request_error(mut ctx, err.msg()) }
+		resolved_scope := app.resolve_directory_scope(project_directory)
+		root, skill := find_scoped_session_skill(app.plugin_directory,
+			app.store.plugin_links_path(), resolved_scope, project_directory, input.plugin_name,
+			input.skill_name) or {
+			msg := err.msg()
+			if msg.contains('outside current project scope')
+				|| msg.contains('requires a public, social-enabled project') {
+				return json_request_error(mut ctx, msg)
+			}
 			ctx.res.set_status(.not_found)
 			return ctx.json(APIError{
 				error: 'plugin skill not found'
@@ -2392,7 +2438,17 @@ pub fn (app &App) invoke_session_skill(mut ctx Context, id string) veb.Result {
 		return json_request_error(mut ctx, 'Skill is disabled for this plugin')
 	}
 	project_directory := project_directory_for_skills(session.directory)
-	root, skill := find_session_skill(app.plugin_directory, project_directory, plugin_name, skill_name) or {
+	app.check_plugin_scope_for_directory(plugin_name.trim_space().to_lower(), project_directory) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	resolved_scope := app.resolve_directory_scope(project_directory)
+	root, skill := find_scoped_session_skill(app.plugin_directory, app.store.plugin_links_path(),
+		resolved_scope, project_directory, plugin_name, skill_name) or {
+		msg := err.msg()
+		if msg.contains('outside current project scope')
+			|| msg.contains('requires a public, social-enabled project') {
+			return json_request_error(mut ctx, msg)
+		}
 		ctx.res.set_status(.not_found)
 		return ctx.json(APIError{
 			error: 'plugin skill not found'
@@ -3706,27 +3762,15 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 			return error('Unable to read session')
 		}
 		skill_proj_dir := project_directory_for_skills(session_for_skills.directory)
+		registry_path := app.store.plugin_links_path()
+		resolved_scope := app.resolve_directory_scope(skill_proj_dir)
 		for skill_ref in session_for_skills.skills {
-			mut resolved_plugin := ''
-			mut resolved_skill := ''
-			if slash := skill_ref.index('/') {
-				p := skill_ref[..slash].trim_space()
-				s := skill_ref[slash + 1..].trim_space()
-				if _, _ := find_session_skill(app.plugin_directory, skill_proj_dir, p, s) {
-					resolved_plugin = p
-					resolved_skill = s
-				}
-			} else {
-				if _, _ := find_session_skill(app.plugin_directory, skill_proj_dir, skill_ref,
-					skill_ref) {
-					resolved_plugin = skill_ref
-					resolved_skill = skill_ref
-				} else if _, _ := find_session_skill(app.plugin_directory, skill_proj_dir,
-					'standalone-agents', skill_ref) {
-					resolved_plugin = 'standalone-agents'
-					resolved_skill = skill_ref
-				}
+			trimmed_ref := skill_ref.trim_space()
+			if trimmed_ref.len == 0 {
+				continue
 			}
+			resolved_plugin, resolved_skill := app.resolve_session_turn_skill_ref(registry_path,
+				resolved_scope, skill_proj_dir, trimmed_ref)!
 			if resolved_plugin.len > 0 && resolved_skill.len > 0 {
 				if !turn_skills.any(it.plugin_name == resolved_plugin
 					&& it.skill_name == resolved_skill) {
@@ -3735,11 +3779,12 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 						skill_name:  resolved_skill
 					}
 				}
-			} else if skill_ref.trim_space().len > 0 {
-				symbolic_skills << skill_ref.trim_space()
+			} else {
+				symbolic_skills << trimmed_ref
 			}
 		}
-		load_session_skill_context_for_project(app.plugin_directory, skill_proj_dir, turn_skills) or {
+		load_scoped_session_skill_context(app.plugin_directory, registry_path, resolved_scope,
+			skill_proj_dir, turn_skills) or {
 			return error('Unable to load an enabled plugin skill')
 		}
 	}
@@ -3903,8 +3948,144 @@ pub fn (app &App) list_sessions(mut ctx Context) veb.Result {
 	return ctx.json(sessions)
 }
 
+fn (app &App) resolve_session_turn_skill_ref(registry_path string, resolved_scope ResolvedDirectoryScope, skill_proj_dir string, trimmed_ref string) !(string, string) {
+	norm_ref := trimmed_ref.trim_space().to_lower()
+	if norm_ref.len == 0 {
+		return '', ''
+	}
+	if slash := norm_ref.index('/') {
+		p := norm_ref[..slash].trim_space()
+		s := norm_ref[slash + 1..].trim_space()
+		app.check_plugin_scope_for_directory(p, skill_proj_dir)!
+		_, _ := find_scoped_session_skill(app.plugin_directory, registry_path, resolved_scope,
+			skill_proj_dir, p, s) or {
+			if err.msg().contains('outside current project scope')
+				|| err.msg().contains('requires a public, social-enabled project') {
+				return error(err.msg())
+			}
+			app.check_bare_skill_not_in_out_of_scope_plugin(skill_proj_dir, s)!
+			return '', ''
+		}
+		return p, s
+	}
+	app.check_plugin_scope_for_directory(norm_ref, skill_proj_dir)!
+	mut direct_found := true
+	_, _ := find_scoped_session_skill(app.plugin_directory, registry_path, resolved_scope,
+		skill_proj_dir, norm_ref, norm_ref) or {
+		if err.msg().contains('outside current project scope')
+			|| err.msg().contains('requires a public, social-enabled project') {
+			return error(err.msg())
+		}
+		direct_found = false
+		'', PluginSkill{}
+	}
+	if direct_found {
+		return norm_ref, norm_ref
+	}
+	if _, _ := find_scoped_session_skill(app.plugin_directory, registry_path, resolved_scope,
+		skill_proj_dir, 'standalone-agents', norm_ref) {
+		return 'standalone-agents', norm_ref
+	}
+	app.check_bare_skill_not_in_out_of_scope_plugin(skill_proj_dir, norm_ref)!
+	return '', ''
+}
+
+fn (app &App) resolve_session_plugin_agent(directory string, raw_plugin_agent string, caller_prompt string, caller_skills []string) !(string, []string) {
+	trimmed := raw_plugin_agent.trim_space()
+	if trimmed.len == 0 {
+		return caller_prompt, caller_skills
+	}
+	slash := trimmed.index('/') or {
+		return error('plugin_agent must use <plugin_name>/<agent_name> format')
+	}
+	plugin_name := trimmed[..slash].trim_space()
+	agent_name := trimmed[slash + 1..].trim_space()
+	if plugin_name.len == 0 || agent_name.len == 0 || agent_name.contains('/') {
+		return error('plugin_agent must use <plugin_name>/<agent_name> format')
+	}
+	app.check_plugin_scope_for_directory(plugin_name.to_lower(), directory)!
+	plugin_root, agent, _ := app.find_scoped_plugin_agent(directory, plugin_name, agent_name)!
+	agent_body := load_plugin_agent_instructions(plugin_root, agent) or {
+		return error('plugin agent instructions could not be safely loaded')
+	}
+	trimmed_body := agent_body.trim_space()
+	if trimmed_body.len > 0 {
+		if has_control_or_nul(trimmed_body) {
+			return error('plugin agent instructions contain invalid control bytes')
+		}
+		if contains_secret_like_token(trimmed_body) {
+			return error('plugin agent instructions must not contain API keys or secrets')
+		}
+	}
+	trimmed_caller := caller_prompt.trim_space()
+	merged_prompt := if trimmed_body.len > 0 && trimmed_caller.len > 0 {
+		'${trimmed_body}\n\n${trimmed_caller}'
+	} else if trimmed_body.len > 0 {
+		trimmed_body
+	} else {
+		caller_prompt
+	}
+	if merged_prompt.len > max_person_system_prompt_bytes {
+		return error('system_prompt must be 1 to ${max_person_system_prompt_bytes} printable characters')
+	}
+	mut resolved_skills := caller_skills.clone()
+	if agent.skills.len > 0 {
+		scoped_catalog := app.plugin_catalog_for_directory(directory) or { PluginCatalog{} }
+		for raw_skill in agent.skills {
+			trimmed_skill := raw_skill.trim_space()
+			if trimmed_skill.len == 0 {
+				continue
+			}
+			skill_name := if s_slash := trimmed_skill.last_index('/') {
+				trimmed_skill[s_slash + 1..].trim_space()
+			} else {
+				trimmed_skill
+			}
+			if !is_valid_skill_name(skill_name) {
+				continue
+			}
+			mut matched_ref := ''
+			for p in scoped_catalog.plugins {
+				if p.name == plugin_name {
+					if p.skills.any(it.name == skill_name && it.enabled) {
+						matched_ref = '${p.name}/${skill_name}'
+					}
+					break
+				}
+			}
+			if matched_ref.len == 0 {
+				for p in scoped_catalog.plugins {
+					if p.name == plugin_name {
+						continue
+					}
+					if p.skills.any(it.name == skill_name && it.enabled
+						&& !(p.origin == 'standalone' && it.scope == 'project')) {
+						matched_ref = '${p.name}/${skill_name}'
+						break
+					}
+				}
+			}
+			if matched_ref.len > 0 && matched_ref !in resolved_skills && resolved_skills.len < 32 {
+				resolved_skills << matched_ref
+			}
+		}
+	}
+	return merged_prompt, resolved_skills
+}
+
 @['/v1/sessions'; post]
 pub fn (app &App) create_session(mut ctx Context) veb.Result {
+	raw_fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with title and directory')
+	}
+	mut plugin_agent := ''
+	if pa_val := raw_fields['plugin_agent'] {
+		if pa_val is string {
+			plugin_agent = pa_val as string
+		} else if pa_val !is json2.Null {
+			return json_request_error(mut ctx, 'plugin_agent must be a string')
+		}
+	}
 	input := json2.decode[SessionInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with title and directory')
 	}
@@ -3918,6 +4099,16 @@ pub fn (app &App) create_session(mut ctx Context) veb.Result {
 	directory := canonical_workspace_root(input.directory) or {
 		return json_request_error(mut ctx, 'Directory must resolve to an existing workspace directory')
 	}
+	resolved_prompt, resolved_skills := app.resolve_session_plugin_agent(directory, plugin_agent,
+		input.system_prompt, input.skills) or {
+		msg := err.msg()
+		if msg.contains('outside current project scope')
+			|| msg.contains('requires a public, social-enabled project')
+			|| msg.contains('disabled') {
+			return json_conflict_error(mut ctx, msg)
+		}
+		return json_request_error(mut ctx, msg)
+	}
 	prefs := app.validate_session_create_preferences(SessionInput{
 		title:              title
 		directory:          directory
@@ -3929,9 +4120,9 @@ pub fn (app &App) create_session(mut ctx Context) veb.Result {
 		harness:            input.harness
 		custom_command:     input.custom_command
 		cli_flags:          input.cli_flags
-		system_prompt:      input.system_prompt
+		system_prompt:      resolved_prompt
 		permissions:        input.permissions
-		skills:             input.skills
+		skills:             resolved_skills
 		mcp_servers:        input.mcp_servers
 		budget:             input.budget
 	}) or {

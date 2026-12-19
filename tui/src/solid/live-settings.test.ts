@@ -74,15 +74,42 @@ describe("parseSettingsCommand", () => {
       label: "Extension host runtime disabled",
       input: { exthost_runtime: "disabled" },
     })
+    expect(parseSettingsCommand("legacy-skills off")).toEqual({
+      kind: "update-runtime",
+      key: "include_legacy_user_skill_roots",
+      label: "Legacy user skill roots off",
+      input: { include_legacy_user_skill_roots: false },
+    })
+    expect(parseSettingsCommand("include-legacy-user-skill-roots on")).toEqual({
+      kind: "update-runtime",
+      key: "include_legacy_user_skill_roots",
+      label: "Legacy user skill roots on",
+      input: { include_legacy_user_skill_roots: true },
+    })
+    expect(parseSettingsCommand("legacy-skill-sources agents, claude")).toEqual({
+      kind: "update-runtime",
+      key: "legacy_skill_sources",
+      label: "Legacy skill sources agents, claude",
+      input: { legacy_skill_sources: ["agents", "claude"] },
+    })
+    expect(parseSettingsCommand("legacy-skill-sources all")).toEqual({
+      kind: "update-runtime",
+      key: "legacy_skill_sources",
+      label: "Legacy skill sources cleared (all)",
+      input: { legacy_skill_sources: [] },
+    })
   })
 
   test("returns actionable errors for invalid keys or values", () => {
     expect(parseSettingsCommand("sandbox-network open").kind).toBe("error")
     expect(parseSettingsCommand("lazy-threshold 999").kind).toBe("error")
+    expect(parseSettingsCommand("legacy-skills maybe").kind).toBe("error")
     expect(parseSettingsCommand("unknown-key on").kind).toBe("error")
     expect(parseSettingsCommand("auto-edit").kind).toBe("error")
     expect(DEFAULT_EXECUTION_POLICY_RESET.default_policy).toBe("ask")
     expect(DEFAULT_RUNTIME_SETTINGS_RESET.shell_sandbox_network).toBe("deny")
+    expect(DEFAULT_RUNTIME_SETTINGS_RESET.include_legacy_user_skill_roots).toBe(true)
+    expect(DEFAULT_RUNTIME_SETTINGS_RESET.legacy_skill_sources).toEqual([])
   })
 })
 
@@ -129,12 +156,18 @@ describe("formatRuntimeSettingsSummary", () => {
         effective_mcp_lazy_discovery: true,
         effective_mcp_lazy_threshold: 24,
         effective_exthost_runtime: "auto",
-        env_overrides: ["shell_sandbox_network"],
+        include_legacy_user_skill_roots: true,
+        legacy_skill_sources: [],
+        effective_include_legacy_user_skill_roots: false,
+        effective_legacy_skill_sources: ["agents", "claude"],
+        env_overrides: ["shell_sandbox_network", "include_legacy_user_skill_roots"],
       },
     )
     expect(output).toContain("LIVE SETTINGS")
     expect(output).toContain("auto-edit             on")
     expect(output).toContain("sandbox-network       allow [pinned by environment]")
+    expect(output).toContain("legacy-skills         off [pinned by environment]")
+    expect(output).toContain("legacy-skill-sources  agents, claude")
     expect(output).toContain("/settings reset")
     expect(output).not.toContain("VEASEL_")
   })

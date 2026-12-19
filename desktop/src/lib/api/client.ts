@@ -1,4 +1,5 @@
 import type {
+  AgentsResponse,
   AnalyticsSummaryResponse,
   ArtifactListResponse,
   ArtifactRecord,
@@ -86,6 +87,7 @@ import type {
   PersonStartResponse,
   PersonWriteOptions,
   PersistentIntent,
+  PluginAgentCatalog,
   PluginLibraryCatalogView,
   ProjectGitDiffResponse,
   ProjectGitLogResponse,
@@ -516,16 +518,25 @@ export class ApiClient {
     return toEnvelope(await this.json<unknown>('POST', fillPath('/api/v1/loops/{name}/schedule', { name })));
   }
 
-  async agents(): Promise<{ ok: boolean; agents: Array<{ id: string; name: string; description?: string }> }> {
-    const library = await this.pluginLibrary().catch(() => ({ name: '', entries: [] }));
+  async agents(directory?: string): Promise<AgentsResponse> {
+    const catalog = await this.listPluginAgents(directory);
     return {
-      ok: true,
-      agents: (library.entries ?? []).map((entry) => ({
-        id: entry.id,
-        name: entry.id,
-        description: `${entry.trust} · v${entry.version}`,
+      ok: Boolean(catalog.ok ?? true),
+      agents: (catalog.agents ?? []).map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        description: agent.description,
+        plugin_name: agent.plugin_name,
+        kind: agent.kind,
+        scope: agent.scope,
       })),
     };
+  }
+
+  listPluginAgents(directory?: string): Promise<PluginAgentCatalog> {
+    return this.json('GET', '/api/v1/plugins/agents', {
+      query: directory?.trim() ? { directory: directory.trim() } : undefined,
+    });
   }
 
   async librarySkills(directory?: string): Promise<LibrarySkillsResponse> {

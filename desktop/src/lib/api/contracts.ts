@@ -640,6 +640,9 @@ export interface AgentInfo {
   id: string;
   name: string;
   description?: string;
+  plugin_name?: string;
+  kind?: string;
+  scope?: PluginLinkScope;
 }
 
 export interface AgentsResponse {
@@ -842,6 +845,53 @@ export interface PluginLibraryEntryView {
 export interface PluginLibraryCatalogView {
   name: string;
   entries: PluginLibraryEntryView[];
+}
+
+export type PluginScopeKind = 'global' | 'group' | 'project' | 'social';
+
+export interface PluginLinkScope {
+  scope: PluginScopeKind | string;
+  group_ids?: string[];
+  project_ids?: string[];
+  require_social_enabled?: boolean;
+}
+
+export interface PluginLinkScopeInput {
+  scope?: PluginScopeKind | string;
+  group_ids?: string[];
+  project_ids?: string[];
+  require_social_enabled?: boolean;
+}
+
+export interface PluginAgentSummary {
+  name: string;
+  description: string;
+  kind?: string;
+  tools?: string[];
+  skills?: string[];
+  model_tier?: string;
+  effort?: string;
+  enabled?: boolean;
+}
+
+export interface PluginAgentView {
+  id: string;
+  plugin_name: string;
+  name: string;
+  description: string;
+  kind?: string;
+  tools?: string[];
+  skills?: string[];
+  model_tier?: string;
+  effort?: string;
+  scope: PluginLinkScope;
+  enabled: boolean;
+}
+
+export interface PluginAgentCatalog {
+  ok: boolean;
+  directory: string;
+  agents: PluginAgentView[];
 }
 
 export interface SwarmRecipeView {

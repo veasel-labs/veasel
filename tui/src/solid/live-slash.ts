@@ -1,6 +1,6 @@
 import { isConnectCommand, isModelSettingsCommand } from "../help"
 import type { ActiveReviewKind } from "../active-review"
-import type { SessionKind } from "../api-client"
+import type { PluginLinkScope, SessionKind } from "../api-client"
 import { slashCommands } from "../slash-commands"
 import { normalizeThemeAlias } from "../themes"
 import { parseTeamworkCommand } from "./teamwork"
@@ -36,7 +36,8 @@ export type LiveSlashAction =
   | { kind: "node"; subcommand: "list" }
   | { kind: "org" }
   | { kind: "plugins"; filter: string }
-  | { kind: "plugin-add"; path?: string; replace: boolean }
+  | { kind: "plugin-add"; path?: string; replace: boolean; scope?: PluginLinkScope }
+  | { kind: "plugin-scope"; name?: string; scope?: PluginLinkScope }
   | { kind: "plugin-remove"; name: string }
   | { kind: "library"; filter: string }
   | {
@@ -110,6 +111,93 @@ function parseLibraryInstallArgs(raw: string):
     id = token
   }
   return { ok: true, id, allowCommunity, acceptDangerous, update }
+}
+
+function parsePluginScopeTokens(
+  raw: string,
+  options: { allowReplace: boolean },
+):
+  | { ok: true; target?: string; replace: boolean; scope?: PluginLinkScope }
+  | { ok: false } {
+  const tokens = splitMcpArgs(raw)
+  let target: string | undefined
+  let replace = false
+  let explicitScope: string | undefined
+  let requireSocialEnabled = false
+  const groupIds: string[] = []
+  const projectIds: string[] = []
+
+  const appendCsv = (dest: string[], rawValue: string): boolean => {
+    const trimmedRaw = rawValue.trim()
+    if (!trimmedRaw) return false
+    for (const part of trimmedRaw.split(",")) {
+      const normalized = part.trim().toLowerCase()
+      if (!normalized) return false
+      if (!dest.includes(normalized)) {
+        dest.push(normalized)
+      }
+    }
+    return true
+  }
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!
+    if (options.allowReplace && token === "--replace") {
+      replace = true
+      continue
+    }
+    if (token === "--social-only") {
+      requireSocialEnabled = true
+      continue
+    }
+    if (token === "--scope" || token.startsWith("--scope=")) {
+      const val = token === "--scope" ? tokens[++i] : token.slice("--scope=".length)
+      const normalized = val?.trim().toLowerCase()
+      if (!normalized || normalized.startsWith("-")) return { ok: false }
+      explicitScope = normalized
+      continue
+    }
+    if (token === "--group" || token.startsWith("--group=")) {
+      const val = token === "--group" ? tokens[++i] : token.slice("--group=".length)
+      if (!val || val.startsWith("-") || !appendCsv(groupIds, val)) return { ok: false }
+      continue
+    }
+    if (token === "--project" || token.startsWith("--project=")) {
+      const val = token === "--project" ? tokens[++i] : token.slice("--project=".length)
+      if (!val || val.startsWith("-") || !appendCsv(projectIds, val)) return { ok: false }
+      continue
+    }
+    if (token.startsWith("-")) return { ok: false }
+    if (target !== undefined) return { ok: false }
+    target = token
+  }
+
+  const hasScopeFlags =
+    explicitScope !== undefined
+    || requireSocialEnabled
+    || groupIds.length > 0
+    || projectIds.length > 0
+
+  let scope: PluginLinkScope | undefined
+  if (hasScopeFlags) {
+    const resolvedScope =
+      explicitScope
+      ?? (projectIds.length > 0
+        ? "project"
+        : groupIds.length > 0
+          ? "group"
+          : requireSocialEnabled
+            ? "social"
+            : "global")
+    scope = { scope: resolvedScope }
+    if (groupIds.length > 0) scope.group_ids = groupIds
+    if (projectIds.length > 0) scope.project_ids = projectIds
+    if (requireSocialEnabled || resolvedScope === "social") {
+      scope.require_social_enabled = true
+    }
+  }
+
+  return { ok: true, target, replace, scope }
 }
 
 function knownSlashName(name: string): boolean {
@@ -203,13 +291,24 @@ export function resolveLiveSlash(input: string, context?: LiveSlashContext): Liv
   }
   const pluginAdd = /^\/plugin\s+add(?:\s+([\s\S]*))?$/i.exec(content)
   if (pluginAdd) {
-    let rest = pluginAdd[1]?.trim() ?? ""
-    const replace = /^--replace(?:\s|$)/i.test(rest)
-    if (replace) rest = rest.replace(/^--replace\s*/i, "")
-    if ((rest.startsWith('"') && rest.endsWith('"')) || (rest.startsWith("'") && rest.endsWith("'"))) {
-      rest = rest.slice(1, -1)
+    const parsed = parsePluginScopeTokens(pluginAdd[1]?.trim() ?? "", { allowReplace: true })
+    if (!parsed.ok) return { kind: "unsupported", command: content }
+    return {
+      kind: "plugin-add",
+      path: parsed.target,
+      replace: parsed.replace,
+      ...(parsed.scope ? { scope: parsed.scope } : {}),
     }
-    return { kind: "plugin-add", path: rest || undefined, replace }
+  }
+  const pluginScope = /^\/plugin\s+scope(?:\s+([\s\S]*))?$/i.exec(content)
+  if (pluginScope) {
+    const parsed = parsePluginScopeTokens(pluginScope[1]?.trim() ?? "", { allowReplace: false })
+    if (!parsed.ok) return { kind: "unsupported", command: content }
+    return {
+      kind: "plugin-scope",
+      name: parsed.target,
+      ...(parsed.scope ? { scope: parsed.scope } : {}),
+    }
   }
   const pluginRemove = /^\/plugin\s+remove\s+(\S+)$/i.exec(content)
   if (pluginRemove) return { kind: "plugin-remove", name: pluginRemove[1]! }

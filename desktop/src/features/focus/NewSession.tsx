@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useBackend } from '../../data/backend';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
+import type { PluginAgentCatalog, PluginAgentView, Preset, PresetListResponse } from '../../lib/api';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
 import { Button, PixelIcon } from '../../ui';
 import { AUTO_CONTEXT_VALUE, matchesStartProject, resolveAutoContext, type StartProject } from './autoContext';
@@ -81,6 +83,7 @@ export function NewSession({
     mode?: FocusPermissionMode;
   }) => void;
 }) {
+  const { client } = useBackend();
   const bridge = useFocusBridge();
   const focusStore = useOptionalFocusStore();
   const [linking, setLinking] = useState(false);
@@ -93,6 +96,10 @@ export function NewSession({
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
   const [task, setTask] = useState('');
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [pluginAgents, setPluginAgents] = useState<PluginAgentView[]>([]);
+  const [loadedAgentsDir, setLoadedAgentsDir] = useState<string | null>(null);
+  const [specialistKey, setSpecialistKey] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [fanoutOpen, setFanoutOpen] = useState(false);
@@ -118,7 +125,119 @@ export function NewSession({
     : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1
       ? autoResolution.targetProject
       : pinnedProject;
+  const activeDirectory = activeProject?.target?.trim() ?? '';
   const activeProvider = ready.find((entry) => entry.id === providerId) ?? ready[0];
+
+  useEffect(() => {
+    if (!client && !bridge) {
+      setPresets([]);
+      return;
+    }
+    let cancelled = false;
+    const loadPresets = async () => {
+      try {
+        const response: PresetListResponse | null = client
+          ? await client.listPresets()
+          : await fetch('/api/v1/presets', {
+              credentials: 'same-origin',
+              headers: { Accept: 'application/json', 'x-atk-desktop': '1' },
+            }).then((res) => (res.ok ? (res.json() as Promise<PresetListResponse>) : null));
+        if (!cancelled && response && Array.isArray(response.presets)) {
+          setPresets(response.presets.filter((entry) => !entry.archived));
+        }
+      } catch {
+        if (!cancelled) setPresets([]);
+      }
+    };
+    void loadPresets();
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, client]);
+
+  useEffect(() => {
+    setPluginAgents([]);
+    setLoadedAgentsDir(null);
+    setSpecialistKey((current) => (current.startsWith('plugin:') ? '' : current));
+    if (!client && !bridge) {
+      return;
+    }
+    let cancelled = false;
+    const loadAgents = async () => {
+      try {
+        const response: PluginAgentCatalog | null = client
+          ? await client.listPluginAgents(activeDirectory || undefined)
+          : await fetch(
+              activeDirectory
+                ? `/api/v1/plugins/agents?directory=${encodeURIComponent(activeDirectory)}`
+                : '/api/v1/plugins/agents',
+              {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json', 'x-atk-desktop': '1' },
+              },
+            ).then((res) => (res.ok ? (res.json() as Promise<PluginAgentCatalog>) : null));
+        if (!cancelled) {
+          const items = response && Array.isArray(response.agents) ? response.agents : [];
+          setPluginAgents(items.filter((entry) => entry.enabled !== false));
+          setLoadedAgentsDir(activeDirectory);
+        }
+      } catch {
+        if (!cancelled) {
+          setPluginAgents([]);
+          setLoadedAgentsDir(activeDirectory);
+        }
+      }
+    };
+    void loadAgents();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDirectory, bridge, client]);
+
+  useEffect(() => {
+    if (!specialistKey) return;
+    if (specialistKey.startsWith('plugin:')) {
+      if (loadedAgentsDir !== activeDirectory) return;
+      const stillPresent = pluginAgents.some((agent) => `plugin:${agent.id}` === specialistKey);
+      if (!stillPresent) setSpecialistKey('');
+      return;
+    }
+    if (specialistKey.startsWith('preset:')) {
+      const stillPresent = presets.some((preset) => `preset:${preset.id}` === specialistKey);
+      if (!stillPresent) setSpecialistKey('');
+    }
+  }, [activeDirectory, loadedAgentsDir, pluginAgents, presets, specialistKey]);
+
+  const visiblePluginAgents = useMemo(
+    () => (loadedAgentsDir === activeDirectory ? pluginAgents : []),
+    [activeDirectory, loadedAgentsDir, pluginAgents],
+  );
+  const selectedPluginAgent = useMemo(
+    () =>
+      specialistKey.startsWith('plugin:')
+        ? visiblePluginAgents.find((agent) => `plugin:${agent.id}` === specialistKey)
+        : undefined,
+    [specialistKey, visiblePluginAgents],
+  );
+  const selectedPreset = useMemo(
+    () =>
+      specialistKey.startsWith('preset:')
+        ? presets.find((preset) => `preset:${preset.id}` === specialistKey)
+        : undefined,
+    [presets, specialistKey],
+  );
+  const specialistCreateFields = useMemo(() => {
+    if (selectedPluginAgent && loadedAgentsDir === activeDirectory) {
+      return { pluginAgent: selectedPluginAgent.id };
+    }
+    if (selectedPreset) {
+      return {
+        ...(selectedPreset.system_prompt?.trim() ? { systemPrompt: selectedPreset.system_prompt.trim() } : {}),
+        ...(selectedPreset.skills?.length ? { skills: selectedPreset.skills } : {}),
+      };
+    }
+    return {};
+  }, [activeDirectory, loadedAgentsDir, selectedPluginAgent, selectedPreset]);
 
   // Starting a session in bypass needs explicit confirmation (#1799 port);
   // consent is scoped to this provider and project.
@@ -189,6 +308,7 @@ export function NewSession({
           model: target.model || null,
           permissionMode: mode,
           title: `${titleFromTask(task)} (${target.model || target.providerId})`,
+          ...specialistCreateFields,
         });
         if (!created.ok) {
           setError(created.error);
@@ -231,6 +351,7 @@ export function NewSession({
         model: model || null,
         permissionMode: mode,
         title: titleFromTask(task),
+        ...specialistCreateFields,
       });
       if (!created.ok) {
         setError(created.error);
@@ -461,6 +582,44 @@ export function NewSession({
               : MODE_OPTIONS.find((option) => option.id === mode)?.hint}
           </p>
         </div>
+      </div>
+
+      <div className={styles.startField}>
+        <label htmlFor="focus-start-specialist">Specialist / Preset</label>
+        <select
+          id="focus-start-specialist"
+          value={specialistKey}
+          onChange={(event) => setSpecialistKey(event.target.value)}
+        >
+          <option value="">Default general agent</option>
+          {visiblePluginAgents.length > 0 ? (
+            <optgroup label="Plugin Specialist Agents">
+              {visiblePluginAgents.map((agent) => {
+                const scopeTag = agent.scope?.scope && agent.scope.scope !== 'global' ? ` · ${agent.scope.scope}` : '';
+                return (
+                  <option key={agent.id} value={`plugin:${agent.id}`}>
+                    {agent.name} ({agent.plugin_name}
+                    {scopeTag})
+                  </option>
+                );
+              })}
+            </optgroup>
+          ) : null}
+          {presets.length > 0 ? (
+            <optgroup label="Presets">
+              {presets.map((preset) => (
+                <option key={preset.id} value={`preset:${preset.id}`}>
+                  {preset.role ? `${preset.name} (${preset.role})` : preset.name}
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
+        </select>
+        {selectedPluginAgent?.description ? (
+          <p className={styles.startHint}>{selectedPluginAgent.description}</p>
+        ) : selectedPreset?.goal ? (
+          <p className={styles.startHint}>{selectedPreset.goal}</p>
+        ) : null}
       </div>
 
       <fieldset className={styles.providers}>

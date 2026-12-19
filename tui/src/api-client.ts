@@ -157,6 +157,8 @@ export type RuntimeSettingsView = {
   mcp_lazy_discovery: boolean
   mcp_lazy_threshold: number
   exthost_runtime: "auto" | "bun" | "node" | "disabled"
+  include_legacy_user_skill_roots?: boolean
+  legacy_skill_sources?: string[]
   effective_shell_sandbox_network: "deny" | "allow"
   effective_sandbox_provider: "os" | "docker" | "podman" | "apple-container"
   effective_mcp_stdio_sandbox: "auto" | "off"
@@ -172,6 +174,8 @@ export type RuntimeSettingsView = {
   effective_mcp_lazy_discovery: boolean
   effective_mcp_lazy_threshold: number
   effective_exthost_runtime: "auto" | "bun" | "node" | "disabled"
+  effective_include_legacy_user_skill_roots?: boolean
+  effective_legacy_skill_sources?: string[]
   env_overrides: string[]
 }
 
@@ -191,6 +195,8 @@ export type RuntimeSettingsInput = {
   mcp_lazy_discovery?: boolean
   mcp_lazy_threshold?: number
   exthost_runtime?: "auto" | "bun" | "node" | "disabled"
+  include_legacy_user_skill_roots?: boolean
+  legacy_skill_sources?: string[]
 }
 
 export type SessionTurnAccepted = {
@@ -373,10 +379,74 @@ export type ApiSessionPluginMcpServer = {
   workspace_write_access?: boolean
 }
 
+export type PluginLinkScope = {
+  scope?: "global" | "group" | "project" | "social" | string
+  group_ids?: string[]
+  project_ids?: string[]
+  require_social_enabled?: boolean
+}
+
+export type ApiPluginAgentSummary = {
+  name: string
+  description: string
+  kind?: string
+  tools?: string[]
+  skills?: string[]
+  model_tier?: string
+  effort?: string
+  enabled?: boolean
+}
+
+export type ApiPluginAgentView = {
+  id: string
+  plugin_name: string
+  name: string
+  description: string
+  kind?: string
+  tools?: string[]
+  skills?: string[]
+  model_tier?: string
+  effort?: string
+  scope?: PluginLinkScope
+  enabled?: boolean
+}
+
+export type ApiPluginAgentCatalog = {
+  ok: boolean
+  directory: string
+  agents: ApiPluginAgentView[]
+}
+
+export type ApiPreset = {
+  id: string
+  name: string
+  role?: string
+  goal?: string
+  system_prompt?: string
+  harness?: string
+  preferred_provider?: string
+  preferred_model?: string
+  cli_flags?: string[]
+  skills?: string[]
+  mcp_servers?: string[]
+  execution_policy?: string
+  archived?: boolean
+  updated_at?: number
+}
+
+export type CreateSessionOptions = {
+  plugin_agent?: string
+  system_prompt?: string
+  skills?: string[]
+}
+
 export type ApiPluginCatalogEntry = {
   name: string
   skills: Array<{ name: string; description: string; source?: string; scope?: string }>
   mcp_servers?: Array<{ name: string; transport: string }>
+  agents?: ApiPluginAgentSummary[]
+  origin?: string
+  scope?: PluginLinkScope
 }
 
 export type ApiPluginLink = {
@@ -387,6 +457,8 @@ export type ApiPluginLink = {
   display_name?: string
   skill_count?: number
   mcp_server_count?: number
+  agent_count?: number
+  scope?: PluginLinkScope
 }
 
 export type ApiLibraryEntry = {
@@ -763,11 +835,25 @@ export class VeaselApiClient {
     return await response.json() as ApiSession[]
   }
 
-  async createSession(title: string, directory: string): Promise<ApiSession> {
+  async createSession(
+    title: string,
+    directory: string,
+    options?: CreateSessionOptions,
+  ): Promise<ApiSession> {
+    const body: {
+      title: string
+      directory: string
+      plugin_agent?: string
+      system_prompt?: string
+      skills?: string[]
+    } = { title, directory }
+    if (options?.plugin_agent) body.plugin_agent = options.plugin_agent
+    if (options?.system_prompt !== undefined) body.system_prompt = options.system_prompt
+    if (options?.skills !== undefined) body.skills = options.skills
     const response = await fetch(`${this.base}/v1/sessions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title, directory }),
+      body: JSON.stringify(body),
       signal: this.signal,
     })
     if (!response.ok) throw await httpError(response)
@@ -1228,15 +1314,82 @@ export class VeaselApiClient {
     }
   }
 
-  async addPluginLink(path: string, replace = false): Promise<ApiPluginLink> {
+  async addPluginLink(
+    path: string,
+    replace = false,
+    scope?: PluginLinkScope,
+  ): Promise<ApiPluginLink> {
+    const body: {
+      path: string
+      replace: boolean
+      scope?: string
+      group_ids?: string[]
+      project_ids?: string[]
+      require_social_enabled?: boolean
+    } = { path, replace }
+    const normalizedScope = scope?.scope?.trim().toLowerCase() ?? ""
+    const groupIds = scope?.group_ids?.filter((id) => id.trim().length > 0) ?? []
+    const projectIds = scope?.project_ids?.filter((id) => id.trim().length > 0) ?? []
+    const requireSocial = Boolean(scope?.require_social_enabled)
+    const hasConstraints = groupIds.length > 0 || projectIds.length > 0 || requireSocial
+    const isNonDefaultScope = normalizedScope !== "" && normalizedScope !== "global"
+    if (scope && (hasConstraints || isNonDefaultScope)) {
+      if (normalizedScope) body.scope = normalizedScope
+      if (groupIds.length > 0) body.group_ids = groupIds
+      if (projectIds.length > 0) body.project_ids = projectIds
+      if (requireSocial) body.require_social_enabled = true
+    }
     const response = await fetch(`${this.base}/v1/plugins/links`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path, replace }),
+      body: JSON.stringify(body),
       signal: this.signal,
     })
     if (!response.ok) throw await httpError(response)
     return await response.json() as ApiPluginLink
+  }
+
+  async updatePluginLinkScope(
+    name: string,
+    scope: PluginLinkScope,
+  ): Promise<ApiPluginLink> {
+    const normalizedScope = scope.scope?.trim().toLowerCase() || "global"
+    const groupIds = scope.group_ids?.filter((id) => id.trim().length > 0) ?? []
+    const projectIds = scope.project_ids?.filter((id) => id.trim().length > 0) ?? []
+    const body: {
+      scope: string
+      group_ids?: string[]
+      project_ids?: string[]
+      require_social_enabled?: boolean
+    } = { scope: normalizedScope }
+    if (groupIds.length > 0) body.group_ids = groupIds
+    if (projectIds.length > 0) body.project_ids = projectIds
+    if (scope.require_social_enabled || normalizedScope === "social") {
+      body.require_social_enabled = true
+    }
+    const response = await fetch(`${this.base}/v1/plugins/links/${encodeURIComponent(name)}/scope`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: this.signal,
+    })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiPluginLink
+  }
+
+  async listPluginAgents(directory = ""): Promise<ApiPluginAgentCatalog> {
+    const trimmed = directory.trim()
+    const query = trimmed ? `?${new URLSearchParams({ directory: trimmed })}` : ""
+    const response = await fetch(`${this.base}/v1/plugins/agents${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as ApiPluginAgentCatalog
+  }
+
+  async listPresets(includeArchived = false): Promise<{ ok: boolean; presets: ApiPreset[] }> {
+    const query = includeArchived ? "?include_archived=true" : ""
+    const response = await fetch(`${this.base}/v1/presets${query}`, { signal: this.signal })
+    if (!response.ok) throw await httpError(response)
+    return await response.json() as { ok: boolean; presets: ApiPreset[] }
   }
 
   async removePluginLink(name: string): Promise<void> {

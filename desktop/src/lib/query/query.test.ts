@@ -17,6 +17,7 @@ describe('query keys', () => {
     expect(qk.sub('workspace', 'context')).toEqual(qk.sub('workspace', 'context', {}));
     expect(qk.catalog.tools()[0]).toBe('tools');
     expect(qk.catalog.agents()[0]).toBe('agents');
+    expect(qk.catalog.agents('/ws/a')).not.toEqual(qk.catalog.agents('/ws/b'));
   });
 });
 

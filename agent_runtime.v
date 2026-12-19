@@ -2321,8 +2321,9 @@ fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontex
 		}
 		mut skill_store := app.store
 		session_skills := skill_store.session_plugin_skills(session_id) or { []SessionPluginSkill{} }
-		result, granted, access := execute_agent_skill_load(app.plugin_directory, project_directory_for_skills(root),
-			call, session_skills)
+		result, granted, access := execute_agent_skill_load(app.plugin_directory,
+			app.store.plugin_links_path(), app.resolve_directory_scope(root),
+			project_directory_for_skills(root), call, session_skills)
 		if granted {
 			already := skill_context.resource_access.any(it.plugin_name == access.plugin_name
 				&& it.skill_name == access.skill_name)
@@ -2591,8 +2592,7 @@ fn plugin_mcp_tool_result_failed(result string) bool {
 	return false
 }
 
-fn execute_agent_skill_load(plugin_directory string, project_directory string, call ProviderToolCall,
-	session_skills []SessionPluginSkill) (string, bool, AgentSkillResourceAccess) {
+fn execute_agent_skill_load(plugin_directory string, registry_path string, resolved ResolvedDirectoryScope, project_directory string, call ProviderToolCall, session_skills []SessionPluginSkill) (string, bool, AgentSkillResourceAccess) {
 	empty := AgentSkillResourceAccess{}
 	tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
 		return encode_agent_tool_error('Tool arguments must be a JSON object.'), false, empty
@@ -2612,7 +2612,8 @@ fn execute_agent_skill_load(plugin_directory string, project_directory string, c
 			return encode_agent_tool_error('Project-scoped skills require explicit session /skill on before model load.'), false, empty
 		}
 	}
-	root, skill := find_session_skill(plugin_directory, project_directory, plugin_name, skill_name) or {
+	root, skill := find_scoped_session_skill(plugin_directory, registry_path, resolved,
+		project_directory, plugin_name, skill_name) or {
 		return encode_agent_tool_error('The Agent Skill was not found in the discovery catalog.'), false, empty
 	}
 	instructions := load_skill_instructions(root, skill) or {

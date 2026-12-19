@@ -108,6 +108,61 @@ describe("resolveLiveSlash", () => {
       path: "/tmp/plugin",
       replace: false,
     })
+    expect(
+      resolveLiveSlash("/plugin add --replace --group client-engineering /tmp/nanlabs-forge"),
+    ).toEqual({
+      kind: "plugin-add",
+      path: "/tmp/nanlabs-forge",
+      replace: true,
+      scope: { scope: "group", group_ids: ["client-engineering"] },
+    })
+    expect(
+      resolveLiveSlash("/plugin add --scope project --project veasel,tui --project docs /tmp/proj-plugin"),
+    ).toEqual({
+      kind: "plugin-add",
+      path: "/tmp/proj-plugin",
+      replace: false,
+      scope: { scope: "project", project_ids: ["veasel", "tui", "docs"] },
+    })
+    expect(
+      resolveLiveSlash("/plugin add --social-only /tmp/agent-toolkit-social-studio"),
+    ).toEqual({
+      kind: "plugin-add",
+      path: "/tmp/agent-toolkit-social-studio",
+      replace: false,
+      scope: { scope: "social", require_social_enabled: true },
+    })
+    expect(
+      resolveLiveSlash("/plugin scope nanlabs-forge --group client-engineering"),
+    ).toEqual({
+      kind: "plugin-scope",
+      name: "nanlabs-forge",
+      scope: { scope: "group", group_ids: ["client-engineering"] },
+    })
+    expect(resolveLiveSlash("/plugin add --bogus /tmp/plugin")).toEqual({
+      kind: "unsupported",
+      command: "/plugin add --bogus /tmp/plugin",
+    })
+    expect(resolveLiveSlash('/plugin add --group " , " /tmp/p')).toEqual({
+      kind: "unsupported",
+      command: '/plugin add --group " , " /tmp/p',
+    })
+    expect(resolveLiveSlash("/plugin add --group , /tmp/p")).toEqual({
+      kind: "unsupported",
+      command: "/plugin add --group , /tmp/p",
+    })
+    expect(resolveLiveSlash("/plugin add --group valid, /tmp/p")).toEqual({
+      kind: "unsupported",
+      command: "/plugin add --group valid, /tmp/p",
+    })
+    expect(resolveLiveSlash('/plugin scope nanlabs-forge --project " , "')).toEqual({
+      kind: "unsupported",
+      command: '/plugin scope nanlabs-forge --project " , "',
+    })
+    expect(resolveLiveSlash('/plugin add --scope "   " /tmp/p')).toEqual({
+      kind: "unsupported",
+      command: '/plugin add --scope "   " /tmp/p',
+    })
     expect(resolveLiveSlash("/plugin remove review-tools")).toEqual({
       kind: "plugin-remove",
       name: "review-tools",

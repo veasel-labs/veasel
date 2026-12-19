@@ -57,6 +57,8 @@ export const DEFAULT_RUNTIME_SETTINGS_RESET: RuntimeSettingsInput = {
   mcp_lazy_discovery: true,
   mcp_lazy_threshold: 0,
   exthost_runtime: "auto",
+  include_legacy_user_skill_roots: true,
+  legacy_skill_sources: [],
 }
 
 export function parseSettingsCommand(args: string): SettingsCommandAction {
@@ -249,6 +251,32 @@ export function parseSettingsCommand(args: string): SettingsCommandAction {
         input: { exthost_runtime: lower },
       }
     }
+    case "legacy-skills":
+    case "include-legacy-user-skill-roots": {
+      const parsed = parseBooleanToggle(value)
+      if (parsed === undefined) return { kind: "error", message: "legacy-skills expects on or off." }
+      return {
+        kind: "update-runtime",
+        key: "include_legacy_user_skill_roots",
+        label: `Legacy user skill roots ${parsed ? "on" : "off"}`,
+        input: { include_legacy_user_skill_roots: parsed },
+      }
+    }
+    case "legacy-skill-sources": {
+      const lower = value.toLowerCase()
+      const sources = ["all", "clear", "none", "default"].includes(lower)
+        ? []
+        : value
+            .split(",")
+            .map((item) => item.trim().toLowerCase())
+            .filter(Boolean)
+      return {
+        kind: "update-runtime",
+        key: "legacy_skill_sources",
+        label: sources.length > 0 ? `Legacy skill sources ${sources.join(", ")}` : "Legacy skill sources cleared (all)",
+        input: { legacy_skill_sources: sources },
+      }
+    }
     default:
       return {
         kind: "error",
@@ -264,6 +292,14 @@ export function formatRuntimeSettingsSummary(
   const overrides = new Set(runtime.env_overrides ?? [])
   const pin = (key: string) => (overrides.has(key) ? " [pinned by environment]" : "")
   const policyPin = (pinned: boolean) => (pinned ? " [pinned by environment]" : "")
+  const legacyRootsEnabled =
+    runtime.effective_include_legacy_user_skill_roots
+    ?? runtime.include_legacy_user_skill_roots
+    ?? true
+  const legacySources =
+    runtime.effective_legacy_skill_sources
+    ?? runtime.legacy_skill_sources
+    ?? []
 
   return [
     "LIVE SETTINGS (applied immediately, no restart needed)",
@@ -296,7 +332,11 @@ export function formatRuntimeSettingsSummary(
     `  lazy-threshold        ${runtime.effective_mcp_lazy_threshold}${runtime.mcp_lazy_threshold === 0 ? " (default)" : ""}${pin("mcp_lazy_threshold")}`,
     `  exthost               ${runtime.effective_exthost_runtime}${pin("exthost_runtime")}`,
     "",
+    "Skills Discovery:",
+    `  legacy-skills         ${legacyRootsEnabled ? "on" : "off"}${pin("include_legacy_user_skill_roots")}`,
+    `  legacy-skill-sources  ${legacySources.length > 0 ? legacySources.join(", ") : "all"}${pin("legacy_skill_sources")}`,
+    "",
     "Examples:",
-    "  /settings auto-edit on · /settings sandbox-network allow · /settings lazy-mcp on · /settings reset",
+    "  /settings auto-edit on · /settings legacy-skills off · /settings lazy-mcp on · /settings reset",
   ].join("\n")
 }

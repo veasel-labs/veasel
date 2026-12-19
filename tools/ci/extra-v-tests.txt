@@ -77,6 +77,7 @@ platform_validation_test.v
 plugins_components_test.v
 plugins_library_test.v
 plugins_mcp_url_test.v
+plugins_scoping_test.v
 private_file_test.v
 project_config_test.v
 projects_test.v

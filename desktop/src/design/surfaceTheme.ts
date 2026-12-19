@@ -7,8 +7,10 @@
  * hex literals.
  */
 
+import type { ResolvedTheme } from './theme';
+
 export interface SurfaceThemeTokens {
-  theme: 'dusk' | 'meadow';
+  theme: ResolvedTheme;
   surfaceCanvas: string;
   surfacePanel: string;
   surfaceRaised: string;
@@ -79,7 +81,11 @@ export function readSurfaceTokens(): SurfaceThemeTokens {
   }
   const root = document.documentElement;
   const style = getComputedStyle(root);
-  const theme = root.dataset.theme === 'meadow' ? 'meadow' : 'dusk';
+  const rawTheme = root.dataset.theme;
+  const theme: ResolvedTheme =
+    rawTheme === 'meadow' || rawTheme === 'dusk' || rawTheme === 'grove' || rawTheme === 'ember' || rawTheme === 'iris'
+      ? rawTheme
+      : 'dusk';
 
   return {
     theme,

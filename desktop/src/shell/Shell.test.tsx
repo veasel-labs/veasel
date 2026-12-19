@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusStore } from '../data/focus';
@@ -12,6 +12,8 @@ import {
   TOGGLE_FOCUS_RAIL_EVENT,
   consumePendingOpenCodeQuickOpen,
 } from './events';
+import { LimitsChip } from './LimitsChip';
+import { SelfHostedAuthGate } from './SelfHostedAuthGate';
 import Shell from './Shell';
 
 const mockFocusStore = vi.hoisted(() => ({ current: null as FocusStore | null }));
@@ -443,5 +445,141 @@ describe('Shell routing for #/library', () => {
     expect(screen.getByRole('tab', { name: /Files/ })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Fleets/ })).toBeInTheDocument();
     await user.keyboard('{Escape}');
+  });
+
+  it('renders LimitsChip honestly for live quotas and unavailable signals, and opens Theme Studio', async () => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender, unmount } = render(
+      <QueryClientProvider client={qc}>
+        <LimitsChip initialQuotas={[{ provider_id: 'claude', status: 'unavailable' }]} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'No live quota signal' })).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <LimitsChip
+          initialQuotas={[
+            {
+              provider_id: 'claude',
+              status: 'live',
+              window_5h_pct: 42,
+              window_weekly_pct: 65,
+            },
+          ]}
+        />
+      </QueryClientProvider>,
+    );
+    const liveBtn = screen.getByRole('button', { name: /65% peak used/i });
+    await user.click(liveBtn);
+    expect(screen.getByRole('region', { name: 'Provider quota breakdown' })).toHaveTextContent('5h window');
+    expect(screen.getByRole('region', { name: 'Provider quota breakdown' })).toHaveTextContent('Weekly');
+    unmount();
+
+    window.location.hash = '#/focus';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Customize theme and CSS tokens' }));
+    const studioDialog = await screen.findByRole('dialog', { name: 'Theme & Token Studio' });
+    expect(studioDialog).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: /Grove/i }));
+    expect(document.documentElement.dataset.theme).toBe('grove');
+    await user.type(screen.getByPlaceholderText(/--surface-canvas/i), '@import url("https://evil.invalid/a.css");');
+    await user.click(screen.getByRole('button', { name: 'Apply CSS tokens' }));
+    expect(within(studioDialog).getByRole('status')).toHaveTextContent(/Blocked unsafe CSS/i);
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+  });
+
+  it('supports passwordless email magic-code login tab in SelfHostedAuthGate', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/v1/auth/session')) {
+        return new Response(JSON.stringify({ authenticated: false, self_hosted: true }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/auth/magic-code/request')) {
+        return new Response(JSON.stringify({ ok: true, detail: 'Code sent to ops@veasel.dev' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/auth/magic-code/verify')) {
+        return new Response(JSON.stringify({ ok: true, authenticated: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <SelfHostedAuthGate />
+      </QueryClientProvider>,
+    );
+
+    const emailInput = await screen.findByPlaceholderText('you@company.com');
+    await user.type(emailInput, 'ops@veasel.dev');
+    await user.click(screen.getByRole('button', { name: 'Send login code' }));
+
+    const codeInput = await screen.findByPlaceholderText('123456');
+    await user.type(codeInput, '654321');
+    await user.click(screen.getByRole('button', { name: 'Verify code' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/v1/auth/magic-code/verify'),
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('approves remote CLI PKCE login when ?pkce_code is present', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/?pkce_code=USER-7788');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/v1/auth/session')) {
+        return new Response(JSON.stringify({ authenticated: true, self_hosted: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/auth/pkce/approve')) {
+        return new Response(JSON.stringify({ ok: true, status: 'approved', user_code: 'USER-7788' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <SelfHostedAuthGate />
+      </QueryClientProvider>,
+    );
+
+    const approveBtn = await screen.findByRole('button', { name: 'Approve CLI login' });
+    await user.click(approveBtn);
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/v1/auth/pkce/approve'),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ user_code: 'USER-7788' }),
+        }),
+      );
+    });
+    fetchSpy.mockRestore();
+    window.history.replaceState({}, '', '/');
   });
 });

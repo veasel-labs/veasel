@@ -15,11 +15,15 @@
  */
 import type {
   FocusApprovalDecision,
+  FocusApprovalRule,
   FocusBridge,
   FocusCreateThreadInput,
   FocusCreateWorktreeInput,
   FocusGitChanges,
+  FocusGitCompareResult,
   FocusGitDiff,
+  FocusGitPrResult,
+  FocusGitPushResult,
   FocusGitWorktree,
   FocusGitWorktreeCatalog,
   FocusEvent,
@@ -650,7 +654,7 @@ export function approvalToEvent(approval: VeaselCliApproval, turn = 1, seq = 1):
     kind: approval.tool_name === 'Edit' || approval.tool_name === 'Write' ? 'edit' : 'other',
     title: approval.tool_name,
     input,
-    canAllowForSession: false,
+    canAllowForSession: true,
   };
 }
 
@@ -1165,17 +1169,19 @@ export function createVeaselFocusBridge(options: {
           body.permission_mode = patch.permissionMode;
           if (patch.permissionMode === 'bypass') body.confirm_bypass = true;
         }
-        if (patch.model !== undefined) {
-          // A target change replaces provider and model together server-side.
-          // A model needs its provider, so the current preference is read
-          // from the server rather than a client copy.
-          const current = await request<VeaselSession>(path);
-          body.preferred_provider = current.preferred_provider ?? '';
-          body.preferred_model = patch.model ?? '';
-          body.expected_prefs_version = current.prefs_version ?? 0;
-        } else if (patch.permissionMode !== undefined) {
+        if (patch.provider !== undefined || patch.model !== undefined || patch.permissionMode !== undefined) {
           const current = await request<VeaselSession>(path);
           body.expected_prefs_version = current.prefs_version ?? 0;
+          if (patch.provider !== undefined || patch.model !== undefined) {
+            body.preferred_provider =
+              patch.provider !== undefined ? (patch.provider ?? '') : (current.preferred_provider ?? '');
+            body.preferred_model =
+              patch.model !== undefined
+                ? (patch.model ?? '')
+                : patch.provider !== undefined
+                  ? ''
+                  : (current.preferred_model ?? '');
+          }
         }
         const session = await request<VeaselSession>(path, { method: 'PATCH', body: JSON.stringify(body) });
         return sessionToThread(session, { provider });
@@ -1209,14 +1215,62 @@ export function createVeaselFocusBridge(options: {
 
     respondApproval(id: string, requestId: string, decision: FocusApprovalDecision): Promise<FocusResult<true>> {
       return result(async () => {
-        if (decision === 'allow-session') {
-          throw new Error('Session-wide approval is not widened by the Veasel API; approve per request.');
+        const scope = decision === 'allow-project' ? 'project' : decision === 'allow-session' ? 'session' : 'once';
+        const verdict = decision === 'deny' ? 'reject' : 'approve';
+        try {
+          await request(
+            `/v1/sessions/${encodeURIComponent(id)}/cli-approvals/${encodeURIComponent(requestId)}/respond`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ decision: verdict, scope }),
+            },
+          );
+          return true as const;
+        } catch (err) {
+          const status = (err as { status?: number } | null)?.status;
+          if (status === 404 && scope === 'once') {
+            await request(
+              `/v1/sessions/${encodeURIComponent(id)}/cli-approvals/${encodeURIComponent(requestId)}/${verdict}`,
+              { method: 'POST', body: '{}' },
+            );
+            return true as const;
+          }
+          throw err;
         }
-        const action = decision === 'allow' ? 'approve' : 'reject';
-        await request(
-          `/v1/sessions/${encodeURIComponent(id)}/cli-approvals/${encodeURIComponent(requestId)}/${action}`,
-          { method: 'POST', body: '{}' },
-        );
+      });
+    },
+
+    listApprovalRules(id: string): Promise<FocusResult<FocusApprovalRule[]>> {
+      return result(async () => {
+        const raw = await request<{
+          rules?: Array<
+            Partial<FocusApprovalRule> & {
+              scope_kind?: string;
+              scope_id?: string;
+              tool_name?: string;
+              created_at?: string;
+            }
+          >;
+        }>(`/v1/sessions/${encodeURIComponent(id)}/approval-rules`);
+        const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.rules) ? raw.rules : [];
+        return rows.map((r) => ({
+          id: String(r.id ?? ''),
+          scope: String(r.scope_kind ?? r.scope ?? 'session'),
+          scope_kind: r.scope_kind,
+          scope_id: r.scope_id,
+          tool: String(r.tool_name ?? r.tool ?? 'tool'),
+          tool_name: r.tool_name,
+          pattern: r.pattern,
+          createdAt: String(r.created_at ?? r.createdAt ?? ''),
+        }));
+      });
+    },
+
+    revokeApprovalRule(_id: string, ruleId: string): Promise<FocusResult<true>> {
+      return result(async () => {
+        await request(`/v1/approval-rules/${encodeURIComponent(ruleId)}`, {
+          method: 'DELETE',
+        });
         return true as const;
       });
     },
@@ -1287,6 +1341,98 @@ export function createVeaselFocusBridge(options: {
             ...(input.new_branch ? { new_branch: input.new_branch } : {}),
             ...(input.branch ? { branch: input.branch } : {}),
           }),
+        }),
+      );
+    },
+
+    gitGraph(id: string, limit = 40) {
+      return result(async () => {
+        const raw = await request<{
+          commits?: Array<{
+            hash: string;
+            parents?: string[];
+            author: string;
+            date: string;
+            subject: string;
+            refs?: string[];
+            worktree_paths?: string[];
+          }>;
+        }>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/graph?limit=${limit}`);
+        const rows = Array.isArray(raw?.commits) ? raw.commits : [];
+        return rows.map((c) => ({
+          hash: c.hash,
+          short: c.hash.slice(0, 7),
+          parents: Array.isArray(c.parents) ? c.parents : [],
+          author: c.author,
+          date: c.date,
+          subject: c.subject,
+          refs: Array.isArray(c.refs) ? c.refs : [],
+          worktree_paths: Array.isArray(c.worktree_paths) ? c.worktree_paths : [],
+        }));
+      });
+    },
+
+    gitCompare(
+      id: string,
+      base: string,
+      head: string,
+      mode: 'two' | 'three' = 'three',
+    ): Promise<FocusResult<FocusGitCompareResult>> {
+      return result(() =>
+        request<FocusGitCompareResult>(
+          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/compare?base=${encodeURIComponent(base)}&head=${encodeURIComponent(head)}&mode=${encodeURIComponent(mode)}`,
+        ),
+      );
+    },
+
+    gitPush(
+      id: string,
+      options: {
+        remote?: string;
+        branch?: string;
+        confirmDefaultBranch?: boolean;
+        confirmPushHooks?: boolean;
+      } = {},
+    ): Promise<FocusResult<FocusGitPushResult>> {
+      return result(async () => {
+        try {
+          return await request<FocusGitPushResult>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/push`, {
+            method: 'POST',
+            body: JSON.stringify({
+              ...(options.remote ? { remote: options.remote } : {}),
+              ...(options.branch ? { branch: options.branch } : {}),
+              ...(options.confirmDefaultBranch ? { confirm_default_branch: true } : {}),
+              ...(options.confirmPushHooks ? { confirm_push_hooks: true } : {}),
+            }),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isHooks = msg.includes('push_hooks_confirmation_required');
+          const isDefaultBranch = msg.includes('default_branch_push_confirmation_required');
+          if (isHooks || isDefaultBranch) {
+            return {
+              ok: false,
+              remote: options.remote ?? '',
+              branch: options.branch ?? '',
+              requiresConfirmation: true,
+              confirmationKind: isHooks ? 'push_hooks' : 'default_branch',
+              prePushHookOutput: msg,
+              detail: msg,
+            };
+          }
+          throw err;
+        }
+      });
+    },
+
+    gitCreatePr(
+      id: string,
+      input: { title: string; body: string; base?: string; draft?: boolean },
+    ): Promise<FocusResult<FocusGitPrResult>> {
+      return result(() =>
+        request<FocusGitPrResult>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/pr`, {
+          method: 'POST',
+          body: JSON.stringify(input),
         }),
       );
     },

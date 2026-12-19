@@ -144,8 +144,9 @@ fn remove_subagent_workspace(root string, data_directory string, run_id string,
 		return error('child agent worktree does not match its run ID')
 	}
 	remove_workspace_git_worktree(root, WorkspaceGitWorktreeRemoveInput{
-		path:  path
-		force: discard_changes
+		path:               path
+		force:              discard_changes
+		auto_preserve_temp: !discard_changes
 	})!
 	if discard_changes {
 		checkout := workspace_git_main_checkout(root)!

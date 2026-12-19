@@ -123,6 +123,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/delegate", category: "agents", description: "Delegate a focused task with an optional role and provider/model override", usage: "/delegate [task]", run: true },
   { name: "/teamwork", category: "agents", description: "Launch or manage a multi-agent Teamwork team for a goal", usage: "/teamwork [--skip-interview] [prompt]", run: true },
   { name: "/usage", category: "session", description: "Browse provider-reported token usage by model across sessions" },
+  { name: "/limits", category: "setup", description: "Inspect CLI provider rate-limit windows and token usage", run: true },
   { name: "/status", category: "session", description: "Show session, model, and connection status" },
   { name: "/map", category: "session", description: "Show the extractive workspace repository map; add text to hint ranking" },
   { name: "/fork", category: "session", description: "Fork this session: copy its history into a new session and switch to it" },

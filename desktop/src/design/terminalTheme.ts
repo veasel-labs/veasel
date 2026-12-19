@@ -36,6 +36,7 @@ export const TERMINAL_OPTIONS: ITerminalOptions = {
   cursorBlink: false,
   allowProposedApi: true,
   scrollback: 5000,
+  minimumContrastRatio: 4.5,
 };
 
 export function getTerminalOptions(): ITerminalOptions {

@@ -7,14 +7,47 @@ import { useSyncExternalStore } from 'react';
  * sound are durable per-user preferences persisted in localStorage.
  */
 
-export type ThemePreference = 'system' | 'meadow' | 'dusk';
-export type ResolvedTheme = 'meadow' | 'dusk';
+export type ThemePreference = 'system' | 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris';
+export type ResolvedTheme = 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris';
 export type MotionPreference = 'system' | 'reduced';
 export type ContrastMode = 'standard' | 'high';
 export type DiffColorScheme = 'default' | 'blue-orange';
 export type ChatWidth = 'standard' | 'wide' | 'full';
 export type DensityMode = 'comfortable' | 'compact';
 export type NotificationSound = 'off' | 'on';
+
+export interface ThemeMeta {
+  id: ResolvedTheme;
+  label: string;
+  isDark: boolean;
+  description: string;
+}
+
+export const THEME_OPTIONS: readonly ThemeMeta[] = [
+  { id: 'meadow', label: 'Meadow (Daylight)', isDark: false, description: 'Crisp warm paper light theme' },
+  { id: 'dusk', label: 'Dusk (Obsidian)', isDark: true, description: 'Deep obsidian studio dark theme' },
+  { id: 'grove', label: 'Grove', isDark: true, description: 'Forest moss and emerald accents' },
+  { id: 'ember', label: 'Ember', isDark: true, description: 'Terracotta forge with warm amber' },
+  { id: 'iris', label: 'Iris', isDark: false, description: 'Cool violet slate light palette' },
+];
+
+export function isDarkTheme(theme: ResolvedTheme): boolean {
+  return theme === 'dusk' || theme === 'grove' || theme === 'ember';
+}
+
+export interface CustomCssValidationResult {
+  valid: boolean;
+  tokens: Record<string, string>;
+  errors: string[];
+}
+
+export interface CustomThemeImportResult {
+  valid: boolean;
+  name?: string;
+  base?: ResolvedTheme;
+  appliedCount: number;
+  error?: string;
+}
 
 export interface Appearance {
   theme: ThemePreference;
@@ -34,6 +67,8 @@ const DIFF_COLOR_SCHEME_KEY = 'atk.appearance.diffColorScheme';
 const CHAT_WIDTH_KEY = 'atk.appearance.chatWidth';
 const DENSITY_KEY = 'atk.appearance.density';
 const SOUND_KEY = 'atk.appearance.sound';
+const CUSTOM_CSS_KEY = 'atk.appearance.customCss';
+const CUSTOM_THEME_JSON_KEY = 'atk.appearance.customThemeTokens';
 
 const CHAT_WIDTH_ORDER: readonly ChatWidth[] = ['standard', 'wide', 'full'];
 
@@ -54,7 +89,86 @@ function writeStorage(key: string, value: string): void {
 }
 
 export function parseThemePreference(raw: string | null): ThemePreference {
-  return raw === 'meadow' || raw === 'dusk' || raw === 'system' ? raw : 'system';
+  if (raw === 'daylight') return 'meadow';
+  if (raw === 'obsidian') return 'dusk';
+  return raw === 'meadow' || raw === 'dusk' || raw === 'grove' || raw === 'ember' || raw === 'iris' || raw === 'system'
+    ? raw
+    : 'system';
+}
+
+const ALLOWED_TOKEN_NAME_RE = /^--(surface|accent)-[a-z0-9-]+$/i;
+const FORBIDDEN_CSS_CONSTRUCT_RE = /(@import|@charset|@namespace|url\s*\(|expression\s*\(|javascript:|<\s*script)/i;
+const SAFE_VALUE_RE = /^[#a-zA-Z0-9(),.%+\s/_-]+$/;
+
+export function validateAndParseCustomCss(css: string): CustomCssValidationResult {
+  const trimmed = css.trim();
+  if (!trimmed) {
+    return { valid: true, tokens: {}, errors: [] };
+  }
+  if (FORBIDDEN_CSS_CONSTRUCT_RE.test(trimmed)) {
+    return {
+      valid: false,
+      tokens: {},
+      errors: ['Blocked unsafe CSS construct (@import, url(), expression(), or script).'],
+    };
+  }
+  const withoutComments = trimmed.replace(/\/\*[\s\S]*?\*\//g, '');
+  let body = withoutComments;
+  const rootMatch = withoutComments.match(/^:root\s*\{([\s\S]*)\}\s*$/);
+  if (rootMatch) {
+    body = rootMatch[1] ?? '';
+  } else if (withoutComments.includes('{') || withoutComments.includes('}')) {
+    return {
+      valid: false,
+      tokens: {},
+      errors: ['Only flat --surface-* / --accent-* declarations or a single :root { ... } block are allowed.'],
+    };
+  }
+
+  const tokens: Record<string, string> = {};
+  const errors: string[] = [];
+  for (const rawLine of body.split(';')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const colonIdx = line.indexOf(':');
+    if (colonIdx <= 0) {
+      errors.push(`Invalid declaration: "${line}"`);
+      continue;
+    }
+    const name = line.slice(0, colonIdx).trim();
+    const value = line.slice(colonIdx + 1).trim();
+    if (!ALLOWED_TOKEN_NAME_RE.test(name)) {
+      errors.push(`Unsupported property "${name}". Only --surface-* and --accent-* tokens are allowed.`);
+      continue;
+    }
+    if (!value || FORBIDDEN_CSS_CONSTRUCT_RE.test(value) || !SAFE_VALUE_RE.test(value)) {
+      errors.push(`Invalid token value for "${name}".`);
+      continue;
+    }
+    tokens[name.toLowerCase()] = value;
+  }
+
+  return { valid: errors.length === 0, tokens, errors };
+}
+
+function readStoredCustomThemeTokens(): Record<string, string> {
+  const raw = readStorage(CUSTOM_THEME_JSON_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v !== 'string') continue;
+      const key = k.startsWith('--') ? k.toLowerCase() : `--${k.toLowerCase()}`;
+      if (ALLOWED_TOKEN_NAME_RE.test(key) && !FORBIDDEN_CSS_CONSTRUCT_RE.test(v) && SAFE_VALUE_RE.test(v)) {
+        out[key] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export function parseMotionPreference(raw: string | null): MotionPreference {
@@ -135,6 +249,8 @@ function syncPageVisibility(): void {
   }
 }
 
+const appliedCustomTokenNames = new Set<string>();
+
 function applyToDocument(appearance: Appearance): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -151,6 +267,21 @@ function applyToDocument(appearance: Appearance): void {
 
   root.dataset.chatWidth = appearance.chatWidth;
   root.dataset.density = appearance.density;
+
+  for (const prevKey of appliedCustomTokenNames) {
+    root.style.removeProperty(prevKey);
+  }
+  appliedCustomTokenNames.clear();
+
+  const mergedTokens: Record<string, string> = {
+    ...readStoredCustomThemeTokens(),
+    ...validateAndParseCustomCss(readStorage(CUSTOM_CSS_KEY) ?? '').tokens,
+  };
+  for (const [key, value] of Object.entries(mergedTokens)) {
+    root.style.setProperty(key, value);
+    appliedCustomTokenNames.add(key);
+  }
+
   syncPageVisibility();
 }
 
@@ -223,6 +354,87 @@ export function getNotificationSound(): NotificationSound {
 
 export function setNotificationSound(sound: NotificationSound): void {
   writeStorage(SOUND_KEY, sound);
+  refresh();
+}
+
+export function getCustomCss(): string {
+  return readStorage(CUSTOM_CSS_KEY) ?? '';
+}
+
+export function setCustomCss(css: string): CustomCssValidationResult {
+  const result = validateAndParseCustomCss(css);
+  if (!result.valid) return result;
+  writeStorage(CUSTOM_CSS_KEY, css);
+  refresh();
+  return result;
+}
+
+export function getCustomThemeTokens(): Record<string, string> {
+  return readStoredCustomThemeTokens();
+}
+
+export function importCustomThemeJson(rawJson: string): CustomThemeImportResult {
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { valid: false, appliedCount: 0, error: 'Theme JSON must be an object.' };
+    }
+    const obj = parsed as Record<string, unknown>;
+    const rawTokens =
+      obj.tokens && typeof obj.tokens === 'object' && !Array.isArray(obj.tokens)
+        ? (obj.tokens as Record<string, unknown>)
+        : obj;
+    const validTokens: Record<string, string> = {};
+    for (const [rawKey, rawVal] of Object.entries(rawTokens)) {
+      if (rawKey === 'name' || rawKey === 'base' || rawKey === 'tokens') continue;
+      if (typeof rawVal !== 'string') {
+        return { valid: false, appliedCount: 0, error: `Token "${rawKey}" must be a string value.` };
+      }
+      const key = rawKey.startsWith('--') ? rawKey.toLowerCase() : `--${rawKey.toLowerCase()}`;
+      if (!ALLOWED_TOKEN_NAME_RE.test(key)) {
+        return {
+          valid: false,
+          appliedCount: 0,
+          error: `Unsupported token "${rawKey}". Only --surface-* and --accent-* tokens are allowed.`,
+        };
+      }
+      if (FORBIDDEN_CSS_CONSTRUCT_RE.test(rawVal) || !SAFE_VALUE_RE.test(rawVal.trim())) {
+        return { valid: false, appliedCount: 0, error: `Unsafe or invalid value for "${rawKey}".` };
+      }
+      validTokens[key] = rawVal.trim();
+    }
+    let base: ResolvedTheme | undefined;
+    if (typeof obj.base === 'string') {
+      const parsedBase = parseThemePreference(obj.base);
+      if (parsedBase !== 'system') {
+        base = parsedBase;
+        writeStorage(THEME_KEY, parsedBase);
+      }
+    }
+    writeStorage(CUSTOM_THEME_JSON_KEY, JSON.stringify(validTokens));
+    refresh();
+    return {
+      valid: true,
+      name: typeof obj.name === 'string' ? obj.name : undefined,
+      base,
+      appliedCount: Object.keys(validTokens).length,
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      appliedCount: 0,
+      error: err instanceof Error ? err.message : 'Invalid JSON.',
+    };
+  }
+}
+
+export function clearCustomThemeOverrides(): void {
+  try {
+    window.localStorage.removeItem(CUSTOM_CSS_KEY);
+    window.localStorage.removeItem(CUSTOM_THEME_JSON_KEY);
+  } catch {
+    // ignore storage failures
+  }
   refresh();
 }
 

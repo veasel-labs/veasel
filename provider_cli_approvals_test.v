@@ -103,3 +103,67 @@ fn test_cli_tool_approval_store_serializes_concurrent_reads_and_writes() {
 	assert <-results
 	assert (store.list_pending_cli_tool_approvals(session.id) or { panic(err) }).len == 0
 }
+
+fn test_scoped_session_and_project_approval_rules_and_revocation() {
+	root := os.join_path(os.temp_dir(), 'veasel-cli-approval-rules-${rand.ulid()}')
+	defer { os.rmdir_all(root) or {} }
+	proj_dir := os.join_path(root, 'repo')
+	os.mkdir_all(proj_dir) or { panic(err) }
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+
+	s1 := store.create_session(SessionInput{
+		title:     's1'
+		directory: proj_dir
+	}) or { panic(err) }
+	s2 := store.create_session(SessionInput{
+		title:     's2'
+		directory: proj_dir
+	}) or { panic(err) }
+
+	// 1. Session-scoped approval auto-approves same tool in s1, not s2
+	a1 := store.create_cli_tool_approval(s1.id, 'r1', 'Read', '{}') or { panic(err) }
+	assert a1.status == 'pending'
+	decided1, rule1 := store.respond_cli_tool_approval(s1.id, a1.id, 'approve', 'session', '') or {
+		panic(err)
+	}
+	assert decided1.status == 'approved'
+	r1 := rule1 or { panic('expected session rule') }
+	assert r1.scope_kind == 'session'
+
+	a1_again := store.create_cli_tool_approval(s1.id, 'r2', 'Read', '{}') or { panic(err) }
+	assert a1_again.status == 'approved'
+
+	a2_other := store.create_cli_tool_approval(s2.id, 'r3', 'Read', '{}') or { panic(err) }
+	assert a2_other.status == 'pending'
+
+	// 2. Project-scoped approval in s1 auto-approves same tool in s2 (same project dir)
+	a1_edit := store.create_cli_tool_approval(s1.id, 'r4', 'Edit', '{}') or { panic(err) }
+	_, rule2 := store.respond_cli_tool_approval(s1.id, a1_edit.id, 'approve', 'project', '') or {
+		panic(err)
+	}
+	r2 := rule2 or { panic('expected project rule') }
+	assert r2.scope_kind == 'project'
+
+	a2_edit := store.create_cli_tool_approval(s2.id, 'r5', 'Edit', '{}') or { panic(err) }
+	assert a2_edit.status == 'approved'
+
+	// 3. List + revoke rule
+	rules_s2 := store.list_tool_approval_rules(s2.id) or { panic(err) }
+	assert rules_s2.len == 1 && rules_s2[0].id == r2.id
+	assert store.delete_tool_approval_rule(r2.id) or { panic(err) }
+	a2_edit_after := store.create_cli_tool_approval(s2.id, 'r6', 'Edit', '{}') or { panic(err) }
+	assert a2_edit_after.status == 'pending'
+
+	// 4. Bypass session refuses scoped rule widening
+	bypass_sess := store.create_session(SessionInput{
+		title:           'bypass'
+		directory:       proj_dir
+		permission_mode: 'bypass'
+		confirm_bypass:  true
+	}) or { panic(err) }
+	ab := store.create_cli_tool_approval(bypass_sess.id, 'rb', 'Bash', '{}') or { panic(err) }
+	if _, _ := store.respond_cli_tool_approval(bypass_sess.id, ab.id, 'approve', 'session', '') {
+		assert false, 'bypass session must refuse scoped rule'
+	}
+}

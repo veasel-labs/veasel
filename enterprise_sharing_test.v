@@ -736,3 +736,162 @@ fn test_enterprise_self_hosted_rbac_private_projects_fleets_and_cookies() {
 		'directories': json2.Any([json2.Any(proj_team_dir)])
 	})).status_code == 403
 }
+
+fn test_self_hosted_magic_code_and_pkce_cli_flows() {
+	root := ent_test_root('veasel-magic-pkce')
+	defer { os.rmdir_all(root) or {} }
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir, mode: 0o700) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	owner_tok := 'f'.repeat(64)
+	api_auth_state().configure(owner_tok, '', true)
+	defer { api_auth_state().reset() }
+
+	mut ent := enterprise_auth_state()
+	ent.configure(EnterpriseAuthConfig{
+		self_hosted:         true
+		auto_provision_role: 'member'
+		data_dir:            root
+		store:               store
+	})
+	defer { ent.reset() }
+
+	port := ent_test_free_port()
+	server_thread := spawn run_ent_test_app(mut app, port)
+	server := <-ent_test_slot.ready
+	server.wait_till_running() or { panic(err) }
+	defer {
+		server.shutdown(timeout: 5 * time.second) or {}
+		server_thread.wait()
+	}
+
+	// 1. Magic-code request -> 200, code never leaked in HTTP response.
+	req_resp := ent_test_http(port, .post, '/v1/auth/magic-code/request', '', '{"email":"builder@example.com"}')
+	assert req_resp.status_code == 200
+	assert req_resp.body.contains('"delivery":"stdout"')
+	assert !req_resp.body.contains('code_hash')
+
+	// Create a deterministic magic code directly to exercise full HTTP verify + cookie + CLI token issuance.
+	code, ttl := store.create_auth_magic_code('builder2@example.com') or { panic(err) }
+	assert code.len == 6
+	assert ttl == magic_code_ttl_seconds
+
+	// Wrong code -> 401
+	bad_verify := ent_test_http(port, .post, '/v1/auth/magic-code/verify', '', '{"email":"builder2@example.com","code":"000000"}')
+	assert bad_verify.status_code == 401
+
+	// Correct code -> 200, sets HttpOnly veasel_session cookie and optional CLI token
+	ok_verify := ent_test_http(port, .post, '/v1/auth/magic-code/verify', '', json2.encode({
+		'email':           json2.Any('builder2@example.com')
+		'code':            json2.Any(code)
+		'issue_cli_token': json2.Any(true)
+	}))
+	assert ok_verify.status_code == 200
+	set_cookie := ok_verify.header.get(.set_cookie) or { '' }
+	assert set_cookie.contains('${enterprise_session_cookie_name}=')
+	assert set_cookie.to_lower().contains('httponly')
+	verify_map := json2.decode[map[string]json2.Any](ok_verify.body) or { panic(err) }
+	issued_cli_tok := json_any_string(verify_map, 'token')
+	assert issued_cli_tok.starts_with(org_token_prefix)
+	// Issued CLI token authenticates against /v1/orgs
+	orgs_resp := ent_test_http(port, .get, '/v1/orgs', issued_cli_tok, '')
+	assert orgs_resp.status_code == 200
+
+	// Replay same code -> 401 (one-time use)
+	replay_verify := ent_test_http(port, .post, '/v1/auth/magic-code/verify', '', json2.encode({
+		'email': json2.Any('builder2@example.com')
+		'code':  json2.Any(code)
+	}))
+	assert replay_verify.status_code == 401
+
+	// 2. PKCE start -> pending exchange -> authenticated approve -> approved exchange -> single-use consumed
+	verifier, challenge := generate_pkce_verifier_and_challenge() or { panic(err) }
+	start_resp := ent_test_http(port, .post, '/v1/auth/pkce/start', '', json2.encode({
+		'code_challenge': json2.Any(challenge)
+	}))
+	assert start_resp.status_code == 200
+	start_map := json2.decode[map[string]json2.Any](start_resp.body) or { panic(err) }
+	challenge_id := json_any_string(start_map, 'challenge_id')
+	user_code := json_any_string(start_map, 'user_code')
+	assert challenge_id.len > 0 && user_code.len >= 8
+
+	// Pending before approval
+	pend_resp := ent_test_http(port, .post, '/v1/auth/pkce/exchange', '', json2.encode({
+		'challenge_id':  json2.Any(challenge_id)
+		'code_verifier': json2.Any(verifier)
+	}))
+	assert pend_resp.status_code == 200
+	assert pend_resp.body.contains('"status":"pending"')
+
+	// Unauthenticated approve -> 401
+	unauth_approve := ent_test_http(port, .post, '/v1/auth/pkce/approve', '', json2.encode({
+		'user_code': json2.Any(user_code)
+	}))
+	assert unauth_approve.status_code == 401
+
+	// Authenticated approve using issued CLI token -> 200
+	auth_approve := ent_test_http(port, .post, '/v1/auth/pkce/approve', issued_cli_tok, json2.encode({
+		'user_code': json2.Any(user_code)
+	}))
+	assert auth_approve.status_code == 200
+
+	// Wrong verifier -> 401
+	bad_ex := ent_test_http(port, .post, '/v1/auth/pkce/exchange', '', json2.encode({
+		'challenge_id':  json2.Any(challenge_id)
+		'code_verifier': json2.Any('z'.repeat(48))
+	}))
+	assert bad_ex.status_code == 401
+
+	// Valid verifier -> 200 with scoped token
+	ok_ex := ent_test_http(port, .post, '/v1/auth/pkce/exchange', '', json2.encode({
+		'challenge_id':  json2.Any(challenge_id)
+		'code_verifier': json2.Any(verifier)
+	}))
+	assert ok_ex.status_code == 200
+	ex_map := json2.decode[map[string]json2.Any](ok_ex.body) or { panic(err) }
+	assert json_any_string(ex_map, 'status') == 'approved'
+	pkce_tok := json_any_string(ex_map, 'token')
+	assert pkce_tok.starts_with(org_token_prefix)
+	assert ent_test_http(port, .get, '/v1/orgs', pkce_tok, '').status_code == 200
+
+	// Second exchange fails (single-use)
+	replay_ex := ent_test_http(port, .post, '/v1/auth/pkce/exchange', '', json2.encode({
+		'challenge_id':  json2.Any(challenge_id)
+		'code_verifier': json2.Any(verifier)
+	}))
+	assert replay_ex.status_code == 400
+
+	// Credentials save/load enforces 0600 permissions
+	cred_path := os.join_path(root, 'cfg', 'credentials.json')
+	save_cli_credentials_to(cred_path, CliSavedCredentials{
+		server:     'http://127.0.0.1:${port}'
+		token:      pkce_tok
+		org_id:     json_any_string(ex_map, 'org_id')
+		user_id:    json_any_string(ex_map, 'user_id')
+		created_at: time.utc().format_rfc3339()
+	}) or { panic(err) }
+	$if !windows {
+		assert (os.stat(cred_path) or { panic(err) }).mode & 0o777 == 0o600
+	}
+	loaded_creds := load_cli_credentials_from(cred_path) or { panic(err) }
+	assert loaded_creds.token == pkce_tok
+}
+
+fn test_node_autostart_unit_generation_hardening() {
+	linux_unit := generate_node_autostart_unit('linux', '/usr/local/bin/veasel', '/home/u/.config/veasel/node.env',
+		'https://veasel.example.com', '/var/lib/veasel', 'linux,x86_64')
+	assert linux_unit.contains('EnvironmentFile=/home/u/.config/veasel/node.env')
+	assert linux_unit.contains('ExecStart=/usr/local/bin/veasel node run')
+	assert linux_unit.contains('NoNewPrivileges=true')
+	assert linux_unit.contains('ProtectSystem=strict')
+
+	macos_plist := generate_node_autostart_unit('macos', '/usr/local/bin/veasel', '/Users/u/.config/veasel/node.env',
+		'https://veasel.example.com', '/Users/u/work', 'macos,arm64')
+	assert macos_plist.contains('<string>com.veasel.node</string>')
+	assert macos_plist.contains('<string>https://veasel.example.com</string>')
+	assert macos_plist.contains('<key>RunAtLoad</key>')
+}

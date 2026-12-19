@@ -473,3 +473,303 @@ fn workspace_edit_content_rejected(root string, path string, content string) boo
 	_ := prepare_workspace_edit(root, path, content) or { return err.msg().contains('control characters') }
 	return false
 }
+
+fn test_workspace_search_options_and_fs_crud() {
+	root := os.join_path(os.temp_dir(), 'veasel-ws-crud-${uuid.new_v4().str()}')
+	outside := os.join_path(os.temp_dir(), 'veasel-ws-outside-${uuid.new_v4().str()}')
+	os.mkdir_all(os.join_path(root, '.git')) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+		os.rmdir_all(outside) or {}
+	}
+	os.write_file(os.join_path(root, 'alpha.txt'), 'Token_One\ntoken_two\ntoken\n') or { panic(err) }
+	os.symlink(outside, os.join_path(root, 'escape-dir')) or { panic(err) }
+
+	// Case-insensitive search
+	ci := workspace_search_with_options(root, 'TOKEN', WorkspaceSearchOptions{
+		case_sensitive: false
+	}) or { panic(err) }
+	assert ci.matches.len == 3
+
+	// Whole-word search ('token' should match line 3, not token_two or Token_One)
+	ww := workspace_search_with_options(root, 'token', WorkspaceSearchOptions{
+		case_sensitive: false
+		whole_word:     true
+	}) or { panic(err) }
+	assert ww.matches.len == 1
+	assert ww.matches[0].line == 3
+
+	// Regex search
+	rx := workspace_search_with_options(root, 'token_[a-z]+', WorkspaceSearchOptions{
+		case_sensitive: false
+		regex:          true
+	}) or { panic(err) }
+	assert rx.matches.len == 2
+
+	// Invalid regex fails cleanly
+	if _ := workspace_search_with_options(root, '[unclosed', WorkspaceSearchOptions{ regex: true }) {
+		assert false, 'expected invalid regex error'
+	}
+
+	// Explorer CRUD: create dir, create file, rename file, delete file/dir
+	dir_res := workspace_fs_create(root, WorkspaceFsCreateInput{
+		path: 'src/nested'
+		kind: 'dir'
+	}) or { panic(err) }
+	assert dir_res.ok && dir_res.kind == 'dir'
+	file_res := workspace_fs_create(root, WorkspaceFsCreateInput{
+		path:    'src/nested/hello.v'
+		kind:    'file'
+		content: 'module nested\n'
+	}) or { panic(err) }
+	assert file_res.ok && os.read_file(os.join_path(root, 'src/nested/hello.v')) or { '' } == 'module nested\n'
+
+	rename_res := workspace_fs_rename(root, WorkspaceFsRenameInput{
+		from: 'src/nested/hello.v'
+		to:   'src/nested/renamed.v'
+	}) or { panic(err) }
+	assert rename_res.ok
+	assert !os.exists(os.join_path(root, 'src/nested/hello.v'))
+	assert os.exists(os.join_path(root, 'src/nested/renamed.v'))
+
+	del_res := workspace_fs_delete(root, WorkspaceFsDeleteInput{
+		path: 'src/nested/renamed.v'
+	}) or { panic(err) }
+	assert del_res.ok
+	assert !os.exists(os.join_path(root, 'src/nested/renamed.v'))
+
+	// Confinement: refuse .git writes and symlink escapes
+	if _ := workspace_fs_create(root, WorkspaceFsCreateInput{
+		path:    '.git/pwn'
+		kind:    'file'
+		content: 'bad'
+	}) {
+		assert false, 'expected .git write refusal'
+	}
+	if _ := workspace_fs_create(root, WorkspaceFsCreateInput{
+		path:    'escape-dir/pwn.txt'
+		kind:    'file'
+		content: 'bad'
+	}) {
+		assert false, 'expected symlink escape refusal'
+	}
+}
+
+fn run_ws_git(dir string, args []string) string {
+	git_bin := os.find_abs_path_of_executable('git') or { panic('git not found') }
+	mut full := if dir.len > 0 { ['-C', dir] } else { []string{} }
+	full << args
+	mut p := os.new_process(git_bin)
+	p.set_args(full)
+	p.set_redirect_stdio()
+	p.run()
+	out := p.stdout_slurp()
+	err_out := p.stderr_slurp()
+	p.wait()
+	assert p.code == 0, 'git failed (${full}): ${out}\n${err_out}'
+	return out.trim_space()
+}
+
+fn test_workspace_git_compare_graph_push_and_pr() {
+	base_tmp := os.join_path(os.temp_dir(), 'veasel-ws-git-${uuid.new_v4().str()}')
+	remote := os.join_path(base_tmp, 'remote.git')
+	repo := os.join_path(base_tmp, 'repo')
+	os.mkdir_all(remote) or { panic(err) }
+	os.mkdir_all(repo) or { panic(err) }
+	defer { os.rmdir_all(base_tmp) or {} }
+
+	_ = run_ws_git('', ['init', '--bare', '-b', 'main', remote])
+	_ = run_ws_git('', ['init', '-b', 'main', repo])
+	run_ws_git(repo, ['config', 'user.email', 'test@veasel.local'])
+	run_ws_git(repo, ['config', 'user.name', 'Veasel Test'])
+	os.write_file(os.join_path(repo, 'README.md'), 'init\n') or { panic(err) }
+	run_ws_git(repo, ['add', 'README.md'])
+	run_ws_git(repo, ['commit', '-m', 'initial commit'])
+	run_ws_git(repo, ['remote', 'add', 'origin', remote])
+	run_ws_git(repo, ['push', '-u', 'origin', 'main'])
+
+	// Feature branch diverges from main
+	run_ws_git(repo, ['checkout', '-b', 'feat/compare-test'])
+	os.write_file(os.join_path(repo, 'feature.txt'), 'line 1\nline 2\n') or { panic(err) }
+	run_ws_git(repo, ['add', 'feature.txt'])
+	run_ws_git(repo, ['commit', '-m', 'add feature'])
+
+	// Advance main as well so two-dot vs three-dot differs
+	run_ws_git(repo, ['checkout', 'main'])
+	os.write_file(os.join_path(repo, 'main_only.txt'), 'main advance\n') or { panic(err) }
+	run_ws_git(repo, ['add', 'main_only.txt'])
+	run_ws_git(repo, ['commit', '-m', 'advance main'])
+	run_ws_git(repo, ['checkout', 'feat/compare-test'])
+
+	cmp_three := workspace_git_compare(repo, 'main', 'feat/compare-test', 'three') or { panic(err) }
+	assert cmp_three.mode == 'three'
+	assert cmp_three.ahead == 1
+	assert cmp_three.behind == 1
+	assert cmp_three.files.len == 1
+	assert cmp_three.files[0].path == 'feature.txt'
+
+	cmp_two := workspace_git_compare(repo, 'main', 'feat/compare-test', 'two') or { panic(err) }
+	assert cmp_two.mode == 'two'
+	assert cmp_two.files.any(it.path == 'main_only.txt')
+
+	graph := workspace_git_graph(repo, 20) or { panic(err) }
+	assert graph.commits.len == 3
+	assert graph.commits.any(it.subject == 'add feature' && it.worktree_paths.len > 0)
+
+	// Push feature branch succeeds cleanly to local bare remote
+	push_feat := workspace_git_push(repo, WorkspaceGitPushInput{
+		remote: 'origin'
+		branch: 'feat/compare-test'
+	}) or { panic(err) }
+	assert push_feat.ok && push_feat.branch == 'feat/compare-test'
+
+	// Push to main fails closed without confirm_default_branch
+	run_ws_git(repo, ['checkout', 'main'])
+	if _ := workspace_git_push(repo, WorkspaceGitPushInput{ remote: 'origin', branch: 'main' }) {
+		assert false, 'expected default branch push refusal without confirmation'
+	}
+
+	// Pre-push hook requires confirm_push_hooks
+	hook_path := os.join_path(repo, '.git', 'hooks', 'pre-push')
+	os.write_file(hook_path, '#!/bin/sh\nexit 0\n') or { panic(err) }
+	os.chmod(hook_path, 0o755) or { panic(err) }
+	if _ := workspace_git_push(repo, WorkspaceGitPushInput{
+		remote:                 'origin'
+		branch:                 'main'
+		confirm_default_branch: true
+	}) {
+		assert false, 'expected pre-push hook refusal without confirm_push_hooks'
+	}
+	push_main := workspace_git_push(repo, WorkspaceGitPushInput{
+		remote:                 'origin'
+		branch:                 'main'
+		confirm_default_branch: true
+		confirm_push_hooks:     true
+	}) or { panic(err) }
+	assert push_main.ok
+
+	// PR creation rejects empty title or missing GitHub remote/gh CLI cleanly
+	if _ := workspace_git_create_pr(repo, WorkspaceGitPrInput{ title: '' }) {
+		assert false, 'expected empty title error'
+	}
+	if _ := workspace_git_create_pr(repo, WorkspaceGitPrInput{ title: 'Test PR' }) {
+		// On machines without gh/auth or GitHub origin this fails closed with an actionable error.
+	}
+
+	// Admin worktree listing + active cwd refusal
+	wt_path := os.join_path(base_tmp, 'wt-active')
+	_ = add_workspace_git_worktree(repo, WorkspaceGitWorktreeAddInput{
+		path:       wt_path
+		new_branch: 'feat/wt-active'
+	}) or { panic(err) }
+	admin_list := list_worktrees_admin(repo) or { panic(err) }
+	assert admin_list.len >= 2
+	if _ := remove_workspace_git_worktree_with_active_cwds(repo, WorkspaceGitWorktreeRemoveInput{
+		path: wt_path
+	}, [wt_path]) {
+		assert false, 'expected active cwd refusal'
+	}
+	remove_workspace_git_worktree_with_active_cwds(repo, WorkspaceGitWorktreeRemoveInput{
+		path:  wt_path
+		force: true
+	}, []) or { panic(err) }
+}
+
+fn test_workspace_fs_raw_image_and_project_git_delegation() {
+	base_tmp := os.join_path(os.temp_dir(), 'veasel-raw-proj-git-${uuid.new_v4().str()}')
+	outside := os.join_path(base_tmp, 'outside')
+	remote := os.join_path(base_tmp, 'remote.git')
+	repo := os.join_path(base_tmp, 'repo')
+	os.mkdir_all(outside) or { panic(err) }
+	os.mkdir_all(remote) or { panic(err) }
+	os.mkdir_all(repo) or { panic(err) }
+	defer { os.rmdir_all(base_tmp) or {} }
+
+	// Setup image fixtures inside repo and outside
+	os.mkdir_all(os.join_path(repo, 'assets')) or { panic(err) }
+	os.mkdir_all(os.join_path(repo, '.git')) or { panic(err) }
+	png_bytes := [u8(0x89), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+	os.write_file_array(os.join_path(repo, 'assets', 'logo.png'), png_bytes) or { panic(err) }
+	os.write_file(os.join_path(repo, 'assets', 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(repo, 'notes.txt'), 'not an image\n') or { panic(err) }
+	os.write_file_array(os.join_path(repo, '.git', 'secret.png'), png_bytes) or { panic(err) }
+	os.write_file_array(os.join_path(outside, 'leak.png'), png_bytes) or { panic(err) }
+	$if !windows {
+		os.symlink(os.join_path(outside, 'leak.png'), os.join_path(repo, 'assets', 'link.png')) or {
+			panic(err)
+		}
+	}
+
+	png_raw := workspace_fs_raw_image(repo, 'assets/logo.png') or { panic(err) }
+	assert png_raw.content_type == 'image/png'
+	assert png_raw.bytes == png_bytes
+
+	svg_raw := workspace_fs_raw_image(repo, 'assets/icon.svg') or { panic(err) }
+	assert svg_raw.content_type == 'image/svg+xml'
+
+	// Unsupported file types, traversal, .git, missing, and symlink escapes must refuse
+	for bad_path in ['notes.txt', '../outside/leak.png', '.git/secret.png', 'assets/missing.png',
+		'assets/link.png'] {
+		if _ := workspace_fs_raw_image(repo, bad_path) {
+			assert false, 'expected raw image refusal for ${bad_path}'
+		}
+	}
+
+	// Project-scoped git delegation (graph, push, PR)
+	_ = run_ws_git('', ['init', '--bare', '-b', 'main', remote])
+	_ = run_ws_git('', ['init', '-b', 'main', repo])
+	run_ws_git(repo, ['config', 'user.email', 'test@veasel.local'])
+	run_ws_git(repo, ['config', 'user.name', 'Veasel Test'])
+	run_ws_git(repo, ['add', 'assets/logo.png', 'assets/icon.svg', 'notes.txt'])
+	run_ws_git(repo, ['commit', '-m', 'add assets'])
+	run_ws_git(repo, ['remote', 'add', 'origin', remote])
+
+	mut store := open_store(os.join_path(base_tmp, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'proj-assets'
+		name:         'Assets Project'
+		target:       repo
+		workspace:    base_tmp
+		directories:  [repo]
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo'
+				path: repo
+			},
+		]
+	}) or { panic(err) }
+
+	graph := project_git_graph_for_project(mut store, 'proj-assets', base_tmp, '', 20) or {
+		panic(err)
+	}
+	assert graph.ok
+	assert graph.project == 'proj-assets'
+	assert graph.commits.len == 1
+
+	// Fail closed on default branch without confirmation
+	if _ := project_git_push_for_project(mut store, 'proj-assets', ProjectGitPushApiInput{
+		workspace: base_tmp
+		remote:    'origin'
+		branch:    'main'
+	}) {
+		assert false, 'expected default branch push refusal'
+	}
+	pushed := project_git_push_for_project(mut store, 'proj-assets', ProjectGitPushApiInput{
+		workspace:              base_tmp
+		remote:                 'origin'
+		branch:                 'main'
+		confirm_default_branch: true
+	}) or { panic(err) }
+	assert pushed.ok && pushed.branch == 'main'
+
+	if _ := project_git_create_pr_for_project(mut store, 'proj-assets', ProjectGitPrApiInput{
+		workspace: base_tmp
+		title:     ''
+	}) {
+		assert false, 'expected empty title refusal'
+	}
+}

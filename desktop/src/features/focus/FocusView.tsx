@@ -450,6 +450,7 @@ function ThreadList({
 function Header({
   thread,
   provider,
+  providers = [],
   models,
   inspectorOpen,
   inspectorTab,
@@ -466,6 +467,7 @@ function Header({
 }: {
   thread: FocusThread;
   provider: FocusProviderStatus | undefined;
+  providers?: readonly FocusProviderStatus[];
   models: ReadonlyArray<{ id: string; label: string }>;
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
@@ -483,17 +485,29 @@ function Header({
   const bridge = useFocusBridge();
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(thread.title);
+  const [handoffNotice, setHandoffNotice] = useState<string | null>(null);
   const busy =
     thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'awaiting-input';
 
   useEffect(() => {
     setTitle(thread.title);
     setRenaming(false);
+    setHandoffNotice(null);
   }, [thread.id, thread.title]);
 
-  const patch = async (change: { title?: string; model?: string | null; permissionMode?: FocusPermissionMode }) => {
+  const patch = async (change: {
+    title?: string;
+    provider?: string | null;
+    model?: string | null;
+    permissionMode?: FocusPermissionMode;
+  }) => {
     const result = await bridge?.updateThread(thread.id, change);
-    if (result && !result.ok) onError(result.error);
+    if (result && !result.ok) {
+      onError(result.error);
+    } else if (result?.ok && change.provider) {
+      const nextLabel = providers.find((p) => p.id === change.provider)?.label ?? change.provider;
+      setHandoffNotice(`Switched to ${nextLabel}`);
+    }
   };
 
   // Switching an existing session to bypass needs explicit confirmation
@@ -570,6 +584,37 @@ function Header({
             ))}
           </select>
         </label>
+        {providers.length > 0 ? (
+          <label className={styles.inlineSelect}>
+            <span className={styles.srOnly}>Provider</span>
+            <select
+              aria-label="Provider"
+              value={thread.provider === 'unknown' ? '' : thread.provider}
+              disabled={busy}
+              title={busy ? 'Stop the running turn to switch provider' : 'Switch session provider'}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (next) void patch({ provider: next, model: null });
+              }}
+            >
+              {thread.provider === 'unknown' ? <option value="">Provider</option> : null}
+              {providers.map((entry) => (
+                <option
+                  key={entry.id}
+                  value={entry.id}
+                  disabled={entry.installed === false || entry.auth === 'signed-out'}
+                >
+                  {entry.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {handoffNotice ? (
+          <span className={styles.handoffBadge} role="status">
+            {handoffNotice}
+          </span>
+        ) : null}
         {models.length > 0 ? (
           <label className={styles.inlineSelect}>
             <span className={styles.srOnly}>Model</span>
@@ -1180,6 +1225,7 @@ export default function FocusView() {
             <Header
               thread={active}
               provider={provider}
+              providers={providers.data ?? []}
               models={provider?.models ?? []}
               inspectorOpen={inspectorOpen}
               inspectorTab={inspectorTab}
@@ -1225,6 +1271,7 @@ export default function FocusView() {
               <Conversation
                 thread={active}
                 provider={provider}
+                providers={providers.data ?? []}
                 projects={startProjects}
                 threads={threads}
                 people={peopleQuery.data ?? []}

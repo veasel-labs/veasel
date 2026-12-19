@@ -1,17 +1,26 @@
 import type {
+  AnalyticsSummaryResponse,
   ArtifactListResponse,
   ArtifactRecord,
   ArtifactResponse,
   AttentionDecideInput,
   AttentionDecideResponse,
   AttentionListResponse,
+  AutopilotNextRunsResponse,
+  AutopilotRotateSecretResponse,
   BoardIssueCommentResponse,
   BoardIssueCommentsResponse,
   BoardIssueDeleteResponse,
   BoardIssuePatch,
   BoardIssueResponse,
   BoardIssuesResponse,
+  BoardIssueTransitionInput,
+  BoardIssueTransitionResponse,
+  BoardProjectWorkflow,
+  BoardTriggerPreviewInput,
+  BoardTriggerPreviewResponse,
   BoardWakeupsResponse,
+  BoardWorkflowResponse,
   BudgetPolicyInput,
   CreateBoardIssueCommentInput,
   CreateBoardIssueInput,
@@ -85,6 +94,7 @@ import type {
   ProjectListResponse,
   ProjectResponse,
   PromoteEphemeralInput,
+  ProviderCliQuotasResponse,
   ProvidersResponse,
   SelfcheckResponse,
   SocialAccount,
@@ -1596,6 +1606,63 @@ export class ApiClient {
     return this.json('GET', fillPath('/api/v1/automations/{id}/runs', { id }));
   }
 
+  // --- Unified Autopilots (/api/v1/autopilots*) ---
+
+  listAutopilots(params: { project_id?: string } = {}): Promise<AutomationListResponse> {
+    const query: Record<string, string> = {};
+    if (params.project_id) query['project_id'] = params.project_id;
+    return this.json('GET', '/api/v1/autopilots', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  getAutopilot(id: string): Promise<AutomationResponse> {
+    return this.json('GET', fillPath('/api/v1/autopilots/{id}', { id }));
+  }
+
+  createAutopilot(input: AutomationInput): Promise<AutomationResponse> {
+    return this.json('POST', '/api/v1/autopilots', { body: input });
+  }
+
+  updateAutopilot(id: string, input: AutomationInput): Promise<AutomationResponse> {
+    return this.json('PUT', fillPath('/api/v1/autopilots/{id}', { id }), { body: input });
+  }
+
+  deleteAutopilot(id: string): Promise<{ ok: boolean; deleted?: string }> {
+    return this.json('DELETE', fillPath('/api/v1/autopilots/{id}', { id }));
+  }
+
+  runAutopilot(id: string): Promise<AutomationRunResponse> {
+    return this.json('POST', fillPath('/api/v1/autopilots/{id}/trigger', { id }), { body: {} });
+  }
+
+  listAutopilotRuns(id: string): Promise<AutomationRunsResponse> {
+    return this.json('GET', fillPath('/api/v1/autopilots/{id}/runs', { id }));
+  }
+
+  previewAutopilotNextRuns(
+    id: string,
+    params: { count?: number; timezone?: string; cron_expr?: string } = {},
+  ): Promise<AutopilotNextRunsResponse> {
+    const query: Record<string, string> = {};
+    if (params.count !== undefined) query['count'] = String(params.count);
+    if (params.timezone) query['timezone'] = params.timezone;
+    if (params.cron_expr) query['cron_expr'] = params.cron_expr;
+    return this.json('GET', fillPath('/api/v1/autopilots/{id}/next-runs', { id }), {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  rotateAutopilotSecret(id: string): Promise<AutopilotRotateSecretResponse> {
+    return this.json('POST', fillPath('/api/v1/autopilots/{id}/rotate-secret', { id }), { body: {} });
+  }
+
+  replayAutopilotRun(id: string, runId: string): Promise<AutomationRunResponse> {
+    return this.json('POST', fillPath('/api/v1/autopilots/{id}/runs/{runId}/replay', { id, runId }), {
+      body: {},
+    });
+  }
+
   // --- Clean-Slate SQLite Core: Manifest & Artifact GC (/api/v1/manifest/*, /api/v1/gc) ---
 
   exportManifest(): Promise<CleanSlateManifest> {
@@ -1774,5 +1841,46 @@ export class ApiClient {
     return this.json('GET', fillPath('/api/v1/projects/{id}/activity', { id: projectId }), {
       query: Object.keys(query).length > 0 ? query : undefined,
     });
+  }
+
+  // --- Board Workflows, Transitions, Trigger Preview, Analytics, and Provider CLI Quotas ---
+
+  getBoardWorkflow(projectId: string): Promise<BoardWorkflowResponse> {
+    return this.json('GET', fillPath('/api/v1/board/workflows/{projectId}', { projectId }));
+  }
+
+  updateBoardWorkflow(projectId: string, workflow: Partial<BoardProjectWorkflow>): Promise<BoardWorkflowResponse> {
+    return this.json('PUT', fillPath('/api/v1/board/workflows/{projectId}', { projectId }), { body: workflow });
+  }
+
+  transitionBoardIssue(issueId: string, input: BoardIssueTransitionInput): Promise<BoardIssueTransitionResponse> {
+    return this.json('POST', fillPath('/api/v1/board/issues/{id}/transition', { id: issueId }), {
+      body: input,
+    });
+  }
+
+  previewBoardIssueTrigger(
+    issueId: string,
+    input: BoardTriggerPreviewInput | string,
+  ): Promise<BoardTriggerPreviewResponse> {
+    const body = typeof input === 'string' ? { body: input } : input;
+    return this.json('POST', fillPath('/api/v1/board/issues/{id}/trigger-preview', { id: issueId }), {
+      body,
+    });
+  }
+
+  getAnalyticsSummary(
+    params: { project_id?: string; window?: '7d' | '30d' | string } = {},
+  ): Promise<AnalyticsSummaryResponse> {
+    const query: Record<string, string> = {};
+    if (params.project_id) query['project_id'] = params.project_id;
+    if (params.window) query['window'] = params.window;
+    return this.json('GET', '/api/v1/analytics/summary', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  getProviderCliQuotas(): Promise<ProviderCliQuotasResponse> {
+    return this.json('GET', '/api/v1/providers/cli/quotas');
   }
 }

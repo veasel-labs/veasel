@@ -1,12 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readSurfaceTokens } from './surfaceTheme';
 import {
+  clearCustomThemeOverrides,
   getChatWidth,
   getContrastMode,
+  getCustomCss,
   getDensity,
   getDiffColorScheme,
   getNotificationSound,
+  importCustomThemeJson,
   initAppearance,
+  isDarkTheme,
   nextChatWidth,
   nextDensity,
   parseChatWidth,
@@ -19,9 +23,12 @@ import {
   resolveTheme,
   setChatWidth,
   setContrastMode,
+  setCustomCss,
   setDensity,
   setDiffColorScheme,
   setNotificationSound,
+  setThemePreference,
+  validateAndParseCustomCss,
 } from './theme';
 
 describe('appearance preferences', () => {
@@ -107,5 +114,48 @@ describe('appearance preferences', () => {
     const surface = readSurfaceTokens();
     expect(surface.accentAmber).toBeTruthy();
     expect(surface.fontMono).toContain('JetBrains Mono');
+  });
+
+  it('supports all 5 canonical themes, legacy aliases, custom JSON import, and validated CSS tokens', () => {
+    expect(parseThemePreference('daylight')).toBe('meadow');
+    expect(parseThemePreference('obsidian')).toBe('dusk');
+    expect(parseThemePreference('grove')).toBe('grove');
+    expect(parseThemePreference('ember')).toBe('ember');
+    expect(parseThemePreference('iris')).toBe('iris');
+    expect(isDarkTheme('grove')).toBe(true);
+    expect(isDarkTheme('ember')).toBe(true);
+    expect(isDarkTheme('iris')).toBe(false);
+
+    setThemePreference('grove');
+    expect(document.documentElement.dataset.theme).toBe('grove');
+    expect(readSurfaceTokens().theme).toBe('grove');
+
+    const blockedImport = validateAndParseCustomCss('@import url("https://evil.test/x.css"); --accent-amber: red;');
+    expect(blockedImport.valid).toBe(false);
+    expect(blockedImport.tokens).toEqual({});
+
+    const badProp = setCustomCss('--font-sans: Comic Sans;');
+    expect(badProp.valid).toBe(false);
+
+    const okCss = setCustomCss('--surface-canvas: #102018; --accent-amber: #22c55e;');
+    expect(okCss.valid).toBe(true);
+    expect(getCustomCss()).toContain('--surface-canvas');
+    expect(document.documentElement.style.getPropertyValue('--surface-canvas')).toBe('#102018');
+    expect(document.documentElement.style.getPropertyValue('--accent-amber')).toBe('#22c55e');
+
+    const imported = importCustomThemeJson(
+      JSON.stringify({
+        name: 'Custom Sage',
+        base: 'ember',
+        tokens: { '--surface-panel': '#221410' },
+      }),
+    );
+    expect(imported.valid).toBe(true);
+    expect(imported.base).toBe('ember');
+    expect(document.documentElement.dataset.theme).toBe('ember');
+    expect(document.documentElement.style.getPropertyValue('--surface-panel')).toBe('#221410');
+
+    clearCustomThemeOverrides();
+    expect(document.documentElement.style.getPropertyValue('--surface-canvas')).toBe('');
   });
 });

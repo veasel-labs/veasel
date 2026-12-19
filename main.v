@@ -856,6 +856,9 @@ fn main() {
 		'token' {
 			execute_token_command(port, data_dir, args[1..])
 		}
+		'auth' {
+			execute_auth_command(port, data_dir, args[1..])
+		}
 		'goals' {
 			execute_headless_goal_command(port, args[1..])
 		}

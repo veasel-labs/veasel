@@ -1,14 +1,24 @@
 import { useMemo, useState } from 'react';
 import { useBackend } from '../../data/backend';
 import {
+  useAutopilotNextRuns,
   useAutomationRuns,
   useAutomations,
   useCreateAutomation,
   useDeleteAutomation,
+  useReplayAutopilotRun,
+  useRotateAutopilotSecret,
   useRunAutomation,
   useUpdateAutomation,
 } from '../../data/automations';
-import { errorMessage, type Automation } from '../../lib/api';
+import {
+  errorMessage,
+  type Automation,
+  type AutopilotDeliveryStatus,
+  type AutopilotFilterOp,
+  type AutopilotRunMode,
+  type AutopilotWebhookCondition,
+} from '../../lib/api';
 import {
   Button,
   ButtonRow,
@@ -27,27 +37,39 @@ import {
 import { Skeleton } from '../../ui/primitives';
 import styles from './missionControl.module.css';
 
-const TRIGGER_KINDS = ['manual', 'cron', 'git', 'ci', 'pr', 'webhook'] as const;
+const TRIGGER_KINDS = ['manual', 'cron', 'git', 'ci_failure', 'pr_comment', 'webhook'] as const;
 type TriggerKind = (typeof TRIGGER_KINDS)[number];
 
-function formatUnixTime(unixSeconds: number): string {
-  if (!unixSeconds || unixSeconds <= 0) return 'Never';
-  const date = new Date(unixSeconds * 1000);
-  if (Number.isNaN(date.getTime())) return String(unixSeconds);
+const COMMON_TIMEZONES = [
+  'UTC',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'Europe/London',
+  'Europe/Berlin',
+  'Asia/Tokyo',
+] as const;
+
+function formatTimestamp(ts: string | number | undefined): string {
+  if (ts === undefined || ts === null || ts === '' || ts === 0) return 'Never';
+  const date = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
+  if (Number.isNaN(date.getTime())) return String(ts);
   return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-function runStatusTone(status: string): Tone {
+function runStatusTone(status: AutopilotDeliveryStatus | string): Tone {
   const s = status.toLowerCase();
   if (s === 'completed' || s === 'succeeded' || s === 'ok') return 'ok';
-  if (s === 'failed' || s === 'error') return 'err';
+  if (s === 'failed' || s === 'error' || s === 'rate_limited') return 'err';
   if (s === 'running' || s === 'queued') return 'info';
+  if (s === 'filtered' || s === 'needs_you') return 'warn';
   return 'idle';
 }
 
 function triggerTone(kind: string): Tone {
-  if (kind === 'cron' || kind === 'ci') return 'info';
-  if (kind === 'git' || kind === 'pr') return 'warn';
+  if (kind === 'cron' || kind === 'ci_failure') return 'info';
+  if (kind === 'git' || kind === 'pr_comment') return 'warn';
   if (kind === 'webhook') return 'ok';
   return 'idle';
 }
@@ -75,19 +97,41 @@ export function AutopilotsTab() {
   });
   const runs = runsQuery.data?.runs ?? [];
 
+  const nextRunsQuery = useAutopilotNextRuns(
+    effectiveSelectedId,
+    {
+      count: 5,
+      timezone: selectedAutomation?.timezone || 'UTC',
+      cron_expr: selectedAutomation?.cron_expr || undefined,
+    },
+    {
+      enabled: Boolean(
+        effectiveSelectedId && selectedAutomation?.trigger_kind === 'cron' && selectedAutomation?.cron_expr,
+      ),
+    },
+  );
+  const nextRuns = nextRunsQuery.data?.next_runs ?? [];
+
   const createAutomation = useCreateAutomation();
   const updateAutomation = useUpdateAutomation();
   const deleteAutomation = useDeleteAutomation();
   const runAutomation = useRunAutomation();
+  const rotateSecret = useRotateAutopilotSecret();
+  const replayRun = useReplayAutopilotRun();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newProjectId, setNewProjectId] = useState('');
   const [newTriggerKind, setNewTriggerKind] = useState<TriggerKind>('manual');
-  const [newSchedule, setNewSchedule] = useState('');
+  const [newCronExpr, setNewCronExpr] = useState('');
+  const [newTimezone, setNewTimezone] = useState('UTC');
+  const [newMode, setNewMode] = useState<AutopilotRunMode>('run_only');
+  const [newMaxRunsPerHour, setNewMaxRunsPerHour] = useState('10');
+  const [newWebhookConditions, setNewWebhookConditions] = useState<AutopilotWebhookCondition[]>([]);
   const [newPresetId, setNewPresetId] = useState('');
   const [newPrompt, setNewPrompt] = useState('');
   const [newEnabled, setNewEnabled] = useState(true);
+  const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const handleRunNow = async (auto: Automation) => {
@@ -116,7 +160,7 @@ export function AutopilotsTab() {
           id: auto.id,
           project_id: auto.project_id,
           name: auto.name,
-          schedule: auto.schedule,
+          cron_expr: auto.cron_expr,
           trigger_kind: auto.trigger_kind,
           prompt: auto.prompt,
           preset_id: auto.preset_id,
@@ -149,20 +193,30 @@ export function AutopilotsTab() {
   const handleCreate = async () => {
     const name = newName.trim();
     if (!name) return;
+    const parsedRate = Number.parseInt(newMaxRunsPerHour, 10);
+    const cleanedConditions = newWebhookConditions.filter((f) => f.path.trim().length > 0);
     try {
       const res = await createAutomation.mutateAsync({
         name,
         project_id: newProjectId.trim() || undefined,
         trigger_kind: newTriggerKind,
-        schedule: newSchedule.trim() || undefined,
+        cron_expr: newCronExpr.trim() || undefined,
+        timezone: newTimezone.trim() || 'UTC',
+        mode: newMode,
+        max_runs_per_hour: Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : undefined,
+        webhook_filters: cleanedConditions.length > 0 ? { conditions: cleanedConditions } : undefined,
         preset_id: newPresetId.trim() || undefined,
         prompt: newPrompt.trim() || undefined,
         enabled: newEnabled,
       });
       setCreateOpen(false);
       setNewName('');
-      setNewSchedule('');
+      setNewCronExpr('');
       setNewPrompt('');
+      setNewWebhookConditions([]);
+      if (res.webhook_signing_key) {
+        setRotatedSecret(res.webhook_signing_key);
+      }
       setSelectedId(res.automation.id);
       pushReceipt({
         tone: 'ok',
@@ -171,6 +225,25 @@ export function AutopilotsTab() {
       });
     } catch (err) {
       pushReceipt({ tone: 'err', title: 'Failed to create autopilot', detail: errorMessage(err) });
+    }
+  };
+
+  const handleRotateSecret = async (auto: Automation) => {
+    try {
+      const res = await rotateSecret.mutateAsync(auto.id);
+      setRotatedSecret(res.webhook_secret || res.webhook_signing_key || null);
+      pushReceipt({ tone: 'ok', title: `Rotated HMAC secret for "${auto.name}"` });
+    } catch (err) {
+      pushReceipt({ tone: 'err', title: 'Failed to rotate secret', detail: errorMessage(err) });
+    }
+  };
+
+  const handleReplayRun = async (auto: Automation, runId: string) => {
+    try {
+      const res = await replayRun.mutateAsync({ id: auto.id, runId });
+      pushReceipt({ tone: 'info', title: `Replayed run ${runId}`, detail: res.run.status });
+    } catch (err) {
+      pushReceipt({ tone: 'err', title: 'Failed to replay run', detail: errorMessage(err) });
     }
   };
 
@@ -231,10 +304,11 @@ export function AutopilotsTab() {
                       </div>
                       <span className={styles.rowDetail}>
                         {auto.project_id ? `project:${auto.project_id} · ` : ''}
-                        {auto.schedule ? `schedule:${auto.schedule} (UTC) · ` : ''}
+                        {auto.cron_expr ? `cron:${auto.cron_expr} (${auto.timezone || 'UTC'}) · ` : ''}
+                        {auto.mode === 'create_issue' ? 'mode:create_issue · ' : ''}
+                        {auto.max_runs_per_hour ? `cap:${auto.max_runs_per_hour}/hr · ` : ''}
                         {auto.preset_id ? `preset:${auto.preset_id} · ` : ''}
-                        {auto.enabled ? 'auto-pause:armed · ' : 'auto-pause:standby · '}
-                        last run: {formatUnixTime(auto.last_run_at)}
+                        last run: {formatTimestamp(auto.last_triggered_at)}
                       </span>
                     </div>
                     <div className={styles.rowActions}>
@@ -293,6 +367,42 @@ export function AutopilotsTab() {
                   <p className={styles.descriptionText}>{selectedAutomation.prompt}</p>
                 </div>
               ) : null}
+              {nextRuns.length > 0 ? (
+                <div className={styles.descriptionBox}>
+                  <span className={styles.drawerLabel}>
+                    Next 5 scheduled runs ({selectedAutomation.timezone || 'UTC'})
+                  </span>
+                  <ul className={styles.nextRunsList}>
+                    {nextRuns.map((ts) => (
+                      <li key={ts} className={styles.mono}>
+                        {ts}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {selectedAutomation.trigger_kind === 'webhook' ? (
+                <div className={styles.descriptionBox}>
+                  <div className={styles.drawerRowHeader}>
+                    <span className={styles.drawerLabel}>
+                      Webhook HMAC ({selectedAutomation.has_webhook_secret ? 'configured' : 'unset'})
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      busy={rotateSecret.isPending}
+                      onClick={() => void handleRotateSecret(selectedAutomation)}
+                    >
+                      Rotate HMAC Secret
+                    </Button>
+                  </div>
+                  {rotatedSecret ? (
+                    <p className={styles.secretNotice} role="status">
+                      New secret (copy once): <code>{rotatedSecret}</code>
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               {runs.length === 0 ? (
                 <EmptyState title="No runs recorded for this autopilot yet." />
               ) : (
@@ -301,14 +411,29 @@ export function AutopilotsTab() {
                     <div className={styles.rowMain}>
                       <div className={styles.rowTitleLine}>
                         <StatusBadge tone={runStatusTone(run.status)} label={run.status} />
-                        <span className={styles.rowTitle}>{run.summary || run.id}</span>
+                        <span className={styles.rowTitle}>
+                          {run.payload_summary || run.summary || run.trigger_source || run.id}
+                        </span>
                       </div>
                       <span className={styles.rowDetail}>
-                        started {formatUnixTime(run.started_at)}
-                        {run.finished_at > 0 ? ` · finished ${formatUnixTime(run.finished_at)}` : ''}
+                        started {formatTimestamp(run.started_at)}
+                        {run.finished_at ? ` · finished ${formatTimestamp(run.finished_at)}` : ''}
+                        {run.created_issue_id ? ` · issue: ${run.created_issue_id}` : ''}
                         {run.artifact_path ? ` · artifact: ${run.artifact_path}` : ''}
                       </span>
                     </div>
+                    {typeof client?.replayAutopilotRun === 'function' ? (
+                      <div className={styles.rowActions}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          busy={replayRun.isPending}
+                          onClick={() => void handleReplayRun(selectedAutomation, run.id)}
+                        >
+                          Replay
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
                 ))
               )}
@@ -366,14 +491,49 @@ export function AutopilotsTab() {
                 </Select>
               )}
             </Field>
-            <Field label="Schedule / target (optional)">
+            <Field label="Cron expression (optional)">
               {(control) => (
                 <TextInput
                   {...control}
                   mono
-                  value={newSchedule}
-                  placeholder="0 2 * * * or main"
-                  onChange={(event) => setNewSchedule(event.target.value)}
+                  value={newCronExpr}
+                  placeholder="0 2 * * *"
+                  onChange={(event) => setNewCronExpr(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Timezone (IANA)">
+              {(control) => (
+                <Select {...control} value={newTimezone} onChange={(event) => setNewTimezone(event.target.value)}>
+                  {COMMON_TIMEZONES.map((tz) => (
+                    <option key={tz} value={tz}>
+                      {tz}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <Field label="Run mode">
+              {(control) => (
+                <Select
+                  {...control}
+                  value={newMode}
+                  onChange={(event) => setNewMode(event.target.value as AutopilotRunMode)}
+                >
+                  <option value="run_only">run_only (direct run)</option>
+                  <option value="create_issue">create_issue (file Ops Board issue)</option>
+                </Select>
+              )}
+            </Field>
+            <Field label="Max runs per hour">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  mono
+                  type="number"
+                  min={1}
+                  value={newMaxRunsPerHour}
+                  onChange={(event) => setNewMaxRunsPerHour(event.target.value)}
                 />
               )}
             </Field>
@@ -411,6 +571,72 @@ export function AutopilotsTab() {
               />
             )}
           </Field>
+          {newTriggerKind === 'webhook' ? (
+            <div className={styles.descriptionBox}>
+              <div className={styles.drawerRowHeader}>
+                <span className={styles.drawerLabel}>Webhook payload filters</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    setNewWebhookConditions((prev) => [...prev, { path: 'action', op: 'equals', value: 'opened' }])
+                  }
+                >
+                  + Add filter
+                </Button>
+              </div>
+              {newWebhookConditions.map((filter, idx) => (
+                <div key={idx} className={styles.filterBuilderRow}>
+                  <input
+                    type="text"
+                    aria-label={`Filter path ${idx + 1}`}
+                    value={filter.path}
+                    placeholder="pull_request.base.ref"
+                    onChange={(e) =>
+                      setNewWebhookConditions((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, path: e.target.value } : item)),
+                      )
+                    }
+                  />
+                  <select
+                    aria-label={`Filter operator ${idx + 1}`}
+                    value={filter.op}
+                    onChange={(e) =>
+                      setNewWebhookConditions((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, op: e.target.value as AutopilotFilterOp } : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="equals">equals</option>
+                    <option value="not_equals">not_equals</option>
+                    <option value="contains">contains</option>
+                    <option value="in">in</option>
+                    <option value="exists">exists</option>
+                  </select>
+                  <input
+                    type="text"
+                    aria-label={`Filter value ${idx + 1}`}
+                    value={filter.value ?? ''}
+                    placeholder="main"
+                    onChange={(e) =>
+                      setNewWebhookConditions((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                      )
+                    }
+                  />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setNewWebhookConditions((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <label className={styles.checkboxLabel}>
             <input type="checkbox" checked={newEnabled} onChange={(event) => setNewEnabled(event.target.checked)} />{' '}
             Enabled immediately

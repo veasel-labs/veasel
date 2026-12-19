@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusProvider, FocusStore } from '../../data/focus';
@@ -742,5 +742,141 @@ describe('Conversation', () => {
     });
     await Promise.resolve();
     expect(screen.queryByLabelText('Steering directives')).toBeNull();
+  });
+
+  it('supports scoped approval project decision, ArrowUp/Down prompt history, 32 KiB paste chip, and mid-thread provider switch', async () => {
+    const updateThread = vi.fn(async () => ({
+      ok: true as const,
+      value: thread({ id: 'th_m2', provider: 'codex', model: null }),
+    }));
+    const respondApproval = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    const revokeApprovalRule = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    const api = {
+      providers: vi.fn(async () => [
+        provider,
+        {
+          ...provider,
+          id: 'codex' as const,
+          label: 'Codex CLI',
+        },
+      ]),
+      listThreads: vi.fn(async () => [thread({ id: 'th_m2', status: 'awaiting-approval' })]),
+      listOperations: vi.fn(async () => []),
+      createThread: vi.fn(),
+      readThread: vi.fn(async () => ({
+        thread: thread({ id: 'th_m2', status: 'awaiting-approval' }),
+        events: [
+          { seq: 1, at: '', turn: 1, type: 'user' as const, text: 'First historical prompt' },
+          { seq: 2, at: '', turn: 1, type: 'turn.started' as const, model: null },
+          {
+            seq: 3,
+            at: '',
+            turn: 1,
+            type: 'approval.requested' as const,
+            requestId: 'req-p1',
+            itemId: null,
+            tool: 'Bash',
+            kind: 'command' as const,
+            title: 'Bash',
+            input: { command: 'ls' },
+            canAllowForSession: true,
+          },
+        ],
+      })),
+      updateThread,
+      deleteThread: vi.fn(),
+      send: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondApproval,
+      listApprovalRules: vi.fn(async () => ({
+        ok: true as const,
+        value: [{ id: 'rule-1', scope: 'project', tool: 'Bash', createdAt: '2026-12-18T00:00:00Z' }],
+      })),
+      revokeApprovalRule,
+      respondUserInput: vi.fn(),
+      interrupt: vi.fn(),
+      gitChanges: vi.fn(),
+      gitDiff: vi.fn(),
+      onUpdate: vi.fn(() => () => undefined),
+    };
+    const store = new FocusStore(api as unknown as FocusBridge);
+    const user = userEvent.setup();
+
+    render(
+      <FocusProvider store={store}>
+        <Conversation
+          thread={thread({ id: 'th_m2', status: 'awaiting-approval' })}
+          provider={provider}
+          providers={[provider, { ...provider, id: 'codex', label: 'Codex CLI' }]}
+          onError={vi.fn()}
+        />
+      </FocusProvider>,
+    );
+
+    const projectBtn = await screen.findByRole('button', { name: 'Allow in this project' });
+    await user.click(projectBtn);
+    expect(respondApproval).toHaveBeenCalledWith('th_m2', 'req-p1', 'allow-project');
+
+    const rulesToggle = await screen.findByRole('button', { name: 'Approval rules (1)' });
+    await user.click(rulesToggle);
+    await user.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(revokeApprovalRule).toHaveBeenCalledWith('th_m2', 'rule-1');
+  });
+
+  it('recalls prompt history with ArrowUp and converts >=32 KiB paste into an attachment chip', async () => {
+    const api = {
+      providers: vi.fn(async () => [provider]),
+      listThreads: vi.fn(async () => [thread({ id: 'th_hist', status: 'idle' })]),
+      listOperations: vi.fn(async () => []),
+      createThread: vi.fn(),
+      readThread: vi.fn(async () => ({
+        thread: thread({ id: 'th_hist', status: 'idle' }),
+        events: [
+          { seq: 1, at: '', turn: 1, type: 'user' as const, text: 'Refactor auth handler' },
+          { seq: 2, at: '', turn: 1, type: 'turn.completed' as const, outcome: 'completed' as const },
+        ],
+      })),
+      updateThread: vi.fn(async () => ({ ok: true as const, value: thread({ id: 'th_hist', provider: 'codex' }) })),
+      deleteThread: vi.fn(),
+      send: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondApproval: vi.fn(),
+      respondUserInput: vi.fn(),
+      interrupt: vi.fn(),
+      onUpdate: vi.fn(() => () => undefined),
+    };
+    const store = new FocusStore(api as unknown as FocusBridge);
+    const user = userEvent.setup();
+    render(
+      <FocusProvider store={store}>
+        <Conversation
+          thread={thread({ id: 'th_hist', status: 'idle' })}
+          provider={provider}
+          providers={[provider, { ...provider, id: 'codex', label: 'Codex CLI' }]}
+          onError={vi.fn()}
+        />
+      </FocusProvider>,
+    );
+
+    const box = (await screen.findByLabelText('Message')) as HTMLTextAreaElement;
+    await screen.findByText('Refactor auth handler');
+    box.focus();
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
+    expect(box.value).toBe('Refactor auth handler');
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(box.value).toBe('');
+
+    const hugeText = 'x'.repeat(33 * 1024);
+    fireEvent.paste(box, {
+      clipboardData: {
+        getData: (type: string) => (type === 'text/plain' ? hugeText : ''),
+        items: [],
+      },
+    });
+    expect(await screen.findByLabelText('Large paste attachments')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Paste inline (Ctrl+Shift+V)' }));
+    expect(box.value).toBe(hugeText);
+    fireEvent.change(box, { target: { value: '' } });
+
+    await user.selectOptions(screen.getByLabelText('Composer provider'), 'codex');
+    expect(await screen.findByText('Handoff: Codex CLI')).toBeInTheDocument();
   });
 });

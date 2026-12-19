@@ -449,4 +449,86 @@ describe('NewSession', () => {
       }),
     );
   });
+
+  it('fans out multiple worktree sessions on multi-model fan-out submission', async () => {
+    const createThread = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          id: 'th-fan-1',
+          cwd: '/repo',
+          provider: 'claude',
+          model: 'sonnet',
+          resolvedModel: null,
+          title: 'Fanout (sonnet)',
+          permissionMode: 'ask',
+          status: 'idle',
+          usage: null,
+          createdAt: '',
+          updatedAt: '',
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          id: 'th-fan-2',
+          cwd: '/repo/.worktrees/fanout-codex-2',
+          provider: 'codex',
+          model: 'o3',
+          resolvedModel: null,
+          title: 'Fanout (o3)',
+          permissionMode: 'ask',
+          status: 'idle',
+          usage: null,
+          createdAt: '',
+          updatedAt: '',
+        },
+      });
+    const createWorktree = vi.fn(async () => ({
+      ok: true as const,
+      value: { path: '/repo/.worktrees/fanout-codex-2', branch: 'fanout/codex-2', head: 'abc', is_main: false },
+    }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    const onStarted = vi.fn();
+
+    window.atk = {
+      focus: {
+        createThread,
+        createWorktree,
+        send,
+      } as unknown as FocusBridge,
+    } as unknown as AtkBridge;
+
+    const user = userEvent.setup();
+    render(
+      createElement(NewSession, {
+        projects: [{ id: 'p1', name: 'Repo', target: '/repo', status: 'ok' }],
+        projectsLoading: false,
+        providers: [
+          provider,
+          {
+            ...provider,
+            id: 'codex',
+            label: 'Codex',
+            models: [{ id: 'o3', label: 'o3' }],
+          },
+        ],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted,
+      }),
+    );
+
+    await user.type(screen.getByLabelText('Task'), 'Benchmark sorting');
+    await user.click(screen.getByRole('button', { name: /Multi-model fan-out/i }));
+    await user.click(screen.getByLabelText('Claude Code: Default'));
+    await user.click(screen.getByLabelText('Codex: o3'));
+    await user.click(screen.getByRole('button', { name: 'Fan out (2 worktrees)' }));
+
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(2));
+    expect(createWorktree).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(onStarted).toHaveBeenCalledWith('th-fan-1');
+  });
 });

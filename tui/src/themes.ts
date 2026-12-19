@@ -570,6 +570,20 @@ export const themes: Record<BuiltinThemeId, Theme> = {
 
 export const defaultThemeId: BuiltinThemeId = "obsidian"
 
+const DESKTOP_THEME_ALIASES: Record<string, BuiltinThemeId> = {
+  dusk: "obsidian",
+  meadow: "day",
+  daylight: "day",
+  grove: "mint",
+  ember: "ember",
+  iris: "day",
+}
+
+export function normalizeThemeAlias(value: string): string {
+  const lower = value.trim().toLowerCase()
+  return DESKTOP_THEME_ALIASES[lower] ?? lower
+}
+
 // Runtime registry of custom themes loaded from JSON. Builtin entries always win
 // for the same id; later load dirs overwrite earlier custom ids (project > user).
 const customThemes = new Map<string, Theme>()
@@ -579,7 +593,8 @@ export function isBuiltinThemeId(value: string): value is BuiltinThemeId {
 }
 
 export function isThemeId(value: string): value is ThemeId {
-  return isBuiltinThemeId(value) || customThemes.has(value)
+  const normalized = normalizeThemeAlias(value)
+  return isBuiltinThemeId(normalized) || customThemes.has(normalized)
 }
 
 export function isThemeIdShape(value: string): boolean {
@@ -623,10 +638,10 @@ export function loadThemeId(
   readFile: (path: string) => string = (path) => readFileSync(path, "utf8"),
 ): ThemeId {
   const fromEnv = env.VEASEL_TUI_THEME?.trim().toLowerCase()
-  if (fromEnv && isThemeId(fromEnv)) return fromEnv
+  if (fromEnv && isThemeId(fromEnv)) return normalizeThemeAlias(fromEnv)
   try {
     const saved = readFile(themeConfigPath(env, home)).trim().toLowerCase()
-    if (isThemeId(saved)) return saved
+    if (isThemeId(saved)) return normalizeThemeAlias(saved)
   } catch {
     // Missing config is fine; use the product default.
   }
@@ -642,12 +657,13 @@ export function saveThemeId(
     writeFileSync(path, `${data}\n`, { encoding: "utf8", mode: 0o600 })
   },
 ): void {
-  writeFile(themeConfigPath(env, home), id)
+  writeFile(themeConfigPath(env, home), normalizeThemeAlias(id))
 }
 
 export function resolveTheme(id: string | undefined): Theme {
-  if (id && customThemes.has(id)) return customThemes.get(id)!
-  if (id && isBuiltinThemeId(id)) return themes[id]
+  const normalized = id ? normalizeThemeAlias(id) : undefined
+  if (normalized && customThemes.has(normalized)) return customThemes.get(normalized)!
+  if (normalized && isBuiltinThemeId(normalized)) return themes[normalized]
   return themes[defaultThemeId]
 }
 

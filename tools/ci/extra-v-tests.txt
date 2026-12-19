@@ -94,6 +94,7 @@ provider_cli_resume_test.v
 provider_cli_session_test.v
 provider_cli_status_test.v
 provider_gemini_cache_test.v
+provider_quota_test.v
 provider_retry_after_test.v
 provider_usage_test.v
 refinery_queue_test.v

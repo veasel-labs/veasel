@@ -313,3 +313,94 @@ fn project_config_test_auth_header() http.Header {
 	header.set(.authorization, 'Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
 	return header
 }
+
+fn test_veasel_json_hooks_require_trust_and_symlink_safe_worktree_teardown() {
+	base := project_config_test_dir('veasel-json-wt-safety')
+	defer { os.rmdir_all(base) or {} }
+	repo := os.join_path(base, 'repo')
+	outside := os.join_path(base, 'outside')
+	wt_parent := os.join_path(base, 'wts')
+	os.mkdir_all(repo) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+	os.mkdir_all(wt_parent) or { panic(err) }
+	os.write_file(os.join_path(outside, 'precious.txt'), 'do-not-delete\n') or { panic(err) }
+
+	// 1. veasel.json hooks are gated by store.is_project_config_trusted
+	os.write_file(os.join_path(repo, 'veasel.json'), '{
+		"run_on_worktree_create": ["echo ok > wt_created.txt"],
+		"stop_on_settle": true,
+		"run_on_settle": ["echo done > wt_settled.txt"],
+		"dev_preview_url": "http://127.0.0.1:4100"
+	}') or { panic(err) }
+	loaded := load_project_config(repo) or { panic(err) }
+	assert loaded.exists && loaded.has_hooks
+	assert loaded.config.stop_on_settle
+	assert loaded.config.dev_preview_url == 'http://127.0.0.1:4100'
+
+	mut store := open_store(os.join_path(base, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	if _ := execute_project_config_hooks(mut store, repo, repo, 'worktree_create') {
+		assert false, 'untrusted veasel.json hooks must fail closed'
+	}
+	_ = store.trust_project_config(repo, loaded.sha256, 'tester') or { panic(err) }
+	assert store.is_project_config_trusted(repo, loaded.sha256) or { false }
+
+	// 2. Git worktree symlink-safe teardown + temp-branch auto-commit + active-cwd/nested-.git guards
+	git := os.find_abs_path_of_executable('git') or { return }
+	_ = git
+	_ := run_workspace_git_command(repo, ['init', '-b', 'main']) or { panic(err) }
+	_ := run_workspace_git_command(repo, ['config', 'user.email', 'veasel@example.com']) or {
+		panic(err)
+	}
+	_ := run_workspace_git_command(repo, ['config', 'user.name', 'Veasel']) or { panic(err) }
+	_ := run_workspace_git_command(repo, ['add', 'veasel.json']) or { panic(err) }
+	_ := run_workspace_git_command(repo, ['commit', '-m', 'init']) or { panic(err) }
+
+	wt1 := os.join_path(wt_parent, 'wt1')
+	_ = add_workspace_git_worktree(repo, WorkspaceGitWorktreeAddInput{
+		path:       wt1
+		new_branch: 'feat/wt1'
+		branch:     'main'
+	}) or { panic(err) }
+
+	// Active cwd inside wt1 refuses removal
+	if _ := remove_workspace_git_worktree_with_active_cwds(repo, WorkspaceGitWorktreeRemoveInput{
+		path:  wt1
+		force: true
+	}, [os.join_path(wt1, 'sub')]) {
+		assert false, 'active cwd inside worktree must refuse removal'
+	}
+
+	// Nested .git directory refuses removal
+	nested_git := os.join_path(wt1, 'nested-sub', '.git')
+	os.mkdir_all(nested_git) or { panic(err) }
+	if _ := remove_workspace_git_worktree(repo, WorkspaceGitWorktreeRemoveInput{
+		path:  wt1
+		force: true
+	}) {
+		assert false, 'nested .git inside worktree must refuse removal'
+	}
+	os.rmdir_all(os.join_path(wt1, 'nested-sub')) or { panic(err) }
+
+	// Symlink to outside directory + dirty file -> symlink unlinked without deleting outside target, dirty file auto-committed to veasel/temp/*
+	$if !windows {
+		os.symlink(outside, os.join_path(wt1, 'outside-link')) or { panic(err) }
+	}
+	os.write_file(os.join_path(wt1, 'wip.txt'), 'dirty work\n') or { panic(err) }
+
+	admin_before := list_worktrees_admin(repo) or { panic(err) }
+	assert admin_before.len == 2
+	assert admin_before.any(!it.is_main && it.dirty)
+
+	remove_workspace_git_worktree(repo, WorkspaceGitWorktreeRemoveInput{
+		path:               wt1
+		force:              true
+		auto_preserve_temp: true
+	}) or { panic(err) }
+	assert !os.exists(wt1)
+	assert os.read_file(os.join_path(outside, 'precious.txt')) or { '' } == 'do-not-delete\n'
+	branches := run_workspace_git_command(repo, ['branch', '--list', 'veasel/temp/*']) or {
+		panic(err)
+	}
+	assert branches.contains('veasel/temp/')
+}

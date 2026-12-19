@@ -20,7 +20,7 @@ import {
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
-import type { ArtifactGCResult, ManifestApplyResult } from '../../lib/api/contracts';
+import type { ArtifactGCResult, ManifestApplyResult, ProviderCliQuota } from '../../lib/api/contracts';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
   authStatusLabel,
@@ -67,6 +67,20 @@ export default function ProvidersView() {
     queryFn: () => veaselGet<CliProviderStatus[]>('/v1/providers/cli'),
     retry: false,
   });
+  const quotasQuery = useQuery({
+    queryKey: ['veasel', 'providers-cli-quotas'],
+    queryFn: async () => {
+      try {
+        const res = await veaselGet<ProviderCliQuota[] | { quotas?: ProviderCliQuota[] }>('/v1/providers/cli/quotas');
+        if (Array.isArray(res)) return res;
+        return Array.isArray(res?.quotas) ? res.quotas : [];
+      } catch {
+        return [] as ProviderCliQuota[];
+      }
+    },
+    retry: false,
+  });
+  const quotaByProvider = new Map<string, ProviderCliQuota>((quotasQuery.data ?? []).map((q) => [q.provider_id, q]));
   const skills = useQuery({
     queryKey: ['veasel', 'skills', context.workspace],
     queryFn: () => veaselGet<SkillCatalog>(skillsPath(context.workspace)),
@@ -449,7 +463,22 @@ export default function ProvidersView() {
                             ]
                           : []),
                         ...(provider.installed
-                          ? [{ label: 'Quota', value: 'Unknown; this status check does not query quota' }]
+                          ? [
+                              {
+                                label: 'Quota',
+                                value: (() => {
+                                  const q = quotaByProvider.get(provider.id);
+                                  if (!q) return 'Unknown; this status check does not query quota';
+                                  if (q.status === 'unavailable') return 'No live quota signal';
+                                  const parts: string[] = [];
+                                  if (typeof q.window_5h_pct === 'number')
+                                    parts.push(`5h: ${Math.round(q.window_5h_pct)}%`);
+                                  if (typeof q.window_weekly_pct === 'number')
+                                    parts.push(`Weekly: ${Math.round(q.window_weekly_pct)}%`);
+                                  return parts.length > 0 ? parts.join(', ') : 'No live quota signal';
+                                })(),
+                              },
+                            ]
                           : []),
                         ...(provider.installed
                           ? [{ label: 'Usage reporting', value: provider.usage_reporting || 'Not reported' }]

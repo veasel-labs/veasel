@@ -712,3 +712,97 @@ export async function stopExtensionHost(fetcher: typeof fetch = fetch): Promise<
     fetcher,
   );
 }
+
+export interface WorkspaceSearchMatch {
+  path: string;
+  line: number;
+  col?: number;
+  preview: string;
+}
+
+export interface WorkspaceSearchResponse {
+  matches: WorkspaceSearchMatch[];
+  truncated?: boolean;
+}
+
+export async function searchSessionWorkspaceFiles(
+  sessionId: string,
+  query: string,
+  options: { caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean; limit?: number } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<WorkspaceSearchResponse> {
+  const raw = await veaselRequest<{
+    matches?: Array<{ path?: string; line?: number; col?: number; preview?: string; text?: string }>;
+    truncated?: boolean;
+  }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/workspace/search`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        query,
+        case_sensitive: Boolean(options.caseSensitive),
+        whole_word: Boolean(options.wholeWord),
+        regex: Boolean(options.regex),
+        limit: options.limit ?? 100,
+      }),
+    },
+    fetcher,
+  );
+  const matches: WorkspaceSearchMatch[] = Array.isArray(raw?.matches)
+    ? raw.matches.map((m) => ({
+        path: String(m.path ?? ''),
+        line: typeof m.line === 'number' ? m.line : 1,
+        col: typeof m.col === 'number' ? m.col : 1,
+        preview: String(m.preview ?? m.text ?? ''),
+      }))
+    : [];
+  return { matches, truncated: Boolean(raw?.truncated) };
+}
+
+export async function createWorkspaceEntry(
+  sessionId: string,
+  path: string,
+  kind: 'file' | 'dir',
+  content = '',
+  fetcher: typeof fetch = fetch,
+): Promise<{ ok: boolean; path: string }> {
+  return await veaselRequest<{ ok: boolean; path: string }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/workspace/fs/create`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ path, kind, content }),
+    },
+    fetcher,
+  );
+}
+
+export async function renameWorkspaceEntry(
+  sessionId: string,
+  fromPath: string,
+  toPath: string,
+  fetcher: typeof fetch = fetch,
+): Promise<{ ok: boolean; from: string; to: string }> {
+  return await veaselRequest<{ ok: boolean; from: string; to: string }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/workspace/fs/rename`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ from: fromPath, to: toPath }),
+    },
+    fetcher,
+  );
+}
+
+export async function deleteWorkspaceEntry(
+  sessionId: string,
+  path: string,
+  fetcher: typeof fetch = fetch,
+): Promise<{ ok: boolean; path: string }> {
+  return await veaselRequest<{ ok: boolean; path: string }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/workspace/fs/delete`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    },
+    fetcher,
+  );
+}

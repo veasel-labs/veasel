@@ -597,10 +597,12 @@ describe('Mission Control 2.0: Ops Board, Autopilots & Governance', () => {
 
     await user.click(screen.getByRole('button', { name: '+ New Autopilot' }));
     await user.type(screen.getByLabelText('Autopilot name'), 'PR Guard');
-    await user.selectOptions(screen.getByLabelText('Trigger kind'), 'pr');
+    await user.selectOptions(screen.getByLabelText('Trigger kind'), 'pr_comment');
     await user.click(screen.getByRole('button', { name: 'Create Autopilot' }));
     await waitFor(() => {
-      expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({ name: 'PR Guard', trigger_kind: 'pr' }));
+      expect(createAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'PR Guard', trigger_kind: 'pr_comment' }),
+      );
     });
   });
 
@@ -781,5 +783,207 @@ describe('Mission Control 2.0: Ops Board, Autopilots & Governance', () => {
       expect(updateBoardIssue).toHaveBeenCalledWith('iss-p0', { priority: 'p1' });
     });
     expect(await screen.findByText('Failed to update issue priority')).toBeInTheDocument();
+  });
+
+  it('supports Ops Board Table & Timeline views, Saved Views, Trigger Preview opt-out, 4-mode delivery, read receipt, and Analytics', async () => {
+    stubIdleFetch();
+    window.localStorage.clear();
+    const user = userEvent.setup();
+    const addBoardIssueComment = vi.fn(async (_id: string, input: Record<string, unknown>) => ({
+      ok: true,
+      wakeup_triggered: true,
+      comment: {
+        id: 'cmt-m2',
+        issue_id: 'iss-m2',
+        author_kind: 'human',
+        author_id: 'operator',
+        body: String(input.body ?? ''),
+        mentions: ['reviewer'],
+        read_by_agent_at: '2026-12-19T02:00:00Z',
+        created_at: '2026-12-19T01:59:00Z',
+      },
+    }));
+
+    viewMocks.client = {
+      listBoardIssues: async () => ({
+        ok: true,
+        issues: [
+          {
+            id: 'iss-m2',
+            project_id: 'veasel',
+            title: 'Verify wakeup timeline',
+            body: 'Check schedule spans',
+            status: 'in_progress',
+            priority: 'high',
+            assignee_preset_id: 'reviewer',
+            linked_session_id: '',
+            wakeup_at: '2026-12-20T09:00:00Z',
+            wakeup_reason: 'scheduled_audit',
+            created_at: '2026-12-18T10:00:00Z',
+            updated_at: '2026-12-18T11:00:00Z',
+          },
+        ],
+      }),
+      listBoardIssueComments: async () => ({
+        ok: true,
+        issue_id: 'iss-m2',
+        comments: [
+          {
+            id: 'cmt-read',
+            issue_id: 'iss-m2',
+            author_kind: 'human',
+            author_id: 'operator',
+            body: 'Initial note',
+            mentions: [],
+            read_by_agent_at: '2026-12-18T12:00:00Z',
+            created_at: '2026-12-18T11:30:00Z',
+          },
+        ],
+      }),
+      addBoardIssueComment,
+      previewBoardIssueTrigger: vi.fn(async () => ({
+        ok: true,
+        issue_id: 'iss-m2',
+        targets: [{ id: 'reviewer', name: 'reviewer', kind: 'mention', will_trigger: true, reason: 'mention' }],
+      })),
+      getAnalyticsSummary: vi.fn(async () => ({
+        ok: true,
+        window: '7d',
+        total_runs: 20,
+        failed_runs: 1,
+        total_tokens: 45000,
+        total_cost_cents: 125,
+        error_buckets: [{ kind: 'timeout', count: 1 }],
+        daily_activity: [{ date: '2026-12-18', runs: 20, tokens: 45000 }],
+      })),
+      listAutomations: async () => ({ ok: true, automations: [] }),
+      listGovernanceBreakers: async () => ({ ok: true, events: [] }),
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=board']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Table' }));
+    expect(await screen.findByRole('table', { name: 'Ops Board table' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Timeline' }));
+    expect(await screen.findByRole('list', { name: 'Ops Board schedule timeline' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save View' }));
+    await user.type(screen.getByLabelText('Saved view name'), 'My Timeline');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('button', { name: 'My Timeline (timeline)' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Analytics' }));
+    expect(await screen.findByText('95% success')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Verify wakeup timeline' }));
+    const drawer = await screen.findByRole('dialog', { name: /Issue details: Verify wakeup timeline/i });
+    expect(within(drawer).getByText(/Read by agent/i)).toBeInTheDocument();
+
+    await user.type(within(drawer).getByLabelText('Add comment'), 'Check @reviewer ');
+    const preview = await within(drawer).findByLabelText('Trigger preview');
+    await user.click(within(preview).getByRole('checkbox', { name: /Wake @reviewer/i }));
+    await user.selectOptions(within(drawer).getByLabelText('Active run delivery mode'), 'add_to_run');
+    await user.click(within(drawer).getByRole('button', { name: 'Post Comment' }));
+
+    await waitFor(() =>
+      expect(addBoardIssueComment).toHaveBeenCalledWith(
+        'iss-m2',
+        expect.objectContaining({
+          delivery_mode: 'add_to_run',
+          suppress_targets: ['reviewer'],
+        }),
+      ),
+    );
+  });
+
+  it('supports unified Autopilots TZ, next-runs, HMAC secret rotation, webhook filters, and run replay', async () => {
+    stubIdleFetch();
+    const user = userEvent.setup();
+    const replayAutopilotRun = vi.fn(async () => ({
+      ok: true,
+      run: {
+        id: 'run-replay-1',
+        autopilot_id: 'ap-1',
+        trigger_source: 'replay',
+        status: 'succeeded',
+        payload_summary: 'Replayed',
+        started_at: '2026-12-18T10:01:00Z',
+        finished_at: '2026-12-18T10:01:10Z',
+      },
+    }));
+
+    viewMocks.client = {
+      listAutopilots: async () => ({
+        ok: true,
+        autopilots: [
+          {
+            id: 'ap-1',
+            project_id: 'veasel',
+            name: 'PR Webhook Watcher',
+            cron_expr: '0 9 * * 1-5',
+            timezone: 'America/New_York',
+            mode: 'create_issue',
+            max_runs_per_hour: 5,
+            trigger_kind: 'webhook',
+            prompt: 'Inspect PR diff',
+            preset_id: 'reviewer',
+            enabled: true,
+            has_webhook_secret: true,
+            last_triggered_at: '2026-12-18T10:00:00Z',
+            updated_at: '2026-12-18T10:00:00Z',
+          },
+        ],
+      }),
+      listAutopilotRuns: async () => ({
+        ok: true,
+        runs: [
+          {
+            id: 'run-1',
+            autopilot_id: 'ap-1',
+            trigger_source: 'webhook',
+            status: 'filtered',
+            payload_summary: 'Filtered branch mismatch',
+            started_at: '2026-12-18T10:00:00Z',
+          },
+        ],
+      }),
+      rotateAutopilotSecret: vi.fn(async () => ({
+        ok: true,
+        webhook_secret: 'whsec_rotated_secret_99',
+        webhook_signing_key: 'whsec_rotated_secret_99',
+        has_webhook_secret: true,
+      })),
+      replayAutopilotRun,
+      listBoardIssues: async () => ({ ok: true, issues: [] }),
+      listGovernanceBreakers: async () => ({ ok: true, events: [] }),
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=autopilots']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/mode:create_issue/)).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Rotate HMAC Secret' }));
+    expect(await screen.findByText(/whsec_rotated_secret_99/)).toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: 'Replay' }));
+    expect(replayAutopilotRun).toHaveBeenCalledWith('ap-1', 'run-1');
   });
 });

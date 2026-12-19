@@ -58,6 +58,21 @@ pub fn (mut s AutopilotTestHTTPServer) autopilots_runs(mut ctx Context, id strin
 	return s.app.list_autopilot_runs_route(mut ctx, id)
 }
 
+@['/v1/autopilots/:id/next-runs'; get]
+pub fn (mut s AutopilotTestHTTPServer) autopilots_next_runs(mut ctx Context, id string) veb.Result {
+	return s.app.next_runs_autopilot_route(mut ctx, id)
+}
+
+@['/v1/autopilots/:id/runs/:run_id/replay'; post]
+pub fn (mut s AutopilotTestHTTPServer) autopilots_replay(mut ctx Context, id string, run_id string) veb.Result {
+	return s.app.replay_autopilot_run_route(mut ctx, id, run_id)
+}
+
+@['/v1/autopilots/:id/rotate-secret'; post]
+pub fn (mut s AutopilotTestHTTPServer) autopilots_rotate_secret(mut ctx Context, id string) veb.Result {
+	return s.app.rotate_autopilot_secret_route(mut ctx, id)
+}
+
 fn run_autopilot_test_http_server(mut s AutopilotTestHTTPServer) {
 	veb.run_at[AutopilotTestHTTPServer, Context](mut s,
 		host:   '127.0.0.1'
@@ -363,4 +378,274 @@ fn test_autopilot_http_endpoints_and_hmac_webhook() {
 		header: auth_header
 	}) or { panic(err) }
 	assert get_deleted.status_code == 404
+}
+
+fn test_autopilot_timezone_next_runs_webhook_filters_replay_and_autopause() {
+	root := os.join_path(os.temp_dir(), 'veasel-autopilots-ext-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	token := 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+	api_auth_state().configure(token, '', true)
+	defer { api_auth_state().reset() }
+
+	port := autopilot_test_free_port()
+	mut srv := &AutopilotTestHTTPServer{
+		app:          app
+		port:         port
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	spawn run_autopilot_test_http_server(mut srv)
+	mut veb_server := <-srv.server_ready
+	defer {
+		veb_server.shutdown() or {}
+	}
+	time.sleep(25 * time.millisecond)
+
+	base := 'http://127.0.0.1:${port}'
+	mut auth_header := http.new_header()
+	auth_header.add(.authorization, 'Bearer ${token}')
+	auth_header.add(.content_type, 'application/json')
+
+	// 1. IANA TZ validation + next-runs preview
+	base_t := time.new(year: 2026, month: 6, day: 1, hour: 12, minute: 0, second: 0)
+	runs_ny, jitter := compute_autopilot_next_runs_from('30 9 * * *', 'America/New_York', base_t,
+		5, 'ap-tz-1') or { panic(err) }
+	assert runs_ny.len == 5
+	assert jitter >= 0 && jitter < 16
+	assert runs_ny[0].contains('T14:30:')
+
+	if _, _ := compute_autopilot_next_runs_from('0 9 * * *', 'Invalid/Zone', base_t, 5, 'ap-tz-1') {
+		assert false, 'invalid timezone must fail'
+	}
+
+	cron_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots'
+		method: .post
+		header: auth_header
+		data:   '{"project_id":"proj-tz","name":"Morning Triage","trigger_kind":"cron","cron_expr":"0 9 * * 1-5","timezone":"America/New_York","triggers":[{"kind":"cron","cron_expr":"0 9 * * 1-5","timezone":"America/New_York"},{"kind":"manual"}],"prompt":"Summarize open PRs."}'
+	}) or { panic(err) }
+	assert cron_resp.status_code == 201
+	cron_created := json2.decode[AutopilotCreateResponse](cron_resp.body) or { panic(err) }
+	assert cron_created.autopilot.timezone == 'America/New_York'
+	assert cron_created.autopilot.triggers.len == 2
+
+	next_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${cron_created.autopilot.id}/next-runs?count=5'
+		method: .get
+		header: auth_header
+	}) or { panic(err) }
+	assert next_resp.status_code == 200
+	next_out := json2.decode[AutopilotNextRunsResponse](next_resp.body) or { panic(err) }
+	assert next_out.ok
+	assert next_out.next_runs.len == 5
+	assert next_out.timezone == 'America/New_York'
+
+	// 2. Webhook payload filter + filtered run recording + replay
+	wh_create := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots'
+		method: .post
+		header: auth_header
+		data:   '{"project_id":"proj-wf","name":"Filtered Hook","trigger_kind":"webhook","webhook_secret":"hook-sec","mode":"run_only","prompt":"Handle failed checks","max_runs_per_hour":10,"webhook_filters":{"event":"check_run","action":"completed","conditions":[{"path":"check_run.conclusion","op":"equals","value":"failure"},{"path":"repository.name","op":"in","values":["veasel","website"]},{"path":"sender.login","op":"exists"}]}}'
+	}) or { panic(err) }
+	assert wh_create.status_code == 201
+	wh_def := json2.decode[AutopilotCreateResponse](wh_create.body) or { panic(err) }
+	wh_id := wh_def.autopilot.id
+	wh_key := wh_def.webhook_signing_key
+
+	unmatched_payload := '{"action":"completed","check_run":{"conclusion":"success"},"repository":{"name":"veasel"},"sender":{"login":"bot"}}'
+	sig_unmatched := compute_autopilot_webhook_signature(wh_key, unmatched_payload)
+	mut hdr_unmatched := http.new_header()
+	hdr_unmatched.add(.content_type, 'application/json')
+	hdr_unmatched.add_custom(autopilot_webhook_signature_header, sig_unmatched) or { panic(err) }
+	hdr_unmatched.add_custom('X-GitHub-Event', 'check_run') or { panic(err) }
+	res_unmatched := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${wh_id}/webhook'
+		method: .post
+		header: hdr_unmatched
+		data:   unmatched_payload
+	}) or { panic(err) }
+	assert res_unmatched.status_code == 200
+	parsed_unmatched := json2.decode[AutopilotTriggerResponse](res_unmatched.body) or { panic(err) }
+	assert parsed_unmatched.filtered
+	assert parsed_unmatched.run.status == 'filtered'
+
+	matched_payload := '{"action":"completed","check_run":{"conclusion":"failure"},"repository":{"name":"veasel"},"sender":{"login":"bot"}}'
+	sig_matched := compute_autopilot_webhook_signature(wh_key, matched_payload)
+	mut hdr_matched := http.new_header()
+	hdr_matched.add(.content_type, 'application/json')
+	hdr_matched.add_custom(autopilot_webhook_signature_header, sig_matched) or { panic(err) }
+	hdr_matched.add_custom('X-GitHub-Event', 'check_run') or { panic(err) }
+	res_matched := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${wh_id}/webhook'
+		method: .post
+		header: hdr_matched
+		data:   matched_payload
+	}) or { panic(err) }
+	assert res_matched.status_code == 200
+	parsed_matched := json2.decode[AutopilotTriggerResponse](res_matched.body) or { panic(err) }
+	assert !parsed_matched.filtered
+	assert parsed_matched.run.status == 'succeeded'
+
+	// Replay the matched run
+	replay_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${wh_id}/runs/${parsed_matched.run.id}/replay'
+		method: .post
+		header: auth_header
+		data:   '{}'
+	}) or { panic(err) }
+	assert replay_resp.status_code == 200
+	replayed := json2.decode[AutopilotTriggerResponse](replay_resp.body) or { panic(err) }
+	assert replayed.run.trigger_source == 'replay:webhook'
+	assert replayed.framed_prompt.contains(autopilot_payload_open)
+	assert replayed.framed_prompt.contains('"conclusion":"failure"')
+
+	// 3. Auto-pause when 7d runs >= 50 and failure rate >= 0.90
+	ap_pause, _ := store.create_autopilot(AutopilotCreateInput{
+		project_id:        'proj-pause'
+		name:              'Flaky Watch'
+		trigger_kind:      'manual'
+		prompt:            'Run check'
+		max_runs_per_hour: 120
+		enabled:           true
+	}) or { panic(err) }
+	sub := store.subscribe_events(EventFilter{
+		topic: 'autopilot.*'
+	})
+	defer { store.unsubscribe_events(sub.id) }
+	for i in 0 .. 50 {
+		_, r, _ := store.record_autopilot_trigger_attempt(ap_pause.id, 'manual', 'run-${i}', '') or {
+			panic(err)
+		}
+		target_status := if i < 4 { 'succeeded' } else { 'failed' }
+		_ = store.finish_autopilot_run(r.id, target_status) or { panic(err) }
+	}
+	paused_def := store.get_autopilot(ap_pause.id) or { panic(err) }
+	assert !paused_def.enabled
+	assert paused_def.auto_paused_reason.contains('auto_paused:')
+	mut saw_auto_paused := false
+	select {
+		ev := <-sub.ch {
+			if ev.type == 'autopilot.auto_paused' {
+				saw_auto_paused = true
+			}
+		}
+		200 * time.millisecond {
+		}
+	}
+	assert saw_auto_paused
+
+	// 4. Legacy /v1/automations bridge syncs into autopilot_definitions
+	auto := store.upsert_automation(AutomationInput{
+		id:           'legacy-nightly'
+		project_id:   'proj-legacy'
+		name:         'Legacy Nightly'
+		schedule:     '0 3 * * *'
+		trigger_kind: 'cron'
+		prompt:       'Legacy check'
+	}, '') or { panic(err) }
+	bridged := store.get_autopilot(auto.id) or { panic(err) }
+	assert bridged.name == 'Legacy Nightly'
+	assert bridged.trigger_kind == 'cron'
+}
+
+fn test_autopilot_rotate_secret_http_and_hmac() {
+	root := os.join_path(os.temp_dir(), 'veasel-ap-rotate-${uuid.new_v4().str()}')
+	os.mkdir_all(root, mode: 0o700) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir, mode: 0o700) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	bearer := 'rotate-secret-test-token'
+	api_auth_state().configure(bearer, '', true)
+	defer { api_auth_state().reset() }
+
+	port := autopilot_test_free_port()
+	mut srv := &AutopilotTestHTTPServer{
+		app:          app
+		port:         port
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	spawn run_autopilot_test_http_server(mut srv)
+	mut veb_server := <-srv.server_ready
+	defer {
+		veb_server.shutdown() or {}
+	}
+	time.sleep(25 * time.millisecond)
+
+	base := 'http://127.0.0.1:${port}'
+	mut auth_header := http.new_header()
+	auth_header.add(.authorization, 'Bearer ${bearer}')
+	auth_header.add(.content_type, 'application/json')
+
+	create_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots'
+		method: .post
+		header: auth_header
+		data:   '{"name":"Rotate Webhook","trigger_kind":"webhook","mode":"run_only","prompt":"handle webhook"}'
+	}) or { panic(err) }
+	assert create_resp.status_code == 201
+	created := json2.decode[AutopilotCreateResponse](create_resp.body) or { panic(err) }
+	id := created.autopilot.id
+	old_key := created.webhook_signing_key
+	assert old_key.len == 64
+
+	rot_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${id}/rotate-secret'
+		method: .post
+		header: auth_header
+		data:   '{}'
+	}) or { panic(err) }
+	assert rot_resp.status_code == 200
+	rotated := json2.decode[AutopilotRotateSecretResponse](rot_resp.body) or { panic(err) }
+	assert rotated.ok
+	assert rotated.has_webhook_secret
+	assert rotated.webhook_secret.starts_with('whsec_')
+	assert rotated.webhook_signing_key == rotated.webhook_secret
+	def_after := store.get_autopilot(id) or { panic(err) }
+	assert def_after.webhook_secret_hash.len == 64
+	assert def_after.webhook_secret_hash != old_key
+	assert !rot_resp.body.contains(def_after.webhook_secret_hash)
+	assert !rot_resp.body.contains('"hmac_secret"')
+
+	// Old signing key must now be rejected (401), rotated key accepted (200)
+	payload := '{"event":"push"}'
+	mut old_wh := http.new_header()
+	old_wh.add(.content_type, 'application/json')
+	old_wh.add_custom(autopilot_webhook_signature_header, compute_autopilot_webhook_signature(old_key,
+		payload)) or { panic(err) }
+	old_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${id}/webhook'
+		method: .post
+		header: old_wh
+		data:   payload
+	}) or { panic(err) }
+	assert old_resp.status_code == 401
+
+	rotated_signing_key := derive_autopilot_webhook_secret_hash(rotated.webhook_signing_key) or {
+		panic(err)
+	}
+	mut new_wh := http.new_header()
+	new_wh.add(.content_type, 'application/json')
+	new_wh.add_custom(autopilot_webhook_signature_header, compute_autopilot_webhook_signature(rotated_signing_key,
+		payload)) or { panic(err) }
+	new_resp := http.fetch(http.FetchConfig{
+		url:    '${base}/v1/autopilots/${id}/webhook'
+		method: .post
+		header: new_wh
+		data:   payload
+	}) or { panic(err) }
+	assert new_resp.status_code == 200
 }

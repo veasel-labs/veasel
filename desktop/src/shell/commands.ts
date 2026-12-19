@@ -27,7 +27,7 @@ export type PaletteAction =
   | { type: 'toggle-diff-scheme' }
   | { type: 'toggle-contrast' }
   | { type: 'toggle-sound' }
-  | { type: 'theme'; theme: 'meadow' | 'dusk' | 'system' }
+  | { type: 'theme'; theme: 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris' | 'system' }
   | { type: 'help'; intent: 'shortcuts' };
 
 export interface PaletteCommand {
@@ -198,6 +198,27 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     title: 'Use Dusk (Obsidian) theme',
     keywords: ['dark', 'theme', 'obsidian', 'dusk'],
     action: { type: 'theme', theme: 'dusk' },
+  },
+  {
+    id: 'appearance:grove',
+    group: 'Appearance',
+    title: 'Use Grove theme',
+    keywords: ['dark', 'theme', 'forest', 'grove'],
+    action: { type: 'theme', theme: 'grove' },
+  },
+  {
+    id: 'appearance:ember',
+    group: 'Appearance',
+    title: 'Use Ember theme',
+    keywords: ['dark', 'theme', 'terracotta', 'ember'],
+    action: { type: 'theme', theme: 'ember' },
+  },
+  {
+    id: 'appearance:iris',
+    group: 'Appearance',
+    title: 'Use Iris theme',
+    keywords: ['light', 'theme', 'violet', 'iris'],
+    action: { type: 'theme', theme: 'iris' },
   },
   {
     id: 'appearance:system',

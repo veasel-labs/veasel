@@ -1108,3 +1108,51 @@
   color: var(--status-warn-fg);
   background: var(--status-warn-bg);
 }
+
+.memoryGraphToggle {
+  position: absolute;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 25;
+  padding: 0.35rem 0.7rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-control);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.memoryGraphDrawer {
+  position: absolute;
+  right: 1rem;
+  bottom: 3.5rem;
+  z-index: 26;
+  width: min(26rem, calc(100vw - 2rem));
+  max-height: 24rem;
+  overflow: auto;
+  box-shadow: var(--shadow-raised);
+  border-radius: var(--radius-md);
+}
+
+.memoryGraphLayout {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.memoryGraphDetail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+  font-size: var(--text-xs);
+}
+
+.emptyNotice {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}

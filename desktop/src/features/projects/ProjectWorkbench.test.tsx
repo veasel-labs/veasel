@@ -365,4 +365,13 @@ describe('ProjectWorkbench multi-repo support', () => {
     expect(navTarget.textContent).toBe('/mission-control?workspace=%2Fws&tab=board');
     expect(navTarget.textContent?.match(/\?/g)).toHaveLength(1);
   });
+
+  it('renders multi-lane CommitGraph DAG with branch refs in Engineering', async () => {
+    const user = userEvent.setup();
+    renderWorkbench('/projects/hornero-os?workspace=%2Fws');
+
+    await user.click(await screen.findByRole('tab', { name: /Engineering \(2\)/i }));
+    const graphList = await screen.findByRole('list', { name: 'Commit DAG graph' });
+    expect(within(graphList).getByRole('button', { name: /abc1234 · commit in hornero/i })).toBeInTheDocument();
+  });
 });

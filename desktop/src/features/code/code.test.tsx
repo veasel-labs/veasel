@@ -1,20 +1,81 @@
-import { describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ReceiptsProvider } from '../../ui';
+import CodeView from './CodeView';
 import {
   activateExtensionHost,
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
   executeExtensionCommand,
   fetchExtensionHostStatus,
   fetchLspDiagnostics,
   fetchSessionGitChanges,
   probeEditorCapabilities,
   readSessionWorkspaceFile,
+  renameWorkspaceEntry,
   saveSessionWorkspaceFile,
+  searchSessionWorkspaceFiles,
   type GitChangeEntry,
 } from './codeApi';
+import { formatByteSize, ImagePreview, isImageFilePath } from './ImagePreview';
 import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge } from './fileTree';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 
 vi.mock('../../data/veasel-focus', () => ({
   resolveVeaselBackendUrl: async () => 'http://127.0.0.1:4097',
+}));
+
+vi.mock('../../data/backend', () => ({
+  useBackend: () => ({ client: null }),
+}));
+
+vi.mock('../../data/focus', () => ({
+  useFocusThreads: () => ({
+    threads: [
+      {
+        id: 'th-raster',
+        title: 'Raster session',
+        workspace: '/ws',
+        projectName: 'demo',
+        cwd: '/ws/demo',
+        provider: 'claude',
+        model: null,
+        resolvedModel: null,
+        permissionMode: 'ask',
+        providerSessionId: null,
+        status: 'idle',
+        createdAt: '2026-12-17T00:00:00.000Z',
+        updatedAt: '2026-12-17T00:00:00.000Z',
+        turns: 0,
+        lastError: null,
+        usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null },
+      },
+    ],
+    loaded: true,
+  }),
+}));
+
+vi.mock('../../data/terminal', () => ({
+  useTerminalSessions: () => ({
+    available: false,
+    loading: false,
+    sessions: [],
+    extras: {},
+    metadata: {},
+    activeId: null,
+    creating: false,
+    setCreating: vi.fn(),
+    focusSession: vi.fn(),
+  }),
+}));
+
+vi.mock('../../shell/useSessionContext', () => ({
+  useSessionContext: () => ({
+    context: { workspace: '/ws' },
+    href: (p: string) => p,
+  }),
 }));
 
 describe('Code Workbench fileTree & quick-open helpers', () => {
@@ -313,5 +374,106 @@ describe('Code Workbench backend API adapter', () => {
     );
     expect(cmd.executed).toBe(true);
     expect(cmd.result_json).toBe('{"pong":true}');
+  });
+
+  it('calls full-repo workspace search and explorer CRUD endpoints plus image helpers', async () => {
+    const fetcher = vi.fn(async (input: string) => {
+      const url = String(input);
+      if (url.endsWith('/workspace/search')) {
+        return new Response(
+          JSON.stringify({ matches: [{ path: 'src/app.ts', line: 12, preview: 'const needle = 1;' }] }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/workspace/fs/create')) {
+        return new Response(JSON.stringify({ ok: true, path: 'src/new.ts' }), { status: 200 });
+      }
+      if (url.endsWith('/workspace/fs/rename')) {
+        return new Response(JSON.stringify({ ok: true, from: 'src/new.ts', to: 'src/renamed.ts' }), { status: 200 });
+      }
+      if (url.endsWith('/workspace/fs/delete')) {
+        return new Response(JSON.stringify({ ok: true, path: 'src/renamed.ts' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const search = await searchSessionWorkspaceFiles(
+      'sess-1',
+      'needle',
+      { caseSensitive: true, wholeWord: true, regex: false },
+      fetcher as unknown as typeof fetch,
+    );
+    expect(search.matches).toEqual([{ path: 'src/app.ts', line: 12, col: 1, preview: 'const needle = 1;' }]);
+
+    expect(await createWorkspaceEntry('sess-1', 'src/new.ts', 'file', '', fetcher as unknown as typeof fetch)).toEqual({
+      ok: true,
+      path: 'src/new.ts',
+    });
+    expect(
+      await renameWorkspaceEntry('sess-1', 'src/new.ts', 'src/renamed.ts', fetcher as unknown as typeof fetch),
+    ).toEqual({ ok: true, from: 'src/new.ts', to: 'src/renamed.ts' });
+    expect(await deleteWorkspaceEntry('sess-1', 'src/renamed.ts', fetcher as unknown as typeof fetch)).toEqual({
+      ok: true,
+      path: 'src/renamed.ts',
+    });
+
+    expect(isImageFilePath('assets/logo.svg')).toBe(true);
+    expect(isImageFilePath('src/main.ts')).toBe(false);
+    expect(formatByteSize(2048)).toBe('2.0 KiB');
+
+    render(<ImagePreview path="assets/logo.png" content="" byteLen={2048} sessionId="sess-1" />);
+    const img = screen.getByRole('img', { name: 'assets/logo.png' });
+    expect(img).toHaveAttribute('src', '/v1/sessions/sess-1/workspace/fs/raw?path=assets%2Flogo.png');
+  });
+});
+
+describe('CodeView raster image opening', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('opens a raster .png file via ImagePreview without calling readSessionWorkspaceFile', async () => {
+    const user = userEvent.setup();
+    let workspaceFileCalled = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/v1/capabilities')) {
+        return new Response(JSON.stringify({ features: [] }), { status: 200 });
+      }
+      if (url.endsWith('/v1/sessions/th-raster/workspace/files')) {
+        return new Response(JSON.stringify({ files: ['assets/hero.png', 'src/main.v'], truncated: false }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith('/v1/sessions/th-raster/workspace/git/changes')) {
+        return new Response(JSON.stringify({ branch: 'main', changes: [], truncated: false }), { status: 200 });
+      }
+      if (url.endsWith('/v1/sessions/th-raster/workspace/file')) {
+        workspaceFileCalled = true;
+        return new Response(JSON.stringify({ error: 'binary file rejected' }), { status: 400 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(
+      <MemoryRouter>
+        <ReceiptsProvider>
+          <CodeView />
+        </ReceiptsProvider>
+      </MemoryRouter>,
+    );
+
+    const assetsDir = await screen.findByRole('treeitem', { name: /assets/ });
+    if (assetsDir.getAttribute('aria-expanded') !== 'true') {
+      await user.click(assetsDir);
+    }
+    const pngItem = await screen.findByRole('treeitem', { name: /hero\.png/ });
+    await user.click(pngItem);
+
+    expect(await screen.findByLabelText('Image preview for assets/hero.png')).toBeInTheDocument();
+    expect(screen.queryByText(/Unable to open file/i)).toBeNull();
+    expect(workspaceFileCalled).toBe(false);
+    const previewImg = screen.getByRole('img', { name: 'assets/hero.png' });
+    expect(previewImg).toHaveAttribute('src', '/v1/sessions/th-raster/workspace/fs/raw?path=assets%2Fhero.png');
   });
 });

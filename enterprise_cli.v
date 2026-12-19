@@ -55,7 +55,7 @@ Options:
   --token <token>                         Bearer token
   --json                                  Emit raw JSON output'
 
-const enterprise_node_help = 'Usage: veasel node <register|run|list|drain> [options]
+const enterprise_node_help = 'Usage: veasel node <register|run|list|drain|autostart> [options]
 
 Manage and execute remote runner nodes.
 
@@ -64,6 +64,7 @@ Subcommands:
   list [--org <id-or-slug>] [--leases] [--json]
   drain <node-id> [--json]
   run --server <url> --token <vs_node_...> --workspace-root <dir> [--project-map <id=path>] [--labels <csv>] [--node-id <id>] [--once] [--poll-ms <ms>]
+  autostart <enable|disable|status> [--server <url>] [--token <vs_node_...>] [--workspace-root <dir>] [--labels <csv>] [--json]
 
 Global options:
   --server <url>   Target server base URL (or VEASEL_SERVER_URL)
@@ -1145,10 +1146,255 @@ fn execute_enterprise_node_command(port int, data_dir string, args []string) {
 				time.sleep(poll_ms * time.millisecond)
 			}
 		}
+		'autostart' {
+			execute_node_autostart(positional, server_url, token, workspace_root, labels_csv,
+				as_json, data_dir)
+		}
 		else {
 			eprintln('unknown node subcommand: ${sub}')
 			println(enterprise_node_help)
 			exit(2)
 		}
+	}
+}
+
+fn node_autostart_paths(home_dir string, os_name string) (string, string) {
+	home := if home_dir.trim_space().len > 0 { home_dir } else { os.home_dir() }
+	env_path := os.join_path(home, '.config', 'veasel', 'node.env')
+	unit_path := if os_name == 'macos' {
+		os.join_path(home, 'Library', 'LaunchAgents', 'com.veasel.node.plist')
+	} else {
+		os.join_path(home, '.config', 'systemd', 'user', 'veasel-node.service')
+	}
+	return unit_path, env_path
+}
+
+fn generate_node_autostart_unit(os_name string, binary_path string, env_file_path string,
+	server_url string, workspace_root string, labels string) string {
+	bin := if binary_path.trim_space().len > 0 { binary_path.trim_space() } else { 'veasel' }
+	if os_name == 'macos' {
+		clean_server := server_url.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+		clean_root := workspace_root.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+		clean_labels := labels.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+		return '<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.veasel.node</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -a; [ -f "${env_file_path}" ] &amp;&amp; . "${env_file_path}"; set +a; exec "${bin}" node run</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>VEASEL_SERVER_URL</key>
+    <string>${clean_server}</string>
+    <key>VEASEL_NODE_WORKSPACE_ROOT</key>
+    <string>${clean_root}</string>
+    <key>VEASEL_NODE_LABELS</key>
+    <string>${clean_labels}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+</dict>
+</plist>
+'
+	}
+	return '[Unit]
+Description=Veasel Remote Runner Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=${env_file_path}
+ExecStart=${bin} node run
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=default.target
+'
+}
+
+fn run_autostart_cmd(bin string, args []string) (int, string) {
+	resolved := os.find_abs_path_of_executable(bin) or { return 1, '${bin} not found' }
+	mut p := os.new_process(resolved)
+	p.set_args(args)
+	p.set_redirect_stdio()
+	p.run()
+	out := p.stdout_slurp()
+	err_out := p.stderr_slurp()
+	p.wait()
+	combined := (out + '\n' + err_out).trim_space()
+	return p.code, combined
+}
+
+fn execute_node_autostart(positional []string, server_url string, token string, workspace_root string,
+	labels string, json_mode bool, data_dir string) {
+	if positional.len == 0 || positional[0] in ['-h', '--help', 'help'] {
+		println(enterprise_node_help)
+		return
+	}
+	action := positional[0]
+	if action !in ['enable', 'disable', 'status'] {
+		eprintln('unknown node autostart action: ${action}')
+		exit(2)
+	}
+	home_override := os.getenv('VEASEL_AUTOSTART_HOME')
+	os_name := $if macos { 'macos' } $else { 'linux' }
+	unit_path, env_path := node_autostart_paths(home_override, os_name)
+	skip_sys := os.getenv('VEASEL_AUTOSTART_SKIP_SYSTEMCTL') == '1'
+
+	match action {
+		'enable' {
+			eff_server := if server_url.len > 0 {
+				server_url
+			} else {
+				os.getenv('VEASEL_SERVER_URL')
+			}
+			eff_token := if token.len > 0 {
+				token
+			} else if os.getenv('VEASEL_NODE_TOKEN').len > 0 {
+				os.getenv('VEASEL_NODE_TOKEN')
+			} else {
+				os.getenv('VEASEL_TOKEN')
+			}
+			eff_root := if workspace_root.len > 0 {
+				workspace_root
+			} else if data_dir.len > 0 {
+				data_dir
+			} else {
+				os.getwd()
+			}
+			if eff_server.trim_space().len == 0 || eff_token.trim_space().len == 0 {
+				eprintln('veasel node autostart enable requires --server and --token')
+				exit(2)
+			}
+			for v in [eff_server, eff_token, eff_root, labels] {
+				if v.contains('\n') || v.contains('\r') || v.contains('\0') {
+					eprintln('invalid control character in autostart configuration')
+					exit(2)
+				}
+			}
+			os.mkdir_all(os.dir(env_path), mode: 0o700) or {
+				eprintln('unable to create config directory: ${err.msg()}')
+				exit(1)
+			}
+			os.mkdir_all(os.dir(unit_path), mode: 0o755) or {
+				eprintln('unable to create autostart unit directory: ${err.msg()}')
+				exit(1)
+			}
+			env_lines := [
+				'VEASEL_SERVER_URL=${eff_server}',
+				'VEASEL_TOKEN=${eff_token}',
+				'VEASEL_NODE_WORKSPACE_ROOT=${eff_root}',
+				'VEASEL_NODE_LABELS=${labels}',
+			]
+			os.write_file(env_path, env_lines.join('\n') + '\n') or {
+				eprintln('unable to write node env file: ${err.msg()}')
+				exit(1)
+			}
+			os.chmod(env_path, 0o600) or {}
+			exe := os.executable()
+			unit_body := generate_node_autostart_unit(os_name, exe, env_path, eff_server,
+				eff_root, labels)
+			os.write_file(unit_path, unit_body) or {
+				eprintln('unable to write autostart unit: ${err.msg()}')
+				exit(1)
+			}
+			os.chmod(unit_path, 0o644) or {}
+			mut activated := false
+			mut activation_note := ''
+			if !skip_sys {
+				if os_name == 'macos' {
+					code, out := run_autostart_cmd('launchctl', ['load', '-w', unit_path])
+					activated = code == 0
+					if !activated {
+						activation_note = out
+					}
+				} else {
+					_, _ = run_autostart_cmd('systemctl', ['--user', 'daemon-reload'])
+					code, out := run_autostart_cmd('systemctl', ['--user', 'enable', '--now',
+						'veasel-node.service'])
+					activated = code == 0
+					if !activated {
+						activation_note = out
+					}
+				}
+			}
+			if json_mode {
+				println(json2.encode({
+					'ok':              json2.Any(true)
+					'action':          json2.Any('enable')
+					'os':              json2.Any(os_name)
+					'unit_path':       json2.Any(unit_path)
+					'env_path':        json2.Any(env_path)
+					'activated':       json2.Any(activated)
+					'activation_note': json2.Any(activation_note)
+				}))
+			} else {
+				println('Installed node autostart unit at ${unit_path} (env: ${env_path})')
+				if activation_note.len > 0 {
+					println('Note: service manager returned: ${activation_note}')
+				}
+			}
+		}
+		'disable' {
+			if !skip_sys {
+				if os_name == 'macos' {
+					_, _ = run_autostart_cmd('launchctl', ['unload', '-w', unit_path])
+				} else {
+					_, _ = run_autostart_cmd('systemctl', ['--user', 'disable', '--now',
+						'veasel-node.service'])
+				}
+			}
+			if os.exists(unit_path) {
+				os.rm(unit_path) or {}
+			}
+			if !skip_sys && os_name != 'macos' {
+				_, _ = run_autostart_cmd('systemctl', ['--user', 'daemon-reload'])
+			}
+			if json_mode {
+				println(json2.encode({
+					'ok':        json2.Any(true)
+					'action':    json2.Any('disable')
+					'unit_path': json2.Any(unit_path)
+				}))
+			} else {
+				println('Disabled node autostart (${unit_path})')
+			}
+		}
+		'status' {
+			unit_exists := os.exists(unit_path)
+			env_exists := os.exists(env_path)
+			mut active_state := if unit_exists { 'configured' } else { 'disabled' }
+			if unit_exists && !skip_sys && os_name != 'macos' {
+				_, out := run_autostart_cmd('systemctl', ['--user', 'is-active', 'veasel-node.service'])
+				if out.len > 0 {
+					active_state = out
+				}
+			}
+			if json_mode {
+				println(json2.encode({
+					'ok':          json2.Any(true)
+					'unit_exists': json2.Any(unit_exists)
+					'env_exists':  json2.Any(env_exists)
+					'unit_path':   json2.Any(unit_path)
+					'state':       json2.Any(active_state)
+				}))
+			} else {
+				println('node autostart: ${active_state} (${unit_path})')
+			}
+		}
+		else {}
 	}
 }

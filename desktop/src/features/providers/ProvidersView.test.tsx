@@ -563,4 +563,90 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
       ),
     );
   });
+
+  it('shows live CLI quota percentages and No live quota signal when unavailable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/config/execution-policy')) {
+          return new Response(
+            JSON.stringify({
+              allow_auto_edit: false,
+              allow_autonomous: false,
+              default_policy: 'ask',
+              effective_allow_auto_edit: false,
+              effective_allow_autonomous: false,
+              env_allow_auto_edit: false,
+              env_allow_autonomous: false,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/providers/cli')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'claude',
+                name: 'Claude CLI',
+                exec: 'claude',
+                protocol: 'stream-json',
+                installed: true,
+                version: '2.0',
+                auth_probe_present: true,
+                auth_state: 'verified',
+                permission_modes: ['ask'],
+                session_resume_verified: true,
+                usage_reporting: 'tokens',
+              },
+              {
+                id: 'codex',
+                name: 'Codex CLI',
+                exec: 'codex',
+                protocol: 'jsonl',
+                installed: true,
+                version: '1.0',
+                auth_probe_present: true,
+                auth_state: 'verified',
+                permission_modes: ['ask'],
+                session_resume_verified: true,
+                usage_reporting: 'tokens',
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/providers/cli/quotas')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              quotas: [
+                { provider_id: 'claude', status: 'live', window_5h_pct: 33, window_weekly_pct: 50 },
+                { provider_id: 'codex', status: 'unavailable' },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/skills')) {
+          return new Response(JSON.stringify({ skills: [], diagnostics: [], roots: [] }), { status: 200 });
+        }
+        if (url.includes('/v1/mcp-servers')) {
+          return new Response(JSON.stringify({ scope: 'user', servers: [] }), { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('5h: 33%, Weekly: 50%')).toBeInTheDocument();
+    expect(await screen.findByText('No live quota signal')).toBeInTheDocument();
+  });
 });

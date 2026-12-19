@@ -1091,11 +1091,15 @@ fn (app &App) find_session_mcp_server(plugin_name string, server_name string, wo
 	if !components.is_enabled(plugin_name, plugin_component_kind_mcp, server_name) {
 		return error('MCP server is disabled')
 	}
+	resolved_scope := app.resolve_directory_scope(workspace)
+	check_plugin_scope_access(plugin_name, app.store.plugin_links_path(), resolved_scope)!
 	return find_agent_mcp_server(app.plugin_directory, plugin_name, server_name)
 }
 
 fn (app &App) plugin_catalog_for_directory(project_directory string) !PluginCatalog {
-	catalog := discover_agent_plugins_with_standalone(app.plugin_directory, project_directory)!
+	resolved_scope := app.resolve_directory_scope(project_directory)
+	catalog := discover_agent_plugins_with_standalone_scoped(app.plugin_directory,
+		app.store.plugin_links_path(), resolved_scope, project_directory)!
 	mut user_state := app.configured_mcp
 	user_servers := user_state.list_plugin_servers()
 	mut project_servers := []PluginMCPServer{}

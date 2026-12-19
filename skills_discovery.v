@@ -7,8 +7,8 @@ const max_standalone_skill_roots = 256
 const max_standalone_skills_per_root = 256
 const max_standalone_skill_scan_depth = 4
 const max_project_skill_ancestors = 64
-const max_available_skills_catalog_entries = 64
-const max_available_skills_catalog_chars = 8000
+const max_available_skills_catalog_entries = 512
+const max_available_skills_catalog_chars = 48000
 const max_available_skill_catalog_description_bytes = 256
 
 // StandaloneSkillRoot is one filesystem location that may contain Agent Skills
@@ -242,7 +242,38 @@ fn find_session_skill(plugin_directory string, project_directory string, plugin_
 	return root, skill
 }
 
+fn find_scoped_session_skill(plugin_directory string, registry_path string, resolved ResolvedDirectoryScope, project_directory string, plugin_name string, skill_name string) !(string, PluginSkill) {
+	if !is_valid_plugin_name(plugin_name) || !is_valid_skill_name(skill_name) {
+		return error('plugin or skill name is invalid')
+	}
+	root, skill := find_agent_skill(plugin_directory, plugin_name, skill_name) or {
+		if err.msg() == 'skill not found in plugin' {
+			check_plugin_scope_access(plugin_name, registry_path, resolved)!
+			return error(err.msg())
+		}
+		registry := load_persisted_plugin_links(registry_path)
+		if plugin_name == social_studio_plugin_name || plugin_name in registry.links
+			|| plugin_name in registry.scopes {
+			check_plugin_scope_access(plugin_name, registry_path, resolved)!
+			return error(err.msg())
+		}
+		return find_standalone_skill(project_directory, plugin_name, skill_name)
+	}
+	check_plugin_scope_access(plugin_name, registry_path, resolved)!
+	return root, skill
+}
+
 fn load_session_skill_context_for_project(plugin_directory string, project_directory string, skills []SessionPluginSkill) !SessionSkillContext {
+	return load_session_skill_context_internal(plugin_directory, '', ResolvedDirectoryScope{},
+		false, project_directory, skills)
+}
+
+fn load_scoped_session_skill_context(plugin_directory string, registry_path string, resolved ResolvedDirectoryScope, project_directory string, skills []SessionPluginSkill) !SessionSkillContext {
+	return load_session_skill_context_internal(plugin_directory, registry_path, resolved,
+		true, project_directory, skills)
+}
+
+fn load_session_skill_context_internal(plugin_directory string, registry_path string, resolved ResolvedDirectoryScope, scoped bool, project_directory string, skills []SessionPluginSkill) !SessionSkillContext {
 	if skills.len == 0 {
 		return SessionSkillContext{}
 	}
@@ -252,7 +283,13 @@ fn load_session_skill_context_for_project(plugin_directory string, project_direc
 	mut loaded_skills := []PluginSkill{cap: skills.len}
 	mut resource_access := []AgentSkillResourceAccess{cap: skills.len}
 	for active in skills {
-		root, skill := find_session_skill(plugin_directory, project_directory, active.plugin_name, active.skill_name)!
+		root, skill := if scoped {
+			find_scoped_session_skill(plugin_directory, registry_path, resolved, project_directory,
+				active.plugin_name, active.skill_name)!
+		} else {
+			find_session_skill(plugin_directory, project_directory, active.plugin_name,
+				active.skill_name)!
+		}
 		instructions := load_skill_instructions(root, skill)!
 		loaded_skills << skill
 		resource_access << AgentSkillResourceAccess{
@@ -360,14 +397,37 @@ fn discover_agent_plugins_with_standalone(plugin_directory string, project_direc
 	return merge_standalone_skills_into_catalog(catalog, discovery)
 }
 
+fn discover_agent_plugins_with_standalone_scoped(plugin_directory string, registry_path string, resolved ResolvedDirectoryScope, project_directory string) !PluginCatalog {
+	catalog := discover_agent_plugins_scoped(plugin_directory, registry_path, resolved)!
+	discovery := discover_standalone_agent_skills(project_directory)
+	return merge_standalone_skills_into_catalog(catalog, discovery)
+}
+
 fn standalone_skill_roots(project_directory string) []StandaloneSkillRoot {
+	include_legacy_user_roots, legacy_sources := effective_skill_discovery_settings()
+	return standalone_skill_roots_with_options(project_directory, include_legacy_user_roots,
+		legacy_sources)
+}
+
+fn standalone_skill_roots_with_options(project_directory string, include_legacy_user_roots bool, legacy_sources []string) []StandaloneSkillRoot {
 	mut roots := []StandaloneSkillRoot{cap: 64}
 	home := os.home_dir()
 	roots << configured_skill_roots()
 	if project_directory.len > 0 {
 		roots << project_skill_roots(project_directory)
 	}
-	roots << user_skill_roots(home)
+	if include_legacy_user_roots {
+		user_roots := user_skill_roots(home)
+		if legacy_sources.len == 0 {
+			roots << user_roots
+		} else {
+			for r in user_roots {
+				if r.source in legacy_sources {
+					roots << r
+				}
+			}
+		}
+	}
 	roots << bundled_skill_roots()
 	if roots.len > max_standalone_skill_roots {
 		return roots[..max_standalone_skill_roots]
@@ -727,12 +787,13 @@ fn list_standalone_skill_directories(root string, depth int) ![]string {
 }
 
 fn project_directory_for_skills(session_directory string) string {
-	if session_directory.len > 0 {
-		if resolved := canonical_project_directory(session_directory) {
+	trimmed := session_directory.trim_space()
+	if trimmed.len > 0 {
+		if resolved := canonical_project_directory(trimmed) {
 			return resolved
 		}
 	}
-	return os.getwd()
+	return ''
 }
 
 // AvailableSkillEntry is one metadata-only skill row disclosed to the model so
@@ -751,9 +812,41 @@ pub:
 	truncated bool
 }
 
+struct AvailableSkillCandidate {
+	rank         int
+	sub_priority int
+	entry        AvailableSkillEntry
+}
+
+fn available_skill_candidate_rank(plugin PluginCatalogEntry, skill PluginSkillSummary) (int, int) {
+	if plugin.origin == 'standalone' {
+		if skill.scope == 'project' {
+			return 0, 0
+		}
+		if skill.scope == 'configured' || plugin.name == 'bundled' || skill.source == 'bundled' {
+			return 3, 0
+		}
+		return 4, 0
+	}
+	if plugin.origin == 'configured' {
+		return 3, 0
+	}
+	scope_kind := plugin.scope.scope.trim_space().to_lower()
+	if scope_kind in ['project', 'group', 'social'] {
+		sub := match scope_kind {
+			'project' { 0 }
+			'group' { 1 }
+			'social' { 2 }
+			else { 3 }
+		}
+		return 1, sub
+	}
+	return 2, 0
+}
+
 fn available_skill_entries_from_catalog(catalog PluginCatalog, enabled_keys map[string]bool) ([]AvailableSkillEntry, bool) {
-	mut by_key := map[string]AvailableSkillEntry{}
-	mut keys := []string{cap: 32}
+	mut candidates := []AvailableSkillCandidate{cap: 64}
+	mut seen_keys := map[string]bool{}
 	for plugin in catalog.plugins {
 		for skill in plugin.skills {
 			if !skill.enabled || skill.disable_model_invocation {
@@ -763,24 +856,48 @@ fn available_skill_entries_from_catalog(catalog PluginCatalog, enabled_keys map[
 			if skill_requires_project_trust(skill.scope) && !enabled_keys[key] {
 				continue
 			}
-			if key in by_key {
+			if key in seen_keys {
 				continue
 			}
-			by_key[key] = AvailableSkillEntry{
-				plugin_name: plugin.name
-				skill_name:  skill.name
-				description: skill.description
-				location:    skill.location
+			seen_keys[key] = true
+			rank, sub := available_skill_candidate_rank(plugin, skill)
+			candidates << AvailableSkillCandidate{
+				rank:         rank
+				sub_priority: sub
+				entry:        AvailableSkillEntry{
+					plugin_name: plugin.name
+					skill_name:  skill.name
+					description: skill.description
+					location:    skill.location
+				}
 			}
-			keys << key
 		}
 	}
-	keys.sort()
-	mut all := []AvailableSkillEntry{cap: keys.len}
-	for key in keys {
-		all << by_key[key]
+	candidates.sort_with_compare(fn (a &AvailableSkillCandidate, b &AvailableSkillCandidate) int {
+		if a.rank != b.rank {
+			return if a.rank < b.rank { -1 } else { 1 }
+		}
+		if a.sub_priority != b.sub_priority {
+			return if a.sub_priority < b.sub_priority { -1 } else { 1 }
+		}
+		if a.entry.plugin_name != b.entry.plugin_name {
+			return if a.entry.plugin_name < b.entry.plugin_name { -1 } else { 1 }
+		}
+		if a.entry.skill_name != b.entry.skill_name {
+			return if a.entry.skill_name < b.entry.skill_name { -1 } else { 1 }
+		}
+		return 0
+	})
+	mut deduped := []AvailableSkillEntry{cap: candidates.len}
+	mut seen_skill_names := map[string]bool{}
+	for candidate in candidates {
+		if candidate.entry.skill_name in seen_skill_names {
+			continue
+		}
+		seen_skill_names[candidate.entry.skill_name] = true
+		deduped << candidate.entry
 	}
-	return budget_available_skill_entries(all)
+	return budget_available_skill_entries(deduped)
 }
 
 fn budget_available_skill_entries(entries []AvailableSkillEntry) ([]AvailableSkillEntry, bool) {
@@ -842,10 +959,11 @@ fn truncate_available_skill_catalog_description(description string, limit int) s
 	if limit <= 0 || description.len == 0 {
 		return ''
 	}
-	if description.len <= limit {
+	runes := description.runes()
+	if runes.len <= limit {
 		return description
 	}
-	return description[..limit] + '...'
+	return runes[..limit].string() + '...'
 }
 
 fn format_available_skills_catalog(entries []AvailableSkillEntry, truncated bool) string {

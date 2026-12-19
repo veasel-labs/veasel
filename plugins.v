@@ -15,6 +15,7 @@ const max_plugin_skill_bytes = 1_000_000
 const max_plugin_skill_resource_bytes = 512_000
 const max_plugin_skill_frontmatter_bytes = 64_000
 const max_plugin_skills = 256
+const max_plugin_agents = 256
 const max_agent_skill_listed_resources = 10
 const max_agent_skill_list_scan_entries = 256
 const max_plugin_mcp_servers = 128
@@ -32,8 +33,56 @@ pub:
 pub mut:
 	skills               []PluginSkill
 	mcp_servers          []PluginMCPServer
+	agents               []PluginAgent
 	diagnostics          []PluginDiagnostic
 	veasel_has_directory bool
+}
+
+pub struct PluginAgent {
+pub:
+	name              string
+	description       string
+	path              string
+	tools             []string
+	kind              string
+	skills            []string
+	collaborates_with []string
+	model_tier        string
+	effort            string
+}
+
+pub struct PluginAgentSummary {
+pub:
+	name        string
+	description string
+	kind        string   @[omitempty]
+	tools       []string @[omitempty]
+	skills      []string @[omitempty]
+	model_tier  string   @[json: 'model_tier'; omitempty]
+	effort      string   @[omitempty]
+	enabled     bool = true
+}
+
+pub struct PluginAgentView {
+pub:
+	id          string
+	plugin_name string @[json: 'plugin_name']
+	name        string
+	description string
+	kind        string          @[omitempty]
+	tools       []string        @[omitempty]
+	skills      []string        @[omitempty]
+	model_tier  string          @[json: 'model_tier'; omitempty]
+	effort      string          @[omitempty]
+	scope       PluginLinkScope @[json: 'scope']
+	enabled     bool = true
+}
+
+pub struct PluginAgentCatalog {
+pub:
+	ok        bool
+	directory string
+	agents    []PluginAgentView
 }
 
 struct PluginManifest {
@@ -149,7 +198,18 @@ fn path_is_within(root string, path string) bool {
 
 fn load_agent_plugin(directory string) !AgentPlugin {
 	root := canonical_plugin_root(directory)!
-	manifest_path := plugin_path(root, 'plugin.json')!
+	mut manifest_rel := 'plugin.json'
+	mut require_schema := true
+	if _ := os.lstat(os.join_path(root, 'plugin.json')) {
+		manifest_rel = 'plugin.json'
+		require_schema = true
+	} else {
+		manifest_rel = '.claude-plugin/plugin.json'
+		require_schema = false
+	}
+	manifest_path := plugin_path(root, manifest_rel) or {
+		return error('plugin.json must be a regular file in the plugin root')
+	}
 	if !os.is_file(manifest_path) {
 		return error('plugin.json must be a regular file in the plugin root')
 	}
@@ -157,7 +217,11 @@ fn load_agent_plugin(directory string) !AgentPlugin {
 	fields := json2.decode[map[string]json2.Any](manifest_text) or {
 		return error('plugin.json must be a JSON object')
 	}
-	manifest, diagnostics := parse_plugin_manifest(fields)!
+	manifest, diagnostics := if require_schema {
+		parse_plugin_manifest(fields)!
+	} else {
+		parse_claude_plugin_manifest(fields)!
+	}
 	mut plugin := AgentPlugin{
 		root:        root
 		manifest:    manifest
@@ -165,7 +229,8 @@ fn load_agent_plugin(directory string) !AgentPlugin {
 	}
 	load_veasel_code_directory(root, mut plugin)
 	load_plugin_skills(root, mut plugin)
-	load_plugin_mcp(root, fields, mut plugin)
+	load_plugin_mcp_with_options(root, fields, require_schema, mut plugin)
+	load_plugin_agents(root, fields, mut plugin)
 	for index in 0 .. plugin.mcp_servers.len {
 		plugin.mcp_servers[index].plugin_name = plugin.manifest.name
 	}
@@ -173,6 +238,14 @@ fn load_agent_plugin(directory string) !AgentPlugin {
 }
 
 fn parse_plugin_manifest(fields map[string]json2.Any) !(PluginManifest, []PluginDiagnostic) {
+	return parse_plugin_manifest_with_options(fields, true)
+}
+
+fn parse_claude_plugin_manifest(fields map[string]json2.Any) !(PluginManifest, []PluginDiagnostic) {
+	return parse_plugin_manifest_with_options(fields, false)
+}
+
+fn parse_plugin_manifest_with_options(fields map[string]json2.Any, require_schema bool) !(PluginManifest, []PluginDiagnostic) {
 	mut diagnostics := []PluginDiagnostic{}
 	allowed_fields := [plugin_schema_key, 'name', 'version', 'description', 'author', 'homepage',
 		'repository', 'license', 'keywords', 'extensions']
@@ -184,9 +257,18 @@ fn parse_plugin_manifest(fields map[string]json2.Any) !(PluginManifest, []Plugin
 			}
 		}
 	}
-	schema := plugin_required_string(fields, plugin_schema_key)!
-	if schema != plugin_manifest_schema {
-		return error('unsupported Agent Plugins manifest schema')
+	if require_schema {
+		schema := plugin_required_string(fields, plugin_schema_key)!
+		if schema != plugin_manifest_schema {
+			return error('unsupported Agent Plugins manifest schema')
+		}
+	} else if schema_val := fields[plugin_schema_key] {
+		if schema_val !is string || (schema_val as string).trim_space().len == 0 {
+			return error('plugin field `${plugin_schema_key}` must be a non-empty string')
+		}
+		if (schema_val as string) != plugin_manifest_schema {
+			return error('unsupported Agent Plugins manifest schema')
+		}
 	}
 	name := plugin_required_string(fields, 'name')!
 	if !is_valid_plugin_name(name) {
@@ -746,4 +828,318 @@ fn is_valid_skill_name(name string) bool {
 		}
 	}
 	return rune_count > 0 && !previous_was_hyphen
+}
+
+struct PluginAgentCandidate {
+	rel_path      string
+	expected_stem string
+}
+
+fn trim_plugin_relative_dir(raw string) string {
+	mut clean := raw.trim_space().replace('\\', '/')
+	for clean.starts_with('./') {
+		clean = clean[2..]
+	}
+	return clean.trim_right('/')
+}
+
+fn plugin_agent_candidate_dirs(root string, fields map[string]json2.Any, mut plugin AgentPlugin) []string {
+	mut rel_candidates := []string{}
+	if _ := os.lstat(os.join_path(root, 'agents')) {
+		rel_candidates << 'agents'
+	}
+	if extensions := fields['extensions'] {
+		if extensions is map[string]json2.Any {
+			if claude_ext := extensions['com.anthropic.claude-code'] {
+				if claude_ext is map[string]json2.Any {
+					if agents_val := claude_ext['agents'] {
+						if agents_val is string {
+							trimmed := trim_plugin_relative_dir(agents_val as string)
+							if trimmed.len > 0 && !os.is_abs_path(trimmed) && trimmed !in rel_candidates {
+								rel_candidates << trimmed
+							} else if trimmed.len > 0 && os.is_abs_path(trimmed) {
+								plugin.diagnostics << PluginDiagnostic{
+									component: 'agents'
+									message:   'Ignoring claude-code agents path outside the plugin root'
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if _ := os.lstat(os.join_path(root, '.claude-plugin', 'agents')) {
+		if '.claude-plugin/agents' !in rel_candidates {
+			rel_candidates << '.claude-plugin/agents'
+		}
+	}
+	mut resolved_dirs := []string{}
+	mut seen_dirs := map[string]bool{}
+	for rel in rel_candidates {
+		resolved := plugin_path(root, rel) or {
+			plugin.diagnostics << PluginDiagnostic{
+				component: rel
+				message:   'Ignoring agents directory outside the plugin root'
+			}
+			continue
+		}
+		if !os.is_dir(resolved) {
+			plugin.diagnostics << PluginDiagnostic{
+				component: rel
+				message:   'Ignoring invalid agents component: expected a directory'
+			}
+			continue
+		}
+		if resolved in seen_dirs {
+			continue
+		}
+		seen_dirs[resolved] = true
+		resolved_dirs << rel
+	}
+	return resolved_dirs
+}
+
+fn collect_plugin_agent_candidates(rel_dir string, dir_abs string) ![]PluginAgentCandidate {
+	entries := os.ls(dir_abs)!
+	if entries.len > max_plugin_agents {
+		return error('agents directory exceeds ${max_plugin_agents} entries')
+	}
+	sorted := entries.sorted()
+	mut plain_md := []PluginAgentCandidate{}
+	mut dir_agent_md := []PluginAgentCandidate{}
+	mut dir_same_md := []PluginAgentCandidate{}
+	mut dot_agent_md := []PluginAgentCandidate{}
+	for entry in sorted {
+		if entry.to_lower() == 'readme.md' {
+			continue
+		}
+		rel_entry := '${rel_dir}/${entry}'
+		if entry.ends_with('.agent.md') && entry.len > '.agent.md'.len {
+			stem := entry[..entry.len - '.agent.md'.len]
+			dot_agent_md << PluginAgentCandidate{
+				rel_path:      rel_entry
+				expected_stem: stem
+			}
+			continue
+		}
+		if entry.ends_with('.md') && entry.len > '.md'.len {
+			stem := entry[..entry.len - '.md'.len]
+			plain_md << PluginAgentCandidate{
+				rel_path:      rel_entry
+				expected_stem: stem
+			}
+			continue
+		}
+		child_abs := os.join_path(dir_abs, entry)
+		if os.is_dir(child_abs) {
+			if _ := os.lstat(os.join_path(child_abs, 'AGENT.md')) {
+				dir_agent_md << PluginAgentCandidate{
+					rel_path:      '${rel_entry}/AGENT.md'
+					expected_stem: entry
+				}
+			}
+			if _ := os.lstat(os.join_path(child_abs, '${entry}.md')) {
+				dir_same_md << PluginAgentCandidate{
+					rel_path:      '${rel_entry}/${entry}.md'
+					expected_stem: entry
+				}
+			}
+		}
+	}
+	mut ordered := []PluginAgentCandidate{cap: plain_md.len + dir_agent_md.len + dir_same_md.len + dot_agent_md.len}
+	ordered << plain_md
+	ordered << dir_agent_md
+	ordered << dir_same_md
+	ordered << dot_agent_md
+	return ordered
+}
+
+fn load_plugin_agents(root string, fields map[string]json2.Any, mut plugin AgentPlugin) {
+	rel_dirs := plugin_agent_candidate_dirs(root, fields, mut plugin)
+	if rel_dirs.len == 0 {
+		return
+	}
+	mut seen_agent_names := map[string]bool{}
+	for rel_dir in rel_dirs {
+		dir_abs := plugin_path(root, rel_dir) or { continue }
+		candidates := collect_plugin_agent_candidates(rel_dir, dir_abs) or {
+			plugin.diagnostics << PluginDiagnostic{
+				component: rel_dir
+				message:   'Ignoring agents directory: ${err.msg()}'
+			}
+			continue
+		}
+		for candidate in candidates {
+			if plugin.agents.len >= max_plugin_agents {
+				break
+			}
+			if candidate.expected_stem in seen_agent_names {
+				continue
+			}
+			resolved_file := plugin_path(root, candidate.rel_path) or {
+				plugin.diagnostics << PluginDiagnostic{
+					component: candidate.rel_path
+					message:   'Skipping agent file outside the plugin root'
+				}
+				continue
+			}
+			if !os.is_file(resolved_file) {
+				continue
+			}
+			content := read_plugin_file(resolved_file, max_plugin_skill_bytes) or {
+				plugin.diagnostics << PluginDiagnostic{
+					component: candidate.rel_path
+					message:   'Unable to read agent file'
+				}
+				continue
+			}
+			agent := parse_plugin_agent(candidate.expected_stem, resolved_file, content) or {
+				plugin.diagnostics << PluginDiagnostic{
+					component: candidate.rel_path
+					message:   'Skipping invalid plugin agent: ${err.msg()}'
+				}
+				continue
+			}
+			if agent.name in seen_agent_names {
+				continue
+			}
+			seen_agent_names[agent.name] = true
+			plugin.agents << agent
+		}
+	}
+}
+
+fn plugin_agent_string_list(fields map[string]yaml.Any, key string) ![]string {
+	value := fields[key] or { return []string{} }
+	if value is string {
+		mut out := []string{}
+		for item in (value as string).split(',') {
+			trimmed := item.trim_space()
+			if trimmed.len == 0 {
+				continue
+			}
+			if plugin_text_has_unsafe_controls(trimmed) {
+				return error('agent field `${key}` must not contain control bytes')
+			}
+			if trimmed !in out {
+				out << trimmed
+			}
+		}
+		return out
+	}
+	if value is []yaml.Any {
+		mut out := []string{}
+		for item in value as []yaml.Any {
+			if item !is string {
+				return error('agent field `${key}` entries must be strings')
+			}
+			trimmed := (item as string).trim_space()
+			if trimmed.len == 0 {
+				continue
+			}
+			if plugin_text_has_unsafe_controls(trimmed) {
+				return error('agent field `${key}` must not contain control bytes')
+			}
+			if trimmed !in out {
+				out << trimmed
+			}
+		}
+		return out
+	}
+	return error('agent field `${key}` must be a string or string list')
+}
+
+fn plugin_agent_optional_string(fields map[string]yaml.Any, key string) !string {
+	value := fields[key] or { return '' }
+	if value !is string {
+		return error('agent field `${key}` must be a string')
+	}
+	trimmed := (value as string).trim_space()
+	if plugin_text_has_unsafe_controls(trimmed) {
+		return error('agent field `${key}` must not contain control bytes')
+	}
+	return trimmed
+}
+
+fn parse_plugin_agent(expected_stem string, path string, content string) !PluginAgent {
+	if content.len > max_plugin_skill_bytes {
+		return error('agent file exceeds the size limit')
+	}
+	lines := content.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+	if lines.len < 3 || lines[0].trim_space() != '---' {
+		return error('missing YAML frontmatter')
+	}
+	mut closing := -1
+	for index in 1 .. lines.len {
+		if lines[index].trim_space() == '---' {
+			closing = index
+			break
+		}
+	}
+	if closing < 0 {
+		return error('unterminated YAML frontmatter')
+	}
+	frontmatter := lines[1..closing].join('\n')
+	if frontmatter.len > max_plugin_skill_frontmatter_bytes {
+		return error('YAML frontmatter exceeds the size limit')
+	}
+	doc := yaml.parse_text(frontmatter) or { return error('invalid YAML frontmatter') }
+	if doc.root !is map[string]yaml.Any {
+		return error('frontmatter must be a YAML mapping')
+	}
+	fields := doc.root as map[string]yaml.Any
+	name := skill_required_string(fields, 'name')!.trim_space()
+	if !is_valid_skill_name(name) {
+		return error('agent name must be a valid slug')
+	}
+	if expected_stem.len > 0 && name != expected_stem {
+		return error('agent name `${name}` must match `${expected_stem}`')
+	}
+	raw_desc := skill_required_string(fields, 'description')!
+	description := raw_desc.replace('\r\n', ' ').replace('\n', ' ').trim_space()
+	if description.len == 0 {
+		return error('agent description must not be empty')
+	}
+	if description.runes().len > 1024 {
+		return error('agent description exceeds 1024 characters')
+	}
+	if plugin_text_has_unsafe_controls(description) {
+		return error('agent description must not contain control bytes')
+	}
+	tools := plugin_agent_string_list(fields, 'tools')!
+	kind := plugin_agent_optional_string(fields, 'kind')!.to_lower()
+	model_tier := plugin_agent_optional_string(fields, 'model_tier')!
+	effort := plugin_agent_optional_string(fields, 'effort')!
+	skills := plugin_agent_string_list(fields, 'skills')!
+	collaborates_with := plugin_agent_string_list(fields, 'collaborates_with')!
+	_ := plugin_agent_string_list(fields, 'delegates')!
+	return PluginAgent{
+		name:              name
+		description:       description
+		path:              path
+		tools:             tools
+		kind:              kind
+		skills:            skills
+		collaborates_with: collaborates_with
+		model_tier:        model_tier
+		effort:            effort
+	}
+}
+
+fn load_plugin_agent_instructions(plugin_root string, agent PluginAgent) !string {
+	root := canonical_plugin_root(plugin_root)!
+	path := os.real_path(agent.path)
+	if !path_is_within(root, path) {
+		return error('agent path escapes its plugin root')
+	}
+	if !os.is_file(path) {
+		return error('agent file is missing or exceeds the size limit')
+	}
+	content := read_plugin_file(path, max_plugin_skill_bytes)!
+	current := parse_plugin_agent(agent.name, path, content)!
+	if current.name != agent.name || current.description != agent.description {
+		return error('agent metadata changed after discovery')
+	}
+	return extract_agent_skill_body(content)
 }

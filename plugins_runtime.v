@@ -30,9 +30,11 @@ pub:
 	description      string
 	skills           []PluginSkillSummary
 	mcp_servers      []PluginMCPServerSummary
+	agents           []PluginAgentSummary @[json: 'agents']
 	diagnostics      []PluginDiagnostic
 	veasel_extension VeaselCodeExtension @[json: 'veasel_extension'; omitempty]
 	origin           string              @[omitempty]
+	scope            PluginLinkScope     @[json: 'scope'; omitempty]
 }
 
 pub struct PluginSkillSummary {
@@ -60,10 +62,23 @@ pub:
 }
 
 fn discover_agent_plugins(directory string) !PluginCatalog {
+	return discover_agent_plugins_internal(directory, false, '', ResolvedDirectoryScope{})
+}
+
+fn discover_agent_plugins_scoped(plugin_directory string, registry_path string, resolved ResolvedDirectoryScope) !PluginCatalog {
+	return discover_agent_plugins_internal(plugin_directory, true, registry_path, resolved)
+}
+
+fn discover_agent_plugins_internal(directory string, use_scope bool, registry_path string, resolved ResolvedDirectoryScope) !PluginCatalog {
 	root := canonical_plugin_root(directory)!
 	entries := os.ls(root) or { return error('unable to list the plugin directory') }
 	if entries.len > max_plugin_packages {
 		return error('plugin directory exceeds the ${max_plugin_packages} package limit')
+	}
+	registry := if use_scope {
+		load_persisted_plugin_links(registry_path)
+	} else {
+		PersistedPluginLinks{}
 	}
 	mut plugins := []PluginCatalogEntry{cap: entries.len}
 	mut diagnostics := []PluginDiagnostic{}
@@ -94,6 +109,16 @@ fn discover_agent_plugins(directory string) !PluginCatalog {
 			continue
 		}
 		names[plugin.manifest.name] = true
+		link_scope := if use_scope {
+			plugin_scope_for_registry(registry, plugin.manifest.name)
+		} else {
+			PluginLinkScope{
+				scope: 'global'
+			}
+		}
+		if use_scope && !plugin_scope_matches_directory(plugin.manifest.name, link_scope, resolved) {
+			continue
+		}
 		mut skills := []PluginSkillSummary{cap: plugin.skills.len}
 		for skill in plugin.skills {
 			skills << PluginSkillSummary{
@@ -119,6 +144,19 @@ fn discover_agent_plugins(directory string) !PluginCatalog {
 				enabled:      true
 			}
 		}
+		mut agents := []PluginAgentSummary{cap: plugin.agents.len}
+		for agent in plugin.agents {
+			agents << PluginAgentSummary{
+				name:        agent.name
+				description: agent.description
+				kind:        agent.kind
+				tools:       agent.tools
+				skills:      agent.skills
+				model_tier:  agent.model_tier
+				effort:      agent.effort
+				enabled:     true
+			}
+		}
 		mut extension := VeaselCodeExtension{}
 		if plugin.manifest.veasel_display_name.len > 0 || plugin.veasel_has_directory {
 			extension = VeaselCodeExtension{
@@ -133,15 +171,143 @@ fn discover_agent_plugins(directory string) !PluginCatalog {
 			description:      plugin.manifest.description
 			skills:           skills
 			mcp_servers:      mcp_servers
+			agents:           agents
 			diagnostics:      plugin.diagnostics
 			veasel_extension: extension
 			origin:           origin
+			scope:            link_scope
 		}
 	}
 	return PluginCatalog{
 		plugins:     plugins
 		diagnostics: diagnostics
 	}
+}
+
+fn check_plugin_scope_access(plugin_name string, registry_path string, resolved ResolvedDirectoryScope) ! {
+	clean := plugin_name.trim_space().to_lower()
+	registry := load_persisted_plugin_links(registry_path)
+	link_scope := plugin_scope_for_registry(registry, clean)
+	if plugin_scope_matches_directory(clean, link_scope, resolved) {
+		return
+	}
+	if clean == social_studio_plugin_name || link_scope.require_social_enabled
+		|| link_scope.scope == 'social' {
+		return error('plugin ${clean} requires a public, social-enabled project')
+	}
+	return error('plugin ${clean} is outside current project scope')
+}
+
+fn is_agent_plugin_package_name(plugin_directory string, plugin_name string) bool {
+	if !is_valid_plugin_name(plugin_name) {
+		return false
+	}
+	root := canonical_plugin_root(plugin_directory) or { return false }
+	entries := os.ls(root) or { return false }
+	if entries.len > max_plugin_packages {
+		return false
+	}
+	for entry in entries {
+		package_path := resolve_plugin_package_directory(root, entry) or { continue }
+		if !os.is_dir(package_path) {
+			continue
+		}
+		plugin := load_agent_plugin(package_path) or { continue }
+		if plugin.manifest.name == plugin_name {
+			return true
+		}
+	}
+	return false
+}
+
+fn (app &App) check_plugin_scope_for_directory(plugin_name string, directory string) ! {
+	clean := plugin_name.trim_space().to_lower()
+	if clean.len == 0 || clean == configured_mcp_plugin_name {
+		return
+	}
+	registry_path := app.store.plugin_links_path()
+	registry := load_persisted_plugin_links(registry_path)
+	is_known_plugin := clean == social_studio_plugin_name || clean in registry.links
+		|| clean in registry.scopes || is_agent_plugin_package_name(app.plugin_directory, clean)
+	if !is_known_plugin {
+		return
+	}
+	resolved := app.resolve_directory_scope(directory)
+	check_plugin_scope_access(clean, registry_path, resolved)!
+}
+
+fn find_agent_plugin_agent(directory string, plugin_name string, agent_name string) !(string, PluginAgent) {
+	if !is_valid_plugin_name(plugin_name) || !is_valid_skill_name(agent_name) {
+		return error('plugin or agent name is invalid')
+	}
+	root := canonical_plugin_root(directory)!
+	entries := os.ls(root)!
+	if entries.len > max_plugin_packages {
+		return error('plugin directory exceeds the ${max_plugin_packages} package limit')
+	}
+	for entry in entries.sorted() {
+		package_path := resolve_plugin_package_directory(root, entry) or { continue }
+		if !os.is_dir(package_path) {
+			continue
+		}
+		plugin := load_agent_plugin(package_path) or { continue }
+		if plugin.manifest.name != plugin_name {
+			continue
+		}
+		for agent in plugin.agents {
+			if agent.name == agent_name {
+				return plugin.root, agent
+			}
+		}
+		return error('agent not found in plugin')
+	}
+	return error('plugin not found')
+}
+
+fn (app &App) list_scoped_plugin_agents(project_directory string) !PluginAgentCatalog {
+	clean_dir := project_directory_for_skills(project_directory)
+	catalog := app.plugin_catalog_for_directory(clean_dir)!
+	mut views := []PluginAgentView{}
+	for plugin in catalog.plugins {
+		for agent in plugin.agents {
+			views << PluginAgentView{
+				id:          '${plugin.name}/${agent.name}'
+				plugin_name: plugin.name
+				name:        agent.name
+				description: agent.description
+				kind:        agent.kind
+				tools:       agent.tools
+				skills:      agent.skills
+				model_tier:  agent.model_tier
+				effort:      agent.effort
+				scope:       plugin.scope
+				enabled:     agent.enabled
+			}
+		}
+	}
+	views.sort(a.id < b.id)
+	return PluginAgentCatalog{
+		ok:        true
+		directory: clean_dir
+		agents:    views
+	}
+}
+
+fn (app &App) find_scoped_plugin_agent(project_directory string, plugin_name string, agent_name string) !(string, PluginAgent, PluginLinkScope) {
+	if !is_valid_plugin_name(plugin_name) || !is_valid_skill_name(agent_name) {
+		return error('plugin or agent name is invalid')
+	}
+	clean_dir := project_directory_for_skills(project_directory)
+	resolved := app.resolve_directory_scope(clean_dir)
+	registry_path := app.store.plugin_links_path()
+	check_plugin_scope_access(plugin_name, registry_path, resolved)!
+	mut components := app.plugin_components
+	if !components.is_enabled(plugin_name, plugin_component_kind_agent, agent_name) {
+		return error('plugin agent is disabled')
+	}
+	root, agent := find_agent_plugin_agent(app.plugin_directory, plugin_name, agent_name)!
+	registry := load_persisted_plugin_links(registry_path)
+	return root, agent, plugin_scope_for_registry(registry, plugin_name)
 }
 
 fn plugin_mcp_header_names(headers map[string]string) []string {

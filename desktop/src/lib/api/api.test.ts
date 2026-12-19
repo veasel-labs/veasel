@@ -328,12 +328,34 @@ describe('ApiClient', () => {
     expect(url.searchParams.get('types')).toBe('job.,loop.');
   });
 
-  it('reads plugin library and tools catalogs from real backend routes', async () => {
-    const api = client({ ok: true, name: 'veasel', entries: [], tools: [] });
-    await api.agents();
+  it('reads scoped plugin agents and tools catalogs from real backend routes', async () => {
+    const api = client({
+      ok: true,
+      directory: '/ws/client',
+      agents: [
+        {
+          id: 'nanlabs-agents/nanlabs-architect',
+          plugin_name: 'nanlabs-agents',
+          name: 'nanlabs-architect',
+          description: 'Architecture reviewer',
+          kind: 'specialist',
+          scope: { scope: 'group', group_ids: ['client-engineering'] },
+          enabled: true,
+        },
+      ],
+      tools: [],
+    });
+    const res = await api.agents('/ws/client');
     await api.tools();
+    expect(res.agents).toEqual([
+      expect.objectContaining({
+        id: 'nanlabs-agents/nanlabs-architect',
+        name: 'nanlabs-architect',
+        plugin_name: 'nanlabs-agents',
+      }),
+    ]);
     expect(calls.map((call) => call.url)).toEqual([
-      'http://127.0.0.1:9/api/v1/plugins/library',
+      'http://127.0.0.1:9/api/v1/plugins/agents?directory=%2Fws%2Fclient',
       'http://127.0.0.1:9/api/v1/tools',
     ]);
   });

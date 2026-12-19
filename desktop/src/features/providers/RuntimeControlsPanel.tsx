@@ -15,6 +15,37 @@ import {
 } from '../../data/workspace-capabilities';
 import styles from './providers.module.css';
 
+const VALID_LEGACY_SKILL_SOURCES = new Set([
+  'agents',
+  'claude',
+  'codex',
+  'cursor',
+  'opencode',
+  'gemini',
+  'pi',
+  'qwen',
+  'copilot',
+]);
+
+function parseLegacySkillSources(raw: string): { sources: string[]; invalid: string[] } {
+  const seen = new Set<string>();
+  const sources: string[] = [];
+  const invalid: string[] = [];
+  for (const token of raw.split(',')) {
+    const clean = token.trim().toLowerCase();
+    if (!clean) continue;
+    if (!VALID_LEGACY_SKILL_SOURCES.has(clean)) {
+      invalid.push(clean);
+      continue;
+    }
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      sources.push(clean);
+    }
+  }
+  return { sources, invalid };
+}
+
 function isPinnedByEnv(data: RuntimeSettingsView | undefined, key: RuntimeSettingKey): boolean {
   return Array.isArray(data?.env_overrides) && data.env_overrides.includes(key);
 }
@@ -81,6 +112,7 @@ export default function RuntimeControlsPanel() {
       void queryClient.invalidateQueries({ queryKey: ['veasel', 'runtime-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['veasel', 'capabilities'] });
       void queryClient.invalidateQueries({ queryKey: ['veasel', 'sandbox-providers'] });
+      void queryClient.invalidateQueries({ queryKey: ['skills'] });
     },
   });
 
@@ -92,6 +124,7 @@ export default function RuntimeControlsPanel() {
   const [parentUsdDraft, setParentUsdDraft] = useState('0');
   const [childUsdDraft, setChildUsdDraft] = useState('0');
   const [lazyThresholdDraft, setLazyThresholdDraft] = useState('0');
+  const [legacySourcesDraft, setLegacySourcesDraft] = useState('');
 
   useEffect(() => {
     if (!data) return;
@@ -128,6 +161,10 @@ export default function RuntimeControlsPanel() {
         isPinnedByEnv(data, 'mcp_lazy_threshold') ? data.effective_mcp_lazy_threshold : (data.mcp_lazy_threshold ?? 0),
       ),
     );
+    const sources = isPinnedByEnv(data, 'legacy_skill_sources')
+      ? (data.effective_legacy_skill_sources ?? [])
+      : (data.legacy_skill_sources ?? data.effective_legacy_skill_sources ?? []);
+    setLegacySourcesDraft(sources.join(', '));
   }, [data]);
 
   const applyField = (input: RuntimeSettingsInput) => {
@@ -187,7 +224,21 @@ export default function RuntimeControlsPanel() {
       mcp_lazy_discovery: true,
       mcp_lazy_threshold: 0,
       exthost_runtime: 'auto',
+      include_legacy_user_skill_roots: true,
+      legacy_skill_sources: [],
     });
+  };
+
+  const submitLegacySources = (event: FormEvent) => {
+    event.preventDefault();
+    const { sources, invalid } = parseLegacySkillSources(legacySourcesDraft);
+    if (invalid.length > 0) {
+      setLocalError(
+        `Unknown legacy skill source (${invalid.join(', ')}). Allowed: agents, claude, codex, cursor, opencode, gemini, pi, qwen, copilot.`,
+      );
+      return;
+    }
+    applyField({ legacy_skill_sources: sources });
   };
 
   const effectiveNetwork = data?.effective_shell_sandbox_network ?? data?.shell_sandbox_network ?? 'deny';
@@ -199,11 +250,13 @@ export default function RuntimeControlsPanel() {
   const effectiveAllowUnpriced = data?.effective_allow_unpriced_models ?? data?.allow_unpriced_models ?? true;
   const effectiveLazyMcp = data?.effective_mcp_lazy_discovery ?? data?.mcp_lazy_discovery ?? true;
   const effectiveExthost = data?.effective_exthost_runtime ?? data?.exthost_runtime ?? 'auto';
+  const effectiveIncludeLegacyRoots =
+    data?.effective_include_legacy_user_skill_roots ?? data?.include_legacy_user_skill_roots ?? true;
 
   return (
     <Panel
       title="Runtime & Workspace Controls"
-      meta="Configured live without restarting Veasel — changes take effect immediately"
+      meta="Configured live without restarting Veasel; changes take effect immediately"
       actions={
         data ? (
           <div className={styles.runtimeHeaderActions}>
@@ -679,6 +732,62 @@ export default function RuntimeControlsPanel() {
                     </Select>
                   )}
                 </Field>
+              </div>
+            </section>
+
+            <section className={styles.runtimeGroup} aria-label="Skills Discovery">
+              <header className={styles.runtimeGroupHeader}>
+                <h3>Skills Discovery</h3>
+                <span className={styles.description}>
+                  Legacy user skill root scanning and per-source allowlist filtering
+                </span>
+              </header>
+              <div className={styles.runtimeFields}>
+                <SwitchRow
+                  label="Include legacy user skill roots"
+                  description="Include standalone user skill folders (~/.agents, ~/.claude, ~/.codex, ~/.cursor, etc.) after scoped plugins."
+                  checked={effectiveIncludeLegacyRoots}
+                  pinned={isPinnedByEnv(data, 'include_legacy_user_skill_roots')}
+                  busy={updateRuntime.isPending}
+                  onToggle={() =>
+                    applyField({
+                      include_legacy_user_skill_roots: !(data.include_legacy_user_skill_roots ?? true),
+                    })
+                  }
+                />
+
+                <form className={styles.runtimeInlineForm} onSubmit={submitLegacySources}>
+                  <Field
+                    label="Legacy skill sources"
+                    hint={
+                      isPinnedByEnv(data, 'legacy_skill_sources') ? (
+                        <StatusBadge tone="info" label="Pinned by environment" />
+                      ) : (
+                        'Optional comma-separated allowlist (agents, claude, codex, cursor, opencode, gemini, pi, qwen, copilot). Leave blank for all.'
+                      )
+                    }
+                  >
+                    {(control) => (
+                      <div className={styles.runtimeInputRow}>
+                        <TextInput
+                          {...control}
+                          mono
+                          value={legacySourcesDraft}
+                          placeholder="All legacy sources"
+                          disabled={updateRuntime.isPending || isPinnedByEnv(data, 'legacy_skill_sources')}
+                          onChange={(event) => setLegacySourcesDraft(event.target.value)}
+                        />
+                        <Button
+                          type="submit"
+                          size="sm"
+                          disabled={updateRuntime.isPending || isPinnedByEnv(data, 'legacy_skill_sources')}
+                        >
+                          Apply
+                        </Button>
+                      </div>
+                    )}
+                  </Field>
+                </form>
               </div>
             </section>
           </div>

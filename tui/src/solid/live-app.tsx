@@ -62,11 +62,12 @@ import {
 import { pendingReviewInventoryFailureNotice, totalPendingReviews } from "../pending-reviews"
 import type { ActiveReviewKind } from "../active-review"
 import { createCliApprovalPoller } from "../cli-approval-review"
-import { openAgentDialog } from "./component/agent-dialog"
+import { openAgentDialog, formatPluginScopeBadge } from "./component/agent-dialog"
 import { openCliProviderDialog } from "./component/cli-provider-dialog"
 import {
   EXECUTION_POLICY_AGENTS,
   agentPolicyLabel,
+  buildLiveAgentChoices,
   executionPolicyForAgent,
   isExecutionPolicyId,
   type ExecutionPolicyId,
@@ -836,12 +837,78 @@ function LiveAppShell(props: LiveAppProps) {
     }
   }
 
-  const openLiveAgentPicker = () => {
+  const openLiveAgentPicker = async () => {
     setComposerFocused(false)
+    const targetDirectory = directory()
+    const apiAny = props.api as unknown as {
+      listPluginAgents?: (dir: string) => Promise<import("../api-client").ApiPluginAgentCatalog>
+      listPresets?: () => Promise<{ ok: boolean; presets: import("../api-client").ApiPreset[] }>
+    }
+    const [pluginAgentRes, presetRes] = await Promise.all([
+      typeof apiAny.listPluginAgents === "function"
+        ? apiAny.listPluginAgents
+            .call(props.api, targetDirectory)
+            .catch(() => ({ ok: false, directory: targetDirectory, agents: [] }))
+        : Promise.resolve({ ok: false, directory: targetDirectory, agents: [] }),
+      typeof apiAny.listPresets === "function"
+        ? apiAny.listPresets
+            .call(props.api)
+            .catch(() => ({ ok: false, presets: [] }))
+        : Promise.resolve({ ok: false, presets: [] }),
+    ])
+    if (disposed || directory() !== targetDirectory) return
+    const agents = buildLiveAgentChoices({
+      directory: targetDirectory,
+      pluginAgents: Array.isArray(pluginAgentRes?.agents) ? pluginAgentRes.agents : [],
+      presets: Array.isArray(presetRes?.presets) ? presetRes.presets : [],
+    })
     openAgentDialog(dialog, {
-      agents: EXECUTION_POLICY_AGENTS,
+      agents,
       current: executionPolicy(),
       onSelect: (agent) => {
+        if (agent.kind === "plugin-agent") {
+          void (async () => {
+            try {
+              const title = agent.name?.trim() || agent.id
+              const created = await props.api.createSession(title, targetDirectory, {
+                plugin_agent: agent.id,
+              })
+              upsertSessionDetail(created)
+              await refreshSessions()
+              await openSession(sessionEntry(created))
+              toast.success(`Agent session · ${created.title}`, "Agents")
+            } catch (error) {
+              toast.error(
+                error instanceof Error ? error.message : "Could not start specialist agent session",
+                "Agents",
+              )
+              setComposerFocused(true)
+            }
+          })()
+          return
+        }
+        if (agent.kind === "preset") {
+          void (async () => {
+            try {
+              const title = agent.name?.trim() || agent.id
+              const created = await props.api.createSession(title, targetDirectory, {
+                system_prompt: agent.system_prompt ?? "",
+                skills: agent.skills ?? [],
+              })
+              upsertSessionDetail(created)
+              await refreshSessions()
+              await openSession(sessionEntry(created))
+              toast.success(`Preset session · ${created.title}`, "Agents")
+            } catch (error) {
+              toast.error(
+                error instanceof Error ? error.message : "Could not start preset session",
+                "Agents",
+              )
+              setComposerFocused(true)
+            }
+          })()
+          return
+        }
         const policy = executionPolicyForAgent(agent.id)
         setExecutionPolicy(policy)
         void syncExecutionPolicyToServer(policy, true)
@@ -2009,7 +2076,7 @@ function LiveAppShell(props: LiveAppProps) {
     return undefined
   })
   const wantsPluginRemovalSuggestions = createMemo(() =>
-    /^\/plugin\s+remove\s+/i.test(composerDraft()),
+    /^\/plugin\s+(?:remove|scope)\s+/i.test(composerDraft()),
   )
   const wantsLibrarySuggestions = createMemo(() =>
     /^\/library\s+(?:install|remove)\s+/i.test(composerDraft()),
@@ -2110,7 +2177,7 @@ function LiveAppShell(props: LiveAppProps) {
       if (!current) return
       setPluginLinkArguments(catalog.links.map((link) => ({
         value: link.name,
-        description: link.path,
+        description: `[${formatPluginScopeBadge(link.scope)}] ${link.path}`,
       })))
     }).catch(() => {
       if (current) setPluginLinkArguments([])
@@ -3025,7 +3092,11 @@ function LiveAppShell(props: LiveAppProps) {
         return
       case "plugin-add":
         dismissHomeComposer()
-        pluginWorkflows.add(action.path, action.replace)
+        pluginWorkflows.add(action.path, action.replace, action.scope)
+        return
+      case "plugin-scope":
+        dismissHomeComposer()
+        void pluginWorkflows.updateScope(action.name, action.scope)
         return
       case "plugin-remove":
         dismissHomeComposer()
@@ -4223,7 +4294,9 @@ function LiveAppShell(props: LiveAppProps) {
         showVariant: () => {
           void openLiveVariantPicker()
         },
-        showAgent: () => openLiveAgentPicker(),
+        showAgent: () => {
+          void openLiveAgentPicker()
+        },
         showSessions: () => openLiveSessionList(),
         showUpdate: () => {
           void openLiveUpdate()
@@ -4433,7 +4506,7 @@ function LiveAppShell(props: LiveAppProps) {
     }
     if (key.name === "f4" && !key.ctrl && !key.meta) {
       key.preventDefault()
-      openLiveAgentPicker()
+      void openLiveAgentPicker()
       return
     }
     if (key.ctrl && key.name === "l" && !key.meta) {

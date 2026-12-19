@@ -9,6 +9,10 @@ pub const valid_shell_sandbox_networks = ['deny', 'allow']
 pub const valid_sandbox_providers = ['os', 'docker', 'podman', 'apple-container']
 pub const valid_mcp_stdio_sandboxes = ['auto', 'off']
 pub const valid_exthost_runtimes = ['auto', 'bun', 'node', 'disabled']
+pub const valid_legacy_skill_sources = ['agents', 'claude', 'codex', 'cursor', 'opencode', 'gemini',
+	'pi', 'qwen', 'copilot']
+const include_legacy_user_skill_roots_env = 'VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS'
+const legacy_skill_sources_env = 'VEASEL_LEGACY_SKILL_SOURCES'
 pub const max_runtime_token_budget = 10_000_000
 pub const max_runtime_cost_budget_usd = 1000.0
 pub const max_runtime_mcp_lazy_threshold = 500
@@ -16,75 +20,83 @@ pub const default_runtime_mcp_lazy_threshold = 24
 
 struct PersistedRuntimeSettings {
 mut:
-	shell_sandbox_network         string = 'deny'
-	sandbox_provider              string = 'os'
-	mcp_stdio_sandbox             string = 'auto'
-	architect_model               string
-	editor_model                  string
-	prompt_caching                bool = true
-	session_compaction_summarizer bool = true
-	parent_token_budget           int
-	child_token_budget            int
-	parent_cost_budget_usd        f64
-	child_cost_budget_usd         f64
-	allow_unpriced_models         bool = true
-	mcp_lazy_discovery            bool = true
-	mcp_lazy_threshold            int
-	exthost_runtime               string = 'auto'
+	shell_sandbox_network           string = 'deny'
+	sandbox_provider                string = 'os'
+	mcp_stdio_sandbox               string = 'auto'
+	architect_model                 string
+	editor_model                    string
+	prompt_caching                  bool = true
+	session_compaction_summarizer   bool = true
+	parent_token_budget             int
+	child_token_budget              int
+	parent_cost_budget_usd          f64
+	child_cost_budget_usd           f64
+	allow_unpriced_models           bool = true
+	mcp_lazy_discovery              bool = true
+	mcp_lazy_threshold              int
+	exthost_runtime                 string = 'auto'
+	include_legacy_user_skill_roots bool   = true
+	legacy_skill_sources            []string
 }
 
 pub struct RuntimeSettingsInput {
 pub:
-	shell_sandbox_network         ?string
-	sandbox_provider              ?string
-	mcp_stdio_sandbox             ?string
-	architect_model               ?string
-	editor_model                  ?string
-	prompt_caching                ?bool
-	session_compaction_summarizer ?bool
-	parent_token_budget           ?int
-	child_token_budget            ?int
-	parent_cost_budget_usd        ?f64
-	child_cost_budget_usd         ?f64
-	allow_unpriced_models         ?bool
-	mcp_lazy_discovery            ?bool
-	mcp_lazy_threshold            ?int
-	exthost_runtime               ?string
+	shell_sandbox_network           ?string
+	sandbox_provider                ?string
+	mcp_stdio_sandbox               ?string
+	architect_model                 ?string
+	editor_model                    ?string
+	prompt_caching                  ?bool
+	session_compaction_summarizer   ?bool
+	parent_token_budget             ?int
+	child_token_budget              ?int
+	parent_cost_budget_usd          ?f64
+	child_cost_budget_usd           ?f64
+	allow_unpriced_models           ?bool
+	mcp_lazy_discovery              ?bool
+	mcp_lazy_threshold              ?int
+	exthost_runtime                 ?string
+	include_legacy_user_skill_roots ?bool
+	legacy_skill_sources            ?[]string
 }
 
 pub struct RuntimeSettingsView {
 pub:
-	shell_sandbox_network                   string
-	sandbox_provider                        string
-	mcp_stdio_sandbox                       string
-	architect_model                         string
-	editor_model                            string
-	prompt_caching                          bool
-	session_compaction_summarizer           bool
-	parent_token_budget                     int
-	child_token_budget                      int
-	parent_cost_budget_usd                  f64
-	child_cost_budget_usd                   f64
-	allow_unpriced_models                   bool
-	mcp_lazy_discovery                      bool
-	mcp_lazy_threshold                      int
-	exthost_runtime                         string
-	effective_shell_sandbox_network         string
-	effective_sandbox_provider              string
-	effective_mcp_stdio_sandbox             string
-	effective_architect_model               string
-	effective_editor_model                  string
-	effective_prompt_caching                bool
-	effective_session_compaction_summarizer bool
-	effective_parent_token_budget           int
-	effective_child_token_budget            int
-	effective_parent_cost_budget_usd        f64
-	effective_child_cost_budget_usd         f64
-	effective_allow_unpriced_models         bool
-	effective_mcp_lazy_discovery            bool
-	effective_mcp_lazy_threshold            int
-	effective_exthost_runtime               string
-	env_overrides                           []string
+	shell_sandbox_network                     string
+	sandbox_provider                          string
+	mcp_stdio_sandbox                         string
+	architect_model                           string
+	editor_model                              string
+	prompt_caching                            bool
+	session_compaction_summarizer             bool
+	parent_token_budget                       int
+	child_token_budget                        int
+	parent_cost_budget_usd                    f64
+	child_cost_budget_usd                     f64
+	allow_unpriced_models                     bool
+	mcp_lazy_discovery                        bool
+	mcp_lazy_threshold                        int
+	exthost_runtime                           string
+	include_legacy_user_skill_roots           bool
+	legacy_skill_sources                      []string
+	effective_shell_sandbox_network           string
+	effective_sandbox_provider                string
+	effective_mcp_stdio_sandbox               string
+	effective_architect_model                 string
+	effective_editor_model                    string
+	effective_prompt_caching                  bool
+	effective_session_compaction_summarizer   bool
+	effective_parent_token_budget             int
+	effective_child_token_budget              int
+	effective_parent_cost_budget_usd          f64
+	effective_child_cost_budget_usd           f64
+	effective_allow_unpriced_models           bool
+	effective_mcp_lazy_discovery              bool
+	effective_mcp_lazy_threshold              int
+	effective_exthost_runtime                 string
+	effective_include_legacy_user_skill_roots bool
+	effective_legacy_skill_sources            []string
+	env_overrides                             []string
 }
 
 @[heap]
@@ -203,6 +215,24 @@ fn runtime_json_f64(val json2.Any, key string) !f64 {
 	}
 }
 
+fn runtime_json_str_list(val json2.Any, key string) ![]string {
+	match val {
+		[]json2.Any {
+			mut out := []string{cap: val.len}
+			for item in val {
+				if item !is string {
+					return error('${key} entries must be strings')
+				}
+				out << item as string
+			}
+			return out
+		}
+		else {
+			return error('${key} must be an array of strings')
+		}
+	}
+}
+
 fn decode_runtime_settings_input(raw string) !RuntimeSettingsInput {
 	m := json2.decode[map[string]json2.Any](raw) or {
 		return error('runtime settings request must be a JSON object')
@@ -267,23 +297,50 @@ fn decode_runtime_settings_input(raw string) !RuntimeSettingsInput {
 	if val := m['exthost_runtime'] {
 		exthost_runtime = runtime_json_str(val, 'exthost_runtime')!
 	}
-	return RuntimeSettingsInput{
-		shell_sandbox_network:         shell_sandbox_network
-		sandbox_provider:              sandbox_provider
-		mcp_stdio_sandbox:             mcp_stdio_sandbox
-		architect_model:               architect_model
-		editor_model:                  editor_model
-		prompt_caching:                prompt_caching
-		session_compaction_summarizer: session_compaction_summarizer
-		parent_token_budget:           parent_token_budget
-		child_token_budget:            child_token_budget
-		parent_cost_budget_usd:        parent_cost_budget_usd
-		child_cost_budget_usd:         child_cost_budget_usd
-		allow_unpriced_models:         allow_unpriced_models
-		mcp_lazy_discovery:            mcp_lazy_discovery
-		mcp_lazy_threshold:            mcp_lazy_threshold
-		exthost_runtime:               exthost_runtime
+	mut include_legacy_user_skill_roots := ?bool(none)
+	if val := m['include_legacy_user_skill_roots'] {
+		include_legacy_user_skill_roots = runtime_json_bool(val, 'include_legacy_user_skill_roots')!
 	}
+	mut legacy_skill_sources := ?[]string(none)
+	if val := m['legacy_skill_sources'] {
+		legacy_skill_sources = runtime_json_str_list(val, 'legacy_skill_sources')!
+	}
+	return RuntimeSettingsInput{
+		shell_sandbox_network:           shell_sandbox_network
+		sandbox_provider:                sandbox_provider
+		mcp_stdio_sandbox:               mcp_stdio_sandbox
+		architect_model:                 architect_model
+		editor_model:                    editor_model
+		prompt_caching:                  prompt_caching
+		session_compaction_summarizer:   session_compaction_summarizer
+		parent_token_budget:             parent_token_budget
+		child_token_budget:              child_token_budget
+		parent_cost_budget_usd:          parent_cost_budget_usd
+		child_cost_budget_usd:           child_cost_budget_usd
+		allow_unpriced_models:           allow_unpriced_models
+		mcp_lazy_discovery:              mcp_lazy_discovery
+		mcp_lazy_threshold:              mcp_lazy_threshold
+		exthost_runtime:                 exthost_runtime
+		include_legacy_user_skill_roots: include_legacy_user_skill_roots
+		legacy_skill_sources:            legacy_skill_sources
+	}
+}
+
+fn normalize_legacy_skill_sources(raw []string) ![]string {
+	if raw.len > valid_legacy_skill_sources.len {
+		return error('legacy_skill_sources cannot exceed ${valid_legacy_skill_sources.len} entries')
+	}
+	mut out := []string{cap: raw.len}
+	for entry in raw {
+		val := entry.trim_space().to_lower()
+		if val !in valid_legacy_skill_sources {
+			return error('legacy_skill_sources entries must be one of: ${valid_legacy_skill_sources.join(', ')}')
+		}
+		if val !in out {
+			out << val
+		}
+	}
+	return out
 }
 
 fn validate_runtime_settings_apply(current PersistedRuntimeSettings, input RuntimeSettingsInput) !PersistedRuntimeSettings {
@@ -399,6 +456,12 @@ fn validate_runtime_settings_apply(current PersistedRuntimeSettings, input Runti
 		}
 		next.exthost_runtime = val
 	}
+	if val := input.include_legacy_user_skill_roots {
+		next.include_legacy_user_skill_roots = val
+	}
+	if raw := input.legacy_skill_sources {
+		next.legacy_skill_sources = normalize_legacy_skill_sources(raw)!
+	}
 	return next
 }
 
@@ -476,6 +539,14 @@ fn (mut state RuntimeSettingsState) load_from_disk() {
 			next.exthost_runtime = t
 		}
 	}
+	if v := input.include_legacy_user_skill_roots {
+		next.include_legacy_user_skill_roots = v
+	}
+	if v := input.legacy_skill_sources {
+		if normalized := normalize_legacy_skill_sources(v) {
+			next.legacy_skill_sources = normalized
+		}
+	}
 	state.settings = next
 }
 
@@ -512,6 +583,43 @@ fn normalize_runtime_sandbox_provider_choice(raw string) string {
 		'docker', 'podman', 'apple-container' { normalized }
 		else { 'os' }
 	}
+}
+
+fn parse_runtime_bool_env(raw string) ?bool {
+	val := raw.trim_space().to_lower()
+	if val in ['1', 'true', 'yes', 'on'] {
+		return true
+	}
+	if val in ['0', 'false', 'no', 'off'] {
+		return false
+	}
+	return none
+}
+
+fn parse_legacy_skill_sources_env(raw string) []string {
+	mut out := []string{}
+	for part in raw.split(',') {
+		val := part.trim_space().to_lower()
+		if val in valid_legacy_skill_sources && val !in out {
+			out << val
+		}
+	}
+	return out
+}
+
+fn effective_skill_discovery_settings() (bool, []string) {
+	has_live, live := live_runtime_settings_snapshot()
+	mut include_legacy := if has_live { live.include_legacy_user_skill_roots } else { true }
+	mut sources := if has_live { live.legacy_skill_sources.clone() } else { []string{} }
+	if env_val := runtime_env_nonempty(include_legacy_user_skill_roots_env) {
+		if parsed := parse_runtime_bool_env(env_val) {
+			include_legacy = parsed
+		}
+	}
+	if env_val := runtime_env_nonempty(legacy_skill_sources_env) {
+		sources = parse_legacy_skill_sources_env(env_val)
+	}
+	return include_legacy, sources
 }
 
 fn effective_sandbox_provider_env() string {
@@ -717,37 +825,55 @@ fn (app &App) runtime_settings_view() RuntimeSettingsView {
 		eff_exthost = exthost_runtime_mode_label(parsed)
 	}
 
+	mut eff_include_legacy := persisted.include_legacy_user_skill_roots
+	if env_val := runtime_env_nonempty(include_legacy_user_skill_roots_env) {
+		if parsed := parse_runtime_bool_env(env_val) {
+			env_overrides << 'include_legacy_user_skill_roots'
+			eff_include_legacy = parsed
+		}
+	}
+
+	mut eff_legacy_sources := persisted.legacy_skill_sources.clone()
+	if env_val := runtime_env_nonempty(legacy_skill_sources_env) {
+		env_overrides << 'legacy_skill_sources'
+		eff_legacy_sources = parse_legacy_skill_sources_env(env_val)
+	}
+
 	return RuntimeSettingsView{
-		shell_sandbox_network:                   persisted.shell_sandbox_network
-		sandbox_provider:                        persisted.sandbox_provider
-		mcp_stdio_sandbox:                       persisted.mcp_stdio_sandbox
-		architect_model:                         persisted.architect_model
-		editor_model:                            persisted.editor_model
-		prompt_caching:                          persisted.prompt_caching
-		session_compaction_summarizer:           persisted.session_compaction_summarizer
-		parent_token_budget:                     persisted.parent_token_budget
-		child_token_budget:                      persisted.child_token_budget
-		parent_cost_budget_usd:                  persisted.parent_cost_budget_usd
-		child_cost_budget_usd:                   persisted.child_cost_budget_usd
-		allow_unpriced_models:                   persisted.allow_unpriced_models
-		mcp_lazy_discovery:                      persisted.mcp_lazy_discovery
-		mcp_lazy_threshold:                      persisted.mcp_lazy_threshold
-		exthost_runtime:                         persisted.exthost_runtime
-		effective_shell_sandbox_network:         eff_shell_net
-		effective_sandbox_provider:              eff_sandbox_provider
-		effective_mcp_stdio_sandbox:             eff_mcp_sandbox
-		effective_architect_model:               eff_arch
-		effective_editor_model:                  eff_editor
-		effective_prompt_caching:                eff_prompt_caching
-		effective_session_compaction_summarizer: eff_compaction
-		effective_parent_token_budget:           eff_parent_tokens
-		effective_child_token_budget:            eff_child_tokens
-		effective_parent_cost_budget_usd:        eff_parent_cost
-		effective_child_cost_budget_usd:         eff_child_cost
-		effective_allow_unpriced_models:         eff_allow_unpriced
-		effective_mcp_lazy_discovery:            eff_lazy_disc
-		effective_mcp_lazy_threshold:            eff_lazy_thresh
-		effective_exthost_runtime:               eff_exthost
-		env_overrides:                           env_overrides
+		shell_sandbox_network:                     persisted.shell_sandbox_network
+		sandbox_provider:                          persisted.sandbox_provider
+		mcp_stdio_sandbox:                         persisted.mcp_stdio_sandbox
+		architect_model:                           persisted.architect_model
+		editor_model:                              persisted.editor_model
+		prompt_caching:                            persisted.prompt_caching
+		session_compaction_summarizer:             persisted.session_compaction_summarizer
+		parent_token_budget:                       persisted.parent_token_budget
+		child_token_budget:                        persisted.child_token_budget
+		parent_cost_budget_usd:                    persisted.parent_cost_budget_usd
+		child_cost_budget_usd:                     persisted.child_cost_budget_usd
+		allow_unpriced_models:                     persisted.allow_unpriced_models
+		mcp_lazy_discovery:                        persisted.mcp_lazy_discovery
+		mcp_lazy_threshold:                        persisted.mcp_lazy_threshold
+		exthost_runtime:                           persisted.exthost_runtime
+		include_legacy_user_skill_roots:           persisted.include_legacy_user_skill_roots
+		legacy_skill_sources:                      persisted.legacy_skill_sources
+		effective_shell_sandbox_network:           eff_shell_net
+		effective_sandbox_provider:                eff_sandbox_provider
+		effective_mcp_stdio_sandbox:               eff_mcp_sandbox
+		effective_architect_model:                 eff_arch
+		effective_editor_model:                    eff_editor
+		effective_prompt_caching:                  eff_prompt_caching
+		effective_session_compaction_summarizer:   eff_compaction
+		effective_parent_token_budget:             eff_parent_tokens
+		effective_child_token_budget:              eff_child_tokens
+		effective_parent_cost_budget_usd:          eff_parent_cost
+		effective_child_cost_budget_usd:           eff_child_cost
+		effective_allow_unpriced_models:           eff_allow_unpriced
+		effective_mcp_lazy_discovery:              eff_lazy_disc
+		effective_mcp_lazy_threshold:              eff_lazy_thresh
+		effective_exthost_runtime:                 eff_exthost
+		effective_include_legacy_user_skill_roots: eff_include_legacy
+		effective_legacy_skill_sources:            eff_legacy_sources
+		env_overrides:                             env_overrides
 	}
 }

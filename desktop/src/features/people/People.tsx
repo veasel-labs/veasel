@@ -146,7 +146,7 @@ function PersonForm({
   const [denyToolsText, setDenyToolsText] = useState((initial.permissions?.deny_tools ?? []).join(', '));
   const [confirmBypass, setConfirmBypass] = useState(initial.permission_mode === 'bypass');
 
-  const agents = useAgents();
+  const agents = useAgents(workspace);
   const skillsQuery = useDiscoveredSkills(workspace);
   const mcpQuery = useConfiguredMcpServers(workspace);
   const cliProvidersQuery = useCliProviders();
@@ -294,7 +294,7 @@ function PersonForm({
               <option value="">Choose later</option>
               {agents.data?.agents.map((agent) => (
                 <option key={agent.id} value={agent.id}>
-                  {agent.name}
+                  {agent.plugin_name ? `${agent.name} (${agent.plugin_name})` : agent.name}
                 </option>
               ))}
             </Select>

@@ -7,6 +7,10 @@ import strconv
 import strings
 
 fn load_plugin_mcp(root string, manifest map[string]json2.Any, mut plugin AgentPlugin) {
+	load_plugin_mcp_with_options(root, manifest, true, mut plugin)
+}
+
+fn load_plugin_mcp_with_options(root string, manifest map[string]json2.Any, require_manifest_schema bool, mut plugin AgentPlugin) {
 	_ := os.lstat(os.join_path(root, 'mcp.json')) or { return }
 	mcp_path := plugin_path(root, 'mcp.json') or {
 		plugin.diagnostics << PluginDiagnostic{
@@ -36,7 +40,8 @@ fn load_plugin_mcp(root string, manifest map[string]json2.Any, mut plugin AgentP
 		}
 		return
 	}
-	servers := validate_plugin_mcp(root, fields, manifest, mut plugin.diagnostics) or {
+	servers := validate_plugin_mcp_with_options(root, fields, manifest, require_manifest_schema,
+		mut plugin.diagnostics) or {
 		plugin.diagnostics << PluginDiagnostic{
 			component: 'mcp.json'
 			message:   'Ignoring invalid MCP component: ${err.msg()}'
@@ -47,15 +52,29 @@ fn load_plugin_mcp(root string, manifest map[string]json2.Any, mut plugin AgentP
 }
 
 fn validate_plugin_mcp(root string, fields map[string]json2.Any, manifest map[string]json2.Any, mut diagnostics []PluginDiagnostic) ![]PluginMCPServer {
+	return validate_plugin_mcp_with_options(root, fields, manifest, true, mut diagnostics)
+}
+
+fn validate_plugin_mcp_with_options(root string, fields map[string]json2.Any, manifest map[string]json2.Any, require_manifest_schema bool, mut diagnostics []PluginDiagnostic) ![]PluginMCPServer {
 	for key, _ in fields {
 		if key !in [plugin_schema_key, 'mcpServers'] {
 			return error('unknown mcp.json top-level field `${key}`')
 		}
 	}
 	schema := plugin_required_string(fields, plugin_schema_key)!
-	manifest_schema := plugin_required_string(manifest, plugin_schema_key)!
-	if schema != plugin_mcp_schema || manifest_schema != plugin_manifest_schema {
+	if schema != plugin_mcp_schema {
 		return error('unsupported Agent Plugins MCP schema')
+	}
+	if require_manifest_schema {
+		manifest_schema := plugin_required_string(manifest, plugin_schema_key)!
+		if manifest_schema != plugin_manifest_schema {
+			return error('unsupported Agent Plugins MCP schema')
+		}
+	} else if manifest_schema_val := manifest[plugin_schema_key] {
+		if manifest_schema_val !is string
+			|| (manifest_schema_val as string) != plugin_manifest_schema {
+			return error('unsupported Agent Plugins MCP schema')
+		}
 	}
 	server_values := fields['mcpServers'] or { return error('mcpServers is required') }
 	if server_values !is map[string]json2.Any {

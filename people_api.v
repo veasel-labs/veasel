@@ -346,6 +346,9 @@ pub fn (app &App) create_person_session_route(mut ctx Context) veb.Result {
 		}
 		return json_request_error(mut ctx, err.msg())
 	}
+	app.validate_session_scope_refs(cwd, person.skills, person.mcp_servers) or {
+		return json_request_error(mut ctx, err.msg())
+	}
 	eff_provider := if provider.len > 0 {
 		provider
 	} else if person.preferred_provider.len > 0 {

@@ -978,3 +978,164 @@ describe("VeaselApiClient steerSession and listBoardIssues", () => {
     ])
   })
 })
+
+describe("VeaselApiClient multi-toolkit scoping, agents, presets, and sessions", () => {
+  const originalFetch = globalThis.fetch
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  test("createSession omits options when unset and forwards plugin_agent or system_prompt/skills when set", async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+      return Response.json({
+        id: "sess-new",
+        title: "Agent session",
+        directory: "/tmp/proj",
+        created_at: "2026-12-19T00:00:00Z",
+      })
+    }) as typeof fetch
+
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    await client.createSession("Plain", "/tmp/proj")
+    await client.createSession("Architect", "/tmp/proj", {
+      plugin_agent: "nanlabs-agents/nanlabs-architect",
+    })
+    await client.createSession("Preset", "/tmp/proj", {
+      system_prompt: "Focus on security.",
+      skills: ["core/audit"],
+    })
+
+    expect(bodies).toEqual([
+      { title: "Plain", directory: "/tmp/proj" },
+      {
+        title: "Architect",
+        directory: "/tmp/proj",
+        plugin_agent: "nanlabs-agents/nanlabs-architect",
+      },
+      {
+        title: "Preset",
+        directory: "/tmp/proj",
+        system_prompt: "Focus on security.",
+        skills: ["core/audit"],
+      },
+    ])
+  })
+
+  test("addPluginLink omits scope fields for undefined or unconstrained global and sends constrained scopes", async () => {
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: String(init?.method ?? "GET"),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      })
+      return Response.json({ name: "demo", path: "/tmp/demo" })
+    }) as typeof fetch
+
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    await client.addPluginLink("/tmp/a")
+    await client.addPluginLink("/tmp/b", true, { scope: "global" })
+    await client.addPluginLink("/tmp/c", false, {
+      scope: "group",
+      group_ids: ["client-engineering"],
+    })
+    await client.addPluginLink("/tmp/d", true, {
+      scope: "social",
+      require_social_enabled: true,
+    })
+    await client.updatePluginLinkScope("nanlabs/forge", {
+      scope: "project",
+      project_ids: ["veasel"],
+    })
+
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:4097/v1/plugins/links",
+        method: "POST",
+        body: { path: "/tmp/a", replace: false },
+      },
+      {
+        url: "http://127.0.0.1:4097/v1/plugins/links",
+        method: "POST",
+        body: { path: "/tmp/b", replace: true },
+      },
+      {
+        url: "http://127.0.0.1:4097/v1/plugins/links",
+        method: "POST",
+        body: {
+          path: "/tmp/c",
+          replace: false,
+          scope: "group",
+          group_ids: ["client-engineering"],
+        },
+      },
+      {
+        url: "http://127.0.0.1:4097/v1/plugins/links",
+        method: "POST",
+        body: {
+          path: "/tmp/d",
+          replace: true,
+          scope: "social",
+          require_social_enabled: true,
+        },
+      },
+      {
+        url: "http://127.0.0.1:4097/v1/plugins/links/nanlabs%2Fforge/scope",
+        method: "PATCH",
+        body: {
+          scope: "project",
+          project_ids: ["veasel"],
+        },
+      },
+    ])
+  })
+
+  test("listPluginAgents and listPresets hit scoped endpoints", async () => {
+    const urls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.includes("/v1/plugins/agents")) {
+        return Response.json({
+          ok: true,
+          directory: "/tmp/work",
+          agents: [
+            {
+              id: "nanlabs-agents/nanlabs-architect",
+              plugin_name: "nanlabs-agents",
+              name: "nanlabs-architect",
+              description: "Architecture specialist",
+              scope: { scope: "group", group_ids: ["client-engineering"] },
+              enabled: true,
+            },
+          ],
+        })
+      }
+      return Response.json({
+        ok: true,
+        presets: [
+          {
+            id: "security-reviewer",
+            name: "Security Reviewer",
+            role: "reviewer",
+            system_prompt: "Audit changes",
+            skills: ["core/audit"],
+          },
+        ],
+      })
+    }) as typeof fetch
+
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const agents = await client.listPluginAgents("/tmp/work")
+    const presets = await client.listPresets()
+    expect(agents.agents[0]?.id).toBe("nanlabs-agents/nanlabs-architect")
+    expect(presets.presets[0]?.name).toBe("Security Reviewer")
+    expect(urls).toEqual([
+      "http://127.0.0.1:4097/v1/plugins/agents?directory=%2Ftmp%2Fwork",
+      "http://127.0.0.1:4097/v1/presets",
+    ])
+  })
+})

@@ -116,8 +116,12 @@ describe("slashSuggestions", () => {
     expect(slashSuggestions("/skill on ", slashCommands, {
       skills: [{ value: "review-tools/review", description: "Review changes" }],
     }).map((item) => item.insert)).toEqual(["/skill on review-tools/review"])
-    expect(names("/plugin")).toEqual(["/plugins", "/plugin add", "/plugin remove"])
+    expect(names("/plugin")).toEqual(["/plugins", "/plugin add", "/plugin scope", "/plugin remove"])
     expect(slashSuggestions("/plugin add")[0]?.run).toBe(true)
+    expect(slashSuggestions("/plugin scope ", slashCommands, {
+      pluginLinks: [{ value: "nanlabs-forge", description: "[group:client-engineering] /tmp/nanlabs-forge" }],
+    }).map((item) => item.insert)).toEqual(["/plugin scope nanlabs-forge"])
+    expect(slashSuggestions("/settings ").some((item) => item.name === "/settings legacy-skills")).toBe(true)
     expect(slashSuggestions("/plugin remove ", slashCommands, {
       pluginLinks: [{ value: "review-tools", description: "/tmp/review-tools" }],
     }).map((item) => item.insert)).toEqual(["/plugin remove review-tools"])

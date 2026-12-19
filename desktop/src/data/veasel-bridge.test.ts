@@ -1631,3 +1631,154 @@ describe('veasel Focus bridge M2 steering, tree, fork, rewind, worktree, subagen
     expect(pr).toMatchObject({ ok: true, value: { ok: true, number: 42 } });
   });
 });
+
+describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
+  it('supports scoped addPluginLink, updatePluginLinkScope, and listPluginAgents', async () => {
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const bridge = createVeaselLibraryBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        const path = input.replace('http://veasel.test', '');
+        const method = init?.method ?? 'GET';
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        calls.push({ method, path, body });
+        if (path === '/v1/plugins/links' && method === 'POST') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'nanlabs-agents',
+              path: '/tmp/nanlabs-agents',
+              skill_count: 2,
+              mcp_server_count: 0,
+              agent_count: 18,
+              scope: { scope: 'group', group_ids: ['client-engineering'] },
+            }),
+          };
+        }
+        if (path === '/v1/plugins/links/nanlabs-agents/scope' && method === 'PATCH') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'nanlabs-agents',
+              path: '/tmp/nanlabs-agents',
+              skill_count: 2,
+              mcp_server_count: 0,
+              agent_count: 18,
+              scope: { scope: 'project', project_ids: ['nanlabs'] },
+            }),
+          };
+        }
+        if (path.startsWith('/v1/plugins/agents') && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              directory: '/ws/nanlabs',
+              agents: [
+                {
+                  id: 'nanlabs-agents/nanlabs-architect',
+                  plugin_name: 'nanlabs-agents',
+                  name: 'nanlabs-architect',
+                  description: 'Architecture specialist',
+                  scope: { scope: 'group', group_ids: ['client-engineering'] },
+                  enabled: true,
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+      }) as FetchLike,
+    });
+
+    const linked = await bridge.addPluginLink('/tmp/nanlabs-agents', true, {
+      scope: 'group',
+      group_ids: ['client-engineering'],
+    });
+    expect(linked.agent_count).toBe(18);
+
+    const patched = await bridge.updatePluginLinkScope?.('nanlabs-agents', {
+      scope: 'project',
+      project_ids: ['nanlabs'],
+    });
+    expect(patched?.scope?.scope).toBe('project');
+
+    const agents = await bridge.listPluginAgents?.('/ws/nanlabs');
+    expect(agents?.agents[0]?.id).toBe('nanlabs-agents/nanlabs-architect');
+
+    expect(calls).toEqual([
+      {
+        method: 'POST',
+        path: '/v1/plugins/links',
+        body: { path: '/tmp/nanlabs-agents', replace: true, scope: 'group', group_ids: ['client-engineering'] },
+      },
+      {
+        method: 'PATCH',
+        path: '/v1/plugins/links/nanlabs-agents/scope',
+        body: { scope: 'project', group_ids: [], project_ids: ['nanlabs'], require_social_enabled: false },
+      },
+      {
+        method: 'GET',
+        path: '/v1/plugins/agents?directory=%2Fws%2Fnanlabs',
+        body: null,
+      },
+    ]);
+  });
+
+  it('forwards pluginAgent, systemPrompt, and skills on createThread when provided', async () => {
+    const requests: Array<{ path: string; body: unknown }> = [];
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        requests.push({
+          path: input.replace('http://veasel.test', ''),
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            id: 's_spec',
+            title: 'Specialist',
+            directory: '/ws',
+            created_at: '2026-12-19T00:00:00Z',
+          }),
+        };
+      }) as FetchLike,
+    });
+
+    await bridge.createThread({
+      cwd: '/ws',
+      projectName: 'nanlabs',
+      provider: 'claude',
+      model: null,
+      permissionMode: 'ask',
+      title: 'Architecture audit',
+      pluginAgent: 'nanlabs-agents/nanlabs-architect',
+    });
+
+    await bridge.createThread({
+      cwd: '/ws',
+      projectName: 'veasel',
+      provider: 'claude',
+      model: null,
+      permissionMode: 'ask',
+      title: 'Preset session',
+      systemPrompt: 'Focus on verification.',
+      skills: ['agent-toolkit-core/triage'],
+    });
+
+    expect(requests[0]?.body).toMatchObject({
+      plugin_agent: 'nanlabs-agents/nanlabs-architect',
+    });
+    expect(requests[0]?.body).not.toHaveProperty('system_prompt');
+    expect(requests[1]?.body).toMatchObject({
+      system_prompt: 'Focus on verification.',
+      skills: ['agent-toolkit-core/triage'],
+    });
+    expect(requests[1]?.body).not.toHaveProperty('plugin_agent');
+  });
+});

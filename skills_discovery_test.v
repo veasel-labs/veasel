@@ -1,5 +1,6 @@
 module main
 
+import encoding.utf8
 import json2
 import os
 import uuid
@@ -417,4 +418,263 @@ fn test_bundled_skill_root_discovers_offline_first_party_skill() {
 	skill := parse_agent_skill('output-handshake', skill_path, content) or { panic(err) }
 	assert skill.name == 'output-handshake'
 	assert bundled_skill_roots_from(['/nonexistent-base']).len == 0
+}
+
+fn test_project_directory_for_skills_empty_never_leaks_cwd() {
+	assert project_directory_for_skills('') == ''
+	assert project_directory_for_skills('   ') == ''
+	assert project_directory_for_skills('/nonexistent-veasel-path-12345') == ''
+	tmp := os.join_path(os.temp_dir(), 'veasel-proj-dir-${uuid.new_v4().str()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+	assert project_directory_for_skills(tmp) == os.real_path(tmp)
+}
+
+fn test_legacy_user_skill_roots_env_disable_and_source_filter() {
+	home := os.join_path(os.temp_dir(), 'veasel-legacy-home-${uuid.new_v4().str()}')
+	project := os.join_path(os.temp_dir(), 'veasel-legacy-proj-${uuid.new_v4().str()}')
+	os.mkdir_all(os.join_path(home, '.agents', 'skills')) or { panic(err) }
+	os.mkdir_all(os.join_path(home, '.claude', 'skills')) or { panic(err) }
+	os.mkdir_all(os.join_path(project, '.agents', 'skills')) or { panic(err) }
+	defer {
+		os.rmdir_all(home) or {}
+		os.rmdir_all(project) or {}
+	}
+	write_standalone_skill(os.join_path(home, '.agents', 'skills'), 'legacy-agents', 'Legacy agents.',
+		'LEGACY AGENTS')
+	write_standalone_skill(os.join_path(home, '.claude', 'skills'), 'legacy-claude', 'Legacy claude.',
+		'LEGACY CLAUDE')
+	write_standalone_skill(os.join_path(project, '.agents', 'skills'), 'proj-skill', 'Project skill.',
+		'PROJECT')
+
+	prior_home := os.getenv('HOME')
+	prior_inc := os.getenv('VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS')
+	prior_src := os.getenv('VEASEL_LEGACY_SKILL_SOURCES')
+	had_inc := 'VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS' in os.environ()
+	had_src := 'VEASEL_LEGACY_SKILL_SOURCES' in os.environ()
+	os.setenv('HOME', home, true)
+	defer {
+		os.setenv('HOME', prior_home, true)
+		if had_inc {
+			os.setenv('VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS', prior_inc, true)
+		} else {
+			os.unsetenv('VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS')
+		}
+		if had_src {
+			os.setenv('VEASEL_LEGACY_SKILL_SOURCES', prior_src, true)
+		} else {
+			os.unsetenv('VEASEL_LEGACY_SKILL_SOURCES')
+		}
+	}
+
+	os.setenv('VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS', 'false', true)
+	disabled := discover_standalone_agent_skills(project)
+	assert !disabled.skills.any(it.name == 'legacy-agents')
+	assert !disabled.skills.any(it.name == 'legacy-claude')
+	assert disabled.skills.any(it.name == 'proj-skill')
+
+	os.setenv('VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS', 'true', true)
+	os.setenv('VEASEL_LEGACY_SKILL_SOURCES', 'claude', true)
+	filtered := discover_standalone_agent_skills(project)
+	assert !filtered.skills.any(it.name == 'legacy-agents')
+	assert filtered.skills.any(it.name == 'legacy-claude')
+	assert filtered.skills.any(it.name == 'proj-skill')
+}
+
+fn test_available_skills_precedence_dedup_and_no_truncation_past_64() {
+	mut big_skills := []PluginSkillSummary{cap: 80}
+	for idx in 0 .. 80 {
+		big_skills << PluginSkillSummary{
+			name:        'bulk-skill-${idx:03}'
+			description: 'Bulk skill ${idx}.'
+			location:    '/plugins/nanlabs-core/skills/bulk-skill-${idx:03}'
+			enabled:     true
+		}
+	}
+	catalog := PluginCatalog{
+		plugins: [
+			PluginCatalogEntry{
+				name:   'agents'
+				origin: 'standalone'
+				skills: [
+					PluginSkillSummary{
+						name:        'shared-skill'
+						description: 'Legacy user copy.'
+						source:      'agents'
+						scope:       'user'
+						enabled:     true
+					},
+					PluginSkillSummary{
+						name:        'unenabled-proj-shadows'
+						description: 'Unenabled project copy must not shadow global.'
+						source:      'agents'
+						scope:       'project'
+						enabled:     true
+					},
+					PluginSkillSummary{
+						name:        'enabled-proj-wins'
+						description: 'Enabled project copy.'
+						source:      'agents'
+						scope:       'project'
+						enabled:     true
+					},
+				]
+			},
+			PluginCatalogEntry{
+				name:   'claude'
+				origin: 'standalone'
+				skills: [
+					PluginSkillSummary{
+						name:        'unenabled-proj-shadows'
+						description: 'Valid user copy survives.'
+						source:      'claude'
+						scope:       'user'
+						enabled:     true
+					},
+				]
+			},
+			PluginCatalogEntry{
+				name:   'global-plugin'
+				scope:  PluginLinkScope{
+					scope: 'global'
+				}
+				skills: [
+					PluginSkillSummary{
+						name:        'shared-skill'
+						description: 'Global plugin copy.'
+						enabled:     true
+					},
+					PluginSkillSummary{
+						name:        'enabled-proj-wins'
+						description: 'Global copy loses to enabled project standalone.'
+						enabled:     true
+					},
+				]
+			},
+			PluginCatalogEntry{
+				name:   'scoped-group-plugin'
+				scope:  PluginLinkScope{
+					scope:     'group'
+					group_ids: ['client-engineering']
+				}
+				skills: [
+					PluginSkillSummary{
+						name:        'shared-skill'
+						description: 'Scoped group plugin wins.'
+						enabled:     true
+					},
+				]
+			},
+			PluginCatalogEntry{
+				name:   'nanlabs-core'
+				scope:  PluginLinkScope{
+					scope:     'group'
+					group_ids: ['client-engineering']
+				}
+				skills: big_skills
+			},
+		]
+	}
+	entries, truncated := available_skill_entries_from_catalog(catalog, {
+		'agents/enabled-proj-wins': true
+	})
+	assert !truncated
+	assert entries.len == 83
+	shared_rows := entries.filter(it.skill_name == 'shared-skill')
+	assert shared_rows.len == 1
+	assert shared_rows[0].plugin_name == 'scoped-group-plugin'
+	proj_rows := entries.filter(it.skill_name == 'enabled-proj-wins')
+	assert proj_rows.len == 1
+	assert proj_rows[0].plugin_name == 'agents'
+	shadow_rows := entries.filter(it.skill_name == 'unenabled-proj-shadows')
+	assert shadow_rows.len == 1
+	assert shadow_rows[0].plugin_name == 'claude'
+}
+
+fn test_find_scoped_session_skill_blocks_out_of_scope_and_social_studio() {
+	root := os.join_path(os.temp_dir(), 'veasel-scoped-skill-${uuid.new_v4().str()}')
+	plugin_dir := os.join_path(root, 'plugins')
+	nanlabs_pkg := os.join_path(root, 'ext', 'nanlabs-core')
+	social_pkg := os.join_path(root, 'ext', social_studio_plugin_name)
+	registry := os.join_path(root, 'plugin-links.json')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	os.mkdir_all(os.join_path(nanlabs_pkg, 'skills', 'audit')) or { panic(err) }
+	os.mkdir_all(os.join_path(social_pkg, 'skills', 'social-studio')) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	os.write_file(os.join_path(nanlabs_pkg, 'plugin.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_manifest_schema + '","name":"nanlabs-core"}') or { panic(err) }
+	os.write_file(os.join_path(nanlabs_pkg, 'skills', 'audit', 'SKILL.md'), '---\nname: audit\ndescription: Audit.\n---\nSecret nanlabs audit') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(social_pkg, 'plugin.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_manifest_schema + '","name":"' + social_studio_plugin_name + '"}') or { panic(err) }
+	os.write_file(os.join_path(social_pkg, 'skills', 'social-studio', 'SKILL.md'), '---\nname: social-studio\ndescription: Social.\n---\nSocial body') or {
+		panic(err)
+	}
+
+	add_plugin_link_with_scope(plugin_dir, registry, nanlabs_pkg, true, PluginLinkScope{
+		scope:     'group'
+		group_ids: ['client-engineering']
+	}, unsafe { nil }) or { panic(err) }
+	add_plugin_link_with_scope(plugin_dir, registry, social_pkg, true, PluginLinkScope{
+		scope: 'social'
+	}, unsafe { nil }) or { panic(err) }
+
+	unassigned := ResolvedDirectoryScope{}
+	if _, _ := find_scoped_session_skill(plugin_dir, registry, unassigned, '', 'nanlabs-core',
+		'audit') {
+		assert false, 'out-of-scope nanlabs skill must be blocked'
+	}
+	if _, _ := find_scoped_session_skill(plugin_dir, registry, unassigned, '', social_studio_plugin_name,
+		'social-studio') {
+		assert false, 'social-studio skill must be blocked on unassigned directory'
+	}
+
+	client_dir := ResolvedDirectoryScope{
+		matched:         true
+		project_id:      'nanlabs-app'
+		group_id:        'client-engineering'
+		public_social:   false
+		private_pattern: true
+	}
+	_, audit_skill := find_scoped_session_skill(plugin_dir, registry, client_dir, '', 'nanlabs-core',
+		'audit') or { panic(err) }
+	assert audit_skill.name == 'audit'
+	if _ := load_scoped_session_skill_context(plugin_dir, registry, client_dir, '', [
+		SessionPluginSkill{
+			plugin_name: social_studio_plugin_name
+			skill_name:  'social-studio'
+		},
+	]) {
+		assert false, 'social-studio must fail closed on private client project'
+	}
+
+	public_dir := ResolvedDirectoryScope{
+		matched:         true
+		project_id:      'oss-app'
+		group_id:        'oss'
+		public_social:   true
+		private_pattern: false
+	}
+	ctx := load_scoped_session_skill_context(plugin_dir, registry, public_dir, '', [
+		SessionPluginSkill{
+			plugin_name: social_studio_plugin_name
+			skill_name:  'social-studio'
+		},
+	]) or { panic(err) }
+	assert ctx.instructions.contains('Social body')
+}
+
+fn test_truncate_available_skill_catalog_description_preserves_utf8_runes() {
+	prefix := 'a'.repeat(15)
+	sample := prefix + '→' + 'é'.repeat(20)
+	truncated := truncate_available_skill_catalog_description(sample, 16)
+	assert utf8.validate_str(truncated)
+	assert truncated == prefix + '→...'
+
+	boundary := prefix + '→→→'
+	truncated2 := truncate_available_skill_catalog_description(boundary, 16)
+	assert utf8.validate_str(truncated2)
+	assert truncated2 == prefix + '→...'
 }

@@ -256,3 +256,111 @@ fn test_imported_mcp_json_overlays_user_and_loses_to_project() {
 	}
 	assert project.args == ['--project']
 }
+
+fn test_scoped_plugin_mcp_and_catalog_isolation() {
+	data_dir := os.join_path(os.temp_dir(), 'veasel-scoped-mcp-${uuid.new_v4().str()}')
+	plugin_dir := os.join_path(data_dir, 'plugins')
+	nanlabs_pkg := os.join_path(data_dir, 'ext', 'nanlabs-integrations')
+	social_pkg := os.join_path(data_dir, 'ext', social_studio_plugin_name)
+	private_ws := os.join_path(data_dir, 'workspaces', 'nanlabs-crm')
+	public_ws := os.join_path(data_dir, 'workspaces', 'oss-site')
+	unassigned_ws := os.join_path(data_dir, 'workspaces', 'scratch')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	os.mkdir_all(nanlabs_pkg) or { panic(err) }
+	os.mkdir_all(social_pkg) or { panic(err) }
+	os.mkdir_all(private_ws) or { panic(err) }
+	os.mkdir_all(public_ws) or { panic(err) }
+	os.mkdir_all(unassigned_ws) or { panic(err) }
+	defer { os.rmdir_all(data_dir) or {} }
+
+	os.write_file(os.join_path(nanlabs_pkg, 'plugin.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_manifest_schema + '","name":"nanlabs-integrations"}') or { panic(err) }
+	os.write_file(os.join_path(nanlabs_pkg, 'mcp.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_mcp_schema + '","mcpServers":{"linear":{"type":"stdio","command":"true"}}}') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(social_pkg, 'plugin.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_manifest_schema + '","name":"' + social_studio_plugin_name + '"}') or { panic(err) }
+	os.write_file(os.join_path(social_pkg, 'mcp.json'), '{"' + plugin_schema_key + '":"' +
+		plugin_mcp_schema + '","mcpServers":{"x":{"type":"stdio","command":"true"}}}') or {
+		panic(err)
+	}
+
+	mut store := open_store(os.join_path(data_dir, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	store.upsert_universal_project(UniversalProject{
+		id:                'nanlabs-crm'
+		name:              'Nanlabs CRM'
+		target:            private_ws
+		public_visibility: 'private'
+		social_enabled:    false
+		group_id:          'client-engineering'
+	}) or { panic(err) }
+	store.upsert_universal_project(UniversalProject{
+		id:                'oss-site'
+		name:              'OSS Site'
+		target:            public_ws
+		public_visibility: 'public'
+		social_enabled:    true
+		group_id:          'oss'
+	}) or { panic(err) }
+
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+	registry := store.plugin_links_path()
+	add_plugin_link_with_scope(plugin_dir, registry, nanlabs_pkg, true, PluginLinkScope{
+		scope:     'group'
+		group_ids: ['client-engineering']
+	}, store) or { panic(err) }
+	add_plugin_link_with_scope(plugin_dir, registry, social_pkg, true, PluginLinkScope{
+		scope: 'social'
+	}, store) or { panic(err) }
+
+	// Unassigned and empty directories exclude both scoped plugins.
+	empty_cat := app.plugin_catalog_for_directory('') or { panic(err) }
+	assert !empty_cat.plugins.any(it.name == 'nanlabs-integrations')
+	assert !empty_cat.plugins.any(it.name == social_studio_plugin_name)
+	unassigned_cat := app.plugin_catalog_for_directory(unassigned_ws) or { panic(err) }
+	assert !unassigned_cat.plugins.any(it.name == 'nanlabs-integrations')
+	assert !unassigned_cat.plugins.any(it.name == social_studio_plugin_name)
+
+	// Private client-engineering project sees nanlabs-integrations, never social-studio.
+	priv_cat := app.plugin_catalog_for_directory(private_ws) or { panic(err) }
+	assert priv_cat.plugins.any(it.name == 'nanlabs-integrations')
+	assert !priv_cat.plugins.any(it.name == social_studio_plugin_name)
+
+	// Public social project sees social-studio, never nanlabs-integrations.
+	pub_cat := app.plugin_catalog_for_directory(public_ws) or { panic(err) }
+	assert !pub_cat.plugins.any(it.name == 'nanlabs-integrations')
+	assert pub_cat.plugins.any(it.name == social_studio_plugin_name)
+
+	// find_session_mcp_server enforces scope identically.
+	if _, _ := app.find_session_mcp_server('nanlabs-integrations', 'linear', public_ws) {
+		assert false, 'nanlabs MCP server must be blocked in public OSS workspace'
+	}
+	if _, _ := app.find_session_mcp_server(social_studio_plugin_name, 'x', private_ws) {
+		assert false, 'social-studio x MCP server must be blocked in private workspace'
+	}
+	if _, _ := app.find_session_mcp_server(social_studio_plugin_name, 'x', '') {
+		assert false, 'social-studio x MCP server must be blocked in empty directory'
+	}
+	_, lin := app.find_session_mcp_server('nanlabs-integrations', 'linear', private_ws) or {
+		panic(err)
+	}
+	assert lin.name == 'linear'
+	_, x_srv := app.find_session_mcp_server(social_studio_plugin_name, 'x', public_ws) or {
+		panic(err)
+	}
+	assert x_srv.name == 'x'
+
+	// Mixed-case / uppercase plugin names must not bypass check_plugin_scope_for_directory.
+	if _ := app.check_plugin_scope_for_directory('Agent-Toolkit-Social-Studio', private_ws) {
+		assert false, 'mixed-case social-studio must be rejected on private project'
+	}
+	if _ := app.check_plugin_scope_for_directory('Nanlabs-Integrations', public_ws) {
+		assert false, 'mixed-case scoped plugin must be rejected out of scope'
+	}
+	app.check_plugin_scope_for_directory('Nanlabs-Integrations', private_ws) or {
+		panic('mixed-case scoped plugin should pass inside matching scope: ${err}')
+	}
+}

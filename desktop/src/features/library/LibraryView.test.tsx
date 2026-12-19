@@ -119,6 +119,13 @@ function makeBridge(overrides: Partial<VeaselLibraryBridge> = {}): VeaselLibrary
       skill_count: 1,
       mcp_server_count: 0,
     }),
+    updatePluginLinkScope: vi.fn().mockResolvedValue({
+      name: 'veasel-essentials',
+      path: '/opt/veasel/bundled/veasel-essentials',
+      skill_count: 3,
+      mcp_server_count: 1,
+      scope: { scope: 'group', group_ids: ['client-engineering'] },
+    }),
     removePluginLink: vi.fn().mockResolvedValue({ removed: 'veasel-essentials' }),
     ...overrides,
   };
@@ -319,5 +326,172 @@ describe('LibraryView', () => {
     expect(activeNameEl.closest('div')).toContainElement(activeVersionEl);
     expect(activeNameEl.closest('div')).not.toContainElement(activeDescEl);
     expect(activeDescEl.tagName).toBe('P');
+  });
+
+  it('renders scope badges, agent counts, plugin agents in Inspect components, scoped linking, and Edit scope modal', async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge({
+      listPluginLinks: vi.fn().mockResolvedValue({
+        links: [
+          {
+            name: 'nanlabs-agents',
+            path: '/opt/nanlabs/plugins/nanlabs-agents',
+            version: '1.0.0',
+            description: 'Nanlabs specialist agents.',
+            display_name: 'Nanlabs Agents',
+            skill_count: 2,
+            mcp_server_count: 0,
+            agent_count: 18,
+            scope: { scope: 'group', group_ids: ['client-engineering'] },
+          },
+          {
+            name: 'agent-toolkit-social-studio',
+            path: '/opt/veasel/plugins/agent-toolkit-social-studio',
+            version: '1.2.0',
+            description: 'Social studio skills and x MCP.',
+            display_name: 'Social Studio',
+            skill_count: 3,
+            mcp_server_count: 1,
+            agent_count: 1,
+            scope: { scope: 'social', require_social_enabled: true },
+          },
+        ],
+        diagnostics: [],
+      }),
+      listPlugins: vi.fn().mockResolvedValue({
+        plugins: [
+          {
+            name: 'nanlabs-agents',
+            version: '1.0.0',
+            description: 'Nanlabs specialist agents.',
+            origin: 'link',
+            scope: { scope: 'group', group_ids: ['client-engineering'] },
+            skills: [{ name: 'nanlabs-review', description: 'Code review checklist.' }],
+            mcp_servers: [],
+            agents: [
+              {
+                name: 'nanlabs-architect',
+                description: 'Systems architecture specialist',
+                kind: 'specialist',
+              },
+            ],
+            diagnostics: [],
+          },
+        ],
+        diagnostics: [],
+      }),
+    });
+
+    renderLibrary(bridge);
+
+    const linksTable = await screen.findByRole('table', {
+      name: 'Symlinked Agent Plugin packages registered with Veasel',
+    });
+    const nanlabsRow = within(linksTable).getAllByRole('row')[1]!;
+    expect(within(nanlabsRow).getByText('Group: client-engineering')).toBeInTheDocument();
+    expect(within(nanlabsRow).getByText('2 skills · 0 MCP · 18 agents')).toBeInTheDocument();
+
+    const socialRow = within(linksTable).getAllByRole('row')[2]!;
+    expect(within(socialRow).getByText('Social only')).toBeInTheDocument();
+    expect(within(socialRow).getByText('3 skills · 1 MCP · 1 agent')).toBeInTheDocument();
+
+    const activeTable = await screen.findByRole('table', {
+      name: 'Discovered plugins and standalone skills exposed to sessions',
+    });
+    const activeRow = within(activeTable).getAllByRole('row')[1]!;
+    expect(within(activeRow).getByText('Group: client-engineering')).toBeInTheDocument();
+    expect(within(activeRow).getByText('1 skill · 0 MCP · 1 agent')).toBeInTheDocument();
+    await user.click(within(activeRow).getByText('Inspect components'));
+    expect(within(activeRow).getByText('nanlabs-architect')).toBeInTheDocument();
+    expect(within(activeRow).getByText(/Systems architecture specialist/)).toBeInTheDocument();
+
+    // Edit scope modal
+    await user.click(within(nanlabsRow).getByRole('button', { name: 'Edit scope' }));
+    const editDialog = screen.getByRole('dialog', { name: 'Edit scope for nanlabs-agents' });
+    await user.selectOptions(within(editDialog).getByLabelText('Scope'), 'project');
+    await user.type(within(editDialog).getByLabelText('Project IDs'), 'nanlabs, client-alpha');
+    await user.click(within(editDialog).getByRole('button', { name: 'Save scope' }));
+
+    await waitFor(() => {
+      expect(bridge.updatePluginLinkScope).toHaveBeenCalledWith('nanlabs-agents', {
+        scope: 'project',
+        group_ids: [],
+        project_ids: ['nanlabs', 'client-alpha'],
+        require_social_enabled: false,
+      });
+    });
+
+    // Scoped addPluginLink
+    await user.click(screen.getByRole('button', { name: 'Link local plugin' }));
+    const linkDialog = screen.getByRole('dialog', { name: 'Link a local Agent Plugin' });
+    await user.type(within(linkDialog).getByLabelText('Absolute package path'), '/tmp/nanlabs-forge');
+    await user.selectOptions(within(linkDialog).getByLabelText('Scope'), 'group');
+    await user.type(within(linkDialog).getByLabelText('Group IDs'), 'client-engineering');
+    await user.click(within(linkDialog).getByRole('button', { name: 'Link package' }));
+
+    await waitFor(() => {
+      expect(bridge.addPluginLink).toHaveBeenCalledWith('/tmp/nanlabs-forge', false, {
+        scope: 'group',
+        group_ids: ['client-engineering'],
+        project_ids: [],
+        require_social_enabled: false,
+      });
+    });
+  });
+
+  it('clears stale group_ids and project_ids when switching scopes in Edit scope modal', async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge({
+      listPluginLinks: vi.fn().mockResolvedValue({
+        links: [
+          {
+            name: 'nanlabs-agents',
+            path: '/opt/nanlabs/plugins/nanlabs-agents',
+            version: '1.0.0',
+            description: 'Nanlabs specialist agents.',
+            display_name: 'Nanlabs Agents',
+            skill_count: 2,
+            mcp_server_count: 0,
+            agent_count: 18,
+            scope: { scope: 'group', group_ids: ['client-engineering'] },
+          },
+        ],
+        diagnostics: [],
+      }),
+    });
+
+    renderLibrary(bridge);
+
+    const linksTable = await screen.findByRole('table', {
+      name: 'Symlinked Agent Plugin packages registered with Veasel',
+    });
+    const row = within(linksTable).getAllByRole('row')[1]!;
+    await user.click(within(row).getByRole('button', { name: 'Edit scope' }));
+
+    const editDialog = screen.getByRole('dialog', { name: 'Edit scope for nanlabs-agents' });
+    const scopeSelect = within(editDialog).getByLabelText('Scope');
+
+    // Switch group -> project -> social and ensure stale group_ids are cleared.
+    await user.selectOptions(scopeSelect, 'project');
+    await user.type(within(editDialog).getByLabelText('Project IDs'), 'nanlabs');
+    await user.selectOptions(scopeSelect, 'group');
+    expect(within(editDialog).getByLabelText('Group IDs')).toHaveValue('');
+    await user.type(within(editDialog).getByLabelText('Group IDs'), 'temp-group');
+    await user.selectOptions(scopeSelect, 'project');
+    await user.selectOptions(scopeSelect, 'social');
+
+    expect(within(editDialog).getByLabelText('Group IDs')).toHaveValue('');
+    expect(within(editDialog).getByLabelText('Project IDs')).toHaveValue('');
+
+    await user.click(within(editDialog).getByRole('button', { name: 'Save scope' }));
+
+    await waitFor(() => {
+      expect(bridge.updatePluginLinkScope).toHaveBeenCalledWith('nanlabs-agents', {
+        scope: 'social',
+        group_ids: [],
+        project_ids: [],
+        require_social_enabled: true,
+      });
+    });
   });
 });

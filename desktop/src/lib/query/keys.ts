@@ -144,7 +144,7 @@ export const qk = {
   report: (kind: ReportKind) => [kind, 'report'] as const,
 
   catalog: {
-    agents: () => ['agents', 'list'] as const,
+    agents: (directory = '') => ['agents', 'list', directory] as const,
     librarySkills: (directory = '') => ['skills', 'discovered', directory] as const,
     discoveredSkills: (directory = '') => ['skills', 'discovered', directory] as const,
     pluginLibrary: () => ['plugins', 'library'] as const,

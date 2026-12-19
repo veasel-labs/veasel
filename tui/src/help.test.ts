@@ -70,6 +70,8 @@ describe("TUI quick help", () => {
     expect(help).toContain("VEASEL_TUI_REDUCED_MOTION")
     expect(help).toContain("you / assistant / system / tool")
     expect(help).toContain("/plugins · /plugin add · /plugin remove")
+    expect(help).toContain("--scope global|group|project|social")
+    expect(help).toContain("/plugin scope")
     expect(help).toContain("/library · /library list · /library install <id> · /library remove <id>")
     expect(help).toContain("/mcp add")
     expect(help).toContain("/mcp remove · /mcp enable · /mcp disable")

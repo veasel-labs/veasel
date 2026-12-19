@@ -82,7 +82,27 @@ vi.mock('../../data/backend', () => ({
           },
         ],
       }),
-      agents: async () => ({ ok: true, agents: [] }),
+      agents: async (directory?: string) => ({
+        ok: true,
+        agents: [
+          {
+            id: 'agent-toolkit-agents/architect',
+            name: 'architect',
+            plugin_name: 'agent-toolkit-agents',
+            description: 'System architect',
+          },
+          ...(directory === '/ws'
+            ? [
+                {
+                  id: 'nanlabs-agents/nanlabs-architect',
+                  name: 'nanlabs-architect',
+                  plugin_name: 'nanlabs-agents',
+                  description: 'Client engineering architect',
+                },
+              ]
+            : []),
+        ],
+      }),
       pluginLibrary: async () => ({ name: 'veasel', entries: [] }),
       discoveredSkills: async () => ({ skills: [], diagnostics: [], roots: [] }),
       configuredMcpServers: async () => ({ scope: 'user', servers: [] }),
@@ -296,6 +316,38 @@ describe('PeopleView', () => {
           custom_command: '/usr/bin/my-agent --mode fast',
           preferred_model: 'claude sonnet custom',
           system_prompt: 'First instruction\nSecond instruction',
+        }),
+        { confirm_bypass: false },
+      );
+    });
+  });
+
+  it('lists real scoped plugin agents in Agent definition and saves definition_id', async () => {
+    const user = userEvent.setup();
+    renderPeople();
+
+    await screen.findAllByText('Creative Director');
+    await user.click(screen.getByRole('button', { name: 'Create Person' }));
+
+    const agentSelect = await screen.findByLabelText('Agent definition');
+    expect(within(agentSelect).getByRole('option', { name: 'architect (agent-toolkit-agents)' })).toBeInTheDocument();
+    expect(within(agentSelect).getByRole('option', { name: 'nanlabs-architect (nanlabs-agents)' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nanlabs Architect' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'nan-arch' } });
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'architect' } });
+    fireEvent.change(screen.getByLabelText('Goal'), { target: { value: 'Review client architecture' } });
+    await user.selectOptions(agentSelect, 'nanlabs-agents/nanlabs-architect');
+
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Create Person' }));
+
+    await waitFor(() => {
+      expect(peopleState.createPerson).toHaveBeenCalledWith(
+        '/ws',
+        expect.objectContaining({
+          id: 'nan-arch',
+          definition_id: 'nanlabs-agents/nanlabs-architect',
         }),
         { confirm_bypass: false },
       );

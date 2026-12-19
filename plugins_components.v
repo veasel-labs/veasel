@@ -6,6 +6,7 @@ import sync
 
 const plugin_component_kind_skill = 'skill'
 const plugin_component_kind_mcp = 'mcp'
+const plugin_component_kind_agent = 'agent'
 const max_plugin_component_plugins = 128
 
 struct PersistedPluginComponents {
@@ -17,6 +18,7 @@ struct PersistedPluginComponentSet {
 mut:
 	skills      map[string]bool
 	mcp_servers map[string]bool @[json: 'mcp_servers']
+	agents      map[string]bool @[omitempty]
 }
 
 pub struct PluginComponentView {
@@ -77,9 +79,16 @@ fn new_plugin_component_state(path string) &PluginComponentState {
 					servers[server_name] = enabled
 				}
 			}
+			mut agents := map[string]bool{}
+			for agent_name, enabled in set.agents {
+				if is_valid_plugin_component_entry_name(agent_name) {
+					agents[agent_name] = enabled
+				}
+			}
 			plugins[plugin_name] = PersistedPluginComponentSet{
 				skills:      skills
 				mcp_servers: servers
+				agents:      agents
 			}
 		}
 		state.settings.plugins = plugins
@@ -132,6 +141,11 @@ fn (mut state PluginComponentState) is_enabled(plugin string, kind string, name 
 				return set.mcp_servers[name]
 			}
 		}
+		plugin_component_kind_agent {
+			if name in set.agents {
+				return set.agents[name]
+			}
+		}
 		else {}
 	}
 	return true
@@ -161,6 +175,14 @@ fn (mut state PluginComponentState) view() PluginComponentCatalog {
 				enabled: set.mcp_servers[server_name]
 			}
 		}
+		for agent_name in set.agents.keys().sorted() {
+			components << PluginComponentView{
+				plugin:  plugin_name
+				kind:    plugin_component_kind_agent
+				name:    agent_name
+				enabled: set.agents[agent_name]
+			}
+		}
 	}
 	return PluginComponentCatalog{
 		path:       state.path
@@ -176,8 +198,9 @@ fn (mut state PluginComponentState) set_enabled(input PluginComponentToggleInput
 	if !is_valid_plugin_component_plugin_name(input.plugin) {
 		return error('plugin name is invalid')
 	}
-	if input.kind !in [plugin_component_kind_skill, plugin_component_kind_mcp] {
-		return error('kind must be skill or mcp')
+	if input.kind !in [plugin_component_kind_skill, plugin_component_kind_mcp,
+		plugin_component_kind_agent] {
+		return error('kind must be skill, mcp, or agent')
 	}
 	if !is_valid_plugin_component_entry_name(input.name) {
 		return error('component name is invalid')
@@ -187,6 +210,7 @@ fn (mut state PluginComponentState) set_enabled(input PluginComponentToggleInput
 		PersistedPluginComponentSet{
 			skills:      map[string]bool{}
 			mcp_servers: map[string]bool{}
+			agents:      map[string]bool{}
 		}
 	}
 	if plugins.len >= max_plugin_component_plugins && input.plugin !in plugins {
@@ -211,9 +235,18 @@ fn (mut state PluginComponentState) set_enabled(input PluginComponentToggleInput
 			}
 			set.mcp_servers = servers
 		}
+		plugin_component_kind_agent {
+			mut agents := set.agents.clone()
+			if input.enabled {
+				agents.delete(input.name)
+			} else {
+				agents[input.name] = false
+			}
+			set.agents = agents
+		}
 		else {}
 	}
-	if set.skills.len == 0 && set.mcp_servers.len == 0 {
+	if set.skills.len == 0 && set.mcp_servers.len == 0 && set.agents.len == 0 {
 		plugins.delete(input.plugin)
 	} else {
 		plugins[input.plugin] = set
@@ -297,15 +330,30 @@ fn apply_plugin_component_state(catalog PluginCatalog, mut state PluginComponent
 				enabled:      state.is_enabled(plugin.name, plugin_component_kind_mcp, server.name)
 			}
 		}
+		mut agents := []PluginAgentSummary{cap: plugin.agents.len}
+		for agent in plugin.agents {
+			agents << PluginAgentSummary{
+				name:        agent.name
+				description: agent.description
+				kind:        agent.kind
+				tools:       agent.tools
+				skills:      agent.skills
+				model_tier:  agent.model_tier
+				effort:      agent.effort
+				enabled:     state.is_enabled(plugin.name, plugin_component_kind_agent, agent.name)
+			}
+		}
 		plugins << PluginCatalogEntry{
 			name:             plugin.name
 			version:          plugin.version
 			description:      plugin.description
 			skills:           skills
 			mcp_servers:      mcp_servers
+			agents:           agents
 			diagnostics:      plugin.diagnostics
 			veasel_extension: plugin.veasel_extension
 			origin:           plugin.origin
+			scope:            plugin.scope
 		}
 	}
 	return PluginCatalog{

@@ -272,6 +272,9 @@ export interface FocusCreateThreadInput {
   model: string | null;
   permissionMode: FocusPermissionMode;
   title?: string;
+  pluginAgent?: string;
+  systemPrompt?: string;
+  skills?: string[];
 }
 
 export interface FocusThreadPatch {

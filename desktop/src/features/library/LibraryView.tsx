@@ -3,6 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useBackend } from '../../data/backend';
 import {
   createVeaselLibraryBridge,
+  type PluginLinkScope,
+  type PluginLinkScopeInput,
+  type PluginScopeKind,
   type VeaselLibraryBridge,
   type VeaselLibraryEntry,
   type VeaselPluginCatalogEntry,
@@ -23,6 +26,7 @@ import {
   Mono,
   PageHeader,
   Panel,
+  Select,
   Stack,
   StatusBadge,
   Table,
@@ -95,6 +99,98 @@ function provenanceBadge(entry: VeaselLibraryEntry): { tone: Tone; label: string
   return { tone: 'info', label: 'Approved' };
 }
 
+function parseScopeIds(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const clean = part.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizeScopeKind(raw?: string): PluginScopeKind {
+  if (raw === 'group' || raw === 'project' || raw === 'social') return raw;
+  return 'global';
+}
+
+function scopeBadge(scope?: PluginLinkScope): { tone: Tone; label: string } {
+  if (
+    !scope ||
+    (!scope.scope && !scope.require_social_enabled && !scope.group_ids?.length && !scope.project_ids?.length)
+  ) {
+    return { tone: 'idle', label: 'Global' };
+  }
+  if (
+    scope.scope === 'social' ||
+    (scope.require_social_enabled && scope.scope !== 'group' && scope.scope !== 'project')
+  ) {
+    const parts: string[] = [];
+    if (scope.group_ids?.length) parts.push(`group ${scope.group_ids.join(', ')}`);
+    if (scope.project_ids?.length) parts.push(`project ${scope.project_ids.join(', ')}`);
+    return { tone: 'warn', label: parts.length > 0 ? `Social only (${parts.join('; ')})` : 'Social only' };
+  }
+  if (scope.scope === 'group') {
+    const groups = scope.group_ids?.join(', ') ?? '';
+    return { tone: 'info', label: groups ? `Group: ${groups}` : 'Group' };
+  }
+  if (scope.scope === 'project') {
+    const projects = scope.project_ids?.join(', ') ?? '';
+    return { tone: 'info', label: projects ? `Project: ${projects}` : 'Project' };
+  }
+  if (scope.scope === 'global') {
+    return { tone: 'idle', label: 'Global' };
+  }
+  return { tone: 'idle', label: scope.scope };
+}
+
+function buildScopePayload(
+  scope: PluginScopeKind,
+  groupIdsRaw: string,
+  projectIdsRaw: string,
+  requireSocial: boolean,
+): PluginLinkScopeInput {
+  if (scope === 'global') {
+    return { scope: 'global', group_ids: [], project_ids: [], require_social_enabled: false };
+  }
+  const groupIds = parseScopeIds(groupIdsRaw);
+  const projectIds = parseScopeIds(projectIdsRaw);
+  if (scope === 'social') {
+    return {
+      scope: 'social',
+      group_ids: groupIds,
+      project_ids: projectIds,
+      require_social_enabled: true,
+    };
+  }
+  if (scope === 'group') {
+    return {
+      scope: 'group',
+      group_ids: groupIds,
+      project_ids: [],
+      require_social_enabled: requireSocial,
+    };
+  }
+  return {
+    scope: 'project',
+    group_ids: [],
+    project_ids: projectIds,
+    require_social_enabled: requireSocial,
+  };
+}
+
+function validateScopeForm(scope: PluginScopeKind, payload: PluginLinkScopeInput): string | null {
+  if (scope === 'group' && (payload.group_ids?.length ?? 0) === 0) {
+    return 'Enter at least one group ID for group scope.';
+  }
+  if (scope === 'project' && (payload.project_ids?.length ?? 0) === 0) {
+    return 'Enter at least one project ID for project scope.';
+  }
+  return null;
+}
+
 function PluginSummaryCell({ name, version, description }: { name: string; version?: string; description?: string }) {
   return (
     <div className={styles.pluginCell}>
@@ -143,10 +239,23 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [linkPath, setLinkPath] = useState('');
   const [linkReplace, setLinkReplace] = useState(false);
+  const [linkScope, setLinkScope] = useState<PluginScopeKind>('global');
+  const [linkGroupIds, setLinkGroupIds] = useState('');
+  const [linkProjectIds, setLinkProjectIds] = useState('');
+  const [linkRequireSocial, setLinkRequireSocial] = useState(false);
+  const [linkFormError, setLinkFormError] = useState<string | null>(null);
+
+  const [editScopeLink, setEditScopeLink] = useState<VeaselPluginLink | null>(null);
+  const [editScope, setEditScope] = useState<PluginScopeKind>('global');
+  const [editGroupIds, setEditGroupIds] = useState('');
+  const [editProjectIds, setEditProjectIds] = useState('');
+  const [editRequireSocial, setEditRequireSocial] = useState(false);
+  const [editScopeError, setEditScopeError] = useState<string | null>(null);
 
   const installReceipt = useActionReceipt('Library plugin installed');
   const removeReceipt = useActionReceipt('Plugin link removed');
   const linkReceipt = useActionReceipt('Local plugin linked');
+  const scopeReceipt = useActionReceipt('Plugin scope updated');
 
   const libraryQuery = useQuery({
     queryKey: ['veasel', 'plugins', 'library'],
@@ -183,6 +292,8 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
       queryClient.invalidateQueries({ queryKey: ['veasel', 'plugins', 'library'] }),
       queryClient.invalidateQueries({ queryKey: ['veasel', 'plugins', 'links'] }),
       queryClient.invalidateQueries({ queryKey: ['veasel', 'plugins', 'active'] }),
+      queryClient.invalidateQueries({ queryKey: ['agents'] }),
+      queryClient.invalidateQueries({ queryKey: ['skills'] }),
     ]);
 
   const installMutation = useMutation({
@@ -225,9 +336,15 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
   });
 
   const addLinkMutation = useMutation({
-    mutationFn: ({ path, replace }: { path: string; replace: boolean }) => {
+    mutationFn: ({ path, replace, scope }: { path: string; replace: boolean; scope?: PluginLinkScopeInput }) => {
       if (!bridge) throw new Error('Veasel backend is not connected.');
-      return bridge.addPluginLink(path, replace);
+      const isDefaultGlobal =
+        !scope ||
+        ((!scope.scope || scope.scope === 'global') &&
+          (scope.group_ids?.length ?? 0) === 0 &&
+          (scope.project_ids?.length ?? 0) === 0 &&
+          !scope.require_social_enabled);
+      return isDefaultGlobal ? bridge.addPluginLink(path, replace) : bridge.addPluginLink(path, replace, scope);
     },
     onSuccess: async (link) => {
       await invalidatePluginQueries();
@@ -235,9 +352,32 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
       setLinkDialogOpen(false);
       setLinkPath('');
       setLinkReplace(false);
+      setLinkScope('global');
+      setLinkGroupIds('');
+      setLinkProjectIds('');
+      setLinkRequireSocial(false);
+      setLinkFormError(null);
     },
     onError: (error) => {
       linkReceipt.onError?.(error);
+    },
+  });
+
+  const updateScopeMutation = useMutation({
+    mutationFn: ({ name, scope }: { name: string; scope: PluginLinkScopeInput }) => {
+      if (!bridge?.updatePluginLinkScope) {
+        throw new Error('Scope editing is not supported by this bridge.');
+      }
+      return bridge.updatePluginLinkScope(name, scope);
+    },
+    onSuccess: async (link) => {
+      await invalidatePluginQueries();
+      scopeReceipt.onSuccess?.({ message: `${link.display_name || link.name}: ${scopeBadge(link.scope).label}` });
+      setEditScopeLink(null);
+      setEditScopeError(null);
+    },
+    onError: (error) => {
+      scopeReceipt.onError?.(error);
     },
   });
 
@@ -301,6 +441,17 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
     setReviewEntry({ entry, update });
   };
 
+  const openEditScope = (link: VeaselPluginLink) => {
+    updateScopeMutation.reset();
+    setEditScopeError(null);
+    const kind = normalizeScopeKind(link.scope?.scope);
+    setEditScopeLink(link);
+    setEditScope(kind);
+    setEditGroupIds((link.scope?.group_ids ?? []).join(', '));
+    setEditProjectIds((link.scope?.project_ids ?? []).join(', '));
+    setEditRequireSocial(Boolean(link.scope?.require_social_enabled || kind === 'social'));
+  };
+
   const refreshAll = () => {
     void libraryQuery.refetch();
     void linksQuery.refetch();
@@ -330,6 +481,11 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
               variant="secondary"
               onClick={() => {
                 addLinkMutation.reset();
+                setLinkFormError(null);
+                setLinkScope('global');
+                setLinkGroupIds('');
+                setLinkProjectIds('');
+                setLinkRequireSocial(false);
                 setLinkDialogOpen(true);
               }}
             >
@@ -461,7 +617,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                       <p className={styles.description}>{description}</p>
                     ) : (
                       <p className={styles.descriptionMuted}>
-                        Catalog metadata only — manifest description is read from plugin.json once installed or linked.
+                        Catalog metadata only: manifest description is read from plugin.json once installed or linked.
                       </p>
                     )}
 
@@ -491,7 +647,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                           ? [
                               {
                                 label: 'Components',
-                                value: `${link.skill_count} ${link.skill_count === 1 ? 'skill' : 'skills'} · ${link.mcp_server_count} MCP ${link.mcp_server_count === 1 ? 'server' : 'servers'}`,
+                                value: `${link.skill_count} ${link.skill_count === 1 ? 'skill' : 'skills'} · ${link.mcp_server_count} MCP ${link.mcp_server_count === 1 ? 'server' : 'servers'}${(link.agent_count ?? 0) > 0 ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}` : ''}`,
                               },
                             ]
                           : []),
@@ -591,36 +747,50 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                       </tr>
                     </thead>
                     <tbody>
-                      {linksQuery.data.links.map((link) => (
-                        <tr key={link.name}>
-                          <th scope="row" className={styles.tableCellTop}>
-                            <PluginSummaryCell
-                              name={link.display_name || link.name}
-                              version={link.version}
-                              description={link.description}
-                            />
-                          </th>
-                          <td className={styles.tableCellTop}>
-                            {link.skill_count} {link.skill_count === 1 ? 'skill' : 'skills'} · {link.mcp_server_count}{' '}
-                            MCP
-                          </td>
-                          <td className={`${styles.tableCellTop} ${styles.packagePathCell}`}>
-                            <Mono className={styles.packagePath}>{link.path}</Mono>
-                          </td>
-                          <td className={`${styles.tableCellTop} ${styles.actionCell}`}>
-                            <ConfirmAction
-                              label="Unlink"
-                              size="sm"
-                              variant="danger"
-                              title={`Unlink ${link.name}?`}
-                              description="Removes the managed symlink from the plugin directory. The source folder on disk and any PLUGIN_DATA remain untouched."
-                              confirmLabel="Unlink plugin"
-                              busy={removeLinkMutation.isPending && removeLinkMutation.variables === link.name}
-                              onConfirm={() => removeLinkMutation.mutate(link.name)}
-                            />
-                          </td>
-                        </tr>
-                      ))}
+                      {linksQuery.data.links.map((link) => {
+                        const badge = scopeBadge(link.scope);
+                        return (
+                          <tr key={link.name}>
+                            <th scope="row" className={styles.tableCellTop}>
+                              <PluginSummaryCell
+                                name={link.display_name || link.name}
+                                version={link.version}
+                                description={link.description}
+                              />
+                              <div className={styles.badges}>
+                                <StatusBadge tone={badge.tone} label={badge.label} />
+                              </div>
+                            </th>
+                            <td className={styles.tableCellTop}>
+                              {link.skill_count} {link.skill_count === 1 ? 'skill' : 'skills'} · {link.mcp_server_count}{' '}
+                              MCP
+                              {(link.agent_count ?? 0) > 0
+                                ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}`
+                                : ''}
+                            </td>
+                            <td className={`${styles.tableCellTop} ${styles.packagePathCell}`}>
+                              <Mono className={styles.packagePath}>{link.path}</Mono>
+                            </td>
+                            <td className={`${styles.tableCellTop} ${styles.actionCell}`}>
+                              <ButtonRow>
+                                <Button size="sm" variant="secondary" onClick={() => openEditScope(link)}>
+                                  Edit scope
+                                </Button>
+                                <ConfirmAction
+                                  label="Unlink"
+                                  size="sm"
+                                  variant="danger"
+                                  title={`Unlink ${link.name}?`}
+                                  description="Removes the managed symlink from the plugin directory. The source folder on disk and any PLUGIN_DATA remain untouched."
+                                  confirmLabel="Unlink plugin"
+                                  busy={removeLinkMutation.isPending && removeLinkMutation.variables === link.name}
+                                  onConfirm={() => removeLinkMutation.mutate(link.name)}
+                                />
+                              </ButtonRow>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </Table>
                 )}
@@ -683,44 +853,61 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                       </tr>
                     </thead>
                     <tbody>
-                      {pluginsQuery.data.plugins.map((plugin) => (
-                        <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
-                          <th scope="row" className={styles.tableCellTop}>
-                            <PluginSummaryCell
-                              name={plugin.veasel_extension?.display_name || plugin.name}
-                              version={plugin.version}
-                              description={plugin.description}
-                            />
-                          </th>
-                          <td className={styles.tableCellTop}>
-                            <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
-                          </td>
-                          <td className={styles.tableCellTop}>
-                            <span>
-                              {plugin.skills.length} {plugin.skills.length === 1 ? 'skill' : 'skills'} ·{' '}
-                              {plugin.mcp_servers.length} MCP
-                            </span>
-                            {plugin.skills.length > 0 || plugin.mcp_servers.length > 0 ? (
-                              <details className={styles.componentDetails}>
-                                <summary>Inspect components</summary>
-                                <ul>
-                                  {plugin.skills.map((skill) => (
-                                    <li key={`skill:${skill.name}`}>
-                                      skill <Mono>{skill.name}</Mono>
-                                      {skill.description ? ` — ${skill.description}` : ''}
-                                    </li>
-                                  ))}
-                                  {plugin.mcp_servers.map((mcp) => (
-                                    <li key={`mcp:${mcp.name}`}>
-                                      mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
-                                    </li>
-                                  ))}
-                                </ul>
-                              </details>
-                            ) : null}
-                          </td>
-                        </tr>
-                      ))}
+                      {pluginsQuery.data.plugins.map((plugin) => {
+                        const agents = plugin.agents ?? [];
+                        const activeBadge = plugin.scope ? scopeBadge(plugin.scope) : null;
+                        return (
+                          <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
+                            <th scope="row" className={styles.tableCellTop}>
+                              <PluginSummaryCell
+                                name={plugin.veasel_extension?.display_name || plugin.name}
+                                version={plugin.version}
+                                description={plugin.description}
+                              />
+                            </th>
+                            <td className={styles.tableCellTop}>
+                              <div className={styles.badges}>
+                                <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
+                                {activeBadge ? <StatusBadge tone={activeBadge.tone} label={activeBadge.label} /> : null}
+                              </div>
+                            </td>
+                            <td className={styles.tableCellTop}>
+                              <span>
+                                {plugin.skills.length} {plugin.skills.length === 1 ? 'skill' : 'skills'} ·{' '}
+                                {plugin.mcp_servers.length} MCP
+                                {agents.length > 0
+                                  ? ` · ${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
+                                  : ''}
+                              </span>
+                              {plugin.skills.length > 0 || plugin.mcp_servers.length > 0 || agents.length > 0 ? (
+                                <details className={styles.componentDetails}>
+                                  <summary>Inspect components</summary>
+                                  <ul>
+                                    {plugin.skills.map((skill) => (
+                                      <li key={`skill:${skill.name}`}>
+                                        skill <Mono>{skill.name}</Mono>
+                                        {skill.description ? `: ${skill.description}` : ''}
+                                      </li>
+                                    ))}
+                                    {plugin.mcp_servers.map((mcp) => (
+                                      <li key={`mcp:${mcp.name}`}>
+                                        mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
+                                      </li>
+                                    ))}
+                                    {agents.map((agent) => (
+                                      <li key={`agent:${agent.name}`}>
+                                        agent <Mono>{agent.name}</Mono>
+                                        {agent.kind ? ` [${agent.kind}]` : ''}
+                                        {agent.description ? `: ${agent.description}` : ''}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </details>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </Table>
                 )}
@@ -841,6 +1028,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
         onClose={() => {
           if (addLinkMutation.isPending) return;
           setLinkDialogOpen(false);
+          setLinkFormError(null);
           addLinkMutation.reset();
         }}
         title="Link a local Agent Plugin"
@@ -855,7 +1043,20 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
               disabled={!linkPath.trim() || addLinkMutation.isPending}
               busy={addLinkMutation.isPending}
               busyLabel="Linking…"
-              onClick={() => addLinkMutation.mutate({ path: linkPath.trim(), replace: linkReplace })}
+              onClick={() => {
+                setLinkFormError(null);
+                if (linkScope === 'global' && !linkRequireSocial) {
+                  addLinkMutation.mutate({ path: linkPath.trim(), replace: linkReplace });
+                  return;
+                }
+                const payload = buildScopePayload(linkScope, linkGroupIds, linkProjectIds, linkRequireSocial);
+                const validationError = validateScopeForm(linkScope, payload);
+                if (validationError) {
+                  setLinkFormError(validationError);
+                  return;
+                }
+                addLinkMutation.mutate({ path: linkPath.trim(), replace: linkReplace, scope: payload });
+              }}
             >
               Link package
             </Button>
@@ -878,10 +1079,209 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
           <input type="checkbox" checked={linkReplace} onChange={(event) => setLinkReplace(event.target.checked)} />
           <span>Replace an existing managed link with the same plugin name.</span>
         </label>
+        <Field label="Scope" hint="Controls which sessions and projects can discover this plugin.">
+          {(control) => (
+            <Select
+              {...control}
+              value={linkScope}
+              onChange={(event) => {
+                const next = normalizeScopeKind(event.target.value);
+                setLinkScope(next);
+                setLinkFormError(null);
+                if (next === 'global') {
+                  setLinkGroupIds('');
+                  setLinkProjectIds('');
+                  setLinkRequireSocial(false);
+                } else if (next === 'group') {
+                  setLinkProjectIds('');
+                  if (linkScope === 'social') setLinkRequireSocial(false);
+                } else if (next === 'project') {
+                  setLinkGroupIds('');
+                  if (linkScope === 'social') setLinkRequireSocial(false);
+                } else if (next === 'social') {
+                  setLinkRequireSocial(true);
+                }
+              }}
+            >
+              <option value="global">Global (all sessions)</option>
+              <option value="group">Group (selected project groups)</option>
+              <option value="project">Project (selected projects)</option>
+              <option value="social">Social only (public social-enabled projects)</option>
+            </Select>
+          )}
+        </Field>
+        {linkScope === 'group' || linkScope === 'social' ? (
+          <Field label="Group IDs" hint="Comma-separated project group slugs (for example: client-engineering).">
+            {(control) => (
+              <TextInput
+                {...control}
+                mono
+                value={linkGroupIds}
+                onChange={(event) => setLinkGroupIds(event.target.value)}
+                placeholder="client-engineering"
+                autoComplete="off"
+              />
+            )}
+          </Field>
+        ) : null}
+        {linkScope === 'project' || linkScope === 'social' ? (
+          <Field label="Project IDs" hint="Comma-separated project slugs (for example: nanlabs).">
+            {(control) => (
+              <TextInput
+                {...control}
+                mono
+                value={linkProjectIds}
+                onChange={(event) => setLinkProjectIds(event.target.value)}
+                placeholder="nanlabs"
+                autoComplete="off"
+              />
+            )}
+          </Field>
+        ) : null}
+        {linkScope !== 'global' ? (
+          <label className={styles.checkboxRow}>
+            <input
+              type="checkbox"
+              checked={linkScope === 'social' ? true : linkRequireSocial}
+              disabled={linkScope === 'social'}
+              onChange={(event) => setLinkRequireSocial(event.target.checked)}
+            />
+            <span>Require public social-enabled project (`require_social_enabled`).</span>
+          </label>
+        ) : null}
+        {linkFormError ? (
+          <p className={styles.reviewNotice} role="alert">
+            {linkFormError}
+          </p>
+        ) : null}
         {addLinkMutation.isError ? (
           <p className={styles.reviewNotice} role="alert">
             {addLinkMutation.error.message}
           </p>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={editScopeLink !== null}
+        closeDisabled={updateScopeMutation.isPending}
+        onClose={() => {
+          if (updateScopeMutation.isPending) return;
+          setEditScopeLink(null);
+          setEditScopeError(null);
+          updateScopeMutation.reset();
+        }}
+        title={editScopeLink ? `Edit scope for ${editScopeLink.name}` : 'Edit plugin scope'}
+        description="Updates the persistent scoping rules for this linked plugin without re-submitting its filesystem path."
+        footer={
+          <ButtonRow>
+            <Button disabled={updateScopeMutation.isPending} onClick={() => setEditScopeLink(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!editScopeLink || updateScopeMutation.isPending}
+              busy={updateScopeMutation.isPending}
+              busyLabel="Saving…"
+              onClick={() => {
+                if (!editScopeLink) return;
+                setEditScopeError(null);
+                const payload = buildScopePayload(editScope, editGroupIds, editProjectIds, editRequireSocial);
+                const validationError = validateScopeForm(editScope, payload);
+                if (validationError) {
+                  setEditScopeError(validationError);
+                  return;
+                }
+                updateScopeMutation.mutate({ name: editScopeLink.name, scope: payload });
+              }}
+            >
+              Save scope
+            </Button>
+          </ButtonRow>
+        }
+      >
+        {editScopeLink ? (
+          <>
+            <Field label="Scope" hint="Controls which sessions and projects can discover this plugin.">
+              {(control) => (
+                <Select
+                  {...control}
+                  value={editScope}
+                  onChange={(event) => {
+                    const next = normalizeScopeKind(event.target.value);
+                    setEditScope(next);
+                    setEditScopeError(null);
+                    if (next === 'global') {
+                      setEditGroupIds('');
+                      setEditProjectIds('');
+                      setEditRequireSocial(false);
+                    } else if (next === 'group') {
+                      setEditProjectIds('');
+                      if (editScope === 'social') setEditRequireSocial(false);
+                    } else if (next === 'project') {
+                      setEditGroupIds('');
+                      if (editScope === 'social') setEditRequireSocial(false);
+                    } else if (next === 'social') {
+                      setEditRequireSocial(true);
+                    }
+                  }}
+                >
+                  <option value="global">Global (all sessions)</option>
+                  <option value="group">Group (selected project groups)</option>
+                  <option value="project">Project (selected projects)</option>
+                  <option value="social">Social only (public social-enabled projects)</option>
+                </Select>
+              )}
+            </Field>
+            {editScope === 'group' || editScope === 'social' ? (
+              <Field label="Group IDs" hint="Comma-separated project group slugs (for example: client-engineering).">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    mono
+                    value={editGroupIds}
+                    onChange={(event) => setEditGroupIds(event.target.value)}
+                    placeholder="client-engineering"
+                    autoComplete="off"
+                  />
+                )}
+              </Field>
+            ) : null}
+            {editScope === 'project' || editScope === 'social' ? (
+              <Field label="Project IDs" hint="Comma-separated project slugs (for example: nanlabs).">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    mono
+                    value={editProjectIds}
+                    onChange={(event) => setEditProjectIds(event.target.value)}
+                    placeholder="nanlabs"
+                    autoComplete="off"
+                  />
+                )}
+              </Field>
+            ) : null}
+            {editScope !== 'global' ? (
+              <label className={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={editScope === 'social' ? true : editRequireSocial}
+                  disabled={editScope === 'social'}
+                  onChange={(event) => setEditRequireSocial(event.target.checked)}
+                />
+                <span>Require public social-enabled project (`require_social_enabled`).</span>
+              </label>
+            ) : null}
+            {editScopeError ? (
+              <p className={styles.reviewNotice} role="alert">
+                {editScopeError}
+              </p>
+            ) : null}
+            {updateScopeMutation.isError ? (
+              <p className={styles.reviewNotice} role="alert">
+                {updateScopeMutation.error.message}
+              </p>
+            ) : null}
+          </>
         ) : null}
       </Dialog>
     </>

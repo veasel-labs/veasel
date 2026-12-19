@@ -515,16 +515,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/config/runtime:
+    get:
+      operationId: getRuntimeSettings
+      description: Returns persisted and effective runtime settings, including skill discovery toggles and environment variable overrides.
+      responses:
+        '200':
+          description: Current runtime settings view.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeSettingsView'
+    post:
+      operationId: updateRuntimeSettings
+      description: Updates persisted runtime settings such as include_legacy_user_skill_roots and legacy_skill_sources.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeSettingsInput'
+      responses:
+        '200':
+          description: Updated runtime settings view.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeSettingsView'
+        '400':
+          description: Invalid runtime setting value or allowlist entry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/plugins:
     get:
       operationId: listAgentPlugins
-      description: Discovers bounded local Agent Plugins and standalone Agent Skills, returning metadata without skill instruction bodies. Standalone skills appear as synthetic catalog entries with origin=standalone. Operator-managed symlink packages appear with origin=link.
+      description: Discovers bounded local Agent Plugins and standalone Agent Skills visible for the supplied project directory scope, returning metadata without instruction bodies. Standalone skills appear as synthetic catalog entries with origin=standalone. Operator-managed symlink packages appear with origin=link.
       parameters:
         - in: query
           name: directory
           required: false
           schema: { type: string }
-          description: Project directory used for ancestor skill-root traversal; defaults to the server process working directory.
+          description: Optional project directory used for plugin scope filtering and ancestor skill-root traversal; when omitted, scoped plugins are excluded and no server working directory fallback is applied.
       responses:
         '200':
           description: Available plugins, standalone skill sources, and non-fatal discovery diagnostics.
@@ -830,10 +863,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/plugins/agents:
+    get:
+      operationId: listPluginAgents
+      description: Lists enabled plugin agents visible for the supplied project directory scope. When directory is omitted or unassigned, only global non-social plugin agents are returned. Instruction bodies are omitted.
+      parameters:
+        - in: query
+          name: directory
+          required: false
+          schema: { type: string }
+          description: Optional project directory used to evaluate plugin link scopes.
+      responses:
+        '200':
+          description: Scoped plugin agents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginAgentCatalog'
+        '500':
+          description: Unable to list plugin agents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/plugins/components:
     get:
       operationId: listPluginComponents
-      description: Lists durable per-plugin skill and MCP component enablement overrides persisted in `$VEASEL_DATA_DIR/plugin-components.json`. Absent entries default to enabled. Disabled components remain visible in `/v1/plugins` with `enabled=false` but cannot be trusted or session-activated.
+      description: Lists durable per-plugin skill, MCP, and agent component enablement overrides persisted in `$VEASEL_DATA_DIR/plugin-components.json`. Absent entries default to enabled. Disabled components remain visible in `/v1/plugins` with `enabled=false` but cannot be trusted or session-activated.
       responses:
         '200':
           description: Component overrides (disabled entries and restored enabled removals).
@@ -843,7 +899,7 @@ paths:
                 $ref: '#/components/schemas/PluginComponentCatalog'
     patch:
       operationId: patchPluginComponent
-      description: Enables or disables one skill or MCP server inside an Agent Plugin package. Disabling refuses session skill activation and MCP trust for that component. Enabling removes the override (default on). Does not delete PLUGIN_DATA.
+      description: Enables or disables one skill, MCP server, or agent inside an Agent Plugin package. Disabling refuses session skill activation, MCP trust, or plugin agent binding for that component. Enabling removes the override (default on). Does not delete PLUGIN_DATA.
       requestBody:
         required: true
         content:
@@ -930,6 +986,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /v1/plugins/links/{name}/scope:
+    patch:
+      operationId: updatePluginLinkScope
+      description: Updates the scope configuration (global, group, project, or social) for an existing managed plugin link without re-submitting its filesystem path. Enforces fail-closed social-visibility constraints for agent-toolkit-social-studio.
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PluginLinkScopeInput'
+      responses:
+        '200':
+          description: Updated managed plugin link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginLink'
+        '400':
+          description: Invalid scope configuration or social-visibility constraint violation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Plugin link not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/plugins/library:
     get:
       operationId: listPluginLibrary
@@ -1006,13 +1096,13 @@ paths:
   /v1/skills:
     get:
       operationId: listDiscoveredSkills
-      description: Discovers standalone SKILL.md packages from project and user agent skill roots without requiring plugin.json. Returns metadata only; instruction bodies stay on disk until a session enables the skill or the model loads one with agent_skill_load.
+      description: Discovers standalone SKILL.md packages from project and user agent skill roots without requiring plugin.json, honoring include_legacy_user_skill_roots and legacy_skill_sources runtime settings. Returns metadata only; instruction bodies stay on disk until a session enables the skill or the model loads one with agent_skill_load.
       parameters:
         - in: query
           name: directory
           required: false
           schema: { type: string }
-          description: Project directory used for ancestor skill-root traversal; defaults to the server process working directory.
+          description: Optional project directory used for ancestor skill-root traversal; when omitted, no server working directory fallback is applied.
       responses:
         '200':
           description: Discovered standalone skills, scanned roots, and diagnostics.
@@ -6278,6 +6368,9 @@ components:
           type: array
           description: Validated declarations. Stdio and Streamable HTTP servers can be trusted per session; trusted servers may connect during the next model turn. Redirects are refused for HTTP servers.
           items: { $ref: '#/components/schemas/PluginMCPServerSummary' }
+        agents:
+          type: array
+          items: { $ref: '#/components/schemas/PluginAgentSummary' }
         diagnostics:
           type: array
           items: { $ref: '#/components/schemas/PluginDiagnostic' }
@@ -6287,6 +6380,8 @@ components:
         origin:
           type: string
           description: Set to standalone for synthetic SKILL.md entries, link for operator-managed symlink packages, or configured for user-scoped MCP servers from `/v1/mcp-servers`; omitted for ordinary in-directory Agent Plugin packages.
+        scope:
+          $ref: '#/components/schemas/PluginLinkScope'
     ConfiguredMCPCatalog:
       type: object
       required: [scope, servers]
@@ -6450,7 +6545,7 @@ components:
       required: [plugin, kind, name, enabled]
       properties:
         plugin: { type: string }
-        kind: { type: string, enum: [skill, mcp] }
+        kind: { type: string, enum: [skill, mcp, agent] }
         name: { type: string }
         enabled: { type: boolean }
     PluginComponentToggleInput:
@@ -6458,9 +6553,195 @@ components:
       required: [plugin, kind, name, enabled]
       properties:
         plugin: { type: string }
-        kind: { type: string, enum: [skill, mcp] }
+        kind: { type: string, enum: [skill, mcp, agent] }
         name: { type: string }
         enabled: { type: boolean }
+    PluginLinkScope:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [global, group, project, social]
+          default: global
+        group_ids:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        project_ids:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        require_social_enabled:
+          type: boolean
+          default: false
+    PluginLinkScopeInput:
+      type: object
+      properties:
+        scope:
+          type: string
+          enum: [global, group, project, social]
+        group_ids:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        project_ids:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        require_social_enabled:
+          type: boolean
+    PluginAgentSummary:
+      type: object
+      required: [name, description, enabled]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        kind: { type: string }
+        tools:
+          type: array
+          items: { type: string }
+        skills:
+          type: array
+          items: { type: string }
+        model_tier: { type: string }
+        effort: { type: string }
+        enabled: { type: boolean }
+    PluginAgentView:
+      type: object
+      required: [id, plugin_name, name, description, scope, enabled]
+      properties:
+        id: { type: string, description: 'Identifier formatted as <plugin_name>/<agent_name>.' }
+        plugin_name: { type: string }
+        name: { type: string }
+        description: { type: string }
+        kind: { type: string }
+        tools:
+          type: array
+          items: { type: string }
+        skills:
+          type: array
+          items: { type: string }
+        model_tier: { type: string }
+        effort: { type: string }
+        scope:
+          $ref: '#/components/schemas/PluginLinkScope'
+        enabled: { type: boolean }
+    PluginAgentCatalog:
+      type: object
+      required: [ok, directory, agents]
+      properties:
+        ok: { type: boolean }
+        directory: { type: string }
+        agents:
+          type: array
+          items: { $ref: '#/components/schemas/PluginAgentView' }
+    RuntimeSettingsInput:
+      type: object
+      properties:
+        shell_sandbox_network: { type: string, enum: [deny, allow] }
+        sandbox_provider: { type: string, enum: [os, docker, podman, apple-container] }
+        mcp_stdio_sandbox: { type: string, enum: [auto, off] }
+        architect_model: { type: string }
+        editor_model: { type: string }
+        prompt_caching: { type: boolean }
+        session_compaction_summarizer: { type: boolean }
+        parent_token_budget: { type: integer, minimum: 0 }
+        child_token_budget: { type: integer, minimum: 0 }
+        parent_cost_budget_usd: { type: number, minimum: 0 }
+        child_cost_budget_usd: { type: number, minimum: 0 }
+        allow_unpriced_models: { type: boolean }
+        mcp_lazy_discovery: { type: boolean }
+        mcp_lazy_threshold: { type: integer, minimum: 0 }
+        exthost_runtime: { type: string, enum: [auto, bun, node, disabled] }
+        include_legacy_user_skill_roots:
+          type: boolean
+          default: true
+          description: Whether legacy user-home skill roots (~/.agents, ~/.claude, ~/.codex, etc.) are included in skill discovery.
+        legacy_skill_sources:
+          type: array
+          items: { type: string, enum: [agents, claude, codex, cursor, opencode, gemini, pi, qwen, copilot] }
+          description: Optional allowlist of legacy user skill root sources; empty includes all sources when include_legacy_user_skill_roots is true.
+    RuntimeSettingsView:
+      type: object
+      required:
+        - shell_sandbox_network
+        - sandbox_provider
+        - mcp_stdio_sandbox
+        - architect_model
+        - editor_model
+        - prompt_caching
+        - session_compaction_summarizer
+        - parent_token_budget
+        - child_token_budget
+        - parent_cost_budget_usd
+        - child_cost_budget_usd
+        - allow_unpriced_models
+        - mcp_lazy_discovery
+        - mcp_lazy_threshold
+        - exthost_runtime
+        - include_legacy_user_skill_roots
+        - legacy_skill_sources
+        - effective_shell_sandbox_network
+        - effective_sandbox_provider
+        - effective_mcp_stdio_sandbox
+        - effective_architect_model
+        - effective_editor_model
+        - effective_prompt_caching
+        - effective_session_compaction_summarizer
+        - effective_parent_token_budget
+        - effective_child_token_budget
+        - effective_parent_cost_budget_usd
+        - effective_child_cost_budget_usd
+        - effective_allow_unpriced_models
+        - effective_mcp_lazy_discovery
+        - effective_mcp_lazy_threshold
+        - effective_exthost_runtime
+        - effective_include_legacy_user_skill_roots
+        - effective_legacy_skill_sources
+        - env_overrides
+      properties:
+        shell_sandbox_network: { type: string }
+        sandbox_provider: { type: string }
+        mcp_stdio_sandbox: { type: string }
+        architect_model: { type: string }
+        editor_model: { type: string }
+        prompt_caching: { type: boolean }
+        session_compaction_summarizer: { type: boolean }
+        parent_token_budget: { type: integer }
+        child_token_budget: { type: integer }
+        parent_cost_budget_usd: { type: number }
+        child_cost_budget_usd: { type: number }
+        allow_unpriced_models: { type: boolean }
+        mcp_lazy_discovery: { type: boolean }
+        mcp_lazy_threshold: { type: integer }
+        exthost_runtime: { type: string }
+        include_legacy_user_skill_roots: { type: boolean }
+        legacy_skill_sources:
+          type: array
+          items: { type: string }
+        effective_shell_sandbox_network: { type: string }
+        effective_sandbox_provider: { type: string }
+        effective_mcp_stdio_sandbox: { type: string }
+        effective_architect_model: { type: string }
+        effective_editor_model: { type: string }
+        effective_prompt_caching: { type: boolean }
+        effective_session_compaction_summarizer: { type: boolean }
+        effective_parent_token_budget: { type: integer }
+        effective_child_token_budget: { type: integer }
+        effective_parent_cost_budget_usd: { type: number }
+        effective_child_cost_budget_usd: { type: number }
+        effective_allow_unpriced_models: { type: boolean }
+        effective_mcp_lazy_discovery: { type: boolean }
+        effective_mcp_lazy_threshold: { type: integer }
+        effective_exthost_runtime: { type: string }
+        effective_include_legacy_user_skill_roots: { type: boolean }
+        effective_legacy_skill_sources:
+          type: array
+          items: { type: string }
+        env_overrides:
+          type: array
+          items: { type: string }
     PluginLinkCatalog:
       type: object
       required: [links, diagnostics]
@@ -6498,6 +6779,12 @@ components:
           type: integer
           minimum: 0
           description: Number of accepted MCP servers discovered in the package.
+        agent_count:
+          type: integer
+          minimum: 0
+          description: Number of valid Agent components discovered in the package.
+        scope:
+          $ref: '#/components/schemas/PluginLinkScope'
     PluginLinkInput:
       type: object
       required: [path]
@@ -6509,6 +6796,21 @@ components:
           type: boolean
           default: false
           description: When true, replace an existing managed link that already points at a different package path.
+        scope:
+          type: string
+          enum: [global, group, project, social]
+          description: Optional visibility scope for this linked plugin.
+        group_ids:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        project_ids:
+          type: array
+          maxItems: 32
+          items: { type: string }
+        require_social_enabled:
+          type: boolean
+          default: false
     PluginLinkRemoval:
       type: object
       required: [removed]
@@ -6899,6 +7201,9 @@ components:
           maxItems: 32
           items: { type: string, minLength: 1, maxLength: 256 }
         system_prompt: { type: string, maxLength: 16384 }
+        plugin_agent:
+          type: string
+          description: Optional scoped plugin agent reference (<plugin_name>/<agent_name>) resolved ephemerally into session system_prompt and scoped skills.
         permissions: { $ref: '#/components/schemas/PersonPermissions' }
         skills:
           type: array

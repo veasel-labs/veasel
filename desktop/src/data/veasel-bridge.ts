@@ -14,6 +14,12 @@
  * `allow`, reject = `deny`; `allow-session` is rejected rather than widened).
  */
 import type {
+  PluginAgentCatalog,
+  PluginAgentSummary,
+  PluginLinkScope,
+  PluginLinkScopeInput,
+} from '../lib/api/contracts';
+import type {
   FocusApprovalDecision,
   FocusApprovalRule,
   FocusBridge,
@@ -694,6 +700,15 @@ export interface VeaselLibraryInstallInput {
   update?: boolean;
 }
 
+export type {
+  PluginAgentCatalog,
+  PluginAgentSummary,
+  PluginAgentView,
+  PluginLinkScope,
+  PluginLinkScopeInput,
+  PluginScopeKind,
+} from '../lib/api/contracts';
+
 export interface VeaselPluginLink {
   name: string;
   path: string;
@@ -702,6 +717,8 @@ export interface VeaselPluginLink {
   display_name?: string;
   skill_count: number;
   mcp_server_count: number;
+  agent_count?: number;
+  scope?: PluginLinkScope;
 }
 
 export interface VeaselPluginDiagnostic {
@@ -739,8 +756,10 @@ export interface VeaselPluginCatalogEntry {
   description: string;
   skills: VeaselPluginSkillSummary[];
   mcp_servers: VeaselPluginMcpServerSummary[];
+  agents?: PluginAgentSummary[];
   diagnostics: VeaselPluginDiagnostic[];
   origin?: string;
+  scope?: PluginLinkScope;
   veasel_extension?: {
     display_name?: string;
   };
@@ -755,9 +774,11 @@ export interface VeaselLibraryBridge {
   listLibrary: () => Promise<VeaselLibraryCatalog>;
   listPluginLinks: () => Promise<VeaselPluginLinkCatalog>;
   listPlugins: (directory?: string) => Promise<VeaselPluginCatalog>;
+  listPluginAgents?: (directory?: string) => Promise<PluginAgentCatalog>;
   installLibraryEntry: (id: string, input?: VeaselLibraryInstallInput) => Promise<VeaselPluginLink>;
   removeLibraryEntry: (id: string) => Promise<VeaselPluginLinkRemoval>;
-  addPluginLink: (path: string, replace?: boolean) => Promise<VeaselPluginLink>;
+  addPluginLink: (path: string, replace?: boolean, scope?: PluginLinkScopeInput) => Promise<VeaselPluginLink>;
+  updatePluginLinkScope?: (name: string, scope: PluginLinkScopeInput) => Promise<VeaselPluginLink>;
   removePluginLink: (name: string) => Promise<VeaselPluginLinkRemoval>;
 }
 
@@ -801,6 +822,11 @@ export function createVeaselLibraryBridge(options: { baseUrl: string; fetch?: Fe
       const query = trimmed ? `?directory=${encodeURIComponent(trimmed)}` : '';
       return request<VeaselPluginCatalog>(`/v1/plugins${query}`);
     },
+    listPluginAgents: (directory?: string) => {
+      const trimmed = directory?.trim() ?? '';
+      const query = trimmed ? `?directory=${encodeURIComponent(trimmed)}` : '';
+      return request<PluginAgentCatalog>(`/v1/plugins/agents${query}`);
+    },
     installLibraryEntry: (id: string, input: VeaselLibraryInstallInput = {}) =>
       request<VeaselPluginLink>(`/v1/plugins/library/${encodeURIComponent(id)}/install`, {
         method: 'POST',
@@ -814,10 +840,34 @@ export function createVeaselLibraryBridge(options: { baseUrl: string; fetch?: Fe
       request<VeaselPluginLinkRemoval>(`/v1/plugins/library/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       }),
-    addPluginLink: (path: string, replace = false) =>
-      request<VeaselPluginLink>('/v1/plugins/links', {
+    addPluginLink: (path: string, replace = false, scope?: PluginLinkScopeInput) => {
+      const hasCustomScope =
+        Boolean(scope) &&
+        ((scope?.scope && scope.scope !== 'global') ||
+          (scope?.group_ids?.length ?? 0) > 0 ||
+          (scope?.project_ids?.length ?? 0) > 0 ||
+          Boolean(scope?.require_social_enabled));
+      const body: Record<string, unknown> = { path, replace };
+      if (hasCustomScope && scope) {
+        if (scope.scope) body.scope = scope.scope;
+        if (scope.group_ids?.length) body.group_ids = scope.group_ids;
+        if (scope.project_ids?.length) body.project_ids = scope.project_ids;
+        if (scope.require_social_enabled) body.require_social_enabled = true;
+      }
+      return request<VeaselPluginLink>('/v1/plugins/links', {
         method: 'POST',
-        body: JSON.stringify({ path, replace }),
+        body: JSON.stringify(body),
+      });
+    },
+    updatePluginLinkScope: (name: string, scope: PluginLinkScopeInput) =>
+      request<VeaselPluginLink>(`/v1/plugins/links/${encodeURIComponent(name)}/scope`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          scope: scope.scope ?? 'global',
+          group_ids: scope.group_ids ?? [],
+          project_ids: scope.project_ids ?? [],
+          require_social_enabled: Boolean(scope.require_social_enabled),
+        }),
       }),
     removePluginLink: (name: string) =>
       request<VeaselPluginLinkRemoval>(`/v1/plugins/links/${encodeURIComponent(name)}`, {
@@ -1140,6 +1190,9 @@ export function createVeaselFocusBridge(options: {
     createThread(input: FocusCreateThreadInput): Promise<FocusResult<FocusThread>> {
       return result(async () => {
         const veaselProvider = toVeaselProviderId(input.provider);
+        const trimmedAgent = input.pluginAgent?.trim();
+        const trimmedPrompt = input.systemPrompt?.trim();
+        const cleanSkills = Array.isArray(input.skills) ? input.skills.map((item) => item.trim()).filter(Boolean) : [];
         const session = await request<VeaselSession>('/v1/sessions', {
           method: 'POST',
           body: JSON.stringify({
@@ -1150,6 +1203,9 @@ export function createVeaselFocusBridge(options: {
             permission_mode: input.permissionMode,
             // Bypass is only ever sent because the caller chose it explicitly.
             ...(input.permissionMode === 'bypass' ? { confirm_bypass: true } : {}),
+            ...(trimmedAgent ? { plugin_agent: trimmedAgent } : {}),
+            ...(trimmedPrompt ? { system_prompt: trimmedPrompt } : {}),
+            ...(cleanSkills.length > 0 ? { skills: cleanSkills } : {}),
           }),
         });
         return sessionToThread(session, { provider: input.provider });

@@ -1,6 +1,7 @@
 module main
 
 import json2
+import os
 import veb
 
 // Server-persisted per-session provider/model/permission choices (epic #689).
@@ -267,6 +268,7 @@ fn (app &App) validate_session_create_preferences(input SessionInput) !SessionIn
 			}
 		}
 	}
+	app.validate_session_scope_refs(input.directory, input.skills, input.mcp_servers)!
 	if b := input.budget {
 		if mt := b.max_tokens {
 			if mt < 0 || mt > 1_000_000_000 {
@@ -335,6 +337,88 @@ fn (app &App) validate_session_create_preferences(input SessionInput) !SessionIn
 		skills:             input.skills
 		mcp_servers:        input.mcp_servers
 		budget:             input.budget
+	}
+}
+
+fn (app &App) check_bare_skill_not_in_out_of_scope_plugin(directory string, skill_name string) ! {
+	clean := skill_name.trim_space().to_lower()
+	if clean.len == 0 {
+		return
+	}
+	scoped_catalog := app.plugin_catalog_for_directory(directory) or { PluginCatalog{} }
+	for p in scoped_catalog.plugins {
+		if p.skills.any(it.name.to_lower() == clean && it.enabled) {
+			return
+		}
+	}
+	if os.is_dir(app.plugin_directory) {
+		all_catalog := discover_agent_plugins(app.plugin_directory) or { PluginCatalog{} }
+		for p in all_catalog.plugins {
+			if p.skills.any(it.name.to_lower() == clean) {
+				app.check_plugin_scope_for_directory(p.name, directory)!
+			}
+		}
+	}
+	if clean == 'social-studio' {
+		app.check_plugin_scope_for_directory(social_studio_plugin_name, directory)!
+	}
+}
+
+fn (app &App) check_bare_mcp_not_in_out_of_scope_plugin(directory string, server_name string) ! {
+	clean := server_name.trim_space().to_lower()
+	if clean.len == 0 {
+		return
+	}
+	scoped_catalog := app.plugin_catalog_for_directory(directory) or { PluginCatalog{} }
+	for p in scoped_catalog.plugins {
+		if p.mcp_servers.any(it.name.to_lower() == clean && it.enabled) {
+			return
+		}
+	}
+	if os.is_dir(app.plugin_directory) {
+		all_catalog := discover_agent_plugins(app.plugin_directory) or { PluginCatalog{} }
+		for p in all_catalog.plugins {
+			if p.mcp_servers.any(it.name.to_lower() == clean) {
+				app.check_plugin_scope_for_directory(p.name, directory)!
+			}
+		}
+	}
+	if clean == 'x' {
+		app.check_plugin_scope_for_directory(social_studio_plugin_name, directory)!
+	}
+}
+
+fn (app &App) validate_session_scope_refs(directory string, skills []string, mcp_servers []string) ! {
+	scope_dir := project_directory_for_skills(directory)
+	for item in skills {
+		trimmed := item.trim_space().to_lower()
+		if trimmed.len == 0 {
+			continue
+		}
+		if slash := trimmed.index('/') {
+			plugin_name := trimmed[..slash].trim_space()
+			skill_name := trimmed[slash + 1..].trim_space()
+			app.check_plugin_scope_for_directory(plugin_name, scope_dir)!
+			app.check_bare_skill_not_in_out_of_scope_plugin(scope_dir, skill_name)!
+		} else {
+			app.check_plugin_scope_for_directory(trimmed, scope_dir)!
+			app.check_bare_skill_not_in_out_of_scope_plugin(scope_dir, trimmed)!
+		}
+	}
+	for item in mcp_servers {
+		trimmed := item.trim_space().to_lower()
+		if trimmed.len == 0 {
+			continue
+		}
+		if slash := trimmed.index('/') {
+			plugin_name := trimmed[..slash].trim_space()
+			server_name := trimmed[slash + 1..].trim_space()
+			app.check_plugin_scope_for_directory(plugin_name, scope_dir)!
+			app.check_bare_mcp_not_in_out_of_scope_plugin(scope_dir, server_name)!
+		} else {
+			app.check_plugin_scope_for_directory(trimmed, scope_dir)!
+			app.check_bare_mcp_not_in_out_of_scope_plugin(scope_dir, trimmed)!
+		}
 	}
 }
 

@@ -1,0 +1,69 @@
+name: Enterprise Adoption & Deployment Support
+description: Request deployment guidance or share evaluation requirements for self-hosted Veasel.
+title: "enterprise-adoption: "
+labels: ["enterprise-adoption", "support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Important:** Issues in this repository are public. **NEVER** paste credentials, API keys, tokens, passwords, private prompts, proprietary source code, or confidential host, IP, or network details.
+
+        Alternative community and support channels:
+        - Questions and architecture discussions: [GitHub Discussions](https://github.com/veasel-labs/veasel/discussions)
+        - Community chat: [Discord](https://discord.gg/bR5VyATgka)
+        - Support open-source development: [GitHub Sponsors](https://github.com/sponsors/ulises-jeremias)
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Deployment environment
+      description: Select the primary target environment you are evaluating or running.
+      options:
+        - Docker Compose
+        - Kubernetes + Helm
+        - OpenTofu AWS
+        - Home Lab
+        - Bare-metal systemd
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: team-size
+    attributes:
+      label: Team size
+      description: Approximate number of users or operators in your evaluation or deployment.
+      options:
+        - 1 (Individual evaluation)
+        - 2-10
+        - 11-50
+        - 51-200
+        - 200+
+    validations:
+      required: true
+  - type: checkboxes
+    id: use-cases
+    attributes:
+      label: Intended use cases
+      description: Select all workflows or capabilities relevant to your deployment.
+      options:
+        - label: Self-hosted team coding workbench (Desktop, TUI, or HTTP/SSE)
+        - label: Mission Control, autopilots, or scheduled/webhook workflows
+        - label: Multi-harness CLI orchestration (Claude Code, Codex, OpenCode, or local models)
+        - label: Runner nodes and shared execution fleets
+        - label: ATIF-v1.8 evaluation and benchmarking (veasel eval)
+        - label: Sandboxed or restricted-network deployment
+        - label: Other (describe below)
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Technical requirements and questions
+      description: Share non-sensitive architecture constraints, authentication or identity integration questions (e.g., OIDC or trusted proxy), or deployment blockers.
+      placeholder: Describe your non-sensitive deployment goals, OS/architecture, and technical questions.
+    validations:
+      required: true
+  - type: checkboxes
+    id: non-sensitive-confirmation
+    attributes:
+      label: Non-sensitive information confirmation
+      options:
+        - label: I confirm this submission contains no credentials, API keys, tokens, private hostnames, IP addresses, or confidential network details.
+          required: true

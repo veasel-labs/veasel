@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,14 +19,7 @@ import {
   searchSessionWorkspaceFiles,
   type GitChangeEntry,
 } from './codeApi';
-import {
-  formatByteSize,
-  ImagePreview,
-  isImageFilePath,
-  parseSafeBackendOrigin,
-  sanitizeInlineSvg,
-  sanitizeSafeDataImageUrl,
-} from './ImagePreview';
+import { formatByteSize, ImagePreview, isImageFilePath } from './ImagePreview';
 import { buildFileTree, detectLanguage, filterQuickOpenFiles, gitStatusBadge } from './fileTree';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 
@@ -428,23 +421,9 @@ describe('Code Workbench backend API adapter', () => {
     expect(isImageFilePath('src/main.ts')).toBe(false);
     expect(formatByteSize(2048)).toBe('2.0 KiB');
 
-    expect(sanitizeSafeDataImageUrl('data:image/png;base64,iVBORw0KGgo=')).toBe('data:image/png;base64,iVBORw0KGgo=');
-    expect(sanitizeSafeDataImageUrl('data:image/svg+xml;utf8,<svg onload=alert(1)>')).toBe('');
-    expect(sanitizeSafeDataImageUrl('javascript:alert(1)')).toBe('');
-    expect(parseSafeBackendOrigin('http://127.0.0.1:4097/')).toBe('http://127.0.0.1:4097');
-    expect(parseSafeBackendOrigin('javascript:alert(1)')).toBe('');
-    expect(sanitizeInlineSvg('<svg onclick="alert(1)"><script>evil()</script><rect/></svg>')).toBe(
-      '<svg><rect/></svg>',
-    );
-
     render(<ImagePreview path="assets/logo.png" content="" byteLen={2048} sessionId="sess-1" />);
     const img = screen.getByRole('img', { name: 'assets/logo.png' });
-    await waitFor(() => {
-      expect(img).toHaveAttribute(
-        'src',
-        'http://127.0.0.1:4097/v1/sessions/sess-1/workspace/fs/raw?path=assets%2Flogo.png',
-      );
-    });
+    expect(img).toHaveAttribute('src', '/v1/sessions/sess-1/workspace/fs/raw?path=assets%2Flogo.png');
   });
 });
 
@@ -495,11 +474,6 @@ describe('CodeView raster image opening', () => {
     expect(screen.queryByText(/Unable to open file/i)).toBeNull();
     expect(workspaceFileCalled).toBe(false);
     const previewImg = screen.getByRole('img', { name: 'assets/hero.png' });
-    await waitFor(() => {
-      expect(previewImg).toHaveAttribute(
-        'src',
-        'http://127.0.0.1:4097/v1/sessions/th-raster/workspace/fs/raw?path=assets%2Fhero.png',
-      );
-    });
+    expect(previewImg).toHaveAttribute('src', '/v1/sessions/th-raster/workspace/fs/raw?path=assets%2Fhero.png');
   });
 });

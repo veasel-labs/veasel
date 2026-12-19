@@ -7,10 +7,85 @@ import strconv
 import json2
 
 const max_subagent_depth = 2
+const max_subagent_depth_ceiling = 8
 const max_active_subagent_runs_per_parent = 4
+const max_active_subagent_runs_ceiling = 24
 const max_subagent_runs_per_parent = 32
+const max_subagent_runs_per_parent_ceiling = 256
 const max_subagent_result_bytes = 64 * 1024
 const max_subagent_error_bytes = 4 * 1024
+
+fn parse_positive_clamped_env_int(env_key string, default_val int, min_val int, max_val int) int {
+	raw := (os.getenv_opt(env_key) or { '' }).trim_space()
+	if raw.len == 0 {
+		return default_val
+	}
+	parsed := strconv.atoi(raw) or { return default_val }
+	if parsed <= 0 {
+		return default_val
+	}
+	if parsed < min_val {
+		return min_val
+	}
+	if parsed > max_val {
+		return max_val
+	}
+	return parsed
+}
+
+fn subagent_max_depth() int {
+	return parse_positive_clamped_env_int('VEASEL_MAX_SUBAGENT_DEPTH', max_subagent_depth,
+		1, max_subagent_depth_ceiling)
+}
+
+fn subagent_max_active_per_parent() int {
+	return parse_positive_clamped_env_int('VEASEL_MAX_SUBAGENTS_PER_PARENT', max_active_subagent_runs_per_parent,
+		1, max_active_subagent_runs_ceiling)
+}
+
+fn subagent_max_runs_per_parent() int {
+	active_cap := subagent_max_active_per_parent()
+	default_total := if active_cap > max_active_subagent_runs_per_parent {
+		scaled := active_cap * 4
+		if scaled > max_subagent_runs_per_parent {
+			scaled
+		} else {
+			max_subagent_runs_per_parent
+		}
+	} else {
+		max_subagent_runs_per_parent
+	}
+	return parse_positive_clamped_env_int('VEASEL_MAX_SUBAGENT_RUNS_PER_PARENT', default_total,
+		1, max_subagent_runs_per_parent_ceiling)
+}
+
+fn (mut store Store) effective_subagent_limits_unlocked(parent_session_id string) (int, int) {
+	mut active_limit := subagent_max_active_per_parent()
+	mut total_limit := subagent_max_runs_per_parent()
+	has_explicit_active := (os.getenv_opt('VEASEL_MAX_SUBAGENTS_PER_PARENT') or { '' }).trim_space().len > 0
+	if !has_explicit_active {
+		tw_rows := store.db.exec_param_many("SELECT max_concurrent_workers FROM teamwork_runs WHERE session_id = ? AND status IN ('planning', 'running', 'verifying') ORDER BY created_at DESC LIMIT 1",
+			[parent_session_id]) or { [] }
+		if tw_rows.len == 1 {
+			tw_cap := teamwork_max_concurrent_workers(tw_rows[0].val(0).int())
+			if tw_cap > active_limit {
+				active_limit = tw_cap
+				has_explicit_total := (os.getenv_opt('VEASEL_MAX_SUBAGENT_RUNS_PER_PARENT') or { '' }).trim_space().len > 0
+				if !has_explicit_total {
+					scaled := active_limit * 4
+					if scaled > total_limit {
+						total_limit = if scaled > max_subagent_runs_per_parent_ceiling {
+							max_subagent_runs_per_parent_ceiling
+						} else {
+							scaled
+						}
+					}
+				}
+			}
+		}
+	}
+	return active_limit, total_limit
+}
 
 pub struct SubagentRun {
 pub:
@@ -73,7 +148,7 @@ fn (mut store Store) create_subagent_run_with_cancel_reason(parent_session_id st
 		return error('child agent request or agent ID is invalid')
 	}
 	_ = builtin_subagent_profile(agent_id) or { return err }
-	if depth < 1 || depth > max_subagent_depth {
+	if depth < 1 || depth > subagent_max_depth() {
 		return error('child agent nesting limit exceeded')
 	}
 	if directory.len == 0 || directory.len > 4096 || title.len == 0 || title.len > 512 {
@@ -171,11 +246,12 @@ fn (mut store Store) create_subagent_run_with_cancel_reason(parent_session_id st
 		store.db.rollback() or {}
 		return error('unable to count child agent runs')
 	}
-	if counts[0].val(0).int() >= max_subagent_runs_per_parent {
+	active_limit, total_limit := store.effective_subagent_limits_unlocked(parent_session_id)
+	if counts[0].val(0).int() >= total_limit {
 		store.db.rollback() or {}
 		return error('child agent persistence ceiling reached')
 	}
-	if counts[0].val(1).int() >= max_active_subagent_runs_per_parent {
+	if counts[0].val(1).int() >= active_limit {
 		store.db.rollback() or {}
 		return error('child agent concurrency limit reached')
 	}
@@ -311,7 +387,8 @@ fn (mut store Store) begin_subagent_run(run_id string) !SubagentRun {
 		store.db.rollback() or {}
 		return error('unable to count active child agent runs')
 	}
-	if rows.len != 1 || rows[0].val(0).int() >= max_active_subagent_runs_per_parent {
+	active_limit, _ := store.effective_subagent_limits_unlocked(run_rows[0].val(0))
+	if rows.len != 1 || rows[0].val(0).int() >= active_limit {
 		store.db.rollback() or {}
 		return error('child agent concurrency limit reached')
 	}

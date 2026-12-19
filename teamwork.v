@@ -2,6 +2,7 @@ module main
 
 import context as vcontext
 import json2
+import os
 import sync
 import time
 import uuid
@@ -9,8 +10,41 @@ import uuid
 const max_teamwork_prompt_bytes = 32 * 1024
 const max_teamwork_interview_rounds = 2
 const max_teamwork_tasks_per_run = 12
+const max_teamwork_tasks_per_run_ceiling = 64
 const max_teamwork_concurrent_workers = 3
+const max_teamwork_concurrent_workers_ceiling = 24
 const teamwork_worker_poll_interval_ms = 250
+
+fn teamwork_max_concurrent_workers(requested int) int {
+	if requested > 0 {
+		if requested > max_teamwork_concurrent_workers_ceiling {
+			return max_teamwork_concurrent_workers_ceiling
+		}
+		return requested
+	}
+	return parse_positive_clamped_env_int('VEASEL_MAX_TEAMWORK_WORKERS', max_teamwork_concurrent_workers,
+		1, max_teamwork_concurrent_workers_ceiling)
+}
+
+fn teamwork_max_tasks_per_run(requested_workers int) int {
+	workers := teamwork_max_concurrent_workers(requested_workers)
+	default_tasks := if workers > max_teamwork_concurrent_workers {
+		scaled := workers * 2
+		if scaled > max_teamwork_tasks_per_run {
+			if scaled > max_teamwork_tasks_per_run_ceiling {
+				max_teamwork_tasks_per_run_ceiling
+			} else {
+				scaled
+			}
+		} else {
+			max_teamwork_tasks_per_run
+		}
+	} else {
+		max_teamwork_tasks_per_run
+	}
+	return parse_positive_clamped_env_int('VEASEL_MAX_TEAMWORK_TASKS', default_tasks,
+		1, max_teamwork_tasks_per_run_ceiling)
+}
 
 pub enum TeamworkStatus {
 	interviewing
@@ -109,6 +143,12 @@ pub:
 	verification_stage        string   @[omitempty]
 	topology                  string   @[omitempty] // single_direct | single_with_skills | parallel_specialists | sequential_pipeline | dynamic_team
 	parent_permission_ceiling []string @[json: 'parent_permission_ceiling'; omitempty]
+	held                      bool     @[omitempty]
+	hold_reason               string   @[omitempty]
+	held_by_task_id           string   @[omitempty]
+	retry_count               int      @[omitempty]
+	runner_target             string   @[omitempty]
+	node_lease_id             string   @[omitempty]
 }
 
 pub struct TeamworkBoardPost {
@@ -150,6 +190,8 @@ pub:
 	verification_stage        string   @[omitempty]
 	topology                  string   @[omitempty] // single_direct | single_with_skills | parallel_specialists | sequential_pipeline | dynamic_team
 	parent_permission_ceiling []string @[json: 'parent_permission_ceiling'; omitempty]
+	max_concurrent_workers    int      @[omitempty]
+	runner_target             string   @[omitempty]
 }
 
 pub struct TeamworkRunSnapshot {
@@ -193,12 +235,28 @@ pub:
 
 pub struct TeamworkCreateInput {
 pub:
-	request_id       string @[omitempty]
-	prompt           string
-	skip_interview   bool                 @[omitempty]
-	execution_policy string               @[omitempty]
-	topology         string               @[omitempty]
-	target           ?TeamworkTargetInput @[omitempty]
+	request_id             string @[omitempty]
+	prompt                 string
+	skip_interview         bool                 @[omitempty]
+	execution_policy       string               @[omitempty]
+	topology               string               @[omitempty]
+	target                 ?TeamworkTargetInput @[omitempty]
+	max_concurrent_workers int                  @[omitempty]
+	runner_target          string               @[omitempty]
+}
+
+pub struct TeamworkTaskHoldInput {
+pub:
+	reason string @[omitempty]
+}
+
+pub struct TeamworkNodeTaskResult {
+pub:
+	summary       string   @[omitempty]
+	branch        string   @[omitempty]
+	worktree_path string   @[omitempty]
+	artifacts     []string @[omitempty]
+	error         string   @[omitempty]
 }
 
 pub struct TeamworkInterviewInput {
@@ -565,12 +623,13 @@ fn (app &App) generate_teamwork_interview(mut turn_ctx vcontext.Context, session
 }
 
 struct TeamworkPlanDraftTask {
-	key         string
-	title       string
-	description string
-	role        string
-	owned_paths []string
-	depends_on  []string
+	key           string
+	title         string
+	description   string
+	role          string
+	owned_paths   []string
+	depends_on    []string
+	runner_target string
 }
 
 struct TeamworkPlanDraft {
@@ -685,33 +744,57 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			'Cancelled by user.') or {}
 		return
 	}
-	headline, tasks, members := app.plan_teamwork_tasks(mut turn_ctx, session, initial_run, config) or {
-		if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id)
-			|| err.msg() == 'cancelled' {
-			store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
-				'Cancelled by user.') or {}
-		} else {
-			store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
-				err.msg()) or {}
-		}
-		return
+	existing_snap := store.get_teamwork_snapshot(session.id, initial_run.id) or {
+		TeamworkRunSnapshot{}
 	}
-	if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id) {
-		store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
-			'Cancelled by user.') or {}
-		return
-	}
-	store.persist_teamwork_plan(initial_run.id, session.id, headline, tasks, members) or {
-		store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '', err.msg()) or {}
-		return
-	}
-
-	policy := execution_policy_turn_from_input(initial_run.execution_policy, false, false)
-	mut current_tasks := tasks.clone()
+	mut current_tasks := []TeamworkTask{}
 	mut entered_verifying := false
 	mut task_summaries := map[string]string{}
 	mut completed_count := 0
 	mut failed_count := 0
+	if existing_snap.tasks.len > 0 {
+		current_tasks = existing_snap.tasks.clone()
+		for t in current_tasks {
+			if t.status == 'completed' {
+				completed_count++
+				task_summaries[t.id] = t.note
+			} else if t.status == 'failed' {
+				failed_count++
+			}
+			if t.role == 'reviewer' && t.status in ['running', 'verifying'] {
+				entered_verifying = true
+			}
+		}
+		_ = store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
+			'', 'working', 'Resuming team execution after recovery', []string{}, config.provider,
+			config.model) or { TeamworkMember{} }
+	} else {
+		headline, tasks, members := app.plan_teamwork_tasks(mut turn_ctx, session, initial_run,
+			config) or {
+			if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id)
+				|| err.msg() == 'cancelled' {
+				store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
+					'Cancelled by user.') or {}
+			} else {
+				store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
+					err.msg()) or {}
+			}
+			return
+		}
+		if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id) {
+			store.finish_teamwork_run(initial_run.id, session.id, 'cancelled', 'Cancelled', '',
+				'Cancelled by user.') or {}
+			return
+		}
+		store.persist_teamwork_plan(initial_run.id, session.id, headline, tasks, members) or {
+			store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
+				err.msg()) or {}
+			return
+		}
+		current_tasks = tasks.clone()
+	}
+
+	policy := execution_policy_turn_from_input(initial_run.execution_policy, false, false)
 
 	for {
 		if app.teamwork_is_cancelled(mut turn_ctx, initial_run.id, session.id) {
@@ -720,11 +803,89 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 				'Cancelled by user.') or {}
 			return
 		}
-		// Poll active subagents first.
+		// Sync persisted hold and retry state so live hold/release API calls take effect immediately.
+		if db_tasks := store.list_teamwork_tasks(initial_run.id) {
+			mut db_by_id := map[string]TeamworkTask{}
+			for dt in db_tasks {
+				db_by_id[dt.id] = dt
+			}
+			for i in 0 .. current_tasks.len {
+				if dt := db_by_id[current_tasks[i].id] {
+					if current_tasks[i].held != dt.held || current_tasks[i].hold_reason != dt.hold_reason
+						|| current_tasks[i].held_by_task_id != dt.held_by_task_id
+						|| current_tasks[i].retry_count != dt.retry_count {
+						current_tasks[i] = TeamworkTask{
+							...current_tasks[i]
+							held:            dt.held
+							hold_reason:     dt.hold_reason
+							held_by_task_id: dt.held_by_task_id
+							retry_count:     dt.retry_count
+						}
+					}
+				}
+			}
+		}
+		// Poll active subagents and remote runner-node leases first.
 		mut active_count := 0
 		for i in 0 .. current_tasks.len {
 			mut t := current_tasks[i]
-			if t.status !in ['running', 'verifying'] || t.subagent_run_id.len == 0 {
+			if t.status !in ['running', 'verifying'] {
+				continue
+			}
+			if t.node_lease_id.len > 0 {
+				done, task_terminal, note := reconcile_teamwork_node_lease(mut store, initial_run,
+					t) or {
+					active_count++
+					continue
+				}
+				if done {
+					if task_terminal == 'completed' {
+						completed_count++
+						task_summaries[t.id] = note
+					} else {
+						failed_count++
+					}
+					member_status := if task_terminal == 'completed' {
+						'completed'
+					} else if task_terminal == 'cancelled' {
+						'cancelled'
+					} else {
+						'failed'
+					}
+					store.set_teamwork_task_node_lease(initial_run.id, session.id, t.id,
+						task_terminal, t.node_lease_id, note, t.assigned_member) or {}
+					store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+						member_status, 'Finished (${task_terminal})', '', t.id, config.provider,
+						config.model, note, if task_terminal == 'completed' { '' } else { note }) or {}
+					if t.role == 'implementer' {
+						_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
+							session_id: session.id
+							worker_id:  t.assigned_member
+						}) or { 0 }
+					}
+					post_kind := if task_terminal == 'completed' {
+						if t.role == 'reviewer' { 'review' } else { 'done' }
+					} else {
+						'system'
+					}
+					post_body := if note.len > 0 {
+						'[#${t.seq} ${t.title}] ${note}'
+					} else {
+						'[#${t.seq} ${t.title}] Remote runner finished with status ${task_terminal}.'
+					}
+					_ = store.append_teamwork_board_post(initial_run.id, session.id, t.assigned_member,
+						post_kind, post_body, [t.id]) or { TeamworkBoardPost{} }
+					current_tasks[i] = TeamworkTask{
+						...t
+						status: task_terminal
+						note:   note
+					}
+				} else {
+					active_count++
+				}
+				continue
+			}
+			if t.subagent_run_id.len == 0 {
 				continue
 			}
 			sub_run := store.get_subagent_run(t.subagent_run_id) or { continue }
@@ -787,7 +948,7 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 		}
 		for i in 0 .. current_tasks.len {
 			t := current_tasks[i]
-			if t.status != 'queued' {
+			if t.status != 'queued' || t.held {
 				continue
 			}
 			mut any_failed := false
@@ -831,7 +992,7 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 				if t.role != 'reviewer' && t.status in ['queued', 'running'] {
 					non_reviewer_pending = true
 				}
-				if t.role == 'reviewer' && t.status == 'queued' {
+				if t.role == 'reviewer' && t.status == 'queued' && !t.held {
 					has_queued_reviewer = true
 				}
 			}
@@ -845,18 +1006,44 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			}
 		}
 
-		// Dispatch ready queued tasks up to concurrency bounds.
-		mut available_slots := max_teamwork_concurrent_workers - active_count
+		// Dispatch ready queued tasks up to configurable concurrency bounds.
+		mut worker_cap := teamwork_max_concurrent_workers(initial_run.max_concurrent_workers)
+		parent_cap := subagent_max_active_per_parent()
+		has_explicit_parent_cap := (os.getenv_opt('VEASEL_MAX_SUBAGENTS_PER_PARENT') or { '' }).trim_space().len > 0
+		if has_explicit_parent_cap && parent_cap < worker_cap {
+			worker_cap = parent_cap
+		}
+		effective_parent_cap := if has_explicit_parent_cap || parent_cap > worker_cap {
+			parent_cap
+		} else {
+			worker_cap
+		}
+		mut available_slots := worker_cap - active_count
 		parent_active := store.active_subagent_run_count(session.id)
-		if max_active_subagent_runs_per_parent - parent_active < available_slots {
-			available_slots = max_active_subagent_runs_per_parent - parent_active
+		if effective_parent_cap - parent_active < available_slots {
+			available_slots = effective_parent_cap - parent_active
+		}
+		total_subagent_cap := if has_explicit_parent_cap {
+			subagent_max_runs_per_parent()
+		} else {
+			scaled_total := effective_parent_cap * 4
+			base_total := subagent_max_runs_per_parent()
+			if scaled_total > base_total {
+				if scaled_total > max_subagent_runs_per_parent_ceiling {
+					max_subagent_runs_per_parent_ceiling
+				} else {
+					scaled_total
+				}
+			} else {
+				base_total
+			}
 		}
 		for i in 0 .. current_tasks.len {
 			if available_slots <= 0 {
 				break
 			}
 			t := current_tasks[i]
-			if t.status != 'queued' {
+			if t.status != 'queued' || t.held {
 				continue
 			}
 			mut ready := true
@@ -875,8 +1062,63 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			if !ready {
 				continue
 			}
-			if store.total_subagent_run_count(session.id) >= max_subagent_runs_per_parent {
-				cap_err := 'Subagent run ceiling (${max_subagent_runs_per_parent}) reached for this session.'
+			eff_runner_target := if t.runner_target.trim_space().len > 0 {
+				t.runner_target.trim_space()
+			} else {
+				initial_run.runner_target.trim_space()
+			}
+			if eff_runner_target.len > 0 && eff_runner_target.to_lower() != 'local' {
+				nodes := store.list_runner_nodes('') or { []RunnerNode{} }
+				target_task := TeamworkTask{
+					...t
+					runner_target: eff_runner_target
+				}
+				if matched_node := select_teamwork_runner_node(nodes, target_task) {
+					brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
+						task_summaries)
+					lease := enqueue_teamwork_task_runner_lease(mut store, initial_run, target_task,
+						matched_node, matched_node.org_id, brief) or {
+						failed_count++
+						err_text := truncate_utf8_bytes(err.msg(), 1024)
+						store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed',
+							'', err_text, t.assigned_member) or {}
+						current_tasks[i] = TeamworkTask{
+							...t
+							status: 'failed'
+							note:   err_text
+						}
+						status_by_id[t.id] = 'failed'
+						continue
+					}
+					task_state := if t.role == 'reviewer' { 'verifying' } else { 'running' }
+					current_tasks[i] = TeamworkTask{
+						...t
+						node_lease_id: lease.id
+						status:        task_state
+					}
+					status_by_id[t.id] = task_state
+					active_count++
+					available_slots--
+					continue
+				} else if eff_runner_target.to_lower() != 'auto' {
+					failed_count++
+					err_text := 'No eligible online runner node available for runner_target "${eff_runner_target}".'
+					store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed', '',
+						err_text, t.assigned_member) or {}
+					store.update_teamwork_member_state(initial_run.id, session.id, t.assigned_member,
+						'failed', 'No matching runner node', '', t.id, config.provider, config.model,
+						'', err_text) or {}
+					current_tasks[i] = TeamworkTask{
+						...t
+						status: 'failed'
+						note:   err_text
+					}
+					status_by_id[t.id] = 'failed'
+					continue
+				}
+			}
+			if store.total_subagent_run_count(session.id) >= total_subagent_cap {
+				cap_err := 'Subagent run ceiling (${total_subagent_cap}) reached for this session.'
 				app.fail_remaining_queued_teamwork_tasks(mut current_tasks, initial_run.id,
 					session.id, cap_err)
 				app.cancel_teamwork_active_workers(mut current_tasks, initial_run.id, session.id)
@@ -909,7 +1151,11 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			}
 			brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
 				task_summaries)
-			req_id := 'tw-${initial_run.id}-${t.seq}'
+			req_id := if t.retry_count > 0 {
+				'tw-${initial_run.id}-${t.seq}-r${t.retry_count}'
+			} else {
+				'tw-${initial_run.id}-${t.seq}'
+			}
 			mut worker_provider := config.provider
 			mut worker_model := config.model
 			snap_for_member := store.get_teamwork_snapshot(session.id, initial_run.id) or {
@@ -1267,8 +1513,16 @@ fn (app &App) cancel_teamwork_active_workers(mut tasks []TeamworkTask, team_id s
 	mut store := app.store
 	for i in 0 .. tasks.len {
 		t := tasks[i]
-		if t.status in ['running', 'verifying'] && t.subagent_run_id.len > 0 {
-			_ = app.cancel_subagent_run(session_id, t.subagent_run_id) or { SubagentRun{} }
+		if t.status in ['running', 'verifying'] && (t.subagent_run_id.len > 0 || t.node_lease_id.len > 0) {
+			if t.subagent_run_id.len > 0 {
+				_ = app.cancel_subagent_run(session_id, t.subagent_run_id) or { SubagentRun{} }
+			}
+			if t.node_lease_id.len > 0 {
+				store.mu.lock()
+				_ = store.db.exec_param_many("UPDATE node_dispatch_leases SET status = 'cancelled', lease_expires_at = 0, error = 'Cancelled by teamwork stop.', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'leased', 'running')",
+					[t.node_lease_id]) or { [] }
+				store.mu.unlock()
+			}
 			if t.role == 'implementer' {
 				_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
 					session_id: session_id
@@ -1426,7 +1680,7 @@ fn fallback_teamwork_plan(team_id string, refined_brief string, provider string,
 
 fn normalize_teamwork_plan(team_id string, raw_drafts []TeamworkPlanDraftTask, provider string,
 	model string) ([]TeamworkTask, []TeamworkMember) {
-	max_input := max_teamwork_tasks_per_run - 1
+	max_input := teamwork_max_tasks_per_run(0) - 1
 	limit := if raw_drafts.len > max_input { max_input } else { raw_drafts.len }
 	mut drafts := []TeamworkPlanDraftTask{cap: limit + 1}
 	mut uuids := []string{cap: limit + 1}
@@ -1463,12 +1717,13 @@ fn normalize_teamwork_plan(team_id string, raw_drafts []TeamworkPlanDraftTask, p
 			key_to_idx[key] = drafts.len
 		}
 		drafts << TeamworkPlanDraftTask{
-			key:         key
-			title:       title
-			description: desc
-			role:        role
-			owned_paths: clean_paths
-			depends_on:  raw.depends_on
+			key:           key
+			title:         title
+			description:   desc
+			role:          role
+			owned_paths:   clean_paths
+			depends_on:    raw.depends_on
+			runner_target: raw.runner_target.trim_space()
 		}
 		uuids << uuid.new_v4().str()
 	}
@@ -1602,6 +1857,7 @@ fn normalize_teamwork_plan(team_id string, raw_drafts []TeamworkPlanDraftTask, p
 			owned_paths:     d.owned_paths
 			depends_on:      dep_uuids
 			status:          'queued'
+			runner_target:   d.runner_target
 		}
 		members << TeamworkMember{
 			id:          uuid.new_v4().str()
@@ -1759,4 +2015,297 @@ fn build_teamwork_final_summary(run TeamworkRun, tasks []TeamworkTask) string {
 		lines << 'Implementer changes remain isolated in child worktrees until integrated for review via POST /v1/sessions/${run.session_id}/teamwork/${run.id}/integrate.'
 	}
 	return truncate_utf8_bytes(lines.join('\n'), 16 * 1024)
+}
+
+fn parse_runner_target_labels(raw string) []string {
+	mut trimmed := raw.trim_space()
+	if trimmed.to_lower().starts_with('labels:') {
+		trimmed = trimmed['labels:'.len..].trim_space()
+	} else if trimmed.to_lower().starts_with('label:') {
+		trimmed = trimmed['label:'.len..].trim_space()
+	}
+	mut labels := []string{}
+	for part in trimmed.split(',') {
+		p := part.trim_space()
+		if p.len > 0 && p !in labels {
+			labels << p
+		}
+	}
+	return labels
+}
+
+fn select_teamwork_runner_node(nodes []RunnerNode, task TeamworkTask) ?RunnerNode {
+	target := task.runner_target.trim_space()
+	if target.len == 0 || target.to_lower() == 'local' {
+		return none
+	}
+	mut eligible := []RunnerNode{}
+	for node in nodes {
+		if node.status != 'online' || node.max_concurrent_runs <= 0
+			|| node.active_runs >= node.max_concurrent_runs {
+			continue
+		}
+		eligible << node
+	}
+	if eligible.len == 0 {
+		return none
+	}
+	mut candidates := []RunnerNode{}
+	if target.to_lower() == 'auto' {
+		candidates = eligible.clone()
+	} else {
+		for node in eligible {
+			if node.id == target || node.name == target {
+				candidates << node
+			}
+		}
+		if candidates.len == 0 {
+			req_labels := parse_runner_target_labels(target)
+			if req_labels.len > 0 {
+				for node in eligible {
+					if node_matches_required_labels(node.labels, req_labels) {
+						candidates << node
+					}
+				}
+			}
+		}
+	}
+	if candidates.len == 0 {
+		return none
+	}
+	mut best := candidates[0]
+	mut best_free := best.max_concurrent_runs - best.active_runs
+	for cand in candidates[1..] {
+		free := cand.max_concurrent_runs - cand.active_runs
+		if free > best_free || (free == best_free && cand.active_runs < best.active_runs) {
+			best = cand
+			best_free = free
+		}
+	}
+	return best
+}
+
+fn teamwork_target_required_labels(target string, node RunnerNode) []string {
+	clean := target.trim_space()
+	if clean.len == 0 || clean.to_lower() in ['local', 'auto'] || clean == node.id
+		|| clean == node.name {
+		return []string{}
+	}
+	return parse_runner_target_labels(clean)
+}
+
+fn enqueue_teamwork_task_runner_lease(mut store Store, run TeamworkRun, task TeamworkTask,
+	node RunnerNode, org_id string, brief string) !NodeDispatchLease {
+	eff_org := if org_id.trim_space().len > 0 { org_id.trim_space() } else { node.org_id }
+	if eff_org.len == 0 {
+		return error('runner node organization is required to enqueue dispatch lease')
+	}
+	required_labels := teamwork_target_required_labels(task.runner_target, node)
+	payload := NodeDispatchPayload{
+		project_slug:     run.id
+		branch:           'veasel/teamwork/${run.id}/${task.id}'
+		prompt:           brief
+		execution_policy: run.execution_policy
+		node_labels:      required_labels
+	}
+	lease := store.enqueue_node_dispatch_lease(eff_org, node.id, '', run.id, run.session_id,
+		'teamwork_task', payload, 'teamwork:${run.id}')!
+	task_state := if task.role == 'reviewer' { 'verifying' } else { 'running' }
+	note := 'Dispatched to runner node ${node.name} (${node.id}) via lease ${lease.id}'
+	store.set_teamwork_task_node_lease(run.id, run.session_id, task.id, task_state, lease.id,
+		note, task.assigned_member)!
+	if task.assigned_member.len > 0 {
+		store.update_teamwork_member_state(run.id, run.session_id, task.assigned_member, 'working',
+			'Running on node ${node.name}', '', task.id, '', '', '', '') or {}
+	}
+	return lease
+}
+
+fn reconcile_teamwork_node_lease(mut store Store, run TeamworkRun, task TeamworkTask) !(bool, string, string) {
+	if task.node_lease_id.len == 0 {
+		return false, '', ''
+	}
+	lease := store.get_node_dispatch_lease(task.node_lease_id)!
+	if lease.status in ['queued', 'leased', 'running'] {
+		return false, '', ''
+	}
+	if lease.status == 'completed' {
+		res := json2.decode[TeamworkNodeTaskResult](lease.result_json) or {
+			TeamworkNodeTaskResult{
+				summary: lease.result_json
+			}
+		}
+		branch := res.branch.trim_space()
+		if branch.len > 0 {
+			member_id := if task.assigned_member.len > 0 { task.assigned_member } else { task.id }
+			_ = store.enqueue_refinery_merge(run.id, member_id, branch, res.worktree_path.trim_space()) or {
+				RefineryQueueEntry{}
+			}
+		}
+		mut note_parts := []string{}
+		if res.summary.trim_space().len > 0 {
+			note_parts << res.summary.trim_space()
+		}
+		if branch.len > 0 {
+			note_parts << 'branch: ${branch}'
+		}
+		if res.artifacts.len > 0 {
+			note_parts << 'artifacts: ${res.artifacts.join(', ')}'
+		}
+		note := if note_parts.len > 0 {
+			truncate_utf8_bytes(note_parts.join(' | '), 2048)
+		} else {
+			'Completed on remote runner node.'
+		}
+		return true, 'completed', note
+	}
+	terminal := if lease.status == 'cancelled' { 'cancelled' } else { 'failed' }
+	err_note := if lease.error.trim_space().len > 0 {
+		truncate_utf8_bytes(lease.error.trim_space(), 1024)
+	} else {
+		'Remote runner lease finished with status ${lease.status}.'
+	}
+	return true, terminal, err_note
+}
+
+fn recover_interrupted_teamwork_runs(mut app App) !int {
+	mut store := app.store
+	store.mu.lock()
+	run_rows := store.db.exec("SELECT id, session_id FROM teamwork_runs WHERE status IN ('planning', 'running', 'verifying') ORDER BY created_at ASC, rowid ASC")!
+	store.mu.unlock()
+	mut recovered := 0
+	for row in run_rows {
+		team_id := row.val(0)
+		session_id := row.val(1)
+		mut mu := app.teamwork_mutex
+		mu.lock()
+		already_active := team_id in app.teamwork_cancels
+		closing := app.teamwork_closing
+		mu.unlock()
+		if already_active {
+			continue
+		}
+		snap := store.get_teamwork_snapshot(session_id, team_id) or { continue }
+		if snap.run.cancel_requested {
+			store.mu.lock()
+			store.db.begin() or {
+				store.mu.unlock()
+				continue
+			}
+			_ = store.db.exec_param_many("UPDATE teamwork_tasks SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE team_id = ? AND status IN ('queued', 'running', 'verifying')",
+				[team_id]) or { [] }
+			_ = store.db.exec_param_many("UPDATE teamwork_members SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE team_id = ? AND status IN ('queued', 'working', 'waiting')",
+				[team_id]) or { [] }
+			store.db.commit() or {}
+			store.mu.unlock()
+			store.finish_teamwork_run(team_id, session_id, 'cancelled', 'Cancelled', '',
+				'Cancelled before restart.') or {}
+			recovered++
+			continue
+		}
+		session := store.get_session(session_id) or {
+			store.finish_teamwork_run(team_id, session_id, 'failed', 'Failed', '',
+				'Teamwork session missing during crash recovery.') or {}
+			recovered++
+			continue
+		}
+		if snap.tasks.len == 0 {
+			if snap.run.status == 'planning' {
+				_ = store.append_teamwork_board_post(team_id, session_id, 'coordinator', 'system',
+					'[recovery] Resuming interrupted planning phase after server restart.', []string{}) or {
+					TeamworkBoardPost{}
+				}
+				store.mu.lock()
+				store.db.begin() or {
+					store.mu.unlock()
+					continue
+				}
+				insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.recovered',
+					EventData{
+						teamwork_id:     team_id
+						teamwork_status: snap.run.status
+						teamwork_phase:  snap.run.phase_label
+					}) or {}
+				store.db.commit() or {}
+				store.mu.unlock()
+				store.notify_events_published()
+				if !closing {
+					if _ := app.resolve_teamwork_model_config(session, snap.run.target_provider,
+						snap.run.target_model)
+					{
+						app.spawn_teamwork_orchestrator(session, snap.run) or {}
+					}
+				}
+				recovered++
+			} else {
+				store.finish_teamwork_run(team_id, session_id, 'failed', 'Failed', '',
+					'The server restarted before this teamwork run recorded any tasks.') or {}
+				recovered++
+			}
+			continue
+		}
+		mut reset_task_ids := []string{}
+		mut reset_members := []string{}
+		mut lease_ids := []string{}
+		mut sub_ids := []string{}
+		for t in snap.tasks {
+			if t.status in ['running', 'verifying'] {
+				reset_task_ids << t.id
+				if t.assigned_member.len > 0 && t.assigned_member !in reset_members {
+					reset_members << t.assigned_member
+				}
+				if t.node_lease_id.len > 0 {
+					lease_ids << t.node_lease_id
+				}
+				if t.subagent_run_id.len > 0 {
+					sub_ids << t.subagent_run_id
+				}
+			}
+		}
+		store.mu.lock()
+		store.db.begin() or {
+			store.mu.unlock()
+			continue
+		}
+		for tid in reset_task_ids {
+			_ = store.db.exec_param_many("UPDATE teamwork_tasks SET status = 'queued', subagent_run_id = '', node_lease_id = '', retry_count = retry_count + 1, note = 'Re-queued after server restart for safe retry.', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND team_id = ?",
+				[tid, team_id]) or { [] }
+		}
+		for sid in sub_ids {
+			_ = store.db.exec_param_many("UPDATE subagent_runs SET status = 'uncertain', error = 'The server stopped before this child run reached a recorded result.', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')",
+				[sid]) or { [] }
+		}
+		for lid in lease_ids {
+			_ = store.db.exec_param_many("UPDATE node_dispatch_leases SET status = 'cancelled', lease_expires_at = 0, error = 'Re-queued after control plane restart.', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'leased', 'running')",
+				[lid]) or { [] }
+		}
+		_ = store.db.exec_param_many("UPDATE teamwork_members SET status = 'queued', activity = 'Recovered after restart; awaiting dispatch', subagent_run_id = '', updated_at = CURRENT_TIMESTAMP WHERE team_id = ? AND role != 'coordinator' AND status = 'working'",
+			[team_id]) or { [] }
+		_ = store.append_teamwork_board_post_unlocked(team_id, session_id, 'coordinator', 'system',
+			'[recovery] Server restarted; re-queued ${reset_task_ids.len} interrupted task(s) for safe retry.',
+			reset_task_ids) or { TeamworkBoardPost{} }
+		insert_teamwork_event_unlocked(mut store.db, session_id, 'teamwork.recovered', EventData{
+			teamwork_id:     team_id
+			teamwork_status: snap.run.status
+			teamwork_phase:  snap.run.phase_label
+		}) or {}
+		store.db.commit() or {}
+		store.mu.unlock()
+		store.notify_events_published()
+		for member_name in reset_members {
+			_ = store.release_symbol_intent_locks(SymbolLockReleaseInput{
+				session_id: session_id
+				worker_id:  member_name
+			}) or { 0 }
+		}
+		if !closing {
+			if _ := app.resolve_teamwork_model_config(session, snap.run.target_provider,
+				snap.run.target_model)
+			{
+				app.spawn_teamwork_orchestrator(session, snap.run) or {}
+			}
+		}
+		recovered++
+	}
+	return recovered
 }

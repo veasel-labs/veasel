@@ -574,6 +574,26 @@ fn new_app(store &Store, plugin_directory string) &App {
 		os.dir(os.real_path(plugin_directory))
 	}
 	editor_mgr := new_editor_session_manager()
+	has_explicit_subagent_cap := (os.getenv_opt('VEASEL_MAX_SUBAGENTS_PER_PARENT') or { '' }).trim_space().len > 0
+	has_explicit_teamwork_cap := (os.getenv_opt('VEASEL_MAX_TEAMWORK_WORKERS') or { '' }).trim_space().len > 0
+	mut scaled_subagent_slots := max_subagent_provider_concurrency
+	if has_explicit_subagent_cap {
+		sub_cap := subagent_max_active_per_parent()
+		if sub_cap > scaled_subagent_slots {
+			scaled_subagent_slots = sub_cap
+		}
+	}
+	if has_explicit_teamwork_cap {
+		tw_cap := teamwork_max_concurrent_workers(0)
+		if tw_cap > scaled_subagent_slots {
+			scaled_subagent_slots = tw_cap
+		}
+	}
+	scaled_provider_slots := if scaled_subagent_slots > max_subagent_provider_concurrency {
+		scaled_subagent_slots + 1
+	} else {
+		max_provider_concurrency
+	}
 	app := &App{
 		store:                       store
 		plugin_directory:            plugin_directory
@@ -601,8 +621,8 @@ fn new_app(store &Store, plugin_directory string) &App {
 			operations:       map[string]ActiveTurnOperation{}
 			provider_workers: sync.new_waitgroup()
 		}
-		provider_slots:              sync.new_semaphore_init(max_provider_concurrency)
-		subagent_provider_slots:     sync.new_semaphore_init(max_subagent_provider_concurrency)
+		provider_slots:              sync.new_semaphore_init(u32(scaled_provider_slots))
+		subagent_provider_slots:     sync.new_semaphore_init(u32(scaled_subagent_slots))
 		plugin_mcp_slots:            sync.new_semaphore_init(max_plugin_mcp_concurrency)
 		shell_command_slots:         sync.new_semaphore_init(max_active_shell_commands)
 		shell_operation_registry:    &ShellCommandRegistry{

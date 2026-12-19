@@ -407,6 +407,13 @@ fn serve_with_options(port int, data_dir string, opts ServeOptions) ! {
 	defer {
 		app.close()
 	}
+	if recovered_teams := recover_interrupted_teamwork_runs(mut app) {
+		if recovered_teams > 0 {
+			eprintln('veasel: recovered ${recovered_teams} interrupted teamwork run(s)')
+		}
+	} else {
+		eprintln('veasel: unable to recover interrupted teamwork runs (${err.msg()})')
+	}
 	mut notify_targets := []NotificationTarget{}
 	for idx, url in opts.notify_webhooks {
 		store.upsert_notification_target('webhook', url)!

@@ -68,9 +68,14 @@ pub fn (app &App) create_session_teamwork(mut ctx Context, id string) veb.Result
 		return json_request_error(mut ctx, 'Teamwork topology is invalid')
 	}
 	effective_topology := if raw_topology == 'auto' { '' } else { raw_topology }
+	raw_runner_target := input.runner_target.trim_space()
+	if raw_runner_target.len > 256 || raw_runner_target.contains('\0') {
+		return json_request_error(mut ctx, 'Teamwork runner_target is invalid')
+	}
 	mut store := app.store
-	snapshot, created_new := store.create_teamwork_run_with_topology(id, request_id, prompt,
-		input.skip_interview, effective_policy, stored_provider, stored_model, effective_topology) or {
+	snapshot, created_new := store.create_teamwork_run_with_options(id, request_id, prompt,
+		input.skip_interview, effective_policy, stored_provider, stored_model, effective_topology,
+		input.max_concurrent_workers, raw_runner_target) or {
 		if err.msg() == 'teamwork_request_id_conflict' {
 			return json_conflict_error(mut ctx, 'Teamwork request_id was reused with different parameters')
 		}
@@ -267,6 +272,87 @@ pub fn (app &App) cancel_session_teamwork(mut ctx Context, id string, team_id st
 	}
 	ctx.res.set_status(.accepted)
 	return ctx.json(snapshot)
+}
+
+fn (app &App) handle_teamwork_task_hold_toggle(mut ctx Context, session_id string, team_id string,
+	task_id string, hold bool) veb.Result {
+	canonical_team_id := canonical_operation_id(team_id) or {
+		return json_request_error(mut ctx, 'Teamwork identifier must be a non-nil UUID')
+	}
+	canonical_task_id := canonical_operation_id(task_id) or {
+		return json_request_error(mut ctx, 'Task identifier must be a non-nil UUID')
+	}
+	mut hold_reason := ''
+	if hold && ctx.req.data.trim_space().len > 0 {
+		if ctx.req.data.len > 4096 {
+			return json_request_error(mut ctx, 'Hold payload exceeds size limit')
+		}
+		input := json2.decode[TeamworkTaskHoldInput](ctx.req.data) or {
+			return json_request_error(mut ctx, 'Expected valid JSON hold payload')
+		}
+		hold_reason = input.reason
+	}
+	mut store := app.store
+	eff_session_id := if session_id.len > 0 {
+		_ := store.get_session(session_id) or {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		_ := store.get_teamwork_run(session_id, canonical_team_id) or {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'teamwork run not found'
+			})
+		}
+		session_id
+	} else {
+		store.get_teamwork_run_session_id(canonical_team_id) or {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'teamwork run not found'
+			})
+		}
+	}
+	_ = if hold {
+		store.hold_teamwork_subtree(canonical_team_id, canonical_task_id, hold_reason)
+	} else {
+		store.release_teamwork_subtree(canonical_team_id, canonical_task_id)
+	} or {
+		if err.msg() in ['teamwork run not found', 'teamwork task not found'] {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		action := if hold { 'hold' } else { 'release' }
+		return json_server_error(mut ctx, 'Unable to ${action} teamwork subtree: ${err.msg()}')
+	}
+	snapshot := store.get_teamwork_snapshot(eff_session_id, canonical_team_id) or {
+		return json_server_error(mut ctx, 'Unable to read teamwork snapshot')
+	}
+	return ctx.json(snapshot)
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/tasks/:task_id/hold'; post]
+pub fn (app &App) hold_session_teamwork_task(mut ctx Context, id string, team_id string, task_id string) veb.Result {
+	return app.handle_teamwork_task_hold_toggle(mut ctx, id, team_id, task_id, true)
+}
+
+@['/v1/sessions/:id/teamwork/:team_id/tasks/:task_id/release'; post]
+pub fn (app &App) release_session_teamwork_task(mut ctx Context, id string, team_id string, task_id string) veb.Result {
+	return app.handle_teamwork_task_hold_toggle(mut ctx, id, team_id, task_id, false)
+}
+
+@['/api/v1/teamwork/runs/:id/tasks/:task_id/hold'; post]
+pub fn (app &App) hold_teamwork_run_task(mut ctx Context, id string, task_id string) veb.Result {
+	return app.handle_teamwork_task_hold_toggle(mut ctx, '', id, task_id, true)
+}
+
+@['/api/v1/teamwork/runs/:id/tasks/:task_id/release'; post]
+pub fn (app &App) release_teamwork_run_task(mut ctx Context, id string, task_id string) veb.Result {
+	return app.handle_teamwork_task_hold_toggle(mut ctx, '', id, task_id, false)
 }
 
 @['/v1/sessions/:id/teamwork/:team_id/integrate'; post]

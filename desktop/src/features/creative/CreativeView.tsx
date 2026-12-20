@@ -519,7 +519,7 @@ export default function CreativeView(props: CreativeViewProps = {}) {
                       <track kind="captions" />
                     </video>
                   ) : mediaKind(effectivePreviewPath) === 'audio' ? (
-                    <audio controls src={mediaUrl} style={{ width: '100%' }}>
+                    <audio controls src={mediaUrl} className={styles.audioPlayer}>
                       <track kind="captions" />
                     </audio>
                   ) : mediaKind(effectivePreviewPath) === 'image' ? (
@@ -649,7 +649,7 @@ export default function CreativeView(props: CreativeViewProps = {}) {
                       />
                     )}
                   </Field>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.85rem' }}>
+                  <label className={styles.checkboxLabel}>
                     <input
                       type="checkbox"
                       checked={renderDryRun}

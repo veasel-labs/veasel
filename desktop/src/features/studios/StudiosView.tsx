@@ -406,7 +406,7 @@ export default function StudiosView() {
                     />
                   )}
                 </Field>
-                <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+                <div className={styles.formActionEnd}>
                   <Button type="submit" variant="secondary" busy={patchStudio.isPending} busyLabel="Saving…">
                     Save Live Config
                   </Button>

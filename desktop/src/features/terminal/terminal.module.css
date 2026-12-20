@@ -113,6 +113,34 @@
   font-size: var(--text-sm);
 }
 
+.sessionRow[data-active='true'] {
+  background: var(--surface-selected);
+}
+
+.sessionSelect {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-1-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sessionSelect:hover {
+  border-color: var(--hearth-border);
+  background: var(--surface-hover);
+  color: var(--accent-amber);
+}
+
+.sessionSelect[aria-current='true'] {
+  color: var(--accent-amber);
+}
+
 .tabState {
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -147,9 +175,10 @@
 
 .chromeBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   min-height: 2.75rem;
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
   background: var(--surface-terminal-chrome);
@@ -197,9 +226,13 @@
 
 .controls {
   display: flex;
-  flex: none;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .search {
@@ -207,6 +240,8 @@
   align-items: center;
   gap: var(--space-1);
   margin-right: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .searchLabel {
@@ -218,6 +253,8 @@
 
 .search input {
   width: 9rem;
+  min-width: 0;
+  max-width: 100%;
   min-height: 1.75rem;
   padding: 0 var(--space-2);
   border: 1px solid var(--border-terminal);

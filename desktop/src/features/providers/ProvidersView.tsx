@@ -722,11 +722,7 @@ export default function ProvidersView() {
               </p>
             ) : null}
 
-            {manifestYaml ? (
-              <pre className={styles.summary} style={{ whiteSpace: 'pre-wrap', maxHeight: 200, overflow: 'auto' }}>
-                {manifestYaml}
-              </pre>
-            ) : null}
+            {manifestYaml ? <pre className={styles.manifestPre}>{manifestYaml}</pre> : null}
 
             {runGcMutation.isError ? (
               <p className={styles.notice} role="alert">

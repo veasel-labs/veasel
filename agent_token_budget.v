@@ -204,6 +204,9 @@ fn (policy AgentTokenBudgetPolicy) cost_ceiling_configured() bool {
 // only when the schedule actually prices that model. Unpriced models
 // return none; their cost stays unknown, never estimated.
 fn provider_call_cost_bound_usd(reservation_tokens i64, config ModelConfig) ?f64 {
+	if is_llama_v_provider(config.provider) {
+		return 0.0
+	}
 	entry := lookup_cost_schedule_entry(active_cost_schedule(), config.provider,
 		config.model) or { return none }
 	mut worst := entry.input

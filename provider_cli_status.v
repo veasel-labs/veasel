@@ -349,7 +349,12 @@ fn provider_cli_probe(spec ProviderCliSpec) ProviderCliStatus {
 }
 
 pub fn provider_cli_statuses() []ProviderCliStatus {
-	return provider_cli_registry().map(provider_cli_probe(it))
+	mut statuses := provider_cli_registry().map(provider_cli_probe(it))
+	llama_v := detect_llama_v_cli_status()
+	if llama_v.installed {
+		statuses << llama_v
+	}
+	return statuses
 }
 
 // provider_cli_is_ready reports whether an installed local CLI harness is

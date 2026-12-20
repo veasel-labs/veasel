@@ -165,7 +165,8 @@ fn (mut state ModelSettingsState) load_from_disk() {
 	}
 	loaded := json2.decode[PersistedModelSettings](os.read_file(state.path) or { '' }) or { return }
 	if loaded.active_provider in supported_model_providers
-		|| is_launchable_cli_provider(loaded.active_provider) {
+		|| is_launchable_cli_provider(loaded.active_provider)
+		|| is_llama_v_provider(loaded.active_provider) {
 		state.settings = loaded
 		for provider, profile in loaded.profiles {
 			if profile.api_key.len > 0 {
@@ -213,6 +214,10 @@ fn (mut state ModelSettingsState) view() ModelSettingsView {
 			configured_providers << info.id
 		}
 	}
+	if llama_v_provider_id in state.settings.profiles
+		&& llama_v_provider_id !in configured_providers {
+		configured_providers << llama_v_provider_id
+	}
 	return ModelSettingsView{
 		active_provider:      state.settings.active_provider
 		profiles:             profiles
@@ -235,18 +240,23 @@ fn (mut state ModelSettingsState) update(input ModelSettingsInput) ! {
 			}
 		}
 	}
+	is_llama_v := is_llama_v_provider(provider)
 	cli_mode := is_launchable_cli_provider(provider)
 		&& (provider !in supported_model_providers
 			|| (input.base_url.trim_space().len == 0 && input.api_key.trim_space().len == 0))
-	if !cli_mode && provider !in supported_model_providers {
+	local_no_key := cli_mode || is_llama_v
+	if !local_no_key && provider !in supported_model_providers {
 		return error('unsupported model provider')
 	}
-	model := if cli_mode && input.model.trim_space().len == 0 {
+	model := if local_no_key && input.model.trim_space().len == 0 {
 		'default'
 	} else {
 		input.model.trim_space()
 	}
-	base_url := if cli_mode { '' } else { secure_endpoint(input.base_url)! }
+	if is_llama_v {
+		validate_llama_v_model_ref(model)!
+	}
+	base_url := if local_no_key { '' } else { secure_endpoint(input.base_url)! }
 	if model.len == 0 || model.len > 200 || input.base_url.len > 2_048 || input.api_key.len > 4_096
 		|| model_settings_text_has_unsafe_controls(model)
 		|| model_settings_text_has_unsafe_controls(input.api_key) {
@@ -267,8 +277,8 @@ fn (mut state ModelSettingsState) update(input ModelSettingsInput) ! {
 	}
 	mut keep := false
 	mut key := ''
-	if cli_mode {
-		// Local CLI harnesses manage their own authentication and never store
+	if local_no_key {
+		// Local CLI harnesses and llama-v manage execution locally and never store
 		// HTTP API keys inside Veasel model profiles.
 		key = ''
 	} else if input.clear_api_key {
@@ -460,6 +470,9 @@ fn (app &App) can_fallback_to_auto_cli(has_profiles bool, active_provider string
 	// CLI harness instead of failing every prompt with HTTP 503.
 	// Never fall back when a saved key exists but the keychain is unavailable
 	// (fail closed).
+	if is_llama_v_provider(active_provider) {
+		return false
+	}
 	mut state := app.model_settings
 	state.mu.lock()
 	defer { state.mu.unlock() }
@@ -615,6 +628,28 @@ fn (app &App) resolve_provider_model_config(provider string, fallback_model stri
 		return ModelConfig{
 			provider: provider
 			model:    if cli_model.len > 0 { cli_model } else { 'default' }
+		}
+	}
+	if is_llama_v_provider(provider) {
+		resolved_llama_model := if model.trim_space().len > 0 {
+			model.trim_space()
+		} else {
+			'default'
+		}
+		if resolved_llama_model.len > 200
+			|| model_settings_text_has_unsafe_controls(resolved_llama_model) {
+			return error('model settings are invalid')
+		}
+		validate_llama_v_model_ref(resolved_llama_model)!
+		return ModelConfig{
+			provider:          llama_v_provider_id
+			model:             resolved_llama_model
+			max_output_tokens: if valid_max_output_tokens(profile.max_output_tokens)
+				&& profile.max_output_tokens > 0 {
+				profile.max_output_tokens
+			} else {
+				0
+			}
 		}
 	}
 	if key_unavailable && key_override.len == 0 && !clear_saved_key {

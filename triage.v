@@ -330,7 +330,7 @@ fn triage_harnesses_report(options TriageCliOptions, input TriageEnvInput, secre
 	mut items := []TriageHarnessItem{cap: statuses.len}
 	for st in statuses {
 		match st.status {
-			'verified' { verified_count++ }
+			'verified', 'ready' { verified_count++ }
 			'experimental' { experimental_count++ }
 			else { blocked_count++ }
 		}

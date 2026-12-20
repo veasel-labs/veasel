@@ -55,7 +55,7 @@
 | 27 | Protocols | `prantlf.config` | `github.com/prantlf/v-config` | MIT | 2026-07-20 | **Verified/Working** (CI green) | **Adopt** (if multi-format config discovery needed) |
 | 28 | Protocols | `prantlf.json` | `github.com/prantlf/v-json` | MIT | 2026-08-09 | **Verified/Working** (JSON/C/5) | **Adopt** (essential for JSONC `settings.json`) |
 | 29 | Protocols | `prantlf.yaml` | `github.com/prantlf/v-yaml` | MIT | 2026-07-21 | **Verified/Working** (libyaml) | **Adopt** |
-| 30 | AI/Sci | `vlang-science/llama.v` | `github.com/vlang-science/llama.v` | MIT | 2026-12-13 | Partial (CI fail 2026-12-14) | **Adopt** (after fixing CI; native GGUF local inference) |
+| 30 | AI/Sci | `vlang-science/llama.v` | `github.com/vlang-science/llama.v` | MIT | 2026-12-13 | Partial (CI fail 2026-12-14) | **Adopt** (native `llama-v` out-of-process local GGUF provider integrated; zero-cost local inference) |
 | 31 | AI/Sci | `vlang-science/vsl` | `github.com/vlang-science/vsl` | MIT | 2026-12-12 | **Verified/Working** (CI green) | **Adopt** (zero-dep linear algebra/ML) |
 | 32 | AI/Sci | `vlang-science/vtl` | `github.com/vlang-science/vtl` | MIT | 2026-12-11 | **Verified/Working** (CI green) | **Adopt** (tensors/quantization for `llama.v`) |
 | 33 | AI/Sci | `vlang-science/vdl` | `github.com/vlang-science/vdl` | MIT | 2026-12-12 | **Verified/Working** (CI green) | **Adopt** (DataFrames/Arrow/vector tables) |

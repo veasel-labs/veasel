@@ -53,6 +53,7 @@ headless_stats_test.v
 headless_worktrees_test.v
 intents_test.v
 kanban_board_test.v
+llama_v_provider_test.v
 lsp_manager_test.v
 lsp_protocol_test.v
 mcp_credentials_test.v

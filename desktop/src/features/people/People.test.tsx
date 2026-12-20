@@ -7,6 +7,14 @@ import { ReceiptsProvider } from '../../ui';
 import People from './People';
 
 const peopleState = vi.hoisted(() => ({
+  sessionContext: { workspace: '/ws', project: '' } as { workspace: string; project?: string },
+  projectsList: [{ name: 'demo', target: '/ws/demo', status: 'ok' }] as Array<{
+    id?: string;
+    name: string;
+    target: string;
+    status: string;
+  }>,
+  peopleCalls: [] as string[],
   createPerson: vi.fn(async (_ws: string, person: Record<string, unknown>, _opts?: Record<string, unknown>) => ({
     ok: true,
     person,
@@ -34,30 +42,33 @@ vi.mock('../../data/backend', () => ({
   requireClient: (c: unknown) => c,
   useBackend: () => ({
     client: {
-      people: async () => ({
-        ok: true,
-        people: [
-          {
-            spec: 'agent-toolkit/person@1',
-            id: 'director',
-            name: 'Creative Director',
-            role: 'creative-director',
-            goal: 'Plan briefs and storyboards',
-            archived: false,
-            harness: 'agy',
-            preferred_provider: 'claude',
-          },
-          {
-            spec: 'agent-toolkit/person@1',
-            id: 'copywriter',
-            name: 'Social Copywriter',
-            role: 'social-copywriter',
-            goal: 'Draft brand-linted social updates',
-            archived: false,
-            preferred_provider: 'codex',
-          },
-        ],
-      }),
+      people: async (workspace: string) => {
+        peopleState.peopleCalls.push(workspace);
+        return {
+          ok: true,
+          people: [
+            {
+              spec: 'agent-toolkit/person@1',
+              id: 'director',
+              name: 'Creative Director',
+              role: 'creative-director',
+              goal: 'Plan briefs and storyboards',
+              archived: false,
+              harness: 'agy',
+              preferred_provider: 'claude',
+            },
+            {
+              spec: 'agent-toolkit/person@1',
+              id: 'copywriter',
+              name: 'Social Copywriter',
+              role: 'social-copywriter',
+              goal: 'Draft brand-linted social updates',
+              archived: false,
+              preferred_provider: 'codex',
+            },
+          ],
+        };
+      },
       personBindings: async () => ({
         ok: true,
         roles: [{ role: 'creative-director', person_id: 'director', preferred_people: ['director'] }],
@@ -144,7 +155,7 @@ vi.mock('../../data/backend', () => ({
         models: [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
       }),
       listStudios: async () => ({ ok: true, studios: [] }),
-      projects: async () => ({ ok: true, projects: [{ name: 'demo', target: '/ws/demo', status: 'ok' }] }),
+      projects: async () => ({ ok: true, projects: peopleState.projectsList }),
       createPerson: peopleState.createPerson,
       startPersonSession: peopleState.startPersonSession,
       stopPersonSession: peopleState.stopPersonSession,
@@ -168,7 +179,7 @@ vi.mock('../../data/terminal', () => ({
 }));
 
 vi.mock('../../shell/useSessionContext', () => ({
-  useSessionContext: () => ({ context: { workspace: '/ws' }, href: (p: string) => p }),
+  useSessionContext: () => ({ context: peopleState.sessionContext, href: (p: string) => p }),
 }));
 
 function renderPeople() {
@@ -352,5 +363,41 @@ describe('PeopleView', () => {
         { confirm_bypass: false },
       );
     });
+  });
+
+  it('prefers the selected or first active project target when workspace is a fallback-harness path', async () => {
+    const prevContext = peopleState.sessionContext;
+    const prevProjects = peopleState.projectsList;
+    peopleState.peopleCalls.length = 0;
+    peopleState.projectsList = [
+      { id: 'broken', name: 'Broken', target: '/ws/broken', status: 'missing' },
+      { id: 'alpha', name: 'Alpha', target: '/ws/alpha', status: 'ok' },
+      { id: 'beta', name: 'Beta', target: '/ws/beta', status: 'ok' },
+    ];
+    peopleState.sessionContext = {
+      workspace: '/home/tester/.local/share/veasel-desktop/fallback-harness',
+      project: 'beta',
+    };
+
+    try {
+      const { unmount } = renderPeople();
+      await waitFor(() => {
+        expect(peopleState.peopleCalls).toContain('/ws/beta');
+      });
+      unmount();
+
+      peopleState.peopleCalls.length = 0;
+      peopleState.sessionContext = {
+        workspace: '/home/tester/.local/share/veasel-desktop/fallback-harness',
+        project: '',
+      };
+      renderPeople();
+      await waitFor(() => {
+        expect(peopleState.peopleCalls).toContain('/ws/alpha');
+      });
+    } finally {
+      peopleState.sessionContext = prevContext;
+      peopleState.projectsList = prevProjects;
+    }
   });
 });

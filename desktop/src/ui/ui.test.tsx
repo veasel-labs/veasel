@@ -40,6 +40,29 @@ describe('PageHeader', () => {
     );
     expect(container.querySelector('header[data-surface="panel"]')).toBeInTheDocument();
   });
+
+  it('renders wrapping actions container alongside intro copy', () => {
+    const { container } = render(
+      <PageHeader
+        eyebrow="Roster"
+        title="People"
+        lede="Durable collaborators in this workspace."
+        actions={
+          <>
+            <Button>Add Creative &amp; Social Team</Button>
+            <Button>Import from Munder</Button>
+            <Button>Promote Ephemeral Specialist</Button>
+            <Button variant="primary">Create Person</Button>
+          </>
+        }
+      />,
+    );
+    const header = container.querySelector('header');
+    expect(header).toBeInTheDocument();
+    expect(header?.firstElementChild?.className).toMatch(/pageHeaderIntro/);
+    expect(header?.lastElementChild?.className).toMatch(/pageHeaderActions/);
+    expect(screen.getByRole('button', { name: 'Create Person' })).toBeInTheDocument();
+  });
 });
 
 describe('StatusBadge', () => {

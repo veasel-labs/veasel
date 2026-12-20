@@ -11,6 +11,7 @@ import {
 } from '../../data/catalog';
 import { useProjects } from '../../data/projects';
 import { useStudios } from '../../data/studios';
+import { useUniversalProjects } from '../../data/unified';
 import { requireClient, useBackend } from '../../data/backend';
 import { PERSON_HARNESS_CATALOG, isReadyLocalCli } from '../../data/workspace-capabilities';
 import {
@@ -121,6 +122,19 @@ function hasEscalationFlags(flags?: readonly string[]): boolean {
 
 function isLivePersonSessionStatus(status: string): boolean {
   return status === 'running' || status === 'launching';
+}
+
+function isFallbackHarnessWorkspace(workspace: string, harness?: { path?: string; source?: string } | null): boolean {
+  const trimmed = workspace.trim();
+  if (!trimmed) return true;
+  if (harness?.source === 'fallback' && harness.path && trimmed === harness.path) return true;
+  return /(?:^|[/\\])fallback-harness(?:[/\\]|$)/.test(trimmed);
+}
+
+function projectTargetPath(project: { target?: string; directories?: readonly string[] }): string {
+  const target = project.target?.trim();
+  if (target) return target;
+  return project.directories?.find((dir) => dir.trim().length > 0)?.trim() ?? '';
 }
 
 function PersonForm({
@@ -806,7 +820,27 @@ export default function People() {
   const [params, setParams] = useSearchParams();
   const terminals = useTerminalSessions();
   const { push: pushReceipt } = useReceipts();
-  const workspace = context.workspace || backend?.harness?.path || '';
+  const rawWorkspace = context.workspace || backend?.harness?.path || '';
+  const shouldFallbackToProject = isFallbackHarnessWorkspace(rawWorkspace, backend?.harness);
+  const fallbackProjectsQuery = useUniversalProjects(rawWorkspace, {
+    enabled: shouldFallbackToProject && client !== null && typeof client.projects === 'function',
+  });
+  const workspace = useMemo(() => {
+    if (!shouldFallbackToProject) return rawWorkspace;
+    const projects = fallbackProjectsQuery.data?.projects ?? [];
+    if (projects.length === 0) return rawWorkspace;
+    const selectedProjectId = context.project?.trim();
+    const selectedProject = selectedProjectId
+      ? projects.find((proj) => proj.id === selectedProjectId || proj.name === selectedProjectId)
+      : undefined;
+    const selectedTarget = selectedProject ? projectTargetPath(selectedProject) : '';
+    if (selectedTarget) return selectedTarget;
+    const activeProject =
+      projects.find(
+        (proj) => proj.status !== 'missing' && proj.status !== 'error' && Boolean(projectTargetPath(proj)),
+      ) ?? projects.find((proj) => Boolean(projectTargetPath(proj)));
+    return (activeProject ? projectTargetPath(activeProject) : '') || rawWorkspace;
+  }, [context.project, fallbackProjectsQuery.data, rawWorkspace, shouldFallbackToProject]);
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<Person | null>(null);
   const [importDraft, setImportDraft] = useState<Person | null>(null);
@@ -1526,6 +1560,7 @@ export default function People() {
       <PersonStartDialog
         person={starting}
         previousSession={startingFrom}
+        workspace={workspace}
         onClose={() => {
           setStarting(null);
           setStartingFrom(null);

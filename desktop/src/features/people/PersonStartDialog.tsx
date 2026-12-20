@@ -37,10 +37,12 @@ function hasEscalationFlags(flags?: readonly string[]): boolean {
 export function PersonStartDialog({
   person,
   previousSession,
+  workspace: workspaceOverride,
   onClose,
 }: {
   person: Person | null;
   previousSession: PersonSession | null;
+  workspace?: string;
   onClose: () => void;
 }) {
   const { backend, client } = useBackend();
@@ -48,7 +50,7 @@ export function PersonStartDialog({
   const navigate = useNavigate();
   const terminals = useTerminalSessions();
   const queryClient = useQueryClient();
-  const workspace = context.workspace || backend?.harness?.path || '';
+  const workspace = workspaceOverride || context.workspace || backend?.harness?.path || '';
   const [projectName, setProjectName] = useState('');
   const [harness, setHarness] = useState<PersonHarnessId>('veasel');
   const [providerId, setProviderId] = useState('');

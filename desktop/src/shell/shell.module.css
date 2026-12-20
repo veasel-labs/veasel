@@ -561,6 +561,7 @@
   max-width: var(--page-max);
   margin-inline: auto;
   width: 100%;
+  min-width: 0;
 }
 
 /* Focus, World, and Code fill the content area edge-to-edge */

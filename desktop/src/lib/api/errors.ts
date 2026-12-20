@@ -47,8 +47,24 @@ export function recoveryHint(error: unknown): string {
         return 'This backend is older than the Desktop build and rejects its requests. Update agent-toolkit.';
       }
       return 'The backend refused this request. Check that the path is inside the active workspace.';
-    case 'not-found':
+    case 'not-found': {
+      const msg = error.message.trim();
+      if (/\b(workspace|directory|folder|project)\b/i.test(msg)) {
+        return 'Select an existing project or workspace folder to load this view.';
+      }
+      if (/\bsession\b/i.test(msg)) {
+        return 'That session no longer exists or has already closed. Start or select another session.';
+      }
+      if (
+        msg &&
+        !/^request failed with HTTP 404$/i.test(msg) &&
+        !/^not found$/i.test(msg) &&
+        !/unknown subcommand/i.test(msg)
+      ) {
+        return 'The requested item was not found. Refresh the view or verify that it still exists.';
+      }
       return 'This backend does not provide that resource. It may be older than this Desktop build.';
+    }
     case 'conflict':
       return 'The resource changed state first. Refresh to see its current state.';
     case 'rate-limited':

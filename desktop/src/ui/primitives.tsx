@@ -67,12 +67,12 @@ export function PageHeader({
 }) {
   return (
     <header className={styles.pageHeader} data-surface={surface}>
-      <div>
+      <div className={styles.pageHeaderIntro}>
         {eyebrow ? <p className={styles.eyebrow}>{eyebrow}</p> : null}
         <h1 className={styles.pageTitle}>{title}</h1>
         {lede ? <p className={styles.lede}>{lede}</p> : null}
       </div>
-      {actions ? <div className={styles.buttonRow}>{actions}</div> : null}
+      {actions ? <div className={styles.pageHeaderActions}>{actions}</div> : null}
     </header>
   );
 }

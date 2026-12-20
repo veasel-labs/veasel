@@ -112,6 +112,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* ---------- Page header ---------- */
@@ -122,9 +124,27 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--space-4);
+  min-width: 0;
+  max-width: 100%;
   padding-bottom: var(--space-4);
   margin-bottom: var(--space-5);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.pageHeaderIntro {
+  flex: 1 1 20rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pageHeaderActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .eyebrow {
@@ -187,6 +207,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-2) var(--space-4);
+  min-width: 0;
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -203,6 +224,7 @@
 }
 
 .panelBody {
+  min-width: 0;
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
 
@@ -216,6 +238,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
+  min-width: 0;
 }
 
 .grid {
@@ -223,11 +246,14 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
   gap: var(--space-6);
   align-items: start;
+  min-width: 0;
 }
 
 /* ---------- Editorial table ---------- */
 
 .tableWrap {
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
 }
 

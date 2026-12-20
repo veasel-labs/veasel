@@ -126,3 +126,38 @@ fn test_harness_store_atomic_mru_and_controller() {
 	assert 'AGENT_TOOLKIT_WORKSPACE' !in fb_env
 	assert 'HARNESS_DIR' !in fb_env
 }
+
+fn test_harness_controller_resolve_creates_missing_fallback_directory() {
+	tmp := make_temp_dir('veasel-harness-fallback-mkdir')
+	defer { os.rmdir_all(tmp) or {} }
+
+	home := os.join_path(tmp, 'home-without-workspace')
+	cwd := os.join_path(tmp, 'cwd')
+	user_data := os.join_path(tmp, 'userdata')
+	os.mkdir_all(home) or { panic(err) }
+	os.mkdir_all(cwd) or { panic(err) }
+	os.mkdir_all(user_data) or { panic(err) }
+
+	mut store := new_harness_store(harness_store_path(user_data))
+	mut ctrl := new_harness_controller(mut store, home, user_data)
+	ctrl.env_fn = fn () map[string]string {
+		return map[string]string{}
+	}
+	ctrl.cwd_fn = fn [cwd] () string {
+		return cwd
+	}
+
+	assert !os.exists(ctrl.fallback_directory)
+	res := ctrl.resolve()
+	assert res.source == 'fallback'
+	assert res.path == ctrl.fallback_directory
+	assert os.is_dir(ctrl.fallback_directory)
+
+	// Removing the fallback directory later should recreate it on next resolve/status.
+	os.rmdir_all(ctrl.fallback_directory) or { panic(err) }
+	assert !os.exists(ctrl.fallback_directory)
+	status := ctrl.status()
+	assert status.resolution.source == 'fallback'
+	assert status.resolution.path == ctrl.fallback_directory
+	assert os.is_dir(ctrl.fallback_directory)
+}

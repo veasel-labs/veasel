@@ -265,12 +265,43 @@ describe("provider model picker", () => {
     ).toContain("agy login")
   })
 
-  test("exposes agy, copilot-cli, cursor-agent, and custom in PERSON_HARNESS_CATALOG without gemini-cli", () => {
+  test("exposes agy, copilot-cli, cursor-agent, muse, and custom in PERSON_HARNESS_CATALOG without gemini-cli", () => {
     const ids = PERSON_HARNESS_CATALOG.map((item) => item.id)
     expect(ids).toContain("agy")
     expect(ids).toContain("copilot-cli")
     expect(ids).toContain("cursor-agent")
+    expect(ids).toContain("muse")
     expect(ids).toContain("custom")
     expect(ids).not.toContain("gemini-cli" as never)
+  })
+
+  test("formats verified Muse Code subscription badge and connection guidance", () => {
+    const museStatus = {
+      id: "muse",
+      name: "Muse Code",
+      exec: "muse",
+      protocol: "acp",
+      installed: true,
+      version: "Muse Code 1.5.1",
+      auth_probe_present: true,
+      auth_state: "verified" as const,
+      auth_method: "meta-oauth",
+      account_mode: "subscription",
+      permission_modes: ["ask", "plan", "bypass"],
+      session_resume_verified: true,
+      usage_reporting: "unknown",
+      launchable: true,
+    }
+    expect(formatLocalCliBadge(museStatus)).toBe("CLI · SUBSCRIPTION")
+    expect(formatLocalCliBadge({ ...museStatus, account_mode: "" })).toBe("CLI · Meta")
+    const merged = mergeProvidersWithLocalCli([], [museStatus], "muse", [])
+    expect(merged.configuredProviders).toContain("muse")
+    expect(providerConnectionGuidance(merged.providers[0]!)).toContain("active subscription")
+    expect(
+      providerConnectionGuidance({
+        ...merged.providers[0]!,
+        cli_status: { ...museStatus, auth_state: "signed-out" },
+      }),
+    ).toContain("muse login")
   })
 })

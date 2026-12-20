@@ -278,3 +278,51 @@ fn test_uncredentialed_saved_profile_falls_back_to_authenticated_local_cli() {
 		assert view.active_provider_source == 'auto-cli'
 	})
 }
+
+fn test_muse_autodetect_fallback_and_explicit_profile_persistence() {
+	with_clean_autodetect_env(fn () {
+		root := os.join_path(os.temp_dir(), 'veasel-muse-autodetect-${uuid.new_v4().str()}')
+		os.mkdir_all(root) or { panic(err) }
+		mut store, app := cli_autodetect_test_app(root)
+		defer {
+			app.close()
+			store.close() or {}
+			os.rmdir_all(root) or {}
+		}
+		mut cache := app.cli_provider_cache
+		cache.set_override([
+			ProviderCliStatus{
+				id:         'claude-code'
+				name:       'Claude Code'
+				installed:  true
+				launchable: true
+				auth_state: 'signed-out'
+			},
+			ProviderCliStatus{
+				id:           'muse'
+				name:         'Muse Code'
+				exec:         'muse'
+				protocol:     'acp'
+				installed:    true
+				version:      'Muse Code 1.5.1'
+				auth_state:   'verified'
+				auth_method:  'meta-oauth'
+				account_mode: 'subscription'
+				launchable:   true
+			},
+		])
+
+		config := app.model_config() or { panic(err) }
+		assert config.provider == 'muse'
+		assert config.model == 'default'
+
+		mut settings := app.model_settings
+		settings.update(ModelSettingsInput{
+			provider: 'muse'
+			model:    'muse-spark-1.3'
+		}) or { panic(err) }
+		saved := app.model_config() or { panic(err) }
+		assert saved.provider == 'muse'
+		assert saved.model == 'muse-spark-1.3'
+	})
+}

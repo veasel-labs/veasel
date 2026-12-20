@@ -570,7 +570,7 @@ fn triage_audience_statuses(filter string, sandbox TriageSandboxReport, harnesse
 		ind_steps << 'Install OS-native sandbox (${sandbox.os_native_provider}) for fail-closed shell/MCP confinement'
 	}
 	if !has_provider {
-		ind_steps << 'Sign in to a supported CLI harness (claude, codex, opencode, agy) or export an API key'
+		ind_steps << 'Sign in to a supported CLI harness (claude, codex, opencode, muse, agy) or export an API key'
 	}
 	if !sqlite_ok {
 		ind_steps << 'Inspect SQLite store health: ${sqlite_rep.detail}'

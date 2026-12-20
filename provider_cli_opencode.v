@@ -140,19 +140,20 @@ pub fn parse_opencode_cli_line(line string, session_id string) OpencodeCliEvent 
 				}
 			}
 			tool_call := opencode_cli_map(params, 'toolCall')
+			req_id := acp_v2_rpc_id_string(frame)
 			if has_allow_once && has_reject_once {
 				return OpencodeCliEvent{
 					kind:           'approval_request'
 					session_id:     frame_session
 					tool_id:        opencode_cli_string(tool_call, 'toolCallId')
-					request_id:     opencode_cli_string(frame, 'id')
+					request_id:     req_id
 					can_allow_once: true
 				}
 			}
 			return OpencodeCliEvent{
 				kind:       'approval_unsafe'
 				session_id: frame_session
-				request_id: opencode_cli_string(frame, 'id')
+				request_id: req_id
 			}
 		}
 		else {

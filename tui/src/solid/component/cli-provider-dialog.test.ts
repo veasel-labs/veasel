@@ -168,3 +168,41 @@ test("CLI version output cannot inject terminal controls into the picker", () =>
   const options = cliProviderOptions([provider({ version: "2.3.2\u001b[31m" })])
   expect(options[1]?.description).not.toContain("\u001b")
 })
+
+test("Muse Code reports Meta account auth, supported modes, and muse login guidance", () => {
+  const options = cliProviderOptions(
+    [
+      provider({
+        id: "muse",
+        name: "Muse Code",
+        exec: "muse",
+        protocol: "acp",
+        version: "Muse Code 1.5.1",
+        auth_state: "verified",
+        auth_method: "meta-oauth",
+        account_mode: "subscription",
+        permission_modes: ["ask", "plan", "bypass"],
+        session_resume_verified: true,
+        launchable: true,
+      }),
+      provider({
+        id: "muse",
+        name: "Muse Code Signed Out",
+        exec: "muse",
+        protocol: "acp",
+        version: "Muse Code 1.5.1",
+        auth_state: "signed-out",
+        permission_modes: ["ask", "plan", "bypass"],
+        launchable: true,
+      }),
+    ],
+    "plan",
+  )
+  expect(options[1]).toMatchObject({
+    value: "muse",
+    disabled: false,
+    description: expect.stringContaining("signed in with Meta account · subscription"),
+    searchText: expect.stringContaining("muse acp / muse login"),
+  })
+  expect(options[2]?.description).toContain("run `muse login`")
+})

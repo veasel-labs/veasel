@@ -342,6 +342,34 @@ fn inspect_agy_quota() ProviderQuotaEntry {
 	}
 }
 
+fn inspect_muse_quota() ProviderQuotaEntry {
+	env_file := os.getenv('VEASEL_MUSE_QUOTA_FILE').trim_space()
+	if env_file.len > 0 && !is_forbidden_secret_quota_path(env_file) && os.is_file(env_file)
+		&& !os.is_link(env_file) && os.file_size(env_file) <= 512 * 1024 {
+		raw := os.read_file(env_file) or { '' }
+		if parsed := json2.decode[map[string]json2.Any](raw) {
+			w5 := json_float_candidate(parsed, ['window_5h_pct', 'five_hour_pct', 'used_percent'])
+			ww := json_float_candidate(parsed, ['window_weekly_pct', 'weekly_pct'])
+			resets := json_string_candidate(parsed, ['resets_at', 'reset_at'])
+			if w5 != none || ww != none {
+				return ProviderQuotaEntry{
+					provider_id:       'muse'
+					window_5h_pct:     if v := w5 { clamp_quota_pct(v) } else { none }
+					window_weekly_pct: if v := ww { clamp_quota_pct(v) } else { none }
+					resets_at:         resets
+					source:            os.file_name(env_file)
+					status:            'live'
+				}
+			}
+		}
+	}
+	return ProviderQuotaEntry{
+		provider_id: 'muse'
+		source:      'muse-usage'
+		status:      'unavailable'
+	}
+}
+
 pub fn get_provider_cli_quotas() ProviderQuotasResponse {
 	mut out := []ProviderQuotaEntry{}
 	for spec in provider_cli_registry() {
@@ -349,6 +377,7 @@ pub fn get_provider_cli_quotas() ProviderQuotasResponse {
 			'claude-code' { out << inspect_claude_quota() }
 			'codex' { out << inspect_codex_quota() }
 			'agy' { out << inspect_agy_quota() }
+			'muse' { out << inspect_muse_quota() }
 			else {
 				out << ProviderQuotaEntry{
 					provider_id: spec.id

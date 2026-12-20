@@ -11,26 +11,34 @@ function authSummary(provider: ApiCliProvider): string {
       return `signed in with Claude.ai${plan}; quota unknown`
     }
     if (provider.auth_method === "chatgpt") return "signed in with ChatGPT; plan and quota unknown"
+    if (provider.auth_method === "meta-oauth") {
+      const plan = provider.account_mode === "subscription"
+        ? " · subscription"
+        : provider.account_mode
+          ? ` · ${provider.account_mode.toUpperCase()}`
+          : ""
+      return `signed in with Meta account${plan}; quota unknown`
+    }
     if (provider.auth_method === "api-key") return "CLI reports API-key auth; billing and quota unknown"
     if (provider.auth_method === "console") return "signed in with Claude Console; quota unknown"
     return "sign-in verified by native CLI; plan and quota unknown"
   }
   if (provider.auth_state === "signed-out") {
-    return provider.id === "agy"
-      ? "native CLI reports signed out (run `agy login`)"
-      : "native CLI reports signed out"
+    if (provider.id === "agy") return "native CLI reports signed out (run `agy login`)"
+    if (provider.id === "muse") return "native CLI reports signed out (run `muse login`)"
+    return "native CLI reports signed out"
   }
   if (provider.auth_error === "status-command-timeout") return "sign-in check timed out; state unknown"
   if (provider.auth_error) return "native sign-in check failed; state unknown"
   if (provider.auth_state === "probe-present") {
-    return provider.id === "agy"
-      ? "credentials detected (`agy acp` ready); sign-in unverified"
-      : "credentials detected; sign-in unverified"
+    if (provider.id === "agy") return "credentials detected (`agy acp` ready); sign-in unverified"
+    if (provider.id === "muse") return "credentials detected (`muse acp` ready); sign-in unverified"
+    return "credentials detected; sign-in unverified"
   }
   if (provider.auth_state === "probe-missing") {
-    return provider.id === "agy"
-      ? "no credential file detected; sign in with `agy login`"
-      : "no credential file detected; sign-in may still use another method"
+    if (provider.id === "agy") return "no credential file detected; sign in with `agy login`"
+    if (provider.id === "muse") return "no credential file detected; sign in with `muse login`"
+    return "no credential file detected; sign-in may still use another method"
   }
   return "sign-in state unknown"
 }
@@ -93,7 +101,9 @@ export function cliProviderOptions(
           ? "agy acp / agy login"
           : provider.id === "copilot-cli"
             ? "copilot --acp"
-            : provider.protocol
+            : provider.id === "muse"
+              ? "muse acp / muse login"
+              : provider.protocol
       return {
         title: provider.name,
         value: provider.id,

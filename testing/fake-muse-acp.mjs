@@ -9,7 +9,31 @@ const write = (frame) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0'
 const notify = (method, params) => write({ method, params });
 const sessionId = 'muse-fake-session-1';
 let mode = 'allowAll';
+let model = 'muse-wonder-1.0';
 let promptRequestId = null;
+
+const buildConfigOptions = () => [
+  {
+    id: 'mode',
+    category: 'mode',
+    currentValue: mode,
+    options: [
+      { value: 'allowAll' },
+      { value: 'promptUnmatched' },
+      { value: 'onRequest' },
+      { value: 'denyUnmatched' },
+    ],
+  },
+  {
+    id: 'model',
+    category: 'model',
+    currentValue: model,
+    options: [
+      { value: 'muse-wonder-1.0' },
+      { value: 'muse-spark-1.3' },
+    ],
+  },
+];
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const frame = JSON.parse(line);
@@ -19,29 +43,29 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   } else if (frame.method === 'session/new') {
     reply({
       sessionId,
-      configOptions: [
-        { id: 'mode', category: 'mode', currentValue: mode, options: [
-          { value: 'allowAll' }, { value: 'promptUnmatched' }, { value: 'onRequest' }, { value: 'denyUnmatched' },
-        ] },
-        { id: 'model', category: 'model', currentValue: 'muse-wonder-1.0', options: [{ value: 'muse-wonder-1.0' }] },
-      ],
+      configOptions: buildConfigOptions(),
     });
   } else if (frame.method === 'session/load') {
     // A loaded session starts again from the CLI default mode, so the
-    // runner must re-force onRequest after load as well.
+    // runner must re-force the requested mode after load as well.
     mode = 'allowAll';
-    reply({ sessionId: frame.params.sessionId });
+    notify('session/update', {
+      sessionId: frame.params.sessionId,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAYED_HISTORY' } },
+    });
+    reply({ sessionId: frame.params.sessionId, configOptions: buildConfigOptions() });
   } else if (frame.method === 'session/set_config_option') {
     if (frame.params.configId === 'mode') mode = frame.params.value;
-    reply({});
+    if (frame.params.configId === 'model') model = frame.params.value;
+    reply({ configOptions: buildConfigOptions() });
   } else if (frame.method === 'session/prompt') {
     promptRequestId = frame.id;
-    if (mode !== 'onRequest') {
+    const text = frame.params.prompt?.[0]?.text;
+    if (text !== 'bypass-check' && mode !== 'onRequest' && mode !== 'denyUnmatched') {
       write({ id: frame.id, error: { code: -32603, message: `refusing prompt under mode ${mode}` } });
       promptRequestId = null;
       return;
     }
-    const text = frame.params.prompt?.[0]?.text;
     if (text === 'approval') {
       write({
         id: 'permission-1',
@@ -58,7 +82,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     } else {
       notify('session/update', {
         sessionId,
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'MUSE_OK' } },
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `MUSE_OK:${mode}:${model}` } },
       });
       reply({ stopReason: 'end_turn' });
       promptRequestId = null;

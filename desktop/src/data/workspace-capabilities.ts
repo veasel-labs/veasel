@@ -501,6 +501,7 @@ export function formatLocalCliBadge(provider: ModelSettingsCliStatus): string {
     if (provider.account_mode) return `CLI · ${provider.account_mode.toUpperCase()}`;
     if (provider.auth_method === 'chatgpt') return 'CLI · ChatGPT';
     if (provider.auth_method === 'claude.ai') return 'CLI · Claude.ai';
+    if (provider.auth_method === 'meta-oauth') return 'CLI · Meta';
     return 'CLI · verified';
   }
   if (provider.auth_state === 'probe-present') return 'CLI · ready';
@@ -572,14 +573,26 @@ export function providerConnectionGuidance(provider: CatalogModelProvider): stri
     }
     if (cli.auth_state === 'verified') {
       const via = cli.auth_method ? ` via ${cli.auth_method}` : '';
-      const plan = cli.account_mode ? ` (${cli.account_mode.toUpperCase()} plan)` : '';
+      const plan =
+        cli.account_mode === 'subscription'
+          ? ' (active subscription)'
+          : cli.account_mode
+            ? ` (${cli.account_mode.toUpperCase()} plan)`
+            : '';
       return `Local ${cli.name} subscription verified${via}${plan}. Save to use directly; no API key needed.`;
     }
     if (cli.auth_state === 'probe-present') {
-      const viaProto = cli.id === 'agy' ? 'agy acp' : cli.id === 'copilot-cli' ? 'copilot --acp' : cli.exec;
+      const viaProto =
+        cli.id === 'agy'
+          ? 'agy acp'
+          : cli.id === 'copilot-cli'
+            ? 'copilot --acp'
+            : cli.id === 'muse'
+              ? 'muse acp'
+              : cli.exec;
       return `Local ${cli.name} credentials detected. Connect directly via ${viaProto}; no API key needed.`;
     }
-    const authHint = cli.id === 'agy' ? 'agy login' : cli.exec;
+    const authHint = cli.id === 'agy' ? 'agy login' : cli.id === 'muse' ? 'muse login' : cli.exec;
     return `Local ${cli.name} CLI detected (${cli.auth_state}). Sign in with \`${authHint}\` if turns fail.`;
   }
   if (provider.id === 'opencode-go') {

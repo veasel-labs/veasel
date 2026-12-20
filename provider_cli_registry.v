@@ -103,17 +103,18 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			exec:                    'muse'
 			binary_names:            ['muse']
 			version_args:            ['--version']
-			protocol:                'acp' // `muse acp`, verified live against Muse Code 1.4.20 (initialize + session/new)
+			protocol:                'acp' // `muse acp`, verified live against Muse Code 1.5.1 (initialize + session/new + session/load)
 			auth_probe_path:         '~/.config/muse/auth.json'
-			permission_modes:        ['ask'] // runner forces mode=onRequest; Muse defaults sessions to allowAll
-			session_resume_verified: false   // loadSession advertised live, resume path not yet exercised
+			auth_status_kind:        'muse-auth'
+			permission_modes:        ['ask', 'plan', 'bypass']
+			session_resume_verified: true
 			supports_streaming_json: true
-			supports_session_resume: false
+			supports_session_resume: true
 			supports_mcp:            true
 			supports_approvals:      true
 			supports_mid_run_steer:  true
 			status:                  'verified'
-			usage_reporting:         'unknown' // prompt-result usage not yet measured for Muse
+			usage_reporting:         'unknown'
 		},
 		ProviderCliSpec{
 			id:                      'cursor-agent'

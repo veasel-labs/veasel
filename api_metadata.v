@@ -240,12 +240,7 @@ pub fn (app &App) get_provider_models(mut ctx Context) veb.Result {
 		if is_launchable_cli_provider(provider) {
 			return ctx.json(ModelCatalogView{
 				provider: provider
-				models:   [
-					ModelCatalogEntry{
-						id:   'default'
-						name: '${spec.name} default (managed by local CLI)'
-					},
-				]
+				models:   cli_provider_model_catalog_entries(spec)
 			})
 		}
 	}
@@ -283,12 +278,7 @@ pub fn (app &App) discover_provider_models(mut ctx Context) veb.Result {
 			&& input.api_key.trim_space().len == 0 {
 			return ctx.json(ModelCatalogView{
 				provider: spec.id
-				models:   [
-					ModelCatalogEntry{
-						id:   'default'
-						name: '${spec.name} default (managed by local CLI)'
-					},
-				]
+				models:   cli_provider_model_catalog_entries(spec)
 			})
 		}
 	}
@@ -347,6 +337,69 @@ struct ModelCatalogView {
 pub:
 	provider string
 	models   []ModelCatalogEntry
+}
+
+const muse_default_models = [
+	'muse-wonder-1.0',
+	'muse-wonder-full-1.0',
+	'muse-ember-1.1',
+	'muse-ember-1.0',
+	'muse-spark-1.3',
+	'muse-spark-1.2',
+]
+
+pub fn parse_muse_list_models_output(stdout string) []string {
+	mut seen := map[string]bool{}
+	mut models := []string{}
+	for raw in stdout.split_into_lines() {
+		id := raw.trim_space()
+		if id.len == 0 || id == 'default' || id in seen || !is_safe_cli_model_id(id) {
+			continue
+		}
+		seen[id] = true
+		models << id
+	}
+	return models
+}
+
+fn muse_discovered_models(spec ProviderCliSpec) []string {
+	_, bin_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
+		return os.find_abs_path_of_executable(candidate) or { return none }
+	})
+	if bin_path.len > 0 {
+		result := run_provider_cli_status_command(bin_path, ['exec', '--list-models']) or {
+			ProviderCliStatusCommandResult{
+				code: 1
+			}
+		}
+		if result.code == 0 {
+			parsed := parse_muse_list_models_output(result.stdout)
+			if parsed.len > 0 {
+				return parsed
+			}
+		}
+	}
+	return muse_default_models.clone()
+}
+
+pub fn cli_provider_model_catalog_entries(spec ProviderCliSpec) []ModelCatalogEntry {
+	mut entries := [
+		ModelCatalogEntry{
+			id:   'default'
+			name: '${spec.name} default (managed by local CLI)'
+		},
+	]
+	if spec.id == 'muse' {
+		mut muse_entries := []ModelCatalogEntry{}
+		for model_id in muse_discovered_models(spec) {
+			muse_entries << ModelCatalogEntry{
+				id:   model_id
+				name: model_id
+			}
+		}
+		entries << annotate_model_catalog_with_context_schedule('meta', muse_entries)
+	}
+	return entries
 }
 
 // Keep privacy disclosures curated by provider and exact model ID. Provider

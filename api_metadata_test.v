@@ -659,3 +659,15 @@ fn test_http_plugins_scoping_agents_skills_sessions_and_people() {
 		'workspace': json2.Any(personal_dir)
 	})).status_code == 400
 }
+
+fn test_muse_cli_model_catalog_parses_list_models_and_includes_default() {
+	parsed := parse_muse_list_models_output('muse-wonder-1.0\nmuse-spark-1.3\nmuse-wonder-1.0\n--bad-flag\n')
+	assert parsed == ['muse-wonder-1.0', 'muse-spark-1.3']
+
+	spec := provider_cli_by_id('muse') or { panic('missing muse spec') }
+	entries := cli_provider_model_catalog_entries(spec)
+	assert entries.len > 1
+	assert entries[0].id == 'default'
+	assert entries.any(it.id == 'muse-wonder-1.0')
+	assert entries.any(it.id == 'muse-spark-1.3')
+}

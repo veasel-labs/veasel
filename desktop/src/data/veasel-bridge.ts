@@ -238,7 +238,7 @@ const CLI_LABELS: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
-  muse: 'Muse',
+  muse: 'Muse Code',
   'cursor-agent': 'Cursor Agent',
   agy: 'Antigravity CLI (agy)',
   'copilot-cli': 'GitHub Copilot CLI',
@@ -1734,6 +1734,15 @@ function providerAuthDetail(status: VeaselCliProviderStatus): string {
     if (status.auth_method === 'console') return 'Signed in with Claude Console. Quota is not reported here.';
     if (status.auth_method === 'chatgpt')
       return 'Signed in with ChatGPT. Plan and quota are not reported by Codex CLI.';
+    if (status.auth_method === 'meta-oauth') {
+      const plan =
+        status.account_mode === 'subscription'
+          ? ' · Subscription'
+          : status.account_mode
+            ? ` · ${status.account_mode.toUpperCase()}`
+            : '';
+      return `Signed in with Meta account${plan}.`;
+    }
     if (status.auth_method === 'api-key')
       return 'Authenticated with an API key. Billing mode and quota are not reported.';
     return 'Sign-in verified by the provider CLI. Plan and quota are unknown.';

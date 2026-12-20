@@ -18,6 +18,8 @@ struct MultiToolkitTestEnv {
 	oss_no_social_dir string
 	unassigned_dir    string
 	prior_home        string
+	prior_userprofile string
+	had_userprofile   bool
 	prior_data_dir    string
 	had_data_dir      bool
 	prior_skills_dirs string
@@ -50,6 +52,8 @@ fn setup_multi_toolkit_test_env() MultiToolkitTestEnv {
 	os.symlink(nanlabs_real, nanlabs_symlink) or { panic(err) }
 
 	prior_home := os.getenv('HOME')
+	prior_userprofile := os.getenv('USERPROFILE')
+	had_userprofile := 'USERPROFILE' in os.environ()
 	prior_data_dir := os.getenv('VEASEL_DATA_DIR')
 	had_data_dir := 'VEASEL_DATA_DIR' in os.environ()
 	prior_skills_dirs := os.getenv('VEASEL_SKILLS_DIRS')
@@ -60,6 +64,7 @@ fn setup_multi_toolkit_test_env() MultiToolkitTestEnv {
 	had_leg_sources := 'VEASEL_LEGACY_SKILL_SOURCES' in os.environ()
 
 	os.setenv('HOME', home_dir, true)
+	os.setenv('USERPROFILE', home_dir, true)
 	os.setenv('VEASEL_DATA_DIR', data_dir, true)
 	os.unsetenv('VEASEL_SKILLS_DIRS')
 	os.unsetenv('VEASEL_INCLUDE_LEGACY_USER_SKILL_ROOTS')
@@ -79,6 +84,8 @@ fn setup_multi_toolkit_test_env() MultiToolkitTestEnv {
 		oss_no_social_dir: oss_no_social_dir
 		unassigned_dir:    unassigned_dir
 		prior_home:        prior_home
+		prior_userprofile: prior_userprofile
+		had_userprofile:   had_userprofile
 		prior_data_dir:    prior_data_dir
 		had_data_dir:      had_data_dir
 		prior_skills_dirs: prior_skills_dirs
@@ -92,6 +99,11 @@ fn setup_multi_toolkit_test_env() MultiToolkitTestEnv {
 
 fn (env MultiToolkitTestEnv) cleanup() {
 	os.setenv('HOME', env.prior_home, true)
+	if env.had_userprofile {
+		os.setenv('USERPROFILE', env.prior_userprofile, true)
+	} else {
+		os.unsetenv('USERPROFILE')
+	}
 	if env.had_data_dir {
 		os.setenv('VEASEL_DATA_DIR', env.prior_data_dir, true)
 	} else {

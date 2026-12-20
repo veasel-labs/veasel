@@ -354,8 +354,10 @@ fn test_http_plugins_scoping_agents_skills_sessions_and_people() {
 	}
 
 	prev_home := os.getenv('HOME')
+	prev_userprofile := os.getenv('USERPROFILE')
 	prev_cwd := os.getwd()
 	os.setenv('HOME', legacy_home, true)
+	os.setenv('USERPROFILE', legacy_home, true)
 	os.chdir(cwd_fake) or { panic(err) }
 	defer {
 		os.chdir(prev_cwd) or {}
@@ -363,6 +365,11 @@ fn test_http_plugins_scoping_agents_skills_sessions_and_people() {
 			os.setenv('HOME', prev_home, true)
 		} else {
 			os.unsetenv('HOME')
+		}
+		if prev_userprofile.len > 0 {
+			os.setenv('USERPROFILE', prev_userprofile, true)
+		} else {
+			os.unsetenv('USERPROFILE')
 		}
 		os.rmdir_all(root) or {}
 	}

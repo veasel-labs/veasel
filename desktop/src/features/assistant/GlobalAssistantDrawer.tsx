@@ -1,5 +1,14 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+} from 'react';
 import { useNavigate } from 'react-router';
 import {
   assistantKeys,
@@ -19,12 +28,13 @@ import {
   errorMessage,
   isAssistantTurnAccepted,
   type AssistantActivityEntry,
+  type AssistantChatTurn,
   type UniversalProject,
   type VeaselAssistantState,
 } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { formatWhen } from '../../lib/format';
-import { Button, StatusBadge, VectorIcon } from '../../ui';
+import { Button, Kbd } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { Markdown } from '../focus/Markdown';
 import styles from './assistant.module.css';
@@ -38,6 +48,7 @@ export interface QuickActionItem {
 export const ASSISTANT_QUICK_ACTIONS: readonly QuickActionItem[] = [
   { id: 'overview', label: 'Overview', prompt: '/overview' },
   { id: 'projects', label: 'List Projects', prompt: '/projects' },
+  { id: 'sessions', label: 'Sessions', prompt: '/sessions' },
   {
     id: 'discover',
     label: 'Discover Unlinked Repos',
@@ -45,6 +56,7 @@ export const ASSISTANT_QUICK_ACTIONS: readonly QuickActionItem[] = [
   },
   { id: 'sync-manifest', label: 'Sync Manifest', prompt: '/sync-manifest' },
   { id: 'config', label: 'Show Config', prompt: '/config' },
+  { id: 'help', label: 'Help', prompt: '/help' },
 ];
 
 export const ASSISTANT_SLASH_COMMANDS: readonly { cmd: string; description: string }[] = [
@@ -57,10 +69,20 @@ export const ASSISTANT_SLASH_COMMANDS: readonly { cmd: string; description: stri
   { cmd: '/help', description: 'Show assistant commands & capabilities' },
 ];
 
+export type AssistantDialogueStatus = 'idle' | 'thinking' | 'speaking' | 'error';
+
+export interface AssistantWorkspaceMeta {
+  status: AssistantDialogueStatus;
+  messageCount: number;
+}
+
 interface NoticeBanner {
   tone: 'ok' | 'err';
   text: string;
 }
+
+const COMPANION_PRIMARY_SRC = './veasel-companion.png';
+const COMPANION_FALLBACK_SRC = './world-art/portrait-architect.webp';
 
 function manifestChipInfo(state: VeaselAssistantState | undefined): {
   label: string;
@@ -76,6 +98,30 @@ function toolDisplayName(entry: AssistantActivityEntry): string {
   const title = entry.title || '';
   if (title.startsWith('Tool call: ')) return title.slice('Tool call: '.length);
   return title || entry.event_kind || 'tool';
+}
+
+function selectCompactExchange(messages: readonly AssistantChatTurn[]): AssistantChatTurn[] {
+  if (messages.length <= 1) return [...messages];
+  const last = messages[messages.length - 1]!;
+  const prev = messages[messages.length - 2]!;
+  if (last.role === 'assistant' && prev.role === 'user') {
+    return [prev, last];
+  }
+  return [last];
+}
+
+function statusPillLabel(status: AssistantDialogueStatus): string {
+  switch (status) {
+    case 'thinking':
+      return 'Thinking...';
+    case 'speaking':
+      return 'Replying';
+    case 'error':
+      return 'Error';
+    case 'idle':
+    default:
+      return 'Ready';
+  }
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
@@ -232,7 +278,13 @@ function extractDeepLinks(
   return out.slice(0, 4);
 }
 
-export function AssistantStateChips({ state }: { state: VeaselAssistantState | undefined }) {
+export function AssistantStateChips({
+  state,
+  compact = false,
+}: {
+  state: VeaselAssistantState | undefined;
+  compact?: boolean;
+}) {
   if (!state) return null;
   const manifestInfo = manifestChipInfo(state);
   const providerText = state.active_model
@@ -240,7 +292,10 @@ export function AssistantStateChips({ state }: { state: VeaselAssistantState | u
     : state.active_provider || 'none';
 
   return (
-    <div className={styles.stateStrip} aria-label="Live Veasel state">
+    <div
+      className={compact ? `${styles.stateStrip} ${styles.stateStripCompact}` : styles.stateStrip}
+      aria-label="Live Veasel state"
+    >
       <span className={styles.stateChip}>{state.project_count} projects</span>
       <span className={styles.stateChip}>{state.repo_count} repos</span>
       <span className={styles.stateChip}>{state.group_count} groups</span>
@@ -262,6 +317,10 @@ export function AssistantWorkspace({
   onClearExternalNotice,
   autoFocusInput = false,
   onAfterNavigate,
+  mode = 'full',
+  historyExpanded = true,
+  onExpandHistory,
+  onMetaChange,
 }: {
   draft: string;
   onDraftChange: (value: string) => void;
@@ -269,6 +328,10 @@ export function AssistantWorkspace({
   onClearExternalNotice?: () => void;
   autoFocusInput?: boolean;
   onAfterNavigate?: () => void;
+  mode?: 'full' | 'dialog';
+  historyExpanded?: boolean;
+  onExpandHistory?: () => void;
+  onMetaChange?: (meta: AssistantWorkspaceMeta) => void;
 }) {
   const { client } = useBackend();
   const navigate = useNavigate();
@@ -288,7 +351,7 @@ export function AssistantWorkspace({
   const knownThreadIds = useMemo(() => new Set(focusThreads.map((t) => t.id)), [focusThreads]);
   const session = sessionQuery.data?.session;
   const state = stateQuery.data?.state ?? sessionQuery.data?.state;
-  const messages = sessionQuery.data?.messages ?? [];
+  const messages = useMemo(() => sessionQuery.data?.messages ?? [], [sessionQuery.data?.messages]);
 
   const activityQuery = useAssistantActivity(session?.id);
   const sendMessage = useSendAssistantMessage();
@@ -304,6 +367,9 @@ export function AssistantWorkspace({
   const seenEventIdsRef = useRef<Set<string>>(new Set());
   const baselineMessageCountRef = useRef<number>(0);
 
+  const isDialogMode = mode === 'dialog';
+  const isCompactDialog = isDialogMode && !historyExpanded;
+
   useEffect(() => {
     seenEventIdsRef.current.clear();
   }, [session?.id]);
@@ -315,10 +381,20 @@ export function AssistantWorkspace({
   }, [autoFocusInput]);
 
   useEffect(() => {
+    if (!isDialogMode) return;
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) {
+      el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+    }
+  }, [draft, isDialogMode]);
+
+  useEffect(() => {
     if (typeof timelineEndRef.current?.scrollIntoView === 'function') {
       timelineEndRef.current.scrollIntoView({ block: 'end' });
     }
-  }, [messages.length, streamingText, optimisticUserPrompt]);
+  }, [messages.length, streamingText, optimisticUserPrompt, historyExpanded]);
 
   const settleTurn = useCallback(
     (status?: string, errorText?: string) => {
@@ -520,17 +596,48 @@ export function AssistantWorkspace({
   const showSlashHints = draft.trimStart().startsWith('/');
   const activeNotice = localNotice ?? externalNotice ?? null;
 
-  return (
-    <div className={styles.workspace}>
-      <AssistantStateChips state={state} />
+  const dialogueStatus: AssistantDialogueStatus = useMemo(() => {
+    if (sessionQuery.isError || activeNotice?.tone === 'err') return 'error';
+    if (busy && streamingText.length > 0) return 'speaking';
+    if (busy) return 'thinking';
+    return 'idle';
+  }, [activeNotice?.tone, busy, sessionQuery.isError, streamingText.length]);
 
-      <div className={styles.quickActions} role="group" aria-label="Quick assistant actions">
+  useEffect(() => {
+    onMetaChange?.({ status: dialogueStatus, messageCount: messages.length });
+  }, [dialogueStatus, messages.length, onMetaChange]);
+
+  const hasPendingOptimisticUser = Boolean(
+    optimisticUserPrompt && !messages.some((m) => m.role === 'user' && m.content === optimisticUserPrompt),
+  );
+
+  const visibleMessages = useMemo(() => {
+    if (!isCompactDialog) return messages;
+    // While sending a fresh prompt in compact dialogue mode, focus on the active exchange.
+    if (hasPendingOptimisticUser || busy) return [];
+    return selectCompactExchange(messages);
+  }, [busy, hasPendingOptimisticUser, isCompactDialog, messages]);
+
+  const hiddenMessageCount = isCompactDialog ? Math.max(0, messages.length - visibleMessages.length) : 0;
+  const showReadyEmblem =
+    isCompactDialog && !busy && !sessionQuery.isPending && !sessionQuery.isError && visibleMessages.length > 0;
+
+  return (
+    <div className={isDialogMode ? `${styles.workspace} ${styles.workspaceDialog}` : styles.workspace}>
+      <AssistantStateChips state={state} compact={isDialogMode} />
+
+      <div
+        className={isDialogMode ? `${styles.quickActions} ${styles.quickActionsCompact}` : styles.quickActions}
+        role="group"
+        aria-label="Quick assistant actions"
+      >
         {ASSISTANT_QUICK_ACTIONS.map((action) => (
           <button
             key={action.id}
             type="button"
             className={styles.quickChip}
             disabled={busy || !client}
+            title={action.prompt}
             onClick={() => void submitPrompt(action.prompt)}
           >
             {action.label}
@@ -558,7 +665,17 @@ export function AssistantWorkspace({
         </div>
       ) : null}
 
-      <div className={styles.timeline} aria-label="Assistant conversation">
+      <div
+        className={
+          isDialogMode
+            ? historyExpanded
+              ? `${styles.timeline} ${styles.timelineDialogExpanded}`
+              : `${styles.timeline} ${styles.timelineDialogCompact}`
+            : styles.timeline
+        }
+        aria-label="Assistant conversation"
+        data-view-mode={isDialogMode ? (historyExpanded ? 'history' : 'compact') : 'full'}
+      >
         {sessionQuery.isPending ? (
           <div role="status" aria-label="Loading Veasel Management Assistant">
             <Skeleton variant="card" height={72} label="Loading Veasel Management Assistant" />
@@ -584,7 +701,16 @@ export function AssistantWorkspace({
           </div>
         ) : null}
 
-        {messages.map((msg) => {
+        {hiddenMessageCount > 0 && onExpandHistory ? (
+          <button type="button" className={styles.earlierBannerBtn} onClick={onExpandHistory}>
+            <span>
+              Showing latest dialogue · {hiddenMessageCount} earlier message{hiddenMessageCount === 1 ? '' : 's'}
+            </span>
+            <span className={styles.earlierBannerCta}>Expand History</span>
+          </button>
+        ) : null}
+
+        {visibleMessages.map((msg) => {
           const links = msg.role === 'assistant' ? extractDeepLinks(msg.content, knownProjects, knownThreadIds) : [];
           return (
             <article key={msg.id} className={styles.message} data-role={msg.role}>
@@ -631,7 +757,7 @@ export function AssistantWorkspace({
           );
         })}
 
-        {optimisticUserPrompt && !messages.some((m) => m.role === 'user' && m.content === optimisticUserPrompt) ? (
+        {hasPendingOptimisticUser ? (
           <article className={styles.message} data-role="user">
             <div className={styles.messageMeta}>
               <span>You</span>
@@ -676,11 +802,19 @@ export function AssistantWorkspace({
           </section>
         ) : null}
 
+        {showReadyEmblem ? (
+          <div className={styles.rpgNextEmblemRow} aria-hidden="true">
+            <span className={styles.rpgNextEmblem} title="Ready">
+              ▼
+            </span>
+          </div>
+        ) : null}
+
         <div ref={timelineEndRef} />
       </div>
 
       <form
-        className={styles.composer}
+        className={isDialogMode ? `${styles.composer} ${styles.composerCompact}` : styles.composer}
         onSubmit={(event) => {
           event.preventDefault();
           void submitPrompt(draft);
@@ -711,8 +845,8 @@ export function AssistantWorkspace({
         <div className={styles.composerBox}>
           <textarea
             ref={inputRef}
-            className={styles.composerInput}
-            rows={2}
+            className={isDialogMode ? `${styles.composerInput} ${styles.composerInputCompact}` : styles.composerInput}
+            rows={isDialogMode ? 1 : 2}
             value={draft}
             onChange={(event) => onDraftChange(event.target.value)}
             onKeyDown={handleComposerKeyDown}
@@ -740,6 +874,40 @@ export function AssistantWorkspace({
   );
 }
 
+function RpgCompanionPortrait({
+  status,
+  variant = 'stage',
+}: {
+  status: AssistantDialogueStatus;
+  variant?: 'stage' | 'inline';
+}) {
+  const [src, setSrc] = useState(COMPANION_PRIMARY_SRC);
+
+  return (
+    <div
+      className={variant === 'inline' ? styles.rpgInlineAvatar : styles.rpgPortraitStage}
+      data-status={status}
+      role={variant === 'stage' ? 'img' : undefined}
+      aria-label={variant === 'stage' ? 'Veasel Companion' : undefined}
+      aria-hidden={variant === 'inline' ? 'true' : undefined}
+    >
+      <div className={styles.rpgPortraitAura} aria-hidden="true" />
+      <img
+        className={styles.rpgPortraitImg}
+        src={src}
+        alt=""
+        decoding="async"
+        onError={() => {
+          if (src !== COMPANION_FALLBACK_SRC) {
+            setSrc(COMPANION_FALLBACK_SRC);
+          }
+        }}
+      />
+      {variant === 'stage' ? <div className={styles.rpgPortraitFade} aria-hidden="true" /> : null}
+    </div>
+  );
+}
+
 export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const { href } = useSessionContext();
@@ -747,6 +915,23 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
   const syncManifest = useSyncAssistantManifest();
   const [draft, setDraft] = useState('');
   const [headerNotice, setHeaderNotice] = useState<NoticeBanner | null>(null);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [meta, setMeta] = useState<AssistantWorkspaceMeta>({ status: 'idle', messageCount: 0 });
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (!open && wasOpenRef.current) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        prev.focus();
+      }
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -784,11 +969,14 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
     setHeaderNotice(null);
     try {
       await resetSession.mutateAsync();
+      setHistoryExpanded(false);
       setHeaderNotice({ tone: 'ok', text: 'Started a fresh assistant session.' });
     } catch (err) {
       setHeaderNotice({ tone: 'err', text: errorMessage(err) });
     }
   };
+
+  const statusText = statusPillLabel(meta.status);
 
   return (
     <div className={styles.drawerBackdrop}>
@@ -799,49 +987,89 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
         className={styles.drawerBackdropDismiss}
         onClick={onClose}
       />
-      <aside className={styles.drawer} role="dialog" aria-modal="false" aria-label="Veasel Management Assistant">
-        <header className={styles.drawerHeader}>
-          <div className={styles.drawerTitleGroup}>
-            <VectorIcon name="assistant" size={16} className={styles.drawerTitleIcon} />
-            <h2 className={styles.drawerTitle}>Veasel Assistant</h2>
-            <StatusBadge tone="info" label="Veasel Management Assistant" />
+      <aside
+        className={styles.rpgDock}
+        data-expanded={historyExpanded ? 'true' : 'false'}
+        data-status={meta.status}
+        role="dialog"
+        aria-modal="false"
+        aria-label="Veasel Management Assistant"
+      >
+        <div className={styles.rpgFrame}>
+          <div className={styles.rpgPortraitColumn}>
+            <RpgCompanionPortrait status={meta.status} variant="stage" />
           </div>
-          <div className={styles.drawerActions}>
-            <Button size="sm" variant="ghost" onClick={handleOpenFullView}>
-              Open Full View
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              busy={syncManifest.isPending}
-              busyLabel="Syncing"
-              onClick={() => void handleSyncManifest()}
-            >
-              Sync Manifest
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              busy={resetSession.isPending}
-              busyLabel="Resetting"
-              onClick={() => void handleReset()}
-            >
-              Reset
-            </Button>
-            <Button size="sm" variant="ghost" aria-label="Close assistant" onClick={onClose}>
-              Close
-            </Button>
-          </div>
-        </header>
 
-        <AssistantWorkspace
-          draft={draft}
-          onDraftChange={setDraft}
-          externalNotice={headerNotice}
-          onClearExternalNotice={() => setHeaderNotice(null)}
-          autoFocusInput
-          onAfterNavigate={onClose}
-        />
+          <div className={styles.rpgMainColumn}>
+            <header className={styles.rpgHeader}>
+              <div className={styles.rpgNameplateGroup}>
+                <RpgCompanionPortrait status={meta.status} variant="inline" />
+                <div className={styles.rpgNameplate} data-status={meta.status}>
+                  <span className={styles.rpgNameplateStar} aria-hidden="true">
+                    ✦
+                  </span>
+                  <span className={styles.rpgNameplateLabel}>VEASEL · ASSISTANT</span>
+                  <span className={styles.rpgStatusPill} data-status={meta.status}>
+                    <span className={styles.rpgStatusDot} aria-hidden="true" />
+                    <span>{statusText}</span>
+                  </span>
+                </div>
+                <h2 className={styles.srOnly}>Veasel Assistant</h2>
+              </div>
+
+              <div className={styles.drawerActions}>
+                <Button
+                  size="sm"
+                  variant={historyExpanded ? 'secondary' : 'ghost'}
+                  aria-expanded={historyExpanded}
+                  onClick={() => setHistoryExpanded((prev) => !prev)}
+                >
+                  History ({meta.messageCount})
+                </Button>
+                <Button size="sm" variant="ghost" aria-label="Open Full View" onClick={handleOpenFullView}>
+                  Full view
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={syncManifest.isPending}
+                  busyLabel="Syncing"
+                  onClick={() => void handleSyncManifest()}
+                >
+                  Sync Manifest
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  busy={resetSession.isPending}
+                  busyLabel="Resetting"
+                  onClick={() => void handleReset()}
+                >
+                  Reset
+                </Button>
+                <Button size="sm" variant="ghost" aria-label="Close assistant" onClick={onClose}>
+                  <span>Close</span>
+                  <span aria-hidden="true">
+                    <Kbd keys={['Esc']} />
+                  </span>
+                </Button>
+              </div>
+            </header>
+
+            <AssistantWorkspace
+              draft={draft}
+              onDraftChange={setDraft}
+              externalNotice={headerNotice}
+              onClearExternalNotice={() => setHeaderNotice(null)}
+              autoFocusInput
+              onAfterNavigate={onClose}
+              mode="dialog"
+              historyExpanded={historyExpanded}
+              onExpandHistory={() => setHistoryExpanded(true)}
+              onMetaChange={setMeta}
+            />
+          </div>
+        </div>
       </aside>
     </div>
   );

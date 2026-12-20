@@ -128,11 +128,134 @@ fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, ve
 
 fn provider_cli_verified_account_mode(value string) string {
 	normalized := value.trim_space().to_lower()
-	return if normalized in ['free', 'pro', 'max', 'team', 'enterprise'] {
+	return if normalized in ['free', 'pro', 'max', 'team', 'enterprise', 'subscription'] {
 		normalized
 	} else {
 		''
 	}
+}
+
+fn muse_auth_file_path() string {
+	xdg := os.getenv('XDG_CONFIG_HOME').trim_space()
+	if xdg.len > 0 {
+		return os.join_path(xdg, 'muse', 'auth.json')
+	}
+	return os.join_path(os.home_dir(), '.config', 'muse', 'auth.json')
+}
+
+fn muse_entry_has_non_empty_string(entry map[string]json2.Any, key string) bool {
+	if value := entry[key] {
+		if value is string {
+			return value.trim_space().len > 0
+		}
+	}
+	return false
+}
+
+fn muse_entry_lower_string(entry map[string]json2.Any, key string) string {
+	if value := entry[key] {
+		if value is string {
+			return value.trim_space().to_lower()
+		}
+	}
+	return ''
+}
+
+fn muse_entry_bool(entry map[string]json2.Any, key string) bool {
+	if value := entry[key] {
+		if value is bool {
+			return value
+		}
+	}
+	return false
+}
+
+fn muse_auth_result_from_entry(entry map[string]json2.Any) ?ProviderCliAuthResult {
+	has_token := muse_entry_has_non_empty_string(entry, 'access_token')
+	has_key := muse_entry_has_non_empty_string(entry, 'api_key')
+	if !has_token && !has_key {
+		return none
+	}
+	mechanism := muse_entry_lower_string(entry, 'mechanism')
+	obtained_via := muse_entry_lower_string(entry, 'obtained_via')
+	method := if mechanism == 'oauth' || obtained_via == 'device_code' {
+		'meta-oauth'
+	} else if has_key {
+		'api-key'
+	} else {
+		'meta-oauth'
+	}
+	account_mode := if muse_entry_bool(entry, 'subs_active') {
+		'subscription'
+	} else {
+		''
+	}
+	return ProviderCliAuthResult{
+		state:        'verified'
+		method:       method
+		account_mode: account_mode
+	}
+}
+
+// Inspects only credential presence and non-secret mode flags in Muse auth.json.
+// Token values, API keys, and user profile fields are never copied or returned.
+pub fn muse_auth_result_from_probe(raw_json string, file_exists bool, meta_api_key_set bool) ProviderCliAuthResult {
+	if meta_api_key_set {
+		return ProviderCliAuthResult{
+			state:  'verified'
+			method: 'api-key'
+		}
+	}
+	if !file_exists {
+		return ProviderCliAuthResult{
+			state: 'signed-out'
+		}
+	}
+	root := json2.decode[map[string]json2.Any](raw_json) or {
+		return ProviderCliAuthResult{
+			error: 'unrecognized-status-response'
+		}
+	}
+	if raw_providers := root['providers'] {
+		if raw_providers is map[string]json2.Any {
+			if raw_meta := raw_providers['meta'] {
+				if raw_meta is map[string]json2.Any {
+					if res := muse_auth_result_from_entry(raw_meta) {
+						return res
+					}
+				}
+			}
+			for _, raw_entry in raw_providers {
+				if raw_entry is map[string]json2.Any {
+					if res := muse_auth_result_from_entry(raw_entry) {
+						return res
+					}
+				}
+			}
+		}
+	}
+	return ProviderCliAuthResult{
+		state: 'signed-out'
+	}
+}
+
+fn muse_native_auth_status() (bool, ProviderCliAuthResult) {
+	meta_key_set := os.getenv('META_API_KEY').trim_space().len > 0
+	path := muse_auth_file_path()
+	if os.is_link(path) || !os.is_file(path) {
+		return false, muse_auth_result_from_probe('', false, meta_key_set)
+	}
+	if os.file_size(path) > 512 * 1024 {
+		return true, ProviderCliAuthResult{
+			error: 'unrecognized-status-response'
+		}
+	}
+	raw := os.read_file(path) or {
+		return true, ProviderCliAuthResult{
+			error: 'status-command-failed'
+		}
+	}
+	return true, muse_auth_result_from_probe(raw, true, meta_key_set)
 }
 
 fn provider_cli_auth_result(spec ProviderCliSpec, exit_code int, output string) ProviderCliAuthResult {
@@ -332,7 +455,13 @@ fn provider_cli_probe(spec ProviderCliSpec) ProviderCliStatus {
 		}
 	}
 	mut auth := ProviderCliAuthResult{}
-	if installed_path.len > 0 && spec.auth_status_args.len > 0 && spec.auth_status_kind.len > 0 {
+	if installed_path.len > 0 && spec.auth_status_kind == 'muse-auth' {
+		muse_file_present, muse_auth := muse_native_auth_status()
+		if muse_file_present {
+			auth_present = true
+		}
+		auth = muse_auth
+	} else if installed_path.len > 0 && spec.auth_status_args.len > 0 && spec.auth_status_kind.len > 0 {
 		result := run_provider_cli_status_command(installed_path, spec.auth_status_args) or {
 			auth = ProviderCliAuthResult{
 				error: if err.msg().contains('timed out') {

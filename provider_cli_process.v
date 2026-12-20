@@ -33,6 +33,10 @@ fn cli_terminate_process(mut process os.Process) {
 		}
 		process.close()
 	} $else {
+		if process.stdio_fd.len > 0 && process.stdio_fd[0] != -1 {
+			os.fd_close(process.stdio_fd[0])
+			process.stdio_fd[0] = -1
+		}
 		if process.is_alive() {
 			process.signal_term()
 			deadline := time.now().add(cli_process_term_grace)

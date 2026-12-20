@@ -169,3 +169,31 @@ fn test_unverified_providers_keep_presence_only_auth_state() {
 	assert status.auth_method == ''
 	assert status.account_mode == ''
 }
+
+fn test_muse_auth_probe_verifies_oauth_and_subscription_without_reading_secrets() {
+	oauth_json := '{"schema_version":1,"providers":{"meta":{"access_token":"tok-redacted","api_key":"key-redacted","mechanism":"oauth","obtained_via":"device_code","subs_active":true,"user_email":"private@example.test","user_full_name":"Private User"}}}'
+	oauth := muse_auth_result_from_probe(oauth_json, true, false)
+	assert oauth.state == 'verified'
+	assert oauth.method == 'meta-oauth'
+	assert oauth.account_mode == 'subscription'
+
+	api_json := '{"schema_version":1,"providers":{"meta":{"api_key":"key-redacted","subs_active":false}}}'
+	api := muse_auth_result_from_probe(api_json, true, false)
+	assert api.state == 'verified'
+	assert api.method == 'api-key'
+	assert api.account_mode == ''
+
+	env_auth := muse_auth_result_from_probe('', false, true)
+	assert env_auth.state == 'verified'
+	assert env_auth.method == 'api-key'
+
+	signed_out := muse_auth_result_from_probe('{"schema_version":1,"providers":{"meta":{"access_token":"","api_key":""}}}', true, false)
+	assert signed_out.state == 'signed-out'
+
+	missing := muse_auth_result_from_probe('', false, false)
+	assert missing.state == 'signed-out'
+
+	malformed := muse_auth_result_from_probe('not-json', true, false)
+	assert malformed.state == ''
+	assert malformed.error == 'unrecognized-status-response'
+}

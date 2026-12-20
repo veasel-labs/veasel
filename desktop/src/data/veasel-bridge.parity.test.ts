@@ -88,4 +88,62 @@ describe('Focus / TUI provider and harness parity regressions', () => {
 
     expect(screen.getByLabelText('Model')).toBeInTheDocument();
   });
+
+  it('surfaces Muse Code as ready with Meta subscription auth, permission modes, and model catalog in Focus NewSession', async () => {
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: fakeFetch({
+        '/v1/providers/cli': [
+          {
+            id: 'muse',
+            name: 'Muse Code',
+            exec: 'muse',
+            protocol: 'acp',
+            installed: true,
+            version: 'Muse Code 1.5.1',
+            auth_probe_present: true,
+            auth_state: 'verified',
+            auth_method: 'meta-oauth',
+            account_mode: 'subscription',
+            permission_modes: ['ask', 'plan', 'bypass'],
+            session_resume_verified: true,
+            usage_reporting: 'unknown',
+            launchable: true,
+          },
+        ],
+        '/v1/config/models?provider=muse': {
+          provider: 'muse',
+          models: [
+            { id: 'default', name: 'Muse Code default (managed by local CLI)' },
+            { id: 'muse-wonder-1.0', name: 'muse-wonder-1.0' },
+            { id: 'muse-spark-1.3', name: 'muse-spark-1.3' },
+          ],
+        },
+      }),
+    });
+
+    const providers = await bridge.providers();
+    const muse = providers.find((entry) => entry.id === 'muse');
+    expect(muse?.installed).toBe(true);
+    expect(muse?.auth).toBe('ready');
+    expect(muse?.authDetail).toBe('Signed in with Meta account · Subscription.');
+    expect(muse?.capabilities.sessions).toBe(true);
+    expect(muse?.capabilities.resume).toBe(true);
+    expect(muse?.capabilities.permissionModes).toEqual(['ask', 'plan', 'bypass']);
+    expect(muse?.models.map((m) => m.id)).toContain('muse-spark-1.3');
+
+    render(
+      createElement(NewSession, {
+        projects: [{ name: 'demo', target: '/ws/demo', status: 'ok' }],
+        projectsLoading: false,
+        providers,
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted: vi.fn(),
+      }),
+    );
+
+    expect(screen.getByLabelText('Model')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'muse-spark-1.3' })).toBeInTheDocument();
+  });
 });

@@ -727,7 +727,7 @@ fn test_teamwork_cli_permission_mode_respects_provider_capabilities() {
 	assert teamwork_cli_permission_mode(claude_spec) == 'plan'
 	assert teamwork_cli_permission_mode(codex_spec) == 'plan'
 	assert teamwork_cli_permission_mode(opencode_spec) == 'ask'
-	assert teamwork_cli_permission_mode(muse_spec) == 'ask'
+	assert teamwork_cli_permission_mode(muse_spec) == 'plan'
 }
 
 fn test_teamwork_cancel_registration_tokens_and_closing_guard() {

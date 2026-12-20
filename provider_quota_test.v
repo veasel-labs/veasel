@@ -50,6 +50,14 @@ fn test_provider_quotas_reads_non_secret_telemetry_and_skips_secrets() {
 	assert agy.status == 'live'
 	assert (agy.window_5h_pct or { -1 }) == 12.3
 
+	muse_file := os.join_path(tmp, 'muse_usage.json')
+	os.write_file(muse_file, '{"window_5h_pct":31.5,"window_weekly_pct":9.0}') or { panic(err) }
+	os.setenv('VEASEL_MUSE_QUOTA_FILE', muse_file, true)
+	defer { os.unsetenv('VEASEL_MUSE_QUOTA_FILE') }
+	muse_live := inspect_muse_quota()
+	assert muse_live.status == 'live'
+	assert (muse_live.window_5h_pct or { -1 }) == 31.5
+
 	amp := seen['amp'] or { panic('missing amp') }
 	assert amp.status == 'unavailable'
 

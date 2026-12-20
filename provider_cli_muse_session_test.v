@@ -43,8 +43,26 @@ fn test_run_muse_cli_turn_forces_ask_mode() {
 		ignore_provider_text_delta, deny_all_cli_approvals) or { panic(err) }
 	assert turn.outcome == 'completed'
 	assert turn.session_id == 'muse-fake-session-1'
-	assert turn.text == 'MUSE_OK'
+	assert turn.model == 'muse-wonder-1.0'
+	assert turn.text == 'MUSE_OK:onRequest:muse-wonder-1.0'
 	assert !turn.usage_reported
+}
+
+fn test_run_muse_cli_turn_forwards_model_and_ignores_replayed_load_history() {
+	shim, ok := muse_fixture_shim()
+	if !ok {
+		return
+	}
+	defer { os.rm(shim) or {} }
+	turn := run_acp_cli_turn(shim, ['acp'], os.getwd(),
+		acp_session_configs_for_mode('muse', 'muse-spark-1.3', 'plan'),
+		'muse-fake-session-1', 'hello', 30_000, ignore_provider_text_delta,
+		deny_all_cli_approvals) or { panic(err) }
+	assert turn.outcome == 'completed'
+	assert turn.session_id == 'muse-fake-session-1'
+	assert turn.model == 'muse-spark-1.3'
+	assert !turn.text.contains('REPLAYED_HISTORY')
+	assert turn.text == 'MUSE_OK:denyUnmatched:muse-spark-1.3'
 }
 
 fn test_run_muse_cli_turn_denies_permission_fail_closed() {
@@ -61,12 +79,23 @@ fn test_run_muse_cli_turn_denies_permission_fail_closed() {
 	assert turn.text.contains('Not allowed.')
 }
 
-fn test_muse_registry_is_acp_ask_only() {
+fn test_muse_registry_and_config_options_support_parity_modes() {
 	spec := validate_provider_cli_launch('muse', 'ask') or { panic(err) }
 	assert spec.protocol == 'acp'
-	_ := validate_provider_cli_launch('muse', 'bypass') or {
+	_ := validate_provider_cli_launch('muse', 'plan') or { panic(err) }
+	_ := validate_provider_cli_launch('muse', 'bypass') or { panic(err) }
+	ask_cfgs := acp_session_configs_for_mode('muse', 'muse-spark-1.3', 'ask')
+	assert ask_cfgs == [
+		AcpSessionConfig{ config_id: 'mode', value: 'onRequest' },
+		AcpSessionConfig{ config_id: 'model', value: 'muse-spark-1.3' },
+	]
+	plan_cfgs := acp_session_configs_for_mode('muse', '', 'plan')
+	assert plan_cfgs == [AcpSessionConfig{ config_id: 'mode', value: 'denyUnmatched' }]
+	bypass_cfgs := acp_session_configs_for_mode('muse', '', 'bypass')
+	assert bypass_cfgs == [AcpSessionConfig{ config_id: 'mode', value: 'allowAll' }]
+	_ := validate_provider_cli_launch('muse', 'accept-edits') or {
 		assert err.msg().contains('does not support permission mode')
 		return
 	}
-	panic('muse bypass must fail closed')
+	panic('muse accept-edits must fail closed')
 }

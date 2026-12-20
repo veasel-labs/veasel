@@ -20,6 +20,7 @@ pub:
 	text               string
 	outcome            string // completed|failed|interrupted
 	session_id         string
+	model              string
 	usage              ProviderUsage
 	usage_reported     bool
 	approvals_denied   int
@@ -59,14 +60,25 @@ pub:
 }
 
 // acp_session_configs builds the ordered config options for one ACP
-// provider. Muse always gets mode=onRequest first (its sessions
-// default to allowAll); a model option follows when one is selected.
+// provider in ask mode.
 pub fn acp_session_configs(provider_id string, model string) []AcpSessionConfig {
+	return acp_session_configs_for_mode(provider_id, model, 'ask')
+}
+
+// acp_session_configs_for_mode builds the ordered config options for one ACP
+// provider and Veasel permission mode. Muse sessions default to allowAll on the
+// host, so non-bypass modes always force onRequest (ask) or denyUnmatched (plan).
+pub fn acp_session_configs_for_mode(provider_id string, model string, permission_mode string) []AcpSessionConfig {
 	mut configs := []AcpSessionConfig{}
 	if provider_id == 'muse' {
+		muse_mode := match permission_mode {
+			'bypass' { 'allowAll' }
+			'plan' { 'denyUnmatched' }
+			else { 'onRequest' }
+		}
 		configs << AcpSessionConfig{
 			config_id: 'mode'
-			value:     'onRequest'
+			value:     muse_mode
 		}
 	}
 	if model.len > 0 {
@@ -76,6 +88,24 @@ pub fn acp_session_configs(provider_id string, model string) []AcpSessionConfig 
 		}
 	}
 	return configs
+}
+
+fn acp_extract_config_model(result map[string]json2.Any) string {
+	if raw_opts := result['configOptions'] {
+		if raw_opts is []json2.Any {
+			for item in raw_opts {
+				if item is map[string]json2.Any {
+					if opencode_cli_string(item, 'id') == 'model' {
+						val := opencode_cli_string(item, 'currentValue')
+						if val.len > 0 {
+							return val
+						}
+					}
+				}
+			}
+		}
+	}
+	return ''
 }
 
 // opencode_ask_config_content forces Veasel's ask permission mode into
@@ -233,6 +263,7 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 	mut events := []OpencodeCliEvent{}
 	mut text := ''
 	mut session_id := ''
+	mut resolved_model := ''
 	mut approvals_denied := 0
 	mut approvals_approved := 0
 	mut phase := 0 // 0=initialize, 1=session/new, 2=config, 3=prompt
@@ -298,8 +329,15 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 						if session_id.len == 0 {
 							return error('installed CLI did not return a session')
 						}
+						found_model := acp_extract_config_model(result)
+						if found_model.len > 0 {
+							resolved_model = found_model
+						}
 						if config_options.len > 0 {
 							option := config_options[0]
+							if option.config_id == 'model' && option.value.len > 0 {
+								resolved_model = option.value
+							}
 							process.stdin_write(opencode_rpc(3, 'session/set_config_option',
 								'{"sessionId":${json2.encode(session_id)},"configId":${json2.encode(option.config_id)},"value":${json2.encode(option.value)}}') +
 								'\n')
@@ -312,8 +350,15 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 							phase = 3
 						}
 					} else if phase == 2 {
+						found_model := acp_extract_config_model(result)
+						if found_model.len > 0 {
+							resolved_model = found_model
+						}
 						if config_index < config_options.len {
 							option := config_options[config_index]
+							if option.config_id == 'model' && option.value.len > 0 {
+								resolved_model = option.value
+							}
 							process.stdin_write(opencode_rpc(2 + config_index + 1,
 								'session/set_config_option',
 								'{"sessionId":${json2.encode(session_id)},"configId":${json2.encode(option.config_id)},"value":${json2.encode(option.value)}}') +
@@ -344,6 +389,7 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 							text:               text
 							outcome:            outcome.outcome
 							session_id:         session_id
+							model:              resolved_model
 							usage:              outcome.usage
 							usage_reported:     outcome.usage_reported
 							approvals_denied:   approvals_denied
@@ -396,7 +442,7 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 					}
 					continue
 				}
-				if event.kind == 'text_delta' {
+				if phase == 3 && event.kind == 'text_delta' {
 					text += event.text
 					on_text_delta(event.text) or {}
 				}

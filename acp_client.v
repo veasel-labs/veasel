@@ -78,9 +78,9 @@ pub fn acp_v2_client_drivers() []AcpClientDriver {
 			exec:                    'muse'
 			spawn_args:              ['acp']
 			protocol_version:        acp_protocol_version_v2
-			supports_session_load:   false
+			supports_session_load:   true
 			supports_subagent_state: false
-			permission_modes:        ['ask']
+			permission_modes:        ['ask', 'plan', 'bypass']
 		},
 	]
 }

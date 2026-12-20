@@ -577,6 +577,9 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		if spec.id == 'agy' && effective_permission_mode == 'bypass' && !assistant_ctx.assistant_mode {
 			acp_spawn_args << '--dangerously-skip-permissions'
 		}
+		if spec.id == 'muse' && effective_permission_mode == 'plan' {
+			acp_spawn_args << ['--disable-write', '--disable-shell']
+		}
 		if safe_flags.len > 0 {
 			acp_spawn_args << safe_flags
 		}
@@ -623,15 +626,25 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 				prompt, effective_permission_mode, cli_model, safe_resume_id, safe_flags, cwd,
 				timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
 		}
-		acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp(spec.exec, acp_spawn_args, cwd,
-			acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,
+		_, resolved_acp_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
+			return os.find_abs_path_of_executable(candidate) or { return none }
+		})
+		acp_exec_cmd := if resolved_acp_path.len > 0 { resolved_acp_path } else { spec.exec }
+		acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp(acp_exec_cmd, acp_spawn_args, cwd,
+			acp_session_configs_for_mode(spec.id, cli_model, effective_permission_mode), safe_resume_id, prompt,
 			timeout_ms, on_text_delta, decide, config.cli_cancel, acp_env, mcp_servers_json)!
 		if acp_turn.outcome != 'completed' {
 			return error('installed CLI ${spec.name} turn ${acp_turn.outcome}')
 		}
 		return CompletionOutput{
 			provider:          config.provider
-			model:             config.model
+			model:             if config.model.len > 0 && config.model != 'default' {
+				config.model
+			} else if acp_turn.model.len > 0 {
+				acp_turn.model
+			} else {
+				config.model
+			}
 			content:           acp_turn.text
 			usage:             acp_turn.usage
 			cli_session_id:    acp_turn.session_id

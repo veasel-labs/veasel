@@ -151,7 +151,8 @@ fn test_plugin_link_scope_persistence_pruning_and_healing() {
 	}
 
 	// Legacy plugin-links.json without scopes loads cleanly and defaults to global.
-	os.write_file(registry, '{"links":{"nanlabs-core":"${os.real_path(package)}"},"scopes":{"orphan-plugin":{"scope":"group","group_ids":["client-engineering"]}}}') or {
+	escaped_pkg := os.real_path(package).replace('\\', '\\\\')
+	os.write_file(registry, '{"links":{"nanlabs-core":"${escaped_pkg}"},"scopes":{"orphan-plugin":{"scope":"group","group_ids":["client-engineering"]}}}') or {
 		panic(err)
 	}
 	loaded := load_persisted_plugin_links(registry)

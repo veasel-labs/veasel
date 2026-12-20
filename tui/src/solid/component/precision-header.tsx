@@ -1,15 +1,15 @@
 /** @jsxImportSource @opentui/solid */
 import { Show, createMemo } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
+import stringWidth from "string-width"
 import type { Theme } from "../../themes"
 import { useSolidTheme } from "../theme"
+import { truncateCellText } from "../text-fit"
 
 /** Strictly cap right-hand header status so it never collides with left brand chrome. */
 export function truncateHeaderStatus(text: string, columns: number, leftWidth: number): string {
-  const singleLine = text.replace(/[\r\n]+/g, " ").trim()
   const max = Math.max(8, columns - leftWidth - 4)
-  if (singleLine.length <= max) return singleLine
-  return `${singleLine.slice(0, max - 1).trimEnd()}…`
+  return truncateCellText(text, max)
 }
 
 /** Map leading status glyphs to semantic header colors. */
@@ -56,7 +56,8 @@ export function resolveHeroRoleBadge(role?: string): HeroRoleBadge {
   if (normalized.includes("security") || normalized.includes("audit") || normalized.includes("guard")) {
     return { glyph: "⛨", label: "Security", text: "⛨ Security", tone: "statusWarn" }
   }
-  return { glyph: "◆", label: clean, text: `◆ ${clean}`, tone: "hearthAccent" }
+  const capped = truncateCellText(clean, 18)
+  return { glyph: "◆", label: capped, text: `◆ ${capped}`, tone: "hearthAccent" }
 }
 
 /** Return the archetype glyph for a role/agent label without rewriting the label text. */
@@ -147,35 +148,63 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
   const dimensions = useTerminalDimensions()
   const cols = () => dimensions().width
 
-  const showInline = () => Boolean(props.inlineMode) && cols() >= 56
   const workspaceBadge = createMemo(() => formatWorkspaceBadge(props.directory, props.branch))
   const modelBadge = createMemo(() => compactModelBadge(props.modelBadge))
   const roleBadge = createMemo(() =>
     props.agentRole?.trim() ? resolveHeroRoleBadge(props.agentRole) : undefined,
   )
-  const showWorkspace = () => Boolean(workspaceBadge()) && cols() >= 72
-  const showRole = () => Boolean(roleBadge()) && cols() >= 88
-  const showModel = () => Boolean(modelBadge()) && cols() >= 104
-  const showMeter = () => props.contextRatio !== undefined && cols() >= 76
-
   const meter = createMemo(() =>
     props.contextRatio !== undefined ? formatContextMeter(props.contextRatio) : undefined,
   )
 
-  const leftWidth = createMemo(() => {
-    // "◆ VEASEL" = 8 cells
-    let width = 8
-    if (showWorkspace()) width += 3 + workspaceBadge().length
-    if (showRole() && roleBadge()) width += 3 + roleBadge()!.text.length
-    if (showModel()) width += 3 + modelBadge().length
-    if (showInline()) width += 9
-    if (showMeter() && meter()) width += 2 + meter()!.text.length
-    return width
+  // Budget-aware progressive disclosure: keep at least `minStatusWidth` cells
+  // free for live status / errors so the left wordmark and badges never collide.
+  const headerPlan = createMemo(() => {
+    const totalCols = cols()
+    const minStatusWidth = totalCols >= 72 ? 20 : 12
+    const brandWidth = 8 // "◆ VEASEL"
+    const paddingAndGap = 4 // paddingLeft(1) + paddingRight(1) + gap(2)
+    let used = brandWidth
+
+    const canFit = (extra: number) => totalCols - (used + extra) - paddingAndGap >= minStatusWidth
+
+    const showMeter = Boolean(meter()) && totalCols >= 76 && canFit(2 + stringWidth(meter()!.text))
+    if (showMeter && meter()) used += 2 + stringWidth(meter()!.text)
+
+    const showWorkspace =
+      Boolean(workspaceBadge()) && totalCols >= 72 && canFit(3 + stringWidth(workspaceBadge()))
+    if (showWorkspace) used += 3 + stringWidth(workspaceBadge())
+
+    const showRole =
+      Boolean(roleBadge()) && totalCols >= 88 && canFit(3 + stringWidth(roleBadge()!.text))
+    if (showRole && roleBadge()) used += 3 + stringWidth(roleBadge()!.text)
+
+    const showModel =
+      Boolean(modelBadge()) && totalCols >= 104 && canFit(3 + stringWidth(modelBadge()))
+    if (showModel) used += 3 + stringWidth(modelBadge())
+
+    const showInline = Boolean(props.inlineMode) && totalCols >= 56 && canFit(9)
+    if (showInline) used += 9
+
+    return {
+      showWorkspace,
+      showRole,
+      showModel,
+      showInline,
+      showMeter,
+      leftWidth: used,
+    }
   })
+
+  const showWorkspace = () => headerPlan().showWorkspace
+  const showRole = () => headerPlan().showRole
+  const showModel = () => headerPlan().showModel
+  const showInline = () => headerPlan().showInline
+  const showMeter = () => headerPlan().showMeter
 
   const statusText = createMemo(() => {
     const raw = /^[●▲✖◌◍○✓]/.test(props.status) ? props.status : `● ${props.status}`
-    return truncateHeaderStatus(raw, cols(), leftWidth())
+    return truncateHeaderStatus(raw, cols(), headerPlan().leftWidth)
   })
 
   return (

@@ -106,6 +106,16 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
       move(1)
       return
     }
+    if (key.name === "pageup" || key.name === "ppage") {
+      key.preventDefault()
+      move(-Math.max(1, visible() - 1))
+      return
+    }
+    if (key.name === "pagedown" || key.name === "npage") {
+      key.preventDefault()
+      move(Math.max(1, visible() - 1))
+      return
+    }
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
       submit()
@@ -184,6 +194,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                           backgroundColor={active() ? colors.inputFocusBg : colors.panelBg}
                           paddingLeft={1}
                           paddingRight={1}
+                          overflow="hidden"
                           onMouseUp={() => {
                             props.onSelect?.(option)
                             if (props.dismissOnSelect !== false) dialog.clear()

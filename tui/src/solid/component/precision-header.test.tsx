@@ -103,4 +103,32 @@ describe("PrecisionHeader", () => {
     expect(firstLine.length).toBeLessThanOrEqual(32)
     expect(lines[1]?.trim()).toBe("")
   })
+
+  test("keeps VEASEL wordmark separated from long errors, custom roles, and models at 80-120 cols", async () => {
+    for (const width of [80, 88, 104, 120]) {
+      const setup = await testRender(
+        () => (
+          <PrecisionHeader
+            directory="/home/user/super-long-workspace-name"
+            branch="feat/very-long-branch-name"
+            agentRole="very-long-custom-architect-role-name"
+            modelBadge="anthropic/claude-sonnet-4-6-20250514"
+            contextRatio={0.72}
+            inlineMode={true}
+            status="✖ Upstream provider failure: timeout waiting for model response after 30000ms"
+          />
+        ),
+        { width, height: 2 },
+      )
+      setups.push(setup)
+      await setup.renderOnce()
+
+      const firstLine = (setup.captureCharFrame().split("\n")[0] ?? "").trimEnd()
+      expect(firstLine).toContain("◆ VEASEL")
+      expect(firstLine).toContain("✖ Upstream")
+      expect(firstLine).toContain("…")
+      expect(firstLine).not.toContain("VEASEL✖")
+      expect(firstLine.length).toBeLessThanOrEqual(width)
+    }
+  })
 })

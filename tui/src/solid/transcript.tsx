@@ -39,7 +39,7 @@ import {
   transcriptTailBudget,
   windowBlocks,
 } from "./mount-budget"
-import { useSolidTheme, solidToneBold, solidToneFg } from "./theme"
+import { useSolidTheme, solidToneBold, solidToneFg, themedScrollbarOptions } from "./theme"
 import { heroRoleColor, resolveHeroRoleBadge } from "./component/precision-header"
 import { createMarkdownSyntaxStyle, latestAssistantMarkdown } from "../markdown-view"
 import {
@@ -921,6 +921,7 @@ export function SolidTranscript(props: SolidTranscriptProps) {
         stickyStart="bottom"
         scrollX={false}
         scrollY={true}
+        verticalScrollbarOptions={themedScrollbarOptions(colors, "shell")}
         viewportOptions={{
           backgroundColor: colors.shellBg,
         }}

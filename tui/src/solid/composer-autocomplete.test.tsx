@@ -340,4 +340,76 @@ describe("SolidComposer autocomplete", () => {
     expect(busyFrame).toContain("bypass")
     expect(busyFrame).toContain("Esc cancel")
   })
+
+  test("Home/End move the composer cursor while the slash tooltip is open without trapping the user", async () => {
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer focused={true} />
+        </box>
+      ),
+      size,
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("/connect")
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("▸ /connect")
+    expect(setup.renderer.currentFocusedEditor?.cursorOffset).toBe(8)
+
+    setup.mockInput.pressKey("HOME")
+    await setup.renderOnce()
+    expect(setup.renderer.currentFocusedEditor?.cursorOffset).toBe(0)
+
+    setup.mockInput.pressKey("END")
+    await setup.renderOnce()
+    expect(setup.renderer.currentFocusedEditor?.cursorOffset).toBe(8)
+
+    // Left/Right and Esc + cursor edit must not snap the slash tooltip back open.
+    setup.mockInput.pressArrow("left")
+    await setup.renderOnce()
+    expect(setup.renderer.currentFocusedEditor?.cursorOffset).toBe(7)
+
+    await pressEscapeSettled(setup)
+    expect(setup.captureCharFrame()).not.toContain("▸ /connect")
+
+    setup.mockInput.pressArrow("left")
+    await setup.renderOnce()
+    expect(setup.renderer.currentFocusedEditor?.cursorOffset).toBe(6)
+    expect(setup.captureCharFrame()).not.toContain("▸ /connect")
+  })
+
+  test("80-col tooltip and composer dock truncate cleanly with ellipses instead of hard clipping", async () => {
+    const setup = await testRender(
+      () => (
+        <box width="100%" height="100%" flexDirection="column">
+          <SolidComposer
+            focused={true}
+            modelLabel="anthropic/claude-sonnet-4-6-20250514"
+            permissionMode="accept-edits"
+            agentLabel="implementer"
+            workspaceRoot="/tmp/ws"
+            listPaths={() => [
+              "tui/src/solid/component/provider-settings-dialog.smoke-geometry.test.tsx",
+            ]}
+          />
+        </box>
+      ),
+      { width: 80, height: 24 },
+    )
+    setups.push(setup)
+    await setup.renderOnce()
+
+    await setup.mockInput.typeText("@tui/")
+    await setup.renderOnce()
+    const pathFrame = setup.captureCharFrame()
+    expect(pathFrame).toContain(".tsx")
+    expect(pathFrame).toContain("accept-edits")
+    expect(pathFrame).toContain("implementer")
+    expect(pathFrame).toContain("…")
+    for (const line of pathFrame.split("\n")) {
+      expect(line.trimEnd().length).toBeLessThanOrEqual(80)
+    }
+  })
 })

@@ -27,7 +27,7 @@ import {
 } from "../../review-diff"
 import { noticeSegments, type TranscriptSegment } from "../../transcript"
 import { DialogHeader, useDialog } from "../ui/dialog"
-import { useSolidTheme, solidToneBold, solidToneFg } from "../theme"
+import { useSolidTheme, solidToneBold, solidToneFg, themedScrollbarOptions } from "../theme"
 import {
   formatSolidReviewBody,
   hunkCountForReview,
@@ -399,6 +399,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
                   flexGrow={1}
                   stickyScroll={false}
                   maxHeight={bodyViewportHeight()}
+                  verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
                 >
                   <text>
                     <For each={bodySegments()}>{(segment) => <SegmentSpan segment={segment} />}</For>

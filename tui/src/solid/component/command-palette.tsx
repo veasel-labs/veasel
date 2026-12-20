@@ -75,6 +75,16 @@ export function CommandPalette(props: CommandPaletteProps) {
       move(1)
       return
     }
+    if (key.name === "pageup" || key.name === "ppage") {
+      key.preventDefault()
+      move(-Math.max(1, visible() - 1))
+      return
+    }
+    if (key.name === "pagedown" || key.name === "npage") {
+      key.preventDefault()
+      move(Math.max(1, visible() - 1))
+      return
+    }
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
       runSelected()
@@ -125,6 +135,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                   backgroundColor={active() ? colors.inputFocusBg : colors.panelBg}
                   paddingLeft={1}
                   paddingRight={1}
+                  overflow="hidden"
                   onMouseUp={() => {
                     dialog.clear()
                     command.run()

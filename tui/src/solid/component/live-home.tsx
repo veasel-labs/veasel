@@ -1,8 +1,10 @@
 /** @jsxImportSource @opentui/solid */
-import { For, Show } from "solid-js"
+import { For, Show, createMemo } from "solid-js"
 import type { MouseEvent } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import { homeFooterHintForWidth } from "../../footer-hints"
 import { useSolidTheme } from "../theme"
+import { truncateCellText } from "../text-fit"
 import { HomeSplash } from "./home-splash"
 import type { SolidSessionEntry } from "./session-list-dialog"
 import type { Theme } from "../../themes"
@@ -30,8 +32,10 @@ export type LiveHomeProps = {
 /** Classic-compatible home: SESSIONS sidebar + splash + q quit footer. */
 export function LiveHome(props: LiveHomeProps) {
   const colors = useSolidTheme()
+  const dimensions = useTerminalDimensions()
   const filter = () => props.filter?.trim() ?? ""
-  const cols = () => props.terminalColumns ?? process.stdout.columns ?? 80
+  const cols = () => props.terminalColumns ?? dimensions().width ?? 80
+  const rows = () => dimensions().height ?? 24
   const preferred = () =>
     clampHomeSidebarWidth(props.sidebarWidth ?? HOME_SIDEBAR_DEFAULT, cols())
 
@@ -45,7 +49,7 @@ export function LiveHome(props: LiveHomeProps) {
     onCommit: (size) => props.onSidebarWidthChange?.(size),
   })
 
-  const visible = () => {
+  const visible = createMemo(() => {
     const needle = filter().toLowerCase()
     if (!needle) return props.sessions
     return props.sessions.filter(
@@ -53,7 +57,28 @@ export function LiveHome(props: LiveHomeProps) {
         session.title.toLowerCase().includes(needle)
         || session.directory.toLowerCase().includes(needle),
     )
-  }
+  })
+
+  // Keep the selected session visible and preserve the sidebar footer even on 24-row terminals.
+  const maxSidebarRows = () => Math.max(1, rows() - (props.showFooter !== false ? 9 : 8))
+  const windowedSessions = createMemo(() => {
+    const items = visible()
+    const cap = maxSidebarRows()
+    if (items.length <= cap) {
+      return { items, start: 0, above: 0, below: 0 }
+    }
+    const index = Math.min(Math.max(0, props.selectedIndex), items.length - 1)
+    const start = Math.max(0, Math.min(index - Math.floor(cap / 2), items.length - cap))
+    const end = start + cap
+    return {
+      items: items.slice(start, end),
+      start,
+      above: start,
+      below: Math.max(0, items.length - end),
+    }
+  })
+
+  const sidebarTitleBudget = () => Math.max(4, resize.size() - 4)
 
   return (
     <box width="100%" flexGrow={1} flexDirection="column" gap={0}>
@@ -80,8 +105,9 @@ export function LiveHome(props: LiveHomeProps) {
             fallback={<text fg={colors.muted} minHeight={1}>No sessions yet · press n</text>}
           >
             <box width="100%" flexDirection="column" gap={0}>
-              <For each={visible()}>
-                {(session, index) => {
+              <For each={windowedSessions().items}>
+                {(session, localIndex) => {
+                  const index = () => windowedSessions().start + localIndex()
                   const active = () => index() === props.selectedIndex
                   return (
                     <box
@@ -93,13 +119,18 @@ export function LiveHome(props: LiveHomeProps) {
                           {active() ? "▸ " : "  "}
                         </span>
                         <span style={{ fg: active() ? colors.sessionSelectedFg : colors.sidebarFg }}>
-                          {session.title}
+                          {truncateCellText(session.title, sidebarTitleBudget(), { fallback: "Session" })}
                         </span>
                       </text>
                     </box>
                   )
                 }}
               </For>
+              <Show when={windowedSessions().above > 0 || windowedSessions().below > 0}>
+                <text fg={colors.muted} wrapMode="none" minHeight={1}>
+                  {`${props.selectedIndex + 1}/${visible().length}`}
+                </text>
+              </Show>
             </box>
           </Show>
           <text fg={colors.muted} minHeight={1}>◆ VEASEL{"\n"}local workspace</text>

@@ -1,4 +1,5 @@
 import stringWidth from "string-width"
+import { truncateCellText } from "./text-fit"
 
 export type SessionTab = {
   id: string
@@ -11,18 +12,7 @@ export type SessionTab = {
 export const sessionTabUnreadMarker = "●"
 
 export function truncateTabTitle(title: string, max = 18): string {
-  const trimmed = title.trim() || "Session"
-  if (stringWidth(trimmed) <= max) return trimmed
-  const ellipsis = "…"
-  const ellipsisWidth = stringWidth(ellipsis)
-  if (max <= ellipsisWidth) return ellipsis
-  const budget = max - ellipsisWidth
-  let head = ""
-  for (const character of trimmed) {
-    if (stringWidth(head + character) > budget) break
-    head += character
-  }
-  return head ? `${head.trimEnd()}${ellipsis}` : ellipsis
+  return truncateCellText(title, max, { fallback: "Session" })
 }
 
 /** Tab label with optional unread marker; reserve marker width inside the truncate budget. */
@@ -78,8 +68,13 @@ export type SessionTabsLayout = VisibleSessionTabs & {
   titleWidth: number
 }
 
-const maxSessionTabLabelWidth = 18
 const minSessionTabLabelWidth = 4
+
+function maxTitleWidthForCount(visibleCount: number): number {
+  if (visibleCount <= 1) return 36
+  if (visibleCount === 2) return 26
+  return 18
+}
 
 /** Fit the session rail to the terminal while keeping the active tab visible. */
 export function sessionTabsLayout(
@@ -90,7 +85,8 @@ export function sessionTabsLayout(
 ): SessionTabsLayout {
   const columns = Math.max(1, Math.floor(terminalWidth))
   const showLabel = columns >= 44
-  const headerWidth = showLabel ? 5 : 0
+  // Active tab reserves 2 cells for the `● ` indicator when showLabel is true.
+  const activeDotWidth = showLabel ? 2 : 0
   const preferred = Math.max(1, Math.min(6, options.maxVisible ?? 6, tabs.length || 1))
   const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.id === activeId))
 
@@ -101,10 +97,13 @@ export function sessionTabsLayout(
       const beforeWidth = visible.overflowLeft > 0 ? String(visible.overflowLeft).length + 1 : 0
       const afterWidth = visible.overflowRight > 0 ? String(visible.overflowRight).length + 1 : 0
       const elementCount =
-        Number(showLabel) + Number(beforeWidth > 0) + count + Number(afterWidth > 0) + actionCount
+        Number(beforeWidth > 0) + count + Number(afterWidth > 0) + actionCount
       const gaps = Math.max(0, elementCount - 1)
-      const fixedWidth = 4 + headerWidth + beforeWidth + afterWidth + actionCount + gaps
-      const titleWidth = Math.min(maxSessionTabLabelWidth, Math.floor((columns - fixedWidth) / count))
+      const fixedWidth = 4 + activeDotWidth + beforeWidth + afterWidth + actionCount + gaps
+      const titleWidth = Math.min(
+        maxTitleWidthForCount(count),
+        Math.floor((columns - fixedWidth) / count),
+      )
       if (titleWidth < minSessionTabLabelWidth) continue
       return { ...visible, showLabel, showNew, showClose, titleWidth }
     }

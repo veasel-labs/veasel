@@ -17,6 +17,7 @@ import {
   truncateHeaderStatus,
 } from "./component/precision-header"
 import { useSolidTheme, useSolidThemeState, SolidThemeProvider } from "./theme"
+import { truncateCellText } from "./text-fit"
 import {
   buildPaletteCommands,
   nextBuiltinThemeId,
@@ -604,18 +605,32 @@ function AppShell(props: SolidAppProps) {
           height={1}
           flexShrink={0}
           flexDirection="row"
+          justifyContent="space-between"
           alignItems="center"
+          gap={2}
           backgroundColor={colors.panelBg}
           paddingLeft={1}
           paddingRight={1}
+          overflow="hidden"
         >
-          <text wrapMode="none">
+          <text flexShrink={1} wrapMode="none" overflow="hidden">
             <span style={{ fg: colors.brand }}>● </span>
-            <span style={{ fg: colors.body }}><strong>{sessionTitle()}</strong></span>
-            <span style={{ fg: colors.muted }}>
-              {`  ·  ${paletteShortcut.label} commands · ${activityToggleShortcut.label} activity · ${reviewShortcut.label} reviews`}
+            <span style={{ fg: colors.body }}>
+              <strong>
+                {truncateCellText(
+                  sessionTitle(),
+                  Math.max(12, terminalColumns() - (terminalColumns() >= 96 ? 60 : terminalColumns() >= 64 ? 38 : 6)),
+                )}
+              </strong>
             </span>
           </text>
+          <Show when={terminalColumns() >= 64}>
+            <text fg={colors.muted} flexShrink={0} wrapMode="none">
+              {terminalColumns() >= 96
+                ? `${paletteShortcut.label} commands · ${activityToggleShortcut.label} activity · ${reviewShortcut.label} reviews`
+                : `${paletteShortcut.label} · ${activityToggleShortcut.label} · ${reviewShortcut.label}`}
+            </text>
+          </Show>
         </box>
 
         <SolidTranscript

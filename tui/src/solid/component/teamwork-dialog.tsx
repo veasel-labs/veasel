@@ -11,7 +11,7 @@ import type {
 import { prefersReducedMotion } from "../../reduced-motion"
 import { DialogHeader, DialogLayout, useDialog, type DialogHost } from "../ui/dialog"
 import { dialogGeometry } from "../ui/dialog-layout"
-import { useSolidTheme } from "../theme"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 import {
   formatTeamworkBoardLine,
   formatTeamworkMemberLine,
@@ -530,7 +530,7 @@ export function TeamworkInterviewDialog(props: TeamworkInterviewDialogProps) {
             </box>
           }
         >
-          <scrollbox width="100%" maxHeight={scrollHeight()} stickyScroll={false}>
+          <scrollbox width="100%" maxHeight={scrollHeight()} stickyScroll={false} verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}>
             <box width="100%" flexDirection="column" gap={1}>
               <Show when={snapshot().interview.ready_to_launch}>
                 <text fg={colors.statusOk}>
@@ -852,6 +852,7 @@ export function TeamworkStatusDialog(props: TeamworkStatusDialogProps) {
           width="100%"
           height={scrollHeight()}
           stickyScroll={false}
+          verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
         >
           <box width="100%" flexDirection="column" gap={1}>
             <Show when={run().summary}>

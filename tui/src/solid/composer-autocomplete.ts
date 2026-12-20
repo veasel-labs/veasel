@@ -156,7 +156,7 @@ function skillFooter(selected: number, count: number, windowSize: number): strin
 
 function slashFooter(selected: number, count: number, windowSize: number): string {
   const more = count > windowSize ? `${selected + 1}/${count} · ` : ""
-  return `${more}Tab · ↑/↓ · Home/End · PgUp/PgDn · Enter · Esc`
+  return `${more}Tab · ↑/↓ · PgUp/PgDn · Enter · Esc`
 }
 
 export type AcceptComposerAutocompleteResult = {

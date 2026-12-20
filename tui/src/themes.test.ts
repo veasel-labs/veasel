@@ -74,12 +74,14 @@ describe("TUI themes", () => {
     }
   })
 
-  test("split diff line numbers remain readable over added and removed lines", () => {
+  test("split diff line numbers and diff signs remain readable over added and removed lines", () => {
     for (const theme of Object.values(themes)) {
       const diff = diffRenderableTheme(theme)
       for (const background of [diff.addedBg, diff.removedBg]) {
         expect(contrastRatio(diff.lineNumberFg, background)).toBeGreaterThanOrEqual(4.5)
       }
+      expect(contrastRatio(diff.addedSignColor, diff.addedContentBg)).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(diff.removedSignColor, diff.removedContentBg)).toBeGreaterThanOrEqual(4.5)
     }
   })
 

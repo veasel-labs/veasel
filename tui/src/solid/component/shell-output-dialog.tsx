@@ -3,7 +3,7 @@ import { createMemo } from "solid-js"
 import { useKeyboard } from "@opentui/solid"
 import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
-import { useSolidTheme } from "../theme"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 
 export type ShellOutputDialogProps = {
   command: string
@@ -81,6 +81,7 @@ export function ShellOutputDialog(props: ShellOutputDialogProps) {
           height={14}
           stickyScroll={true}
           stickyStart="bottom"
+          verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
         >
           <text fg={colors.body}>{props.output}</text>
         </scrollbox>

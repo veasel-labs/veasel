@@ -23,7 +23,7 @@ export const sessionSkillFooterHint =
   "Tab/Enter insert · ↑/↓ · Esc dismiss · $ skills"
 
 export const sessionSlashFooterHint =
-  "Tab/Enter · ↑/↓ · Esc · Home/End · Pg"
+  "Tab/Enter · ↑/↓ · PgUp/PgDn · Esc"
 
 export const sessionReviewFooterHint =
   "a/x · A/X · Space · ]/[ · Esc · ? help"

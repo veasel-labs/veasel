@@ -53,6 +53,19 @@ export function useSolidTheme(): Theme {
   return useContext(ThemeContext)?.colors ?? themes[defaultThemeId]
 }
 
+/** Theme-aligned vertical scrollbar colors so light and dark themes remain legible. */
+export function themedScrollbarOptions(
+  colors: Theme,
+  surface: "shell" | "panel" = "panel",
+) {
+  return {
+    trackOptions: {
+      foregroundColor: colors.muted,
+      backgroundColor: surface === "shell" ? colors.panelBg : colors.inputBg,
+    },
+  }
+}
+
 // Map transcript tones to semantic theme colors (same pairing as classic-main.ts
 // buildTranscriptStyles, so Solid and imperative paths stay visually aligned.
 export function solidToneFg(tone: TranscriptTone, theme: Theme = themes[defaultThemeId]): string {

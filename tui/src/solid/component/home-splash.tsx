@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { For, Show } from "solid-js"
+import { For, Show, createMemo } from "solid-js"
 import stringWidth from "string-width"
 import { type Theme } from "../../themes"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -11,6 +11,7 @@ import { useSolidTheme } from "../theme"
 import { paletteShortcut } from "../commands"
 import { activityToggleShortcut } from "../activity-group"
 import { reviewShortcut } from "../reviews"
+import { truncateCellText } from "../text-fit"
 
 export type HomeSplashProps = {
   theme?: Theme
@@ -61,8 +62,10 @@ export function HomeSplash(props: HomeSplashProps) {
   const dimensions = useTerminalDimensions()
   const theme = () => props.theme ?? colors
   const directory = () => props.directory ?? "~/your-project"
-  const visibleDirectory = () =>
-    compactDirectory(directory(), props.directoryMaxWidth ?? 64)
+  const visibleDirectory = () => {
+    const widthLimit = Math.min(props.directoryMaxWidth ?? 64, Math.max(16, dimensions().width - 4))
+    return compactDirectory(directory(), widthLimit)
+  }
   const compact = () =>
     props.compact ?? homeSplashCompact(dimensions().width, dimensions().height)
   const showCrestFlanks = () => dimensions().width >= 44
@@ -71,10 +74,24 @@ export function HomeSplash(props: HomeSplashProps) {
       ? `/connect · /code · /tasks · /theme · ${paletteShortcut.label}`
       : `/connect · ${paletteShortcut.label} · /theme`
   const reviewLine = `${activityToggleShortcut.label} activity · ${reviewShortcut.label} reviews`
-  const portraitPairs = Array.from(
+  const fullPortraitPairs = Array.from(
     { length: Math.ceil(VEASEL_PORTRAIT_ROWS.length / 2) },
     (_, index) => index,
   )
+  const trimmedPortraitPairs = (() => {
+    const hasPixels = (pair: number) => {
+      const top = VEASEL_PORTRAIT_ROWS[pair * 2] ?? ""
+      const bottom = VEASEL_PORTRAIT_ROWS[pair * 2 + 1] ?? ""
+      return top.trim().length > 0 || bottom.trim().length > 0
+    }
+    const first = fullPortraitPairs.findIndex(hasPixels)
+    if (first < 0) return fullPortraitPairs
+    let last = fullPortraitPairs.length - 1
+    while (last > first && !hasPixels(fullPortraitPairs[last]!)) last -= 1
+    return fullPortraitPairs.slice(first, last + 1)
+  })()
+  const portraitPairs = createMemo(() => (compact() ? trimmedPortraitPairs : fullPortraitPairs))
+  const compactMaxTextWidth = () => Math.max(16, dimensions().width - 2)
 
   return (
     <box
@@ -103,7 +120,7 @@ export function HomeSplash(props: HomeSplashProps) {
       </box>
 
       <box flexDirection="column" alignItems="center" flexShrink={0}>
-        <For each={portraitPairs}>
+        <For each={portraitPairs()}>
           {(pair) => (
             <text>
               <For
@@ -124,9 +141,15 @@ export function HomeSplash(props: HomeSplashProps) {
         when={!compact()}
         fallback={
           <box flexDirection="column" alignItems="center" flexShrink={0}>
-            <text fg={colors.body}>/connect model · n new session</text>
-            <text fg={colors.hearthAccent}>{loadoutLine()}</text>
-            <text fg={colors.muted}>{reviewLine}</text>
+            <text fg={colors.body} wrapMode="none">
+              {truncateCellText("/connect model · n new session", compactMaxTextWidth())}
+            </text>
+            <text fg={colors.hearthAccent} wrapMode="none">
+              {truncateCellText(loadoutLine(), compactMaxTextWidth())}
+            </text>
+            <text fg={colors.muted} wrapMode="none">
+              {truncateCellText(reviewLine, compactMaxTextWidth())}
+            </text>
           </box>
         }
       >

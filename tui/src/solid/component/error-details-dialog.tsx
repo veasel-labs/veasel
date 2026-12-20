@@ -3,7 +3,7 @@ import { createSignal } from "solid-js"
 import { useKeyboard } from "@opentui/solid"
 import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
-import { useSolidTheme } from "../theme"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 
 export type ErrorDetailsDialogProps = {
   title?: string
@@ -91,6 +91,7 @@ export function ErrorDetailsDialog(props: ErrorDetailsDialogProps) {
         width="100%"
         height={12}
         stickyScroll={false}
+        verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
       >
         <box width="100%" flexDirection="column" gap={1}>
           {props.source ? <text fg={colors.muted}>Source · {props.source}</text> : null}

@@ -1,9 +1,10 @@
 /** @jsxImportSource @opentui/solid */
 import { createMemo } from "solid-js"
-import { useKeyboard } from "@opentui/solid"
-import type { KeyEvent } from "@opentui/core"
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
+import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
 import { DialogHeader, DialogLayout, useDialog } from "./dialog"
-import { useSolidTheme } from "../theme"
+import { dialogGeometry } from "./dialog-layout"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 import { paletteHelpText, paletteShortcut } from "../commands"
 
 export type DialogHelpProps = {
@@ -15,7 +16,16 @@ export type DialogHelpProps = {
 export function DialogHelp(props: DialogHelpProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
+  const dimensions = useTerminalDimensions()
   const body = createMemo(() => paletteHelpText(props.compact ?? true))
+  let scroll: ScrollBoxRenderable | undefined
+
+  const preferredWidth = () => (props.compact === false ? 72 : 56)
+  const bodyHeight = () => {
+    const { contentHeight } = dialogGeometry(dimensions().width, dimensions().height, preferredWidth())
+    // Reserve header (2), intro line + gap (2), footer + gap (3).
+    return Math.max(4, contentHeight - 7)
+  }
 
   const close = () => {
     props.onClose?.()
@@ -23,6 +33,36 @@ export function DialogHelp(props: DialogHelpProps) {
   }
 
   useKeyboard((key: KeyEvent) => {
+    if (key.name === "up") {
+      key.preventDefault()
+      scroll?.scrollBy(-1)
+      return
+    }
+    if (key.name === "down") {
+      key.preventDefault()
+      scroll?.scrollBy(1)
+      return
+    }
+    if (key.name === "pageup" || key.name === "ppage") {
+      key.preventDefault()
+      scroll?.scrollBy(-Math.max(1, bodyHeight() - 1))
+      return
+    }
+    if (key.name === "pagedown" || key.name === "npage") {
+      key.preventDefault()
+      scroll?.scrollBy(Math.max(1, bodyHeight() - 1))
+      return
+    }
+    if (key.name === "home") {
+      key.preventDefault()
+      scroll?.scrollTo(0)
+      return
+    }
+    if (key.name === "end") {
+      key.preventDefault()
+      scroll?.scrollTo(Number.MAX_SAFE_INTEGER)
+      return
+    }
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
       close()
@@ -31,7 +71,7 @@ export function DialogHelp(props: DialogHelpProps) {
 
   return (
     <DialogLayout
-      header={<DialogHeader title="Help" hint="Enter · Esc" />}
+      header={<DialogHeader title="Help" hint="↑/↓ · PgUp/Dn · Enter · Esc" />}
       footer={
         <box flexDirection="row" justifyContent="flex-end">
           <box
@@ -49,7 +89,17 @@ export function DialogHelp(props: DialogHelpProps) {
         <text fg={colors.muted}>
           Press {paletteShortcut.label} for commands in any context.
         </text>
-        <text fg={colors.body}>{body()}</text>
+        <scrollbox
+          ref={(next: ScrollBoxRenderable) => {
+            scroll = next
+          }}
+          width="100%"
+          maxHeight={bodyHeight()}
+          stickyScroll={false}
+          verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
+        >
+          <text fg={colors.body} wrapMode="word">{body()}</text>
+        </scrollbox>
       </box>
     </DialogLayout>
   )

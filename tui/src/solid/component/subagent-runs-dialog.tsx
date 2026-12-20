@@ -7,7 +7,7 @@ import { subagentCanCancel, subagentCanIntegrate, subagentRunDetails, subagentRu
 import { openDialogAlert } from "../ui/dialog-alert"
 import { DialogHeader, DialogLayout } from "../ui/dialog"
 import { dialogGeometry } from "../ui/dialog-layout"
-import { useSolidTheme } from "../theme"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 import { DialogSelect, type DialogSelectOption } from "../ui/dialog-select"
 import { useDialog, type DialogHost } from "../ui/dialog"
 
@@ -121,6 +121,7 @@ function SubagentResultDialog(props: { run: SubagentRunView; api: VeaselApiClien
       width="100%"
       height={Math.max(2, dialogGeometry(dimensions().width, dimensions().height, 72).contentHeight - 5)}
       stickyScroll={false}
+      verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
     >
       <text fg={colors.body}>{subagentRunDetails(state.run())}</text>
     </scrollbox>

@@ -435,6 +435,7 @@ function LiveAppShell(props: LiveAppProps) {
    */
   const [composerFocused, setComposerFocused] = createSignal(false)
   const [homeComposerOpen, setHomeComposerOpen] = createSignal(false)
+  const [composerMenuOpen, setComposerMenuOpen] = createSignal(false)
 
   let currentChatTurns: ChatTurn[] = []
 
@@ -4449,7 +4450,10 @@ function LiveAppShell(props: LiveAppProps) {
       void openLiveOpenDialog()
       return
     }
+    const composerOwnsReadline =
+      composerVisible() && composerFocused() && (composerDraft().length > 0 || composerMenuOpen())
     if (key.ctrl && key.name === "w" && !key.meta) {
+      if (composerOwnsReadline) return
       key.preventDefault()
       void openLiveWorkspacesDialog()
       return
@@ -4460,6 +4464,7 @@ function LiveAppShell(props: LiveAppProps) {
       return
     }
     if (key.ctrl && key.name === "d" && !key.meta) {
+      if (composerOwnsReadline) return
       key.preventDefault()
       void openSessionDiffs()
       return
@@ -4475,6 +4480,7 @@ function LiveAppShell(props: LiveAppProps) {
       return
     }
     if (key.ctrl && key.name === "t" && !key.meta) {
+      if (composerOwnsReadline) return
       key.preventDefault()
       openSessionTimeline()
       return
@@ -4485,6 +4491,7 @@ function LiveAppShell(props: LiveAppProps) {
       return
     }
     if (key.ctrl && key.name === "e" && !key.meta) {
+      if (composerOwnsReadline) return
       key.preventDefault()
       openLiveExport()
       return
@@ -4519,10 +4526,14 @@ function LiveAppShell(props: LiveAppProps) {
       switchSessionTab(key.name === "]" ? 1 : -1)
       return
     }
+    if (key.name === "escape" && !key.ctrl && !key.meta && composerMenuOpen()) {
+      return
+    }
     if (key.name === "escape" && !key.ctrl && !key.meta && homeComposerOpen()) {
       key.preventDefault()
       setHomeComposerOpen(false)
       setComposerFocused(false)
+      setComposerMenuOpen(false)
       return
     }
     if (key.name === "escape" && !key.ctrl && !key.meta && lastError() && !activeTurnId()) {
@@ -4723,7 +4734,7 @@ function LiveAppShell(props: LiveAppProps) {
             paddingRight={1}
             gap={2}
           >
-            <text flexShrink={0} wrapMode="none">
+            <text flexShrink={1} wrapMode="none" overflow="hidden">
               <span style={{ fg: colors.brand }}><strong>[Veasel Assistant]</strong></span>
               <Show when={assistantState()}>
                 {(state) => (
@@ -4822,6 +4833,7 @@ function LiveAppShell(props: LiveAppProps) {
           focused={composerFocused() && !dialog.open()}
           restoreToken={restoreToken()}
           onDraftChange={setComposerDraft}
+          onMenuOpenChange={setComposerMenuOpen}
           skills={composerSkills()}
           skillCatalogStatus={skillCatalogStatus()}
           slashContext={{

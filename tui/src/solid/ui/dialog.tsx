@@ -10,6 +10,7 @@ import {
 } from "solid-js"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import type { KeyEvent, Renderable } from "@opentui/core"
+import stringWidth from "string-width"
 import { dialogGeometry } from "./dialog-layout"
 import { useSolidTheme } from "../theme"
 
@@ -37,6 +38,7 @@ export type DialogHost = {
 }
 
 const DialogContext = createContext<DialogHost>()
+const DialogWidthContext = createContext<() => number>()
 
 export function dialogWidth(size: DialogSize = "medium"): number {
   return size === "large" ? 72 : 56
@@ -131,53 +133,65 @@ function DialogBackdrop(props: ParentProps<{ onDismiss: () => void; size?: Dialo
   const size = () => props.size ?? "medium"
   const geometry = () => dialogGeometry(dimensions().width, dimensions().height, dialogWidth(size()))
   return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      zIndex={3000}
-      width={dimensions().width}
-      height={dimensions().height}
-      alignItems="center"
-      justifyContent="center"
-      backgroundColor={colors.shellBg}
-      onMouseUp={() => props.onDismiss()}
-    >
+    <DialogWidthContext.Provider value={() => geometry().width}>
       <box
-        onMouseUp={(event: { stopPropagation(): void }) => event.stopPropagation()}
-        width={geometry().width}
-        maxHeight={geometry().height}
-        flexDirection="column"
-        backgroundColor={colors.panelBg}
-        border
-        borderStyle="rounded"
-        borderColor={colors.headerBorder}
-        paddingTop={geometry().paddingY}
-        paddingBottom={geometry().paddingY}
-        paddingLeft={geometry().paddingX}
-        paddingRight={geometry().paddingX}
+        position="absolute"
+        left={0}
+        top={0}
+        zIndex={3000}
+        width={dimensions().width}
+        height={dimensions().height}
+        alignItems="center"
+        justifyContent="center"
+        backgroundColor={colors.shellBg}
+        onMouseUp={() => props.onDismiss()}
       >
-        {props.children}
+        <box
+          onMouseUp={(event: { stopPropagation(): void }) => event.stopPropagation()}
+          width={geometry().width}
+          maxHeight={geometry().height}
+          flexDirection="column"
+          backgroundColor={colors.panelBg}
+          border
+          borderStyle="rounded"
+          borderColor={colors.headerBorder}
+          paddingTop={geometry().paddingY}
+          paddingBottom={geometry().paddingY}
+          paddingLeft={geometry().paddingX}
+          paddingRight={geometry().paddingX}
+        >
+          {props.children}
+        </box>
       </box>
-    </box>
+    </DialogWidthContext.Provider>
   )
 }
 
 export function DialogHeader(props: { title: string; hint?: string }) {
   const dimensions = useTerminalDimensions()
   const colors = useSolidTheme()
+  const providedWidth = useContext(DialogWidthContext)
+  const hint = () => {
+    const raw = props.hint ?? "Esc"
+    if (dimensions().width < 44) return "Esc"
+    const geometry = dialogGeometry(dimensions().width, dimensions().height, 56)
+    const width = providedWidth ? providedWidth() : geometry.width
+    const innerWidth = Math.max(12, width - 2 - geometry.paddingX * 2)
+    return stringWidth(props.title) + stringWidth(raw) + 2 > innerWidth ? "Esc" : raw
+  }
   return (
     <box
       width="100%"
       flexDirection="row"
       justifyContent="space-between"
+      gap={1}
       flexShrink={0}
       marginBottom={1}
     >
       <text fg={colors.headerTitle} flexGrow={1} flexShrink={1} wrapMode="none">
         <strong>{props.title}</strong>
       </text>
-      <text fg={colors.muted} flexShrink={0}>{dimensions().width < 44 ? "Esc" : (props.hint ?? "Esc")}</text>
+      <text fg={colors.muted} flexShrink={0} wrapMode="none">{hint()}</text>
     </box>
   )
 }

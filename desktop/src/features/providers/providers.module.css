@@ -38,6 +38,7 @@
 
 .providerHeader {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: start;
   gap: var(--space-3);
@@ -141,6 +142,7 @@
 
 .policyCardHeader {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   gap: var(--space-2);
@@ -153,6 +155,7 @@
 
 .policyCardActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
@@ -160,6 +163,7 @@
 
 .runtimeHeaderActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -217,8 +221,15 @@
 
 .runtimeInputRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+}
+
+.runtimeInputRow > input {
+  flex: 1 1 10rem;
+  min-width: 0;
 }
 
 .runtimeLabelRow {
@@ -230,9 +241,10 @@
 
 .runtimeSwitchRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   padding: var(--space-2) 0;
   border-top: 1px solid var(--border-subtle);
 }
@@ -285,7 +297,7 @@
 
 .catalogSplit {
   display: grid;
-  grid-template-columns: minmax(16rem, 0.9fr) minmax(20rem, 1.1fr);
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   gap: var(--space-3);
   align-items: start;
 }
@@ -360,8 +372,25 @@
 
 .catalogActions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+
+.manifestPre {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 100%;
+  max-height: 12.5rem;
+  overflow: auto;
 }
 
 @media (max-width: 920px) {

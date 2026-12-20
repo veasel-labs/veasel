@@ -2,6 +2,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
   background: var(--surface-sunken);
   color: var(--text-primary);
@@ -25,9 +26,11 @@
 
 .topBarGroup {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
+  max-width: 100%;
 }
 
 .sessionSelect {
@@ -106,6 +109,7 @@
 
 .explorerHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
@@ -371,8 +375,10 @@
 
 .toolbarActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 /* ---------- Code Editor Surface ---------- */
@@ -400,9 +406,9 @@
   flex: none;
   width: 3.5rem;
   padding: var(--space-3) var(--space-2) var(--space-3) var(--space-1);
-  background: var(--surface-sunken);
-  border-right: 1px solid var(--border-subtle);
-  color: var(--text-muted);
+  background: var(--surface-terminal-chrome);
+  border-right: 1px solid var(--border-terminal);
+  color: var(--text-terminal-muted);
   text-align: right;
   font-variant-numeric: tabular-nums;
   user-select: none;
@@ -489,10 +495,12 @@
 
 .diffSurface {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
-  background: var(--surface-terminal);
+  background: var(--surface-panel);
+  color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.5;
@@ -585,6 +593,7 @@
 
 .drawerBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
@@ -596,8 +605,10 @@
 
 .drawerTabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
 }
 
 .drawerTab {
@@ -625,7 +636,8 @@
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
-  background: var(--surface-terminal);
+  background: var(--surface-panel);
+  color: var(--text-primary);
 }
 
 .terminalWrap {
@@ -633,20 +645,29 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  background: var(--surface-terminal);
+  color: var(--text-terminal);
 }
 
 .terminalSubBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
-  background: var(--surface-chrome);
-  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-terminal-chrome);
+  color: var(--text-terminal);
+  border-bottom: 1px solid var(--border-terminal);
+}
+
+.terminalSubBar button[data-variant='ghost'] {
+  color: var(--text-terminal);
 }
 
 .terminalHostBox {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
@@ -658,14 +679,17 @@
   gap: var(--space-1);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  color: var(--text-primary);
 }
 
 .diagnosticRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
-  background: var(--surface-panel);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
   border: 1px solid var(--border-subtle);
 }
 
@@ -699,8 +723,14 @@
 
 .extensionsCommandBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+.extensionsCommandBar > input {
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .extensionsOutput {
@@ -724,9 +754,10 @@
 .statusBar {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-1) var(--space-3);
   padding: 2px var(--space-3);
   min-height: 1.625rem;
   background: var(--surface-chrome);
@@ -739,8 +770,10 @@
 
 .statusGroup {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
 }
 
 /* ---------- Quick Open Modal (Ctrl+P) ---------- */
@@ -858,8 +891,8 @@
 .previewSplitColumn {
   display: flex;
   flex-direction: column;
-  width: clamp(22rem, 40vw, 44rem);
-  min-width: 20rem;
+  width: clamp(18rem, 38vw, 44rem);
+  min-width: min(18rem, 100%);
   min-height: 0;
   border-left: 2px solid var(--border-default);
   background: var(--surface-panel);
@@ -980,6 +1013,7 @@
 
 .previewActionsGroup {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   margin-left: auto;
@@ -1441,6 +1475,7 @@
 
 .quickOpenTabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1-5) var(--space-3);
@@ -1553,6 +1588,7 @@
 
 .explorerInlineForm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem;
   padding: 0.35rem 0.5rem;
@@ -1561,7 +1597,7 @@
 }
 
 .explorerInlineForm input {
-  flex: 1;
+  flex: 1 1 8rem;
   min-width: 0;
   padding: 0.2rem 0.4rem;
   border: 1px solid var(--border-control);
@@ -1573,6 +1609,7 @@
 
 .searchFlagsRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
   padding: 0.25rem 0;
@@ -1597,6 +1634,7 @@
 
 .breadcrumbNav {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.2rem;
   min-width: 0;
@@ -1620,6 +1658,36 @@
   color: var(--text-primary);
 }
 
+.pxlBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+}
+
+.pxlPreviewThumb {
+  width: 3rem;
+  height: 3rem;
+  object-fit: contain;
+  image-rendering: pixelated;
+  border-radius: var(--radius-sm);
+}
+
+.mdPreviewHost {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-4);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+}
+
 .mdSplitWrap {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1632,6 +1700,20 @@
   padding: var(--space-4);
   overflow: auto;
   border-left: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+}
+
+@media (max-width: 900px) {
+  .mdSplitWrap {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(12rem, 1fr) minmax(12rem, 1fr);
+  }
+
+  .mdSplitPreviewPane {
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
 }
 
 .imagePreviewWrap {
@@ -1643,17 +1725,21 @@
 
 .imagePreviewBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-sunken);
+  color: var(--text-primary);
   font-size: var(--text-xs);
 }
 
 .imagePreviewMeta,
 .imagePreviewActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -1695,6 +1781,8 @@
   padding: var(--space-4);
   overflow: auto;
   flex: 1;
+  background: var(--surface-panel);
+  color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   white-space: pre-wrap;

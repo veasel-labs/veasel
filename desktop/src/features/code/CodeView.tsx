@@ -1400,36 +1400,13 @@ export default function CodeView() {
           {/* Editor / Diff Host (kept mounted when PTY mode is active to preserve buffer & scroll state) */}
           <div className={styles.editorHost} hidden={ptyMode}>
             {isPxlScript ? (
-              <div
-                role="status"
-                aria-label="PXL Pixel-Art Script Mode"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                  padding: '8px 12px',
-                  borderBottom: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-elevated)',
-                  fontSize: '0.82rem',
-                }}
-              >
+              <div role="status" aria-label="PXL Pixel-Art Script Mode" className={styles.pxlBanner}>
                 <div>
                   <strong>PXL Pixel-Art Script</strong> - opened safely in Code (never auto-executed). Edit sprites and
                   inspect companion PNG renders without launching `.px.js` directly.
                 </div>
                 {pxlPreviewSrc ? (
-                  <img
-                    src={pxlPreviewSrc}
-                    alt="PXL rendered PNG preview"
-                    style={{
-                      width: 48,
-                      height: 48,
-                      objectFit: 'contain',
-                      imageRendering: 'pixelated',
-                      borderRadius: 4,
-                    }}
-                  />
+                  <img src={pxlPreviewSrc} alt="PXL rendered PNG preview" className={styles.pxlPreviewThumb} />
                 ) : null}
               </div>
             ) : null}
@@ -1491,7 +1468,7 @@ export default function CodeView() {
                 sessionId={selectedSessionId}
               />
             ) : isActiveMarkdown && mdViewMode === 'preview' ? (
-              <div style={{ padding: 'var(--space-4)', overflow: 'auto', flex: 1 }}>
+              <div className={styles.mdPreviewHost}>
                 <MarkdownPreviewCard path={activeTab.path} source={activeTab.content} />
               </div>
             ) : isActiveMarkdown && mdViewMode === 'split' ? (

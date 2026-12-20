@@ -424,7 +424,7 @@ export function SharingTab() {
         >
           <div className={styles.list}>
             <p className={styles.rowDetail}>Save this token once. Start the remote runner daemon with:</p>
-            <pre className={styles.descriptionText}>
+            <pre className={styles.codePre}>
               {`veasel node run --server ${typeof window !== 'undefined' ? window.location.origin : 'https://veasel.example.com'} --token ${nodeTokenReceipt.token} --workspace-root /var/lib/veasel-runner`}
             </pre>
           </div>
@@ -440,7 +440,7 @@ export function SharingTab() {
             </Button>
           }
         >
-          <pre className={styles.descriptionText}>{exportedBundle}</pre>
+          <pre className={styles.codePre}>{exportedBundle}</pre>
         </Panel>
       ) : null}
 

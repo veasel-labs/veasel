@@ -51,7 +51,7 @@
 
 .telemetryStrip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
   gap: var(--space-2);
 }
 
@@ -110,7 +110,7 @@
 
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(20rem, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(min(100%, 20rem), 1fr);
   gap: var(--space-4);
   align-items: start;
 }
@@ -249,9 +249,24 @@
 
 .rowActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   flex: none;
+  max-width: 100%;
+}
+
+.rowMeta {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+}
+
+.inlineRow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 .emptyNote {
@@ -356,6 +371,8 @@
 
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 2px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
@@ -428,7 +445,7 @@
 
 .kanbanGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.5rem), 1fr));
   gap: var(--space-3);
   align-items: start;
   min-width: 0;
@@ -735,7 +752,7 @@
 
 .formGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
   align-items: end;
   gap: var(--space-2);
 }
@@ -757,6 +774,7 @@
 
 .drawerRowHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
@@ -780,13 +798,17 @@
 
 .filterBuilderRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
   margin-top: var(--space-1-5);
+  min-width: 0;
 }
 
 .filterBuilderRow input,
 .filterBuilderRow select {
+  flex: 1 1 7rem;
+  min-width: 0;
   padding: 0.25rem 0.45rem;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-control);
@@ -825,8 +847,10 @@
 
 .savedViewForm {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
+  max-width: 100%;
 }
 
 .savedViewForm input {
@@ -844,6 +868,7 @@
 }
 
 .boardTableWrap {
+  max-width: 100%;
   overflow-x: auto;
 }
 
@@ -881,13 +906,19 @@
 
 .boardTimelineRow {
   display: grid;
-  grid-template-columns: 11rem 1fr;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
   gap: var(--space-3);
   align-items: center;
   padding: var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
+}
+
+@media (max-width: 640px) {
+  .boardTimelineRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .boardTimelineStamp {
@@ -943,8 +974,24 @@
 
 .analyticsGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
   gap: var(--space-2);
+}
+
+.codePre {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  max-width: 100%;
+  max-height: 20rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .analyticsCard {

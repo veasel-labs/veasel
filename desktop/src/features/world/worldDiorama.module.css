@@ -876,8 +876,12 @@
   bottom: 18px;
   transform: translateX(-50%);
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  text-align: center;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+  max-width: calc(100% - 24px);
   padding: 8px 14px;
   border-radius: 9px;
   background: var(--diorama-panel);
@@ -885,7 +889,6 @@
   color: var(--diorama-ink-muted);
   font-size: 0.78rem;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-  white-space: nowrap;
 }
 
 .sceneEmptyAction {
@@ -1559,6 +1562,7 @@
   position: relative;
   z-index: 18;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
@@ -1614,6 +1618,8 @@
   background: var(--diorama-panel);
   border: 1px solid rgba(229, 169, 76, 0.34);
   padding: 14px;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .tableSectionTitle {
@@ -2063,4 +2069,44 @@
   .stageAmbienceWash {
     transition: none;
   }
+}
+
+.memoryGraphToggle {
+  position: absolute;
+  left: 16px;
+  top: 14px;
+  z-index: 25;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--diorama-gold-dim);
+  background: var(--diorama-panel);
+  color: var(--diorama-ink);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.memoryGraphToggle:hover {
+  border-color: var(--diorama-gold-bright);
+  color: var(--diorama-gold-bright);
+}
+
+.memoryGraphToggle:focus-visible {
+  border-color: var(--diorama-gold-bright);
+  color: var(--diorama-gold-bright);
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 2px;
+}
+
+.memoryGraphDrawer {
+  position: absolute;
+  left: 16px;
+  top: 48px;
+  z-index: 26;
+  width: min(26rem, calc(100% - 32px));
+  max-height: calc(100% - 120px);
+  overflow: auto;
+  box-shadow: var(--shadow-raised);
+  border-radius: var(--radius-md);
 }

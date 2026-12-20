@@ -321,6 +321,7 @@ export function AssistantWorkspace({
   historyExpanded = true,
   onExpandHistory,
   onMetaChange,
+  showStateStrip = true,
 }: {
   draft: string;
   onDraftChange: (value: string) => void;
@@ -332,6 +333,7 @@ export function AssistantWorkspace({
   historyExpanded?: boolean;
   onExpandHistory?: () => void;
   onMetaChange?: (meta: AssistantWorkspaceMeta) => void;
+  showStateStrip?: boolean;
 }) {
   const { client } = useBackend();
   const navigate = useNavigate();
@@ -624,26 +626,24 @@ export function AssistantWorkspace({
 
   return (
     <div className={isDialogMode ? `${styles.workspace} ${styles.workspaceDialog}` : styles.workspace}>
-      <AssistantStateChips state={state} compact={isDialogMode} />
+      {showStateStrip ? <AssistantStateChips state={state} compact={isDialogMode} /> : null}
 
-      <div
-        className={isDialogMode ? `${styles.quickActions} ${styles.quickActionsCompact}` : styles.quickActions}
-        role="group"
-        aria-label="Quick assistant actions"
-      >
-        {ASSISTANT_QUICK_ACTIONS.map((action) => (
-          <button
-            key={action.id}
-            type="button"
-            className={styles.quickChip}
-            disabled={busy || !client}
-            title={action.prompt}
-            onClick={() => void submitPrompt(action.prompt)}
-          >
-            {action.label}
-          </button>
-        ))}
-      </div>
+      {!isDialogMode ? (
+        <div className={styles.quickActions} role="group" aria-label="Quick assistant actions">
+          {ASSISTANT_QUICK_ACTIONS.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              className={styles.quickChip}
+              disabled={busy || !client}
+              title={action.prompt}
+              onClick={() => void submitPrompt(action.prompt)}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {activeNotice ? (
         <div
@@ -820,6 +820,26 @@ export function AssistantWorkspace({
           void submitPrompt(draft);
         }}
       >
+        {isDialogMode ? (
+          <div
+            className={`${styles.quickActions} ${styles.quickActionsDialog}`}
+            role="group"
+            aria-label="Quick assistant actions"
+          >
+            {ASSISTANT_QUICK_ACTIONS.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                className={styles.quickChip}
+                disabled={busy || !client}
+                title={action.prompt}
+                onClick={() => void submitPrompt(action.prompt)}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         {showSlashHints ? (
           <div className={styles.slashHintRow} aria-label="Slash commands">
             {ASSISTANT_SLASH_COMMANDS.map((item) => (
@@ -911,6 +931,8 @@ function RpgCompanionPortrait({
 export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const { href } = useSessionContext();
+  const sessionQuery = useAssistantSession();
+  const stateQuery = useAssistantState();
   const resetSession = useResetAssistantSession();
   const syncManifest = useSyncAssistantManifest();
   const [draft, setDraft] = useState('');
@@ -919,6 +941,8 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
   const [meta, setMeta] = useState<AssistantWorkspaceMeta>({ status: 'idle', messageCount: 0 });
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+
+  const state = stateQuery.data?.state ?? sessionQuery.data?.state;
 
   useLayoutEffect(() => {
     if (open && !wasOpenRef.current) {
@@ -937,6 +961,11 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
     if (!open) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
         event.preventDefault();
         onClose();
       }
@@ -979,98 +1008,105 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
   const statusText = statusPillLabel(meta.status);
 
   return (
-    <div className={styles.drawerBackdrop}>
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-hidden="true"
-        className={styles.drawerBackdropDismiss}
-        onClick={onClose}
-      />
-      <aside
-        className={styles.rpgDock}
-        data-expanded={historyExpanded ? 'true' : 'false'}
-        data-status={meta.status}
-        role="dialog"
-        aria-modal="false"
-        aria-label="Veasel Management Assistant"
-      >
-        <div className={styles.rpgFrame}>
-          <div className={styles.rpgPortraitColumn}>
+    <aside
+      className={styles.cutsceneOverlay}
+      data-expanded={historyExpanded ? 'true' : 'false'}
+      data-status={meta.status}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Veasel Management Assistant"
+    >
+      <div className={styles.cutsceneScrim} aria-hidden="true" />
+
+      <header className={styles.cutsceneTopBar}>
+        <div className={styles.cutsceneTopLeft}>
+          <span className={styles.cutsceneBadge} aria-hidden="true">
+            ✦
+          </span>
+          <h2 className={styles.srOnly}>Veasel Assistant</h2>
+          <AssistantStateChips state={state} compact />
+        </div>
+
+        <div className={styles.drawerActions}>
+          <Button
+            size="sm"
+            variant={historyExpanded ? 'secondary' : 'ghost'}
+            aria-expanded={historyExpanded}
+            onClick={() => setHistoryExpanded((prev) => !prev)}
+          >
+            History ({meta.messageCount})
+          </Button>
+          <Button size="sm" variant="ghost" aria-label="Open Full View" onClick={handleOpenFullView}>
+            Full view
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            busy={syncManifest.isPending}
+            busyLabel="Syncing"
+            onClick={() => void handleSyncManifest()}
+          >
+            Sync Manifest
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            busy={resetSession.isPending}
+            busyLabel="Resetting"
+            onClick={() => void handleReset()}
+          >
+            Reset
+          </Button>
+          <Button size="sm" variant="ghost" aria-label="Close assistant" onClick={onClose}>
+            <span>Close</span>
+            <span aria-hidden="true">
+              <Kbd keys={['Esc']} />
+            </span>
+          </Button>
+        </div>
+      </header>
+
+      <div className={styles.cutsceneStage}>
+        <div className={styles.rpgDock} data-expanded={historyExpanded ? 'true' : 'false'} data-status={meta.status}>
+          <div className={styles.rpgCharacterStage}>
             <RpgCompanionPortrait status={meta.status} variant="stage" />
           </div>
 
-          <div className={styles.rpgMainColumn}>
-            <header className={styles.rpgHeader}>
-              <div className={styles.rpgNameplateGroup}>
-                <RpgCompanionPortrait status={meta.status} variant="inline" />
-                <div className={styles.rpgNameplate} data-status={meta.status}>
-                  <span className={styles.rpgNameplateStar} aria-hidden="true">
-                    ✦
-                  </span>
-                  <span className={styles.rpgNameplateLabel}>VEASEL · ASSISTANT</span>
-                  <span className={styles.rpgStatusPill} data-status={meta.status}>
-                    <span className={styles.rpgStatusDot} aria-hidden="true" />
-                    <span>{statusText}</span>
-                  </span>
-                </div>
-                <h2 className={styles.srOnly}>Veasel Assistant</h2>
-              </div>
+          <div className={styles.rpgFrame}>
+            <div className={styles.rpgNameplateTab} data-status={meta.status}>
+              <RpgCompanionPortrait status={meta.status} variant="inline" />
+              <span className={styles.rpgNameplateStar} aria-hidden="true">
+                ✦
+              </span>
+              <span className={styles.rpgNameplateLabel}>VEASEL · ASSISTANT</span>
+              <span className={styles.rpgStatusPill} data-status={meta.status}>
+                <span className={styles.rpgStatusDot} aria-hidden="true" />
+                <span>{statusText}</span>
+              </span>
+            </div>
 
-              <div className={styles.drawerActions}>
-                <Button
-                  size="sm"
-                  variant={historyExpanded ? 'secondary' : 'ghost'}
-                  aria-expanded={historyExpanded}
-                  onClick={() => setHistoryExpanded((prev) => !prev)}
-                >
-                  History ({meta.messageCount})
-                </Button>
-                <Button size="sm" variant="ghost" aria-label="Open Full View" onClick={handleOpenFullView}>
-                  Full view
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  busy={syncManifest.isPending}
-                  busyLabel="Syncing"
-                  onClick={() => void handleSyncManifest()}
-                >
-                  Sync Manifest
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  busy={resetSession.isPending}
-                  busyLabel="Resetting"
-                  onClick={() => void handleReset()}
-                >
-                  Reset
-                </Button>
-                <Button size="sm" variant="ghost" aria-label="Close assistant" onClick={onClose}>
-                  <span>Close</span>
-                  <span aria-hidden="true">
-                    <Kbd keys={['Esc']} />
-                  </span>
-                </Button>
-              </div>
-            </header>
-
-            <AssistantWorkspace
-              draft={draft}
-              onDraftChange={setDraft}
-              externalNotice={headerNotice}
-              onClearExternalNotice={() => setHeaderNotice(null)}
-              autoFocusInput
-              onAfterNavigate={onClose}
-              mode="dialog"
-              historyExpanded={historyExpanded}
-              onExpandHistory={() => setHistoryExpanded(true)}
-              onMetaChange={setMeta}
-            />
+            <div className={styles.rpgMainColumn}>
+              <AssistantWorkspace
+                draft={draft}
+                onDraftChange={setDraft}
+                externalNotice={headerNotice}
+                onClearExternalNotice={() => setHeaderNotice(null)}
+                autoFocusInput
+                onAfterNavigate={onClose}
+                mode="dialog"
+                historyExpanded={historyExpanded}
+                onExpandHistory={() => setHistoryExpanded(true)}
+                onMetaChange={setMeta}
+                showStateStrip={false}
+              />
+            </div>
           </div>
         </div>
-      </aside>
-    </div>
+      </div>
+
+      <div className={styles.cutsceneBottomBar} aria-hidden="true">
+        <span className={styles.cutsceneBottomHint}>Press Esc or Ctrl+Shift+A to return to workspace</span>
+      </div>
+    </aside>
   );
 }

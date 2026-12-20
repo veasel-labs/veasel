@@ -783,6 +783,11 @@ describe('GlobalAssistantDrawer', () => {
     await user.click(triggerBtn);
     const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
 
+    // Full-screen non-skippable cutscene modal: aria-modal="true" and clicking backdrop does not dismiss
+    expect(drawer).toHaveAttribute('aria-modal', 'true');
+    fireEvent.click(drawer);
+    expect(screen.getByRole('dialog', { name: 'Veasel Management Assistant' })).toBeInTheDocument();
+
     // Nameplate and initial Ready status
     expect(within(drawer).getByText('VEASEL · ASSISTANT')).toBeInTheDocument();
     expect(within(drawer).getByText('Ready')).toBeInTheDocument();

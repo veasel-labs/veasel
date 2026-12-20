@@ -774,4 +774,189 @@ describe('GlobalAssistantDrawer', () => {
     expect(clearTimeoutSpy).toHaveBeenCalled();
     clearTimeoutSpy.mockRestore();
   });
+
+  it('renders RPG nameplate, companion portrait with fallback, and closes on Escape while restoring focus', async () => {
+    const user = userEvent.setup();
+    renderShell('#/focus');
+
+    const triggerBtn = await screen.findByRole('button', { name: 'Assistant' });
+    await user.click(triggerBtn);
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    // Nameplate and initial Ready status
+    expect(within(drawer).getByText('VEASEL · ASSISTANT')).toBeInTheDocument();
+    expect(within(drawer).getByText('Ready')).toBeInTheDocument();
+
+    // Companion portrait with image fallback to architect portrait
+    const portrait = within(drawer).getByRole('img', { name: 'Veasel Companion' });
+    expect(portrait).toHaveAttribute('data-status', 'idle');
+    const portraitImg = portrait.querySelector('img');
+    expect(portraitImg).not.toBeNull();
+    expect(portraitImg).toHaveAttribute('src', './veasel-companion.png');
+    fireEvent.error(portraitImg!);
+    expect(portraitImg).toHaveAttribute('src', './world-art/portrait-architect.webp');
+
+    // Escape closes even while focus is inside the composer and restores focus to trigger
+    const composer = within(drawer).getByLabelText('Message Veasel Management Assistant');
+    expect(composer).toHaveFocus();
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
+    });
+    expect(triggerBtn).toHaveFocus();
+
+    // Reopen and close via Close button
+    await user.click(triggerBtn);
+    const reopened = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+    await user.click(within(reopened).getByRole('button', { name: 'Close assistant' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('defaults to compact RPG dialogue showing latest exchange and toggles full History (N)', async () => {
+    const user = userEvent.setup();
+    assistantMocks.appendSessionTurns([
+      {
+        id: 1,
+        session_id: 'assistant-sess-1',
+        role: 'user',
+        content: 'First turn prompt',
+        created_at: '2026-12-17T12:00:00Z',
+      },
+      {
+        id: 2,
+        session_id: 'assistant-sess-1',
+        role: 'assistant',
+        content: 'First turn answer',
+        created_at: '2026-12-17T12:00:05Z',
+      },
+      {
+        id: 3,
+        session_id: 'assistant-sess-1',
+        role: 'user',
+        content: 'Latest turn prompt',
+        created_at: '2026-12-17T12:01:00Z',
+      },
+      {
+        id: 4,
+        session_id: 'assistant-sess-1',
+        role: 'assistant',
+        content: 'Latest turn answer',
+        created_at: '2026-12-17T12:01:05Z',
+      },
+    ]);
+
+    renderShell('#/focus');
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    const timeline = await within(drawer).findByLabelText('Assistant conversation');
+    expect(timeline).toHaveAttribute('data-view-mode', 'compact');
+
+    // Only latest exchange is visible in compact RPG dialogue mode
+    expect(await within(timeline).findByText('Latest turn prompt')).toBeInTheDocument();
+    expect(within(timeline).getByText('Latest turn answer')).toBeInTheDocument();
+    expect(within(timeline).queryByText('First turn prompt')).not.toBeInTheDocument();
+    expect(within(timeline).queryByText('First turn answer')).not.toBeInTheDocument();
+
+    const historyToggle = within(drawer).getByRole('button', { name: 'History (4)' });
+    expect(historyToggle).toHaveAttribute('aria-expanded', 'false');
+
+    // Expand full history
+    await user.click(historyToggle);
+    expect(historyToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(timeline).toHaveAttribute('data-view-mode', 'history');
+    expect(within(timeline).getByText('First turn prompt')).toBeInTheDocument();
+    expect(within(timeline).getByText('First turn answer')).toBeInTheDocument();
+    expect(within(timeline).getByText('Latest turn prompt')).toBeInTheDocument();
+    expect(within(timeline).getByText('Latest turn answer')).toBeInTheDocument();
+
+    // Collapse back to compact mode
+    await user.click(historyToggle);
+    expect(historyToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(timeline).toHaveAttribute('data-view-mode', 'compact');
+    expect(within(timeline).queryByText('First turn prompt')).not.toBeInTheDocument();
+  });
+
+  it('transitions nameplate & portrait across thinking, speaking, and error states, and supports Enter/Shift+Enter + slash chips', async () => {
+    (globalThis as { EventSource?: unknown }).EventSource = MockEventSource;
+    const user = userEvent.setup();
+
+    assistantMocks.sendAssistantMessage.mockResolvedValueOnce({
+      accepted: true,
+      session_id: 'assistant-sess-1',
+      operation_id: 'op-rpg-1',
+      status: 'queued',
+    } as AssistantSendMessageResponse);
+
+    renderShell('#/focus');
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+    const portrait = within(drawer).getByRole('img', { name: 'Veasel Companion' });
+
+    const composer = within(drawer).getByLabelText('Message Veasel Management Assistant');
+
+    // Typing "/" shows slash hint pills
+    await user.type(composer, '/');
+    expect(within(drawer).getByLabelText('Slash commands')).toBeInTheDocument();
+    await user.clear(composer);
+
+    // Shift+Enter inserts newline without submitting; Enter submits
+    await user.type(composer, 'Line 1{Shift>}{Enter}{/Shift}Line 2');
+    expect(assistantMocks.sendAssistantMessage).not.toHaveBeenCalled();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
+        { content: 'Line 1\nLine 2' },
+        expect.objectContaining({ preferAsync: expect.any(Boolean) }),
+      );
+    });
+
+    // Thinking state before first delta
+    expect(await within(drawer).findByText('Thinking...')).toBeInTheDocument();
+    expect(portrait).toHaveAttribute('data-status', 'thinking');
+
+    // Speaking state once streaming delta arrives
+    const source = MockEventSource.instances[0]!;
+    act(() => {
+      source.emit(
+        'assistant.delta',
+        {
+          id: 501,
+          session_id: 'assistant-sess-1',
+          data: { operation_id: 'op-rpg-1', delta: 'Streaming insight...' },
+        },
+        'evt-rpg-1',
+      );
+    });
+    expect(await within(drawer).findByText('Replying')).toBeInTheDocument();
+    expect(portrait).toHaveAttribute('data-status', 'speaking');
+
+    // Settle turn back to Ready / idle
+    act(() => {
+      source.emit(
+        'session.turn_completed',
+        {
+          id: 502,
+          session_id: 'assistant-sess-1',
+          data: { operation_id: 'op-rpg-1', status: 'completed' },
+        },
+        'evt-rpg-2',
+      );
+    });
+    await waitFor(() => {
+      expect(within(drawer).getByText('Ready')).toBeInTheDocument();
+    });
+    expect(portrait).toHaveAttribute('data-status', 'idle');
+
+    // Error state on failed send
+    assistantMocks.sendAssistantMessage.mockRejectedValueOnce(new Error('Backend unreachable'));
+    await user.click(within(drawer).getByRole('button', { name: 'Sessions' }));
+    const alert = await within(drawer).findByRole('alert');
+    expect(alert).toHaveTextContent('Backend unreachable');
+    expect(within(drawer).getByText('Error')).toBeInTheDocument();
+    expect(portrait).toHaveAttribute('data-status', 'error');
+  });
 });

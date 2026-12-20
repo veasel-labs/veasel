@@ -7,8 +7,23 @@ import { useSyncExternalStore } from 'react';
  * sound are durable per-user preferences persisted in localStorage.
  */
 
-export type ThemePreference = 'system' | 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris';
-export type ResolvedTheme = 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris';
+export type ThemePreference =
+  | 'system'
+  | 'meadow'
+  | 'dusk'
+  | 'grove'
+  | 'ember'
+  | 'iris'
+  | 'hornero-signal'
+  | 'hornero-signal-day';
+export type ResolvedTheme =
+  | 'meadow'
+  | 'dusk'
+  | 'grove'
+  | 'ember'
+  | 'iris'
+  | 'hornero-signal'
+  | 'hornero-signal-day';
 export type MotionPreference = 'system' | 'reduced';
 export type ContrastMode = 'standard' | 'high';
 export type DiffColorScheme = 'default' | 'blue-orange';
@@ -29,10 +44,22 @@ export const THEME_OPTIONS: readonly ThemeMeta[] = [
   { id: 'grove', label: 'Grove', isDark: true, description: 'Forest moss and emerald accents' },
   { id: 'ember', label: 'Ember', isDark: true, description: 'Terracotta forge with warm amber' },
   { id: 'iris', label: 'Iris', isDark: false, description: 'Cool violet slate light palette' },
+  {
+    id: 'hornero-signal',
+    label: 'Hornero Signal',
+    isDark: true,
+    description: 'Signal Night slate with Hornero Amber and phosphor cyan',
+  },
+  {
+    id: 'hornero-signal-day',
+    label: 'Hornero Signal Day',
+    isDark: false,
+    description: 'Signal Day paper with Hornero Amber and deep teal',
+  },
 ];
 
 export function isDarkTheme(theme: ResolvedTheme): boolean {
-  return theme === 'dusk' || theme === 'grove' || theme === 'ember';
+  return theme === 'dusk' || theme === 'grove' || theme === 'ember' || theme === 'hornero-signal';
 }
 
 export interface CustomCssValidationResult {
@@ -91,7 +118,14 @@ function writeStorage(key: string, value: string): void {
 export function parseThemePreference(raw: string | null): ThemePreference {
   if (raw === 'daylight') return 'meadow';
   if (raw === 'obsidian') return 'dusk';
-  return raw === 'meadow' || raw === 'dusk' || raw === 'grove' || raw === 'ember' || raw === 'iris' || raw === 'system'
+  return raw === 'meadow' ||
+    raw === 'dusk' ||
+    raw === 'grove' ||
+    raw === 'ember' ||
+    raw === 'iris' ||
+    raw === 'hornero-signal' ||
+    raw === 'hornero-signal-day' ||
+    raw === 'system'
     ? raw
     : 'system';
 }

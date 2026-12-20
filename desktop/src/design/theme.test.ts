@@ -122,9 +122,21 @@ describe('appearance preferences', () => {
     expect(parseThemePreference('grove')).toBe('grove');
     expect(parseThemePreference('ember')).toBe('ember');
     expect(parseThemePreference('iris')).toBe('iris');
+    expect(parseThemePreference('hornero-signal')).toBe('hornero-signal');
+    expect(parseThemePreference('hornero-signal-day')).toBe('hornero-signal-day');
     expect(isDarkTheme('grove')).toBe(true);
     expect(isDarkTheme('ember')).toBe(true);
     expect(isDarkTheme('iris')).toBe(false);
+    expect(isDarkTheme('hornero-signal')).toBe(true);
+    expect(isDarkTheme('hornero-signal-day')).toBe(false);
+
+    setThemePreference('hornero-signal');
+    expect(document.documentElement.dataset.theme).toBe('hornero-signal');
+    expect(readSurfaceTokens().theme).toBe('hornero-signal');
+
+    setThemePreference('hornero-signal-day');
+    expect(document.documentElement.dataset.theme).toBe('hornero-signal-day');
+    expect(readSurfaceTokens().theme).toBe('hornero-signal-day');
 
     setThemePreference('grove');
     expect(document.documentElement.dataset.theme).toBe('grove');

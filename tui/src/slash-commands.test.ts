@@ -85,13 +85,16 @@ describe("slashSuggestions", () => {
       "/theme slate",
       "/theme mono",
       "/theme aurora",
+      "/theme hornero-signal",
+      "/theme hornero-signal-day",
       "/theme day",
       "/theme contrast",
     ])
     expect(names("/theme re")).toEqual(["/theme reload"])
     expect(names("/theme op")).toEqual(["/theme open"])
     expect(names("/theme au")).toEqual(["/theme aurora"])
-    expect(names("/theme da")).toEqual(["/theme day"])
+    expect(names("/theme ho")).toEqual(["/theme hornero-signal", "/theme hornero-signal-day"])
+    expect(names("/theme da")).toEqual(["/theme day", "/theme hornero-signal-day"])
     expect(names("/theme co")).toEqual(["/theme contrast"])
   })
 

@@ -21,7 +21,17 @@ export function isThemeActionId(value: string): value is ThemeActionId {
 // Amber active cues, Steel Cyan streaming, Emerald/Crimson semantic states).
 // Builtin ids stay fixed; custom JSON under ~/.config/veasel/themes/ (and
 // <workspace>/.veasel/themes/) may add kebab-case ids at runtime.
-export type BuiltinThemeId = "obsidian" | "mint" | "ember" | "slate" | "mono" | "aurora" | "day" | "contrast"
+export type BuiltinThemeId =
+  | "obsidian"
+  | "mint"
+  | "ember"
+  | "slate"
+  | "mono"
+  | "aurora"
+  | "hornero-signal"
+  | "hornero-signal-day"
+  | "day"
+  | "contrast"
 export type ThemeId = string
 
 export type ThemePortrait = {
@@ -456,6 +466,116 @@ export const themes: Record<BuiltinThemeId, Theme> = {
       C: "#ff8a83",
     },
   },
+  "hornero-signal": {
+    id: "hornero-signal",
+    name: "Hornero Signal",
+    description: "Signal Night slate canvas with Hornero Amber and phosphor cyan cues",
+    shellBg: "#11161f",
+    panelBg: "#171e2b",
+    panelBorder: "#283449",
+    hearthBorder: "#7a5321",
+    hearthAccent: "#f0a943",
+    headerBg: "#171e2b",
+    headerBorder: "#f0a943",
+    headerTitle: "#e7edf6",
+    headerMeta: "#9aa8bf",
+    localStatus: "#5bc0be",
+    sidebarLabel: "#f0a943",
+    sidebarFg: "#e7edf6",
+    sessionSelectedFg: "#f0a943",
+    brand: "#f0a943",
+    body: "#e7edf6",
+    muted: "#9aa8bf",
+    statusWarn: "#f0a943",
+    statusOk: "#5fd09d",
+    statusError: "#e05d5d",
+    inputBg: "#171e2b",
+    inputFocusBg: "#1e2738",
+    inputText: "#e7edf6",
+    cursor: "#f0a943",
+    title: "#e7edf6",
+    meta: "#9aa8bf",
+    notice: "#cbd5e1",
+    diffAdd: "#5fd09d",
+    diffRemove: "#e05d5d",
+    diffMeta: "#5bc0be",
+    userLabel: "#f0a943",
+    userText: "#e7edf6",
+    assistantLabel: "#5bc0be",
+    assistantText: "#e7edf6",
+    systemLabel: "#9aa8bf",
+    systemText: "#b7c3d6",
+    toolLabel: "#5fd09d",
+    toolText: "#c9d4e5",
+    status: "#9aa8bf",
+    hint: "#9aa8bf",
+    portrait: {
+      D: "#171e2b",
+      B: "#1e3a4c",
+      L: "#5bc0be",
+      K: "#11161f",
+      H: "#f0a943",
+      N: "#fef3c7",
+      W: "#e7edf6",
+      R: "#9a5a07",
+      C: "#e05d5d",
+    },
+  },
+  "hornero-signal-day": {
+    id: "hornero-signal-day",
+    name: "Hornero Signal Day",
+    description: "Signal Day paper canvas with Hornero Amber and deep teal cues",
+    shellBg: "#f4f1ea",
+    panelBg: "#ffffff",
+    panelBorder: "#d5cfc2",
+    hearthBorder: "#9a5a07",
+    hearthAccent: "#9a5a07",
+    headerBg: "#f4f1ea",
+    headerBorder: "#9a5a07",
+    headerTitle: "#151b26",
+    headerMeta: "#4b5568",
+    localStatus: "#0d7377",
+    sidebarLabel: "#9a5a07",
+    sidebarFg: "#151b26",
+    sessionSelectedFg: "#9a5a07",
+    brand: "#9a5a07",
+    body: "#151b26",
+    muted: "#4b5568",
+    statusWarn: "#9a5a07",
+    statusOk: "#047857",
+    statusError: "#b91c1c",
+    inputBg: "#ffffff",
+    inputFocusBg: "#f1ede4",
+    inputText: "#151b26",
+    cursor: "#9a5a07",
+    title: "#151b26",
+    meta: "#4b5568",
+    notice: "#1e293b",
+    diffAdd: "#047857",
+    diffRemove: "#b91c1c",
+    diffMeta: "#0d7377",
+    userLabel: "#9a5a07",
+    userText: "#151b26",
+    assistantLabel: "#0d7377",
+    assistantText: "#1e293b",
+    systemLabel: "#4b5568",
+    systemText: "#334155",
+    toolLabel: "#047857",
+    toolText: "#334155",
+    status: "#4b5568",
+    hint: "#4b5568",
+    portrait: {
+      D: "#1e293b",
+      B: "#0d7377",
+      L: "#5bc0be",
+      K: "#151b26",
+      H: "#f0a943",
+      N: "#fef3c7",
+      W: "#ffffff",
+      R: "#9a5a07",
+      C: "#b91c1c",
+    },
+  },
   day: {
     id: "day",
     name: "Daylight",
@@ -577,6 +697,8 @@ const DESKTOP_THEME_ALIASES: Record<string, BuiltinThemeId> = {
   grove: "mint",
   ember: "ember",
   iris: "day",
+  "hornero-signal": "hornero-signal",
+  "hornero-signal-day": "hornero-signal-day",
 }
 
 export function normalizeThemeAlias(value: string): string {

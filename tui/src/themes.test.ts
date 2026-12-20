@@ -151,6 +151,8 @@ describe("TUI themes", () => {
       "contrast",
       "day",
       "ember",
+      "hornero-signal",
+      "hornero-signal-day",
       "mint",
       "mono",
       "obsidian",
@@ -158,10 +160,14 @@ describe("TUI themes", () => {
     ])
     expect(isThemeId("obsidian")).toBe(true)
     expect(isThemeId("mint")).toBe(true)
+    expect(isThemeId("hornero-signal")).toBe(true)
+    expect(isThemeId("hornero-signal-day")).toBe(true)
     expect(isThemeId("day")).toBe(true)
     expect(isThemeId("contrast")).toBe(true)
     expect(isThemeId("neon")).toBe(false)
     expect(resolveTheme("ember").id).toBe("ember")
+    expect(resolveTheme("hornero-signal").id).toBe("hornero-signal")
+    expect(resolveTheme("hornero-signal-day").id).toBe("hornero-signal-day")
     expect(resolveTheme("missing").id).toBe("obsidian")
   })
 
@@ -176,6 +182,18 @@ describe("TUI themes", () => {
     expect(themes.contrast.panelBorder).toBe("#000000")
     expect(themes.contrast.statusOk).toBe("#006600")
     expect(themes.contrast.statusError).toBe("#990000")
+    expect(themes["hornero-signal"].shellBg).toBe("#11161f")
+    expect(themes["hornero-signal"].panelBg).toBe("#171e2b")
+    expect(themes["hornero-signal"].inputFocusBg).toBe("#1e2738")
+    expect(themes["hornero-signal"].brand).toBe("#f0a943")
+    expect(themes["hornero-signal"].localStatus).toBe("#5bc0be")
+    expect(themes["hornero-signal"].statusOk).toBe("#5fd09d")
+    expect(themes["hornero-signal"].statusError).toBe("#e05d5d")
+    expect(themes["hornero-signal-day"].shellBg).toBe("#f4f1ea")
+    expect(themes["hornero-signal-day"].panelBg).toBe("#ffffff")
+    expect(themes["hornero-signal-day"].body).toBe("#151b26")
+    expect(themes["hornero-signal-day"].brand).toBe("#9a5a07")
+    expect(themes["hornero-signal-day"].localStatus).toBe("#0d7377")
   })
 
   test("gives system and tool roles first-class colors distinct from meta/warn reuse", () => {
@@ -287,6 +305,8 @@ describe("TUI themes", () => {
   test("reads a theme id from a /theme suggestion", () => {
     expect(themeIdFromSlashSuggestion("/theme ember")).toBe("ember")
     expect(themeIdFromSlashSuggestion("/theme AURORA")).toBe("aurora")
+    expect(themeIdFromSlashSuggestion("/theme hornero-signal")).toBe("hornero-signal")
+    expect(themeIdFromSlashSuggestion("/theme hornero-signal-day")).toBe("hornero-signal-day")
     expect(themeIdFromSlashSuggestion("/theme")).toBeUndefined()
     expect(themeIdFromSlashSuggestion("/theme neon")).toBeUndefined()
     expect(themeIdFromSlashSuggestion("/theme reload")).toBeUndefined()

@@ -85,7 +85,7 @@ const max_gemini_cached_content_response_bytes = 256_000
 const gemini_cached_content_http_timeout = 30 * time.second
 
 fn provider_stream_read_timeout(provider string, remaining time.Duration) time.Duration {
-	limit := if provider == 'ollama' {
+	limit := if provider == 'ollama' || is_llama_v_provider(provider) {
 		provider_local_model_stream_read_timeout
 	} else {
 		provider_default_stream_read_timeout
@@ -983,6 +983,12 @@ struct ModelProviderRoute {
 }
 
 fn model_provider_route(config ModelConfig) !ModelProviderRoute {
+	if is_llama_v_provider(config.provider) {
+		return ModelProviderRoute{
+			protocol: llama_v_provider_id
+			base_url: ''
+		}
+	}
 	info := model_provider_info(config.provider) or { return error('unsupported model provider') }
 	if config.provider != 'opencode-go' || secure_endpoint(config.base_url)! != opencode_go_chat_base_url {
 		return ModelProviderRoute{
@@ -1835,6 +1841,7 @@ fn complete_with_tools(mut turn_ctx vcontext.Context, messages []ChatMessage,
 		session_id:          config.session_id
 		max_output_tokens:   config.max_output_tokens
 		require_tool_choice: config.require_tool_choice
+		request_deadline:    config.request_deadline
 	}
 	provider := match route.protocol {
 		'openai-compatible' {
@@ -1848,6 +1855,9 @@ fn complete_with_tools(mut turn_ctx vcontext.Context, messages []ChatMessage,
 		}
 		'gemini' {
 			ModelProvider(GeminiProvider{})
+		}
+		'llama-v' {
+			ModelProvider(LlamaVProvider{})
 		}
 		else { return error('unsupported model provider') }
 	}

@@ -208,6 +208,16 @@ fn (app &App) execute_subagent_wait(mut turn_ctx vcontext.Context, parent_sessio
 //     remote model exists cannot be verified without a network call, so
 //     it stays unknown and never blocks.
 fn validate_delegation_target(config ModelConfig) ! {
+	if is_llama_v_provider(config.provider) {
+		status := detect_llama_v_cli_status()
+		if !status.installed {
+			return error('missing executable for delegated run: ${status.launch_reason}')
+		}
+		if !status.launchable {
+			return error('llama-v is not ready for delegated run: ${status.launch_reason}')
+		}
+		return
+	}
 	if spec := provider_cli_by_id(config.provider) {
 		permission_mode := if config.permission_mode.len > 0 {
 			config.permission_mode

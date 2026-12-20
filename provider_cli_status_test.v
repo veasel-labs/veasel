@@ -36,7 +36,8 @@ fn test_provider_cli_status_missing_binary_and_auth() {
 
 fn test_provider_cli_statuses_cover_registry() {
 	statuses := provider_cli_statuses()
-	assert statuses.len == provider_cli_registry().len
+	registry_statuses := statuses.filter(it.id != llama_v_provider_id)
+	assert registry_statuses.len == provider_cli_registry().len
 	for status in statuses {
 		assert status.id.len > 0
 		assert status.auth_state in ['verified', 'signed-out', 'probe-present', 'probe-missing',

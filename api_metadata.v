@@ -230,6 +230,12 @@ pub fn (app &App) get_provider_models(mut ctx Context) veb.Result {
 	if provider.len > 100 {
 		return json_request_error(mut ctx, 'provider identifier is invalid')
 	}
+	if is_llama_v_provider(provider) {
+		return ctx.json(ModelCatalogView{
+			provider: llama_v_provider_id
+			models:   llama_v_model_catalog_entries()
+		})
+	}
 	if spec := provider_cli_by_id(provider) {
 		if is_launchable_cli_provider(provider) {
 			return ctx.json(ModelCatalogView{
@@ -265,6 +271,12 @@ pub fn (app &App) discover_provider_models(mut ctx Context) veb.Result {
 	}
 	input := json2.decode[ModelCatalogInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'model catalog request is invalid')
+	}
+	if is_llama_v_provider(input.provider) {
+		return ctx.json(ModelCatalogView{
+			provider: llama_v_provider_id
+			models:   llama_v_model_catalog_entries()
+		})
 	}
 	if spec := provider_cli_by_id(input.provider.trim_space()) {
 		if is_launchable_cli_provider(spec.id) && input.base_url.trim_space().len == 0

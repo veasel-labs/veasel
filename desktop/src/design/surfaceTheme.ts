@@ -83,7 +83,13 @@ export function readSurfaceTokens(): SurfaceThemeTokens {
   const style = getComputedStyle(root);
   const rawTheme = root.dataset.theme;
   const theme: ResolvedTheme =
-    rawTheme === 'meadow' || rawTheme === 'dusk' || rawTheme === 'grove' || rawTheme === 'ember' || rawTheme === 'iris'
+    rawTheme === 'meadow' ||
+    rawTheme === 'dusk' ||
+    rawTheme === 'grove' ||
+    rawTheme === 'ember' ||
+    rawTheme === 'iris' ||
+    rawTheme === 'hornero-signal' ||
+    rawTheme === 'hornero-signal-day'
       ? rawTheme
       : 'dusk';
 

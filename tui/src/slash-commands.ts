@@ -165,6 +165,8 @@ const builtinThemeChoices: SlashArgument[] = [
   { value: "slate", description: "Cool blue-gray workspace with steel accents" },
   { value: "mono", description: "High-contrast black and white with green only for status" },
   { value: "aurora", description: "Deep teal field with cyan highlights" },
+  { value: "hornero-signal", description: "Signal Night slate canvas with Hornero Amber and phosphor cyan cues" },
+  { value: "hornero-signal-day", description: "Signal Day paper canvas with Hornero Amber and deep teal cues" },
   { value: "day", description: "Light panels with mint accents for bright terminals" },
   { value: "contrast", description: "Near-black on white with strong status hues for high-contrast displays" },
 ]

@@ -27,7 +27,10 @@ export type PaletteAction =
   | { type: 'toggle-diff-scheme' }
   | { type: 'toggle-contrast' }
   | { type: 'toggle-sound' }
-  | { type: 'theme'; theme: 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris' | 'system' }
+  | {
+      type: 'theme';
+      theme: 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris' | 'hornero-signal' | 'hornero-signal-day' | 'system';
+    }
   | { type: 'help'; intent: 'shortcuts' };
 
 export interface PaletteCommand {
@@ -219,6 +222,20 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     title: 'Use Iris theme',
     keywords: ['light', 'theme', 'violet', 'iris'],
     action: { type: 'theme', theme: 'iris' },
+  },
+  {
+    id: 'appearance:hornero-signal',
+    group: 'Appearance',
+    title: 'Use Hornero Signal theme',
+    keywords: ['dark', 'theme', 'hornero', 'signal', 'amber', 'cyan'],
+    action: { type: 'theme', theme: 'hornero-signal' },
+  },
+  {
+    id: 'appearance:hornero-signal-day',
+    group: 'Appearance',
+    title: 'Use Hornero Signal Day theme',
+    keywords: ['light', 'theme', 'hornero', 'signal', 'day', 'amber', 'teal'],
+    action: { type: 'theme', theme: 'hornero-signal-day' },
   },
   {
     id: 'appearance:system',

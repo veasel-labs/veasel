@@ -69,6 +69,28 @@ describe('recoveryHint', () => {
       /workspace folder/,
     );
   });
+
+  it('gives an actionable hint for 404 workspace, directory, project, and session errors', () => {
+    const wsHint = recoveryHint(new ApiError('not-found', 404, 'workspace directory does not exist'));
+    expect(wsHint).toBe('Select an existing project or workspace folder to load this view.');
+    expect(wsHint).not.toMatch(/older than this Desktop/i);
+
+    const projectHint = recoveryHint(new ApiError('not-found', 404, 'project not found'));
+    expect(projectHint).toBe('Select an existing project or workspace folder to load this view.');
+
+    const sessionHint = recoveryHint(new ApiError('not-found', 404, 'session not found'));
+    expect(sessionHint).toMatch(/session no longer exists/i);
+    expect(sessionHint).not.toMatch(/older than this Desktop/i);
+  });
+
+  it('keeps the older-backend hint only for generic route-not-found 404s', () => {
+    expect(recoveryHint(new ApiError('not-found', 404, 'request failed with HTTP 404'))).toMatch(
+      /older than this Desktop build/i,
+    );
+    expect(recoveryHint(new ApiError('not-found', 404, 'Unknown subcommand: info'))).toMatch(
+      /older than this Desktop build/i,
+    );
+  });
 });
 
 describe('normalizeLoopback', () => {

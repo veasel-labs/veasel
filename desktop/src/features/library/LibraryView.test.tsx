@@ -205,9 +205,13 @@ describe('LibraryView', () => {
   it('filters catalog entries by search query and availability filter', async () => {
     const user = userEvent.setup();
     const bridge = makeBridge();
-    renderLibrary(bridge);
+    const { container } = renderLibrary(bridge);
 
     await screen.findByRole('heading', { level: 3, name: 'Veasel Essentials' });
+    expect(container.querySelector('[class*="toolbar"]')).toBeInTheDocument();
+    expect(container.querySelector('[class*="filterGroup"]')).toBeInTheDocument();
+    expect(container.querySelector('[class*="bottomGrid"]')).toBeInTheDocument();
+
     await user.click(screen.getByRole('button', { name: /Installed \(1\)/ }));
     expect(screen.getByRole('heading', { level: 3, name: 'Veasel Essentials' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 3, name: 'approved-external' })).not.toBeInTheDocument();

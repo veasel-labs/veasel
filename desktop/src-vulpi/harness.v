@@ -524,7 +524,7 @@ fn (c &HarnessController) dir_exists(p string) bool {
 }
 
 pub fn (mut c HarnessController) resolve() HarnessResolution {
-	return resolve_harness(HarnessInputs{
+	res := resolve_harness(HarnessInputs{
 		env:                c.current_env()
 		home_dir:           c.home_dir
 		cwd:                c.current_cwd()
@@ -532,6 +532,11 @@ pub fn (mut c HarnessController) resolve() HarnessResolution {
 		is_directory:       c.is_directory
 		user_choice:        c.store.current()
 	})
+	if res.source == 'fallback' && c.fallback_directory != '' && res.path == c.fallback_directory
+		&& !os.is_dir(c.fallback_directory) {
+		os.mkdir_all(c.fallback_directory) or {}
+	}
+	return res
 }
 
 pub fn (mut c HarnessController) recent() []HarnessRecentEntry {

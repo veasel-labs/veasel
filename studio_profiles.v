@@ -527,10 +527,9 @@ fn (app &App) studio_setup(id string, input StudioSetupInput) !StudioSetupResult
 	mut trust_gate := 'first-party'
 
 	// 1. Check plugin_refs against plugins_library.v trust/approval gates
-	catalog_path := library_catalog_path()
 	if profile.plugin_refs.len > 0 {
-		if catalog_path.len > 0 && os.is_file(catalog_path) {
-			catalog := load_library_catalog(catalog_path) or { LibraryCatalog{} }
+		if resolved := resolve_library_catalog() {
+			catalog := resolved.catalog
 			for ref_id in profile.plugin_refs {
 				if entry := catalog.entry(ref_id) {
 					installable, reason := library_entry_installable(entry)
@@ -578,7 +577,7 @@ fn (app &App) studio_setup(id string, input StudioSetupInput) !StudioSetupResult
 					}
 					if input.apply {
 						_ = install_library_entry(app.plugin_directory, store.plugin_links_path(),
-							os.dir(catalog_path), entry, LibraryInstallOptions{
+							resolved.catalog_directory, entry, LibraryInstallOptions{
 								allow_community:  input.allow_community
 								accept_dangerous: input.accept_dangerous
 								update:           true

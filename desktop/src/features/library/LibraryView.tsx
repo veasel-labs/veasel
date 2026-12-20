@@ -21,7 +21,6 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  Grid,
   KeyValue,
   Mono,
   PageHeader,
@@ -709,7 +708,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
           ) : null}
         </Panel>
 
-        <Grid>
+        <div className={styles.bottomGrid}>
           <Panel
             title="Managed plugin links"
             meta={linksQuery.data ? `${linksQuery.data.links.length} linked packages` : 'GET /v1/plugins/links'}
@@ -926,7 +925,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
               </>
             ) : null}
           </Panel>
-        </Grid>
+        </div>
 
         <p className={styles.footnote}>
           External Library packages are pinned to an exact commit SHA and verified against review provenance by the

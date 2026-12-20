@@ -82,8 +82,7 @@ fn is_hex_sha(value string) bool {
 	return true
 }
 
-fn load_library_catalog(catalog_path string) !LibraryCatalog {
-	raw := os.read_file(catalog_path) or { return error('unable to read library catalog') }
+fn parse_library_catalog(raw string) !LibraryCatalog {
 	catalog := json2.decode[LibraryCatalog](raw) or {
 		return error('library catalog is not valid JSON')
 	}
@@ -107,6 +106,15 @@ fn load_library_catalog(catalog_path string) !LibraryCatalog {
 		}
 	}
 	return catalog
+}
+
+fn load_library_catalog(catalog_path string) !LibraryCatalog {
+	raw := os.read_file(catalog_path) or { return error('unable to read library catalog') }
+	return parse_library_catalog(raw)
+}
+
+fn load_embedded_library_catalog() !LibraryCatalog {
+	return parse_library_catalog(embedded_library_catalog_json)
 }
 
 // library_entry_installable is fail-closed: the catalog's own installable
@@ -231,6 +239,9 @@ fn library_package_path_under_root(root string, package string) !string {
 const library_git_timeout = 120 * time.second
 const library_git_output_limit = 4096
 const max_library_git_metadata_entries = 100_000
+const embedded_library_catalog_json = $embed_file('bundled/catalog.json').to_string()
+const embedded_veasel_essentials_manifest_json = $embed_file('bundled/veasel-essentials/plugin.json').to_string()
+const embedded_veasel_essentials_skill_md = $embed_file('bundled/veasel-essentials/skills/output-handshake/SKILL.md').to_string()
 
 fn library_git_metadata_has_symlink(root string) !bool {
 	return library_git_metadata_has_symlink_with_limit(root, max_library_git_metadata_entries)
@@ -342,11 +353,36 @@ fn run_library_git_command(checkout string, args []string) !string {
 	return stdout.bytestr()
 }
 
+fn materialize_embedded_veasel_essentials(cache_directory string) !string {
+	cache_root := if cache_directory.len > 0 {
+		cache_directory
+	} else {
+		os.join_path(os.cache_dir(), 'veasel', 'library')
+	}
+	ensure_directory(cache_root) or { return error('unable to create library cache directory') }
+	pkg_dir := os.join_path(cache_root, 'bundled', 'veasel-essentials')
+	skill_dir := os.join_path(pkg_dir, 'skills', 'output-handshake')
+	os.mkdir_all(skill_dir) or { return error('unable to create bundled plugin directory') }
+	os.write_file(os.join_path(pkg_dir, 'plugin.json'), embedded_veasel_essentials_manifest_json) or {
+		return error('unable to write bundled plugin manifest')
+	}
+	os.write_file(os.join_path(skill_dir, 'SKILL.md'), embedded_veasel_essentials_skill_md) or {
+		return error('unable to write bundled plugin skill')
+	}
+	return library_package_path_under_root(cache_root, pkg_dir)
+}
+
 fn library_resolve_package(catalog_directory string, entry LibraryEntry, options LibraryInstallOptions) !string {
 	match entry.source.typ {
 		'relative' {
 			if entry.source.path.len == 0 || os.is_abs_path(entry.source.path) {
 				return error('relative library source must be a relative path')
+			}
+			if catalog_directory.len == 0 {
+				if entry.id == 'veasel-essentials' && entry.source.path == 'veasel-essentials' {
+					return materialize_embedded_veasel_essentials(options.cache_directory)
+				}
+				return error('relative library source requires an on-disk catalog directory')
 			}
 			package := os.norm_path(os.join_path(catalog_directory, entry.source.path))
 			root := os.norm_path(catalog_directory)
@@ -458,6 +494,26 @@ pub:
 	update           bool
 }
 
+pub struct ResolvedLibraryCatalog {
+pub:
+	catalog           LibraryCatalog
+	catalog_directory string
+	from_embedded     bool
+}
+
+fn bundled_catalog_candidate_bases() []string {
+	exec_dir := os.dir(os.real_path(os.executable()))
+	return [
+		exec_dir,
+		os.join_path(exec_dir, '..', 'share', 'veasel-desktop', 'dist', 'bin'),
+		os.join_path(exec_dir, '..', '..', 'share', 'veasel-desktop', 'dist', 'bin'),
+		os.join_path(exec_dir, '..', 'share', 'veasel-code'),
+		os.join_path(exec_dir, '..', '..', 'share', 'veasel-code'),
+		os.join_path(exec_dir, '..', 'Resources', 'bin'),
+		os.join_path(exec_dir, '..', 'Resources', 'dist', 'bin'),
+	]
+}
+
 fn library_catalog_path() string {
 	if path := os.getenv_opt('VEASEL_CATALOG_PATH') {
 		return path
@@ -466,7 +522,39 @@ fn library_catalog_path() string {
 	// executable. It only ever lists content that ships with the binary.
 	// (No working-directory base: that would leak a checkout's catalog
 	// into unrelated projects. Development can set VEASEL_CATALOG_PATH.)
-	return bundled_library_catalog_path_from([os.dir(os.real_path(os.executable()))])
+	return bundled_library_catalog_path_from(bundled_catalog_candidate_bases())
+}
+
+fn resolve_library_catalog() !ResolvedLibraryCatalog {
+	env_path := os.getenv_opt('VEASEL_CATALOG_PATH') or { '' }
+	return resolve_library_catalog_with(env_path, bundled_catalog_candidate_bases())
+}
+
+fn resolve_library_catalog_with(env_catalog_path string, bases []string) !ResolvedLibraryCatalog {
+	trimmed_env := env_catalog_path.trim_space()
+	if trimmed_env.len > 0 {
+		catalog := load_library_catalog(trimmed_env)!
+		return ResolvedLibraryCatalog{
+			catalog:           catalog
+			catalog_directory: os.dir(trimmed_env)
+			from_embedded:     false
+		}
+	}
+	disk_path := bundled_library_catalog_path_from(bases)
+	if disk_path.len > 0 {
+		catalog := load_library_catalog(disk_path)!
+		return ResolvedLibraryCatalog{
+			catalog:           catalog
+			catalog_directory: os.dir(disk_path)
+			from_embedded:     false
+		}
+	}
+	catalog := load_embedded_library_catalog()!
+	return ResolvedLibraryCatalog{
+		catalog:           catalog
+		catalog_directory: ''
+		from_embedded:     true
+	}
 }
 
 fn bundled_library_catalog_path_from(bases []string) string {
@@ -479,8 +567,7 @@ fn bundled_library_catalog_path_from(bases []string) string {
 	return ''
 }
 
-fn library_catalog_view(plugin_directory string, registry_path string, catalog_path string) !LibraryCatalogView {
-	catalog := load_library_catalog(catalog_path)!
+fn library_catalog_view_from_catalog(plugin_directory string, registry_path string, catalog LibraryCatalog) !LibraryCatalogView {
 	links := list_plugin_links(plugin_directory, registry_path)!
 	mut installed := map[string]bool{}
 	for link in links.links {
@@ -507,6 +594,11 @@ fn library_catalog_view(plugin_directory string, registry_path string, catalog_p
 		name:    catalog.name
 		entries: entries
 	}
+}
+
+fn library_catalog_view(plugin_directory string, registry_path string, catalog_path string) !LibraryCatalogView {
+	catalog := load_library_catalog(catalog_path)!
+	return library_catalog_view_from_catalog(plugin_directory, registry_path, catalog)
 }
 
 fn decode_library_install_input(raw string) !LibraryInstallInput {

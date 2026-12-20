@@ -432,3 +432,65 @@ fn test_library_headless_parse_requires_opt_in_flags_scoped() {
 	}
 	panic('--opt-in must be rejected outside library install')
 }
+
+fn test_resolve_library_catalog_falls_back_to_embedded_when_missing_on_disk() {
+	base := os.join_path(os.temp_dir(), 'veasel-library-embedded-${uuid.new_v4().str()}')
+	os.mkdir_all(base) or { panic(err) }
+	defer { os.rmdir_all(base) or {} }
+
+	resolved := resolve_library_catalog_with('', [base]) or { panic(err) }
+	assert resolved.from_embedded
+	assert resolved.catalog_directory == ''
+	assert resolved.catalog.name == 'veasel-bundled'
+	assert resolved.catalog.plugins.len == 1
+	entry := resolved.catalog.entry('veasel-essentials') or { panic('embedded entry missing') }
+	installable, reason := library_entry_installable(entry)
+	assert installable, reason
+
+	plugin_dir := os.join_path(base, 'plugins')
+	cache_dir := os.join_path(base, 'cache')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	registry := os.join_path(base, 'plugin-links.json')
+	view := library_catalog_view_from_catalog(plugin_dir, registry, resolved.catalog) or {
+		panic(err)
+	}
+	assert view.entries.len == 1
+	assert view.entries[0].id == 'veasel-essentials'
+	assert view.entries[0].installable
+	assert !view.entries[0].installed
+
+	link := install_library_entry(plugin_dir, registry, resolved.catalog_directory, entry, LibraryInstallOptions{
+		cache_directory: cache_dir
+	}) or { panic(err) }
+	assert link.name == 'veasel-essentials'
+	assert link.skill_count == 1
+	discovered := discover_agent_plugins(plugin_dir) or { panic(err) }
+	assert discovered.plugins.len == 1
+}
+
+fn test_resolve_library_catalog_prefers_disk_and_respects_explicit_env_path() {
+	base, catalog_path, _ := write_library_fixture()
+	defer { os.rmdir_all(base) or {} }
+
+	// Explicit VEASEL_CATALOG_PATH overrides bundled/embedded and fails if missing.
+	explicit := resolve_library_catalog_with(catalog_path, [base]) or { panic(err) }
+	assert !explicit.from_embedded
+	assert explicit.catalog_directory == base
+	assert explicit.catalog.plugins.len == 5
+
+	if _ := resolve_library_catalog_with(os.join_path(base, 'does-not-exist.json'), [base]) {
+		assert false, 'explicit missing VEASEL_CATALOG_PATH must not silently fall back'
+	}
+
+	// On-disk bundled/catalog.json in candidate bases is preferred over embedded.
+	bundled_dir := os.join_path(base, 'bin-base', 'bundled')
+	os.mkdir_all(bundled_dir) or { panic(err) }
+	os.write_file(os.join_path(bundled_dir, 'catalog.json'), os.read_file(catalog_path) or {
+		panic(err)
+	}) or { panic(err) }
+	from_disk := resolve_library_catalog_with('', [os.join_path(base, 'bin-base')]) or {
+		panic(err)
+	}
+	assert !from_disk.from_embedded
+	assert from_disk.catalog_directory == bundled_dir
+}

@@ -8,22 +8,8 @@ import { useSyncExternalStore } from 'react';
  */
 
 export type ThemePreference =
-  | 'system'
-  | 'meadow'
-  | 'dusk'
-  | 'grove'
-  | 'ember'
-  | 'iris'
-  | 'hornero-signal'
-  | 'hornero-signal-day';
-export type ResolvedTheme =
-  | 'meadow'
-  | 'dusk'
-  | 'grove'
-  | 'ember'
-  | 'iris'
-  | 'hornero-signal'
-  | 'hornero-signal-day';
+  'system' | 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris' | 'hornero-signal' | 'hornero-signal-day';
+export type ResolvedTheme = 'meadow' | 'dusk' | 'grove' | 'ember' | 'iris' | 'hornero-signal' | 'hornero-signal-day';
 export type MotionPreference = 'system' | 'reduced';
 export type ContrastMode = 'standard' | 'high';
 export type DiffColorScheme = 'default' | 'blue-orange';

@@ -107,8 +107,8 @@ export const PHYSICS_CONSTANTS = {
   FRICTION: 10.0, // exponential velocity damping when stopping
   ARRIVAL_RADIUS: 1.25,
   SLOW_RADIUS: 6.5,
-  SEPARATION_RADIUS: 5.4,
-  SEPARATION_STRENGTH: 28.0,
+  SEPARATION_RADIUS: 9.2,
+  SEPARATION_STRENGTH: 36.0,
   OBSTACLE_MARGIN: 1.8,
   OBSTACLE_REPULSION: 38.0,
   HOP_VELOCITY: 46.0, // px/sec upward impulse
@@ -257,12 +257,17 @@ export function physicsToVisualState(npc: NpcPhysicsState, baseState: NpcBaseSta
   return 'idle';
 }
 
-function slotOffset(id: string, slotIndex = 0): { dx: number; dy: number } {
+function slotOffset(id: string, slotIndex = 0, scene?: DioramaSceneId): { dx: number; dy: number } {
   if (slotIndex === 0) return { dx: 0, dy: 0 };
+  const goldenAngle = 2.399963229728653;
   const h = hashString(`${id}:${slotIndex}`);
-  const angle = ((h % 360) * Math.PI) / 180;
-  const radiusX = 2.6 + (slotIndex % 3) * 1.2;
-  const radiusY = 2.0 + (slotIndex % 2) * 1.2;
+  const angle = slotIndex * goldenAngle + ((h % 24) - 12) * (Math.PI / 180);
+  const ring = Math.floor((slotIndex - 1) / 4);
+  const isWideScene = scene === 'open-world' || scene === 'village';
+  const baseRx = isWideScene ? 6.2 : 4.6;
+  const baseRy = isWideScene ? 4.4 : 3.2;
+  const radiusX = baseRx + ring * (isWideScene ? 4.0 : 2.6);
+  const radiusY = baseRy + ring * (isWideScene ? 2.8 : 2.0);
   return {
     dx: Math.cos(angle) * radiusX,
     dy: Math.sin(angle) * radiusY,
@@ -293,7 +298,7 @@ function initialDwellSeconds(id: string, baseState: NpcBaseState, stepIndex: num
 
 export function createInitialNpcPhysicsState(actor: PhysicsActorInput): NpcPhysicsState {
   const wp = findWaypoint(actor.scene, actor.homeWaypointId);
-  const offset = slotOffset(actor.id, actor.slotIndex);
+  const offset = slotOffset(actor.id, actor.slotIndex, actor.scene);
   const pos = resolveWalkablePoint(actor.scene, wp.x + offset.dx, wp.y + offset.dy);
   const h = hashString(actor.id);
   const initialState: PhysicsNpcStateName = actor.baseState === 'working' ? 'working' : 'idle';
@@ -329,17 +334,76 @@ export function createInitialNpcPhysicsState(actor: PhysicsActorInput): NpcPhysi
   };
 }
 
+/**
+ * Runs a brief deterministic pairwise relaxation pass so initial spawns never stack on top of each other.
+ */
+function relaxInitialPositions(
+  scene: DioramaSceneId,
+  npcs: Record<string, NpcPhysicsState>,
+  pinnedIds?: ReadonlySet<string>,
+): Record<string, NpcPhysicsState> {
+  const ids = Object.keys(npcs);
+  if (ids.length < 2) return npcs;
+
+  const minDist = scene === 'open-world' || scene === 'village' ? 9.5 : 7.5;
+  const working: Record<string, NpcPhysicsState> = { ...npcs };
+
+  for (let iter = 0; iter < 10; iter += 1) {
+    let moved = false;
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const a = working[ids[i]!]!;
+        const b = working[ids[j]!]!;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist >= minDist) continue;
+
+        moved = true;
+        const push = (minDist - dist) * 0.55;
+        let nx: number;
+        let ny: number;
+        if (dist > 0.001) {
+          nx = dx / dist;
+          ny = dy / dist;
+        } else {
+          const angle = ((hashString(`${a.id}:${b.id}`) % 360) * Math.PI) / 180;
+          nx = Math.cos(angle);
+          ny = Math.sin(angle);
+        }
+
+        const aPinned = pinnedIds?.has(a.id) ?? false;
+        const bPinned = pinnedIds?.has(b.id) ?? false;
+        const aWeight = aPinned && !bPinned ? 0.15 : !aPinned && bPinned ? 0.85 : 0.5;
+        const bWeight = 1 - aWeight;
+
+        const nextA = resolveWalkablePoint(scene, a.x - nx * push * aWeight, a.y - ny * push * aWeight);
+        const nextB = resolveWalkablePoint(scene, b.x + nx * push * bWeight, b.y + ny * push * bWeight);
+        working[a.id] = { ...a, x: nextA.x, y: nextA.y, targetX: nextA.x, targetY: nextA.y };
+        working[b.id] = { ...b, x: nextB.x, y: nextB.y, targetX: nextB.x, targetY: nextB.y };
+      }
+    }
+    if (!moved) break;
+  }
+
+  return working;
+}
+
 export function createWorldPhysicsState(
   scene: DioramaSceneId,
   actors: readonly PhysicsActorInput[],
 ): WorldPhysicsState {
   const npcs: Record<string, NpcPhysicsState> = {};
+  const pinnedIds = new Set<string>();
   for (const actor of actors) {
     npcs[actor.id] = createInitialNpcPhysicsState(actor);
+    if (actor.baseState === 'attention' || actor.slotIndex === 0) {
+      pinnedIds.add(actor.id);
+    }
   }
   return {
     scene,
-    npcs,
+    npcs: relaxInitialPositions(scene, npcs, pinnedIds),
     particles: [],
     ripples: [],
     nextParticleId: 1,
@@ -357,17 +421,21 @@ export function syncWorldPhysicsActors(
     return createWorldPhysicsState(scene, actors);
   }
   const nextNpcs: Record<string, NpcPhysicsState> = {};
+  const pinnedIds = new Set<string>();
+  let addedNew = false;
   for (const actor of actors) {
     const existing = world.npcs[actor.id];
     if (existing && existing.scene === actor.scene) {
       nextNpcs[actor.id] = existing;
+      pinnedIds.add(actor.id);
     } else {
       nextNpcs[actor.id] = createInitialNpcPhysicsState(actor);
+      addedNew = true;
     }
   }
   return {
     ...world,
-    npcs: nextNpcs,
+    npcs: addedNew ? relaxInitialPositions(scene, nextNpcs, pinnedIds) : nextNpcs,
   };
 }
 
@@ -637,8 +705,9 @@ export function stepWorldPhysics(
   let nextParticleId = world.nextParticleId;
   const tick = world.tickCount + 1;
 
-  // Track banter pairs initiated this tick so two NPCs can chat together
-  const banterInitiated = new Map<string, { text: string; facing: NpcFacing }>();
+  // Enforce at most 1 active banter bubble across the entire room at any time
+  const banterPartners = new Map<string, { facing: NpcFacing }>();
+  let activeBanterOwnerId: string | null = npcList.find((n) => n.banterTimer > dt && n.banterText !== null)?.id ?? null;
 
   for (const npc of npcList) {
     const actor = actorMap.get(npc.id);
@@ -691,13 +760,13 @@ export function stepWorldPhysics(
       }
     }
 
-    // 3. Apply banter triggered by a neighbor earlier in this tick
-    const incomingBanter = banterInitiated.get(npc.id);
+    // 3. Apply banter listening state triggered by a neighbor earlier in this tick (emote only, no duplicate text bubble)
+    const incomingBanter = banterPartners.get(npc.id);
     if (incomingBanter && !playerCommanded && baseState !== 'attention') {
       state = 'chatting';
       stateTimer = PHYSICS_CONSTANTS.BANTER_DURATION;
-      banterText = incomingBanter.text;
-      banterTimer = PHYSICS_CONSTANTS.BANTER_DURATION;
+      banterText = null;
+      banterTimer = 0;
       facing = incomingBanter.facing;
       emote = 'heart';
       emoteTimer = 2.0;
@@ -777,10 +846,9 @@ export function stepWorldPhysics(
           );
           const banterRoll = deterministicFloat(`banter:${npc.id}:${stepIndex}:${tick}`);
 
-          if (neighbor && banterRoll < 0.35 && !banterInitiated.has(neighbor.id)) {
+          if (activeBanterOwnerId === null && neighbor && banterRoll < 0.35 && !banterPartners.has(neighbor.id)) {
             const lines = ROOM_BANTER_LINES[world.scene];
             const lineA = lines[hashString(`lineA:${npc.id}:${stepIndex}`) % lines.length]!;
-            const lineB = lines[(hashString(`lineB:${neighbor.id}:${stepIndex}`) + 1) % lines.length]!;
             state = 'chatting';
             stateTimer = PHYSICS_CONSTANTS.BANTER_DURATION;
             banterText = lineA;
@@ -788,15 +856,15 @@ export function stepWorldPhysics(
             facing = neighbor.x < x ? 'left' : 'right';
             emote = 'idea';
             emoteTimer = 2.0;
-            banterInitiated.set(neighbor.id, {
-              text: lineB,
+            activeBanterOwnerId = npc.id;
+            banterPartners.set(neighbor.id, {
               facing: x < neighbor.x ? 'left' : 'right',
             });
           } else {
             // Pick next station in the room and walk there
             stepIndex += 1;
             const nextWp = pickNextStation(world.scene, stationId, npc.id, stepIndex);
-            const offset = slotOffset(npc.id, actor?.slotIndex ?? 0);
+            const offset = slotOffset(npc.id, actor?.slotIndex ?? 0, world.scene);
             const dest = resolveWalkablePoint(world.scene, nextWp.x + offset.dx, nextWp.y + offset.dy);
             targetX = dest.x;
             targetY = dest.y;

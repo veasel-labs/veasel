@@ -23,6 +23,39 @@ import type {
 
 export type CozyAmbienceMode = 'twilight' | 'golden-hour' | 'midnight';
 
+export type WorldLabelMode = 'smart' | 'minimal' | 'all';
+
+/**
+ * Formats a concise harness / provider / model label without duplicating identical tokens
+ * (e.g. "claude-code · claude-code" -> "claude-code", "agy" + "gemini-4-neon" -> "agy · gemini-4-neon").
+ */
+export function formatNpcHarnessLabel(opts: {
+  readonly harness?: string | null;
+  readonly provider?: string | null;
+  readonly model?: string | null;
+}): string {
+  const harness = (opts.harness ?? '').trim();
+  const providerRaw = (opts.provider ?? '').trim();
+  const modelRaw = (opts.model ?? '').trim();
+
+  const provider = providerRaw.toLowerCase() === 'default' ? '' : providerRaw;
+  const model = modelRaw.toLowerCase() === 'default' ? '' : modelRaw;
+
+  const base = provider || harness;
+  if (model) {
+    if (!base) return model;
+    if (base.toLowerCase() === model.toLowerCase()) return base;
+    return `${base} · ${model}`;
+  }
+
+  if (harness && provider) {
+    if (harness.toLowerCase() === provider.toLowerCase()) return provider;
+    return `${harness} · ${provider}`;
+  }
+
+  return provider || harness || 'default';
+}
+
 export interface LiveAgentSeat {
   readonly id: string;
   readonly thread: FocusThread;

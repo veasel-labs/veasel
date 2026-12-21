@@ -112,7 +112,7 @@ export default function SocialView(props: SocialViewProps = {}) {
   const [reconcilePostId, setReconcilePostId] = useState('');
 
   // --- Brand editor state ---
-  const activeBrand = brandsQuery.data?.brands?.[0];
+  const activeBrand = Array.isArray(brandsQuery.data?.brands) ? brandsQuery.data.brands[0] : undefined;
   const [brandId, setBrandId] = useState('ulises');
   const [brandOwner, setBrandOwner] = useState('ulises');
   const [brandTraits, setBrandTraits] = useState('technical, concise, direct, no-hype');
@@ -127,10 +127,12 @@ export default function SocialView(props: SocialViewProps = {}) {
     if (!activeBrand) return;
     setBrandId(activeBrand.id);
     setBrandOwner(activeBrand.owner ?? '');
-    setBrandTraits((activeBrand.voice_traits ?? []).join(', '));
-    setBrandLanguages((activeBrand.languages ?? []).join(', '));
-    setBrandBanned((activeBrand.banned_phrases ?? []).join(', '));
-    setBrandAllowlist((activeBrand.public_source_allowlist ?? []).join(', '));
+    setBrandTraits((Array.isArray(activeBrand.voice_traits) ? activeBrand.voice_traits : []).join(', '));
+    setBrandLanguages((Array.isArray(activeBrand.languages) ? activeBrand.languages : []).join(', '));
+    setBrandBanned((Array.isArray(activeBrand.banned_phrases) ? activeBrand.banned_phrases : []).join(', '));
+    setBrandAllowlist(
+      (Array.isArray(activeBrand.public_source_allowlist) ? activeBrand.public_source_allowlist : []).join(', '),
+    );
     setBrandBanEmDash(Boolean(activeBrand.ban_em_dashes));
     setBrandRequireLinks(Boolean(activeBrand.require_claim_links));
   }, [activeBrand]);
@@ -320,8 +322,9 @@ export default function SocialView(props: SocialViewProps = {}) {
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
       await queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+      const ingested = Array.isArray(res.ingested) ? res.ingested : [];
       setYtCommentText('');
-      setYtIngestResult(`Ingested ${res.ingested.length} comment(s) into Feedback Triage.`);
+      setYtIngestResult(`Ingested ${ingested.length} comment(s) into Feedback Triage.`);
     },
   });
 
@@ -510,10 +513,13 @@ export default function SocialView(props: SocialViewProps = {}) {
   });
 
   const globalPaused = statusQuery.data?.paused ?? false;
-  const campaigns = campaignsQuery.data?.campaigns ?? [];
-  const intents: PersistentIntent[] = intentsQuery.data?.intents ?? [];
-  const accounts = accountsQuery.data?.accounts ?? [];
-  const adapters = adaptersQuery.data?.adapters ?? [];
+  const campaigns = Array.isArray(campaignsQuery.data?.campaigns) ? campaignsQuery.data.campaigns : [];
+  const intents: PersistentIntent[] = Array.isArray(intentsQuery.data?.intents) ? intentsQuery.data.intents : [];
+  const accounts = Array.isArray(accountsQuery.data?.accounts) ? accountsQuery.data.accounts : [];
+  const adapters = Array.isArray(adaptersQuery.data?.adapters) ? adaptersQuery.data.adapters : [];
+  const metrics = Array.isArray(metricsQuery.data?.metrics) ? metricsQuery.data.metrics : [];
+  const experiments = Array.isArray(experimentsQuery.data?.experiments) ? experimentsQuery.data.experiments : [];
+  const loops = Array.isArray(loopsQuery.data?.loops) ? loopsQuery.data.loops : [];
 
   return (
     <div className={styles.social}>
@@ -690,7 +696,9 @@ export default function SocialView(props: SocialViewProps = {}) {
               {serverLintResult ? (
                 <p className={styles.notice} role="status">
                   Server lint:{' '}
-                  {serverLintResult.passed ? 'Passed' : `${serverLintResult.violations.length} violation(s)`}
+                  {serverLintResult.passed
+                    ? 'Passed'
+                    : `${(Array.isArray(serverLintResult.violations) ? serverLintResult.violations : []).length} violation(s)`}
                 </p>
               ) : null}
               <ButtonRow>
@@ -723,115 +731,121 @@ export default function SocialView(props: SocialViewProps = {}) {
               </EmptyState>
             ) : (
               <ul className={styles.list}>
-                {campaigns.map((camp) => (
-                  <li key={camp.id} className={styles.card}>
-                    <div className={styles.cardHeader}>
-                      <strong>{camp.title}</strong>
-                      <StatusBadge tone={campaignTone(camp.status)} label={camp.status} />
-                    </div>
-                    <p className={styles.notice}>{camp.body}</p>
-                    <span className={styles.meta}>
-                      {camp.platform} · idem:{camp.idempotency_key.slice(0, 12)}
-                      {camp.scheduled_at ? ` · scheduled ${camp.scheduled_at}` : ''}
-                      {camp.external_post_id ? ` · post ${camp.external_post_id}` : ''}
-                    </span>
-                    {camp.approval_invalidated_reason ? (
-                      <p className={styles.warnList} role="status">
-                        Approval invalidated ({camp.approval_invalidated_reason}) — re-approval required before
-                        publishing.
-                      </p>
-                    ) : null}
-                    {camp.lint_warnings.length > 0 ? (
-                      <p className={styles.warnList}>Warnings: {camp.lint_warnings.join('; ')}</p>
-                    ) : null}
-                    <ButtonRow>
-                      {camp.status === 'draft' ? (
-                        <Button
-                          size="sm"
-                          onClick={() => campaignAction.mutate({ id: camp.id, action: 'submit-review' })}
-                        >
-                          Submit Review
-                        </Button>
+                {campaigns.map((camp) => {
+                  const lintWarnings = Array.isArray(camp.lint_warnings) ? camp.lint_warnings : [];
+                  return (
+                    <li key={camp.id} className={styles.card}>
+                      <div className={styles.cardHeader}>
+                        <strong>{camp.title}</strong>
+                        <StatusBadge tone={campaignTone(camp.status)} label={camp.status} />
+                      </div>
+                      <p className={styles.notice}>{camp.body}</p>
+                      <span className={styles.meta}>
+                        {camp.platform} · idem:{(camp.idempotency_key ?? '').slice(0, 12)}
+                        {camp.scheduled_at ? ` · scheduled ${camp.scheduled_at}` : ''}
+                        {camp.external_post_id ? ` · post ${camp.external_post_id}` : ''}
+                      </span>
+                      {camp.approval_invalidated_reason ? (
+                        <p className={styles.warnList} role="status">
+                          Approval invalidated ({camp.approval_invalidated_reason}) — re-approval required before
+                          publishing.
+                        </p>
                       ) : null}
-                      {camp.status === 'draft' || camp.status === 'review_pending' ? (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() =>
-                            campaignAction.mutate({
-                              id: camp.id,
-                              action: 'approve',
-                              expectedRevisionHash: camp.approval_revision_hash || camp.content_hash,
-                            })
-                          }
-                        >
-                          Approve
-                        </Button>
+                      {lintWarnings.length > 0 ? (
+                        <p className={styles.warnList}>Warnings: {lintWarnings.join('; ')}</p>
                       ) : null}
-                      {camp.status === 'approved' || camp.status === 'missed_window' ? (
-                        <Button size="sm" variant="secondary" onClick={() => setScheduleTargetId(camp.id)}>
-                          Schedule
-                        </Button>
-                      ) : null}
-                      {camp.status === 'approved' || camp.status === 'scheduled' ? (
-                        <Button size="sm" onClick={() => campaignAction.mutate({ id: camp.id, action: 'publish-dry' })}>
-                          Dry-Run Publish
-                        </Button>
+                      <ButtonRow>
+                        {camp.status === 'draft' ? (
+                          <Button
+                            size="sm"
+                            onClick={() => campaignAction.mutate({ id: camp.id, action: 'submit-review' })}
+                          >
+                            Submit Review
+                          </Button>
+                        ) : null}
+                        {camp.status === 'draft' || camp.status === 'review_pending' ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() =>
+                              campaignAction.mutate({
+                                id: camp.id,
+                                action: 'approve',
+                                expectedRevisionHash: camp.approval_revision_hash || camp.content_hash,
+                              })
+                            }
+                          >
+                            Approve
+                          </Button>
+                        ) : null}
+                        {camp.status === 'approved' || camp.status === 'missed_window' ? (
+                          <Button size="sm" variant="secondary" onClick={() => setScheduleTargetId(camp.id)}>
+                            Schedule
+                          </Button>
+                        ) : null}
+                        {camp.status === 'approved' || camp.status === 'scheduled' ? (
+                          <Button
+                            size="sm"
+                            onClick={() => campaignAction.mutate({ id: camp.id, action: 'publish-dry' })}
+                          >
+                            Dry-Run Publish
+                          </Button>
+                        ) : null}
+                        {camp.status === 'uncertain' ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => campaignAction.mutate({ id: camp.id, action: 'reconcile' })}
+                          >
+                            Reconcile Uncertain
+                          </Button>
+                        ) : null}
+                        {camp.status !== 'cancelled' && camp.status !== 'published' ? (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => campaignAction.mutate({ id: camp.id, action: 'cancel' })}
+                          >
+                            Cancel
+                          </Button>
+                        ) : null}
+                      </ButtonRow>
+                      {scheduleTargetId === camp.id ? (
+                        <div className={styles.formGrid}>
+                          <Field label="Scheduled RFC3339 timestamp">
+                            {(control) => (
+                              <TextInput
+                                {...control}
+                                mono
+                                value={scheduleAt}
+                                onChange={(event) => setScheduleAt(event.target.value)}
+                              />
+                            )}
+                          </Field>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => campaignAction.mutate({ id: camp.id, action: 'schedule' })}
+                          >
+                            Confirm Schedule
+                          </Button>
+                        </div>
                       ) : null}
                       {camp.status === 'uncertain' ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => campaignAction.mutate({ id: camp.id, action: 'reconcile' })}
-                        >
-                          Reconcile Uncertain
-                        </Button>
-                      ) : null}
-                      {camp.status !== 'cancelled' && camp.status !== 'published' ? (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => campaignAction.mutate({ id: camp.id, action: 'cancel' })}
-                        >
-                          Cancel
-                        </Button>
-                      ) : null}
-                    </ButtonRow>
-                    {scheduleTargetId === camp.id ? (
-                      <div className={styles.formGrid}>
-                        <Field label="Scheduled RFC3339 timestamp">
+                        <Field label="External post ID (optional for reconcile)">
                           {(control) => (
                             <TextInput
                               {...control}
                               mono
-                              value={scheduleAt}
-                              onChange={(event) => setScheduleAt(event.target.value)}
+                              value={reconcilePostId}
+                              onChange={(event) => setReconcilePostId(event.target.value)}
                             />
                           )}
                         </Field>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() => campaignAction.mutate({ id: camp.id, action: 'schedule' })}
-                        >
-                          Confirm Schedule
-                        </Button>
-                      </div>
-                    ) : null}
-                    {camp.status === 'uncertain' ? (
-                      <Field label="External post ID (optional for reconcile)">
-                        {(control) => (
-                          <TextInput
-                            {...control}
-                            mono
-                            value={reconcilePostId}
-                            onChange={(event) => setReconcilePostId(event.target.value)}
-                          />
-                        )}
-                      </Field>
-                    ) : null}
-                  </li>
-                ))}
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Panel>
@@ -892,25 +906,31 @@ export default function SocialView(props: SocialViewProps = {}) {
                     </Button>
                   ) : null}
                 </ButtonRow>
-                {nlPreview ? (
-                  <div className={styles.card} role="status">
-                    <div className={styles.cardHeader}>
-                      <strong>Diff Preview</strong>
-                      <StatusBadge
-                        tone={nlPreview.safe_to_apply ? 'ok' : 'err'}
-                        label={nlPreview.safe_to_apply ? 'Safe to apply' : 'Blocked fail-closed'}
-                      />
-                    </div>
-                    {nlPreview.blocked_reasons.length > 0 ? (
-                      <p className={styles.warnList}>Blocked: {nlPreview.blocked_reasons.join('; ')}</p>
-                    ) : null}
-                    {nlPreview.changes.map((c, idx) => (
-                      <span key={idx} className={styles.meta}>
-                        {c.field}: {c.from || '(empty)'} → {c.to}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
+                {nlPreview
+                  ? (() => {
+                      const blockedReasons = Array.isArray(nlPreview.blocked_reasons) ? nlPreview.blocked_reasons : [];
+                      const nlChanges = Array.isArray(nlPreview.changes) ? nlPreview.changes : [];
+                      return (
+                        <div className={styles.card} role="status">
+                          <div className={styles.cardHeader}>
+                            <strong>Diff Preview</strong>
+                            <StatusBadge
+                              tone={nlPreview.safe_to_apply ? 'ok' : 'err'}
+                              label={nlPreview.safe_to_apply ? 'Safe to apply' : 'Blocked fail-closed'}
+                            />
+                          </div>
+                          {blockedReasons.length > 0 ? (
+                            <p className={styles.warnList}>Blocked: {blockedReasons.join('; ')}</p>
+                          ) : null}
+                          {nlChanges.map((c, idx) => (
+                            <span key={idx} className={styles.meta}>
+                              {c.field}: {c.from || '(empty)'} → {c.to}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()
+                  : null}
               </div>
             </Panel>
 
@@ -1015,8 +1035,9 @@ export default function SocialView(props: SocialViewProps = {}) {
                       />
                     </div>
                     <span className={styles.meta}>
-                      {intent.kind} · {intent.scope} · auto_reply:{String(intent.constraints.auto_reply_enabled)} ·
-                      review:{String(intent.constraints.review_required)}
+                      {intent.kind} · {intent.scope} · auto_reply:
+                      {String(Boolean(intent.constraints?.auto_reply_enabled))} · review:
+                      {String(Boolean(intent.constraints?.review_required))}
                     </span>
                     <ButtonRow>
                       <Button
@@ -1277,24 +1298,32 @@ export default function SocialView(props: SocialViewProps = {}) {
                 <Button size="sm" variant="primary" onClick={() => estimateCost.mutate()}>
                   Estimate Pre-Flight Cost
                 </Button>
-                {costResult ? (
-                  <div className={styles.card} role="status">
-                    <KeyValue
-                      items={[
-                        { label: 'Estimated cost', value: `$${costResult.estimated_cost_usd.toFixed(3)} USD` },
-                        { label: 'Contains URL', value: String(costResult.has_url) },
-                        { label: 'Subscription truth', value: costResult.subscription_truth },
-                      ]}
-                    />
-                    {costResult.warnings.length > 0 ? (
-                      <ul className={styles.warnList}>
-                        {costResult.warnings.map((w, i) => (
-                          <li key={i}>{w}</li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </div>
-                ) : null}
+                {costResult
+                  ? (() => {
+                      const costWarnings = Array.isArray(costResult.warnings) ? costResult.warnings : [];
+                      return (
+                        <div className={styles.card} role="status">
+                          <KeyValue
+                            items={[
+                              {
+                                label: 'Estimated cost',
+                                value: `$${Number(costResult.estimated_cost_usd ?? 0).toFixed(3)} USD`,
+                              },
+                              { label: 'Contains URL', value: String(Boolean(costResult.has_url)) },
+                              { label: 'Subscription truth', value: costResult.subscription_truth },
+                            ]}
+                          />
+                          {costWarnings.length > 0 ? (
+                            <ul className={styles.warnList}>
+                              {costWarnings.map((w, i) => (
+                                <li key={i}>{w}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                      );
+                    })()
+                  : null}
               </div>
             </Panel>
           </Stack>
@@ -1314,9 +1343,9 @@ export default function SocialView(props: SocialViewProps = {}) {
                   </div>
                   <p className={styles.notice}>{adapter.notes}</p>
                   <div className={styles.chipRow}>
-                    <span className={styles.chip}>auth:{adapter.capabilities.auth_mode}</span>
-                    <span className={styles.chip}>cost:{adapter.capabilities.cost_model}</span>
-                    {adapter.capabilities.draft_only_fallback ? (
+                    <span className={styles.chip}>auth:{adapter.capabilities?.auth_mode || 'unknown'}</span>
+                    <span className={styles.chip}>cost:{adapter.capabilities?.cost_model || 'unknown'}</span>
+                    {adapter.capabilities?.draft_only_fallback ? (
                       <span className={styles.chip}>draft_only_fallback</span>
                     ) : null}
                   </div>
@@ -1441,7 +1470,11 @@ export default function SocialView(props: SocialViewProps = {}) {
                     let cp: Partial<YouTubeUploadCheckpoints> = {};
                     if (camp.checkpoints_json) {
                       try {
-                        cp = JSON.parse(camp.checkpoints_json) as Partial<YouTubeUploadCheckpoints>;
+                        const parsed = JSON.parse(camp.checkpoints_json) as unknown;
+                        cp =
+                          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                            ? (parsed as Partial<YouTubeUploadCheckpoints>)
+                            : {};
                       } catch {
                         cp = {};
                       }
@@ -1568,7 +1601,7 @@ export default function SocialView(props: SocialViewProps = {}) {
               <Button size="sm" variant="primary" onClick={() => recordMetric.mutate()}>
                 Record Metric
               </Button>
-              {(metricsQuery.data?.metrics ?? []).map((m) => (
+              {metrics.map((m) => (
                 <div key={m.id} className={styles.card}>
                   <div className={styles.cardHeader}>
                     <strong>
@@ -1585,7 +1618,7 @@ export default function SocialView(props: SocialViewProps = {}) {
           </Panel>
 
           <Stack>
-            <Panel title="A/B Experiments" meta={`${experimentsQuery.data?.experiments.length ?? 0} tracked`}>
+            <Panel title="A/B Experiments" meta={`${experiments.length} tracked`}>
               <div className={styles.list}>
                 <Field label="Hypothesis">
                   {(control) => (
@@ -1625,7 +1658,7 @@ export default function SocialView(props: SocialViewProps = {}) {
                 >
                   Create Experiment
                 </Button>
-                {(experimentsQuery.data?.experiments ?? []).map((exp) => (
+                {experiments.map((exp) => (
                   <div key={exp.id} className={styles.card}>
                     <strong>{exp.hypothesis}</strong>
                     <span className={styles.meta}>
@@ -1637,11 +1670,11 @@ export default function SocialView(props: SocialViewProps = {}) {
             </Panel>
 
             <Panel title="Bounded Continuous Loops" meta="Host-local SQLite + workspace lease.json fencing">
-              {(loopsQuery.data?.loops ?? []).length === 0 ? (
+              {loops.length === 0 ? (
                 <EmptyState title="No continuous loops registered." />
               ) : (
                 <ul className={styles.list}>
-                  {(loopsQuery.data?.loops ?? []).map((loop) => (
+                  {loops.map((loop) => (
                     <li key={loop.id} className={styles.card}>
                       <div className={styles.cardHeader}>
                         <strong>{loop.name}</strong>

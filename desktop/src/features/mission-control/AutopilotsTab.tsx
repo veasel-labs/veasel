@@ -79,7 +79,10 @@ export function AutopilotsTab() {
   const { push: pushReceipt } = useReceipts();
 
   const automationsQuery = useAutomations();
-  const automations = useMemo(() => automationsQuery.data?.automations ?? [], [automationsQuery.data]);
+  const automations = useMemo(
+    () => (Array.isArray(automationsQuery.data?.automations) ? automationsQuery.data.automations : []),
+    [automationsQuery.data],
+  );
 
   const [selectedId, setSelectedId] = useState<string>('');
   const effectiveSelectedId = useMemo(() => {
@@ -95,7 +98,7 @@ export function AutopilotsTab() {
   const runsQuery = useAutomationRuns(effectiveSelectedId, {
     enabled: Boolean(effectiveSelectedId),
   });
-  const runs = runsQuery.data?.runs ?? [];
+  const runs = Array.isArray(runsQuery.data?.runs) ? runsQuery.data.runs : [];
 
   const nextRunsQuery = useAutopilotNextRuns(
     effectiveSelectedId,
@@ -110,7 +113,7 @@ export function AutopilotsTab() {
       ),
     },
   );
-  const nextRuns = nextRunsQuery.data?.next_runs ?? [];
+  const nextRuns = Array.isArray(nextRunsQuery.data?.next_runs) ? nextRunsQuery.data.next_runs : [];
 
   const createAutomation = useCreateAutomation();
   const updateAutomation = useUpdateAutomation();

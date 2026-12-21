@@ -902,4 +902,92 @@ describe('WorldView HD-2D Isometric Diorama', () => {
     await user.click(screen.getByTestId('world-minimap-canvas'));
     expect(followBtn).toHaveAttribute('aria-pressed', 'false');
   });
+
+  it('renders cleanly when snapshot teamwork, approvals, or agent arrays are omitted or null', async () => {
+    const user = userEvent.setup();
+    live.focus.threads = [thread('running')];
+    live.snapshot = {
+      fetchedAt: '2026-12-21T00:00:00.000Z',
+      health: { online: true, version: '0.156.0', status: 'ok' },
+      approvals: null as unknown as Array<Record<string, unknown>>,
+      goals: null as unknown as Array<Record<string, unknown>>,
+      teamwork: [
+        {
+          sessionId: 'thread-1',
+          sessionTitle: 'Veasel work',
+          mergeQueue: null as unknown as Array<Record<string, unknown>>,
+          ciRemediations: null as unknown as Array<Record<string, unknown>>,
+          snapshot: {
+            run: { status: 'running' },
+            tasks: null as unknown as Array<Record<string, unknown>>,
+            members: null as unknown as Array<Record<string, unknown>>,
+          },
+        },
+      ],
+      worktrees: null as unknown as Array<Record<string, unknown>>,
+      cliProviders: null as unknown as Array<Record<string, unknown>>,
+      directProviders: null as unknown as Array<Record<string, unknown>>,
+      usage: { reported: false, inputTokens: 0, outputTokens: 0, costUsd: 0 },
+    };
+
+    renderWorld();
+
+    expect(await screen.findByTestId('open-world-agent-thread-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('open-world-agent-thread-1'));
+    expect(screen.getByTestId('diorama-inspector')).toBeInTheDocument();
+  });
+
+  it('renders cleanly when snapshot teamwork members omit status or snapshot.run is omitted', async () => {
+    live.focus.threads = [thread('running')];
+    live.snapshot = {
+      fetchedAt: '2026-12-21T00:00:00.000Z',
+      health: { online: true, version: '0.156.0', status: 'ok' },
+      approvals: [],
+      goals: [],
+      teamwork: [
+        {
+          sessionId: 'thread-1',
+          sessionTitle: 'Veasel work',
+          mergeQueue: [],
+          ciRemediations: [],
+          snapshot: {
+            run: undefined as unknown as { status: string },
+            tasks: [],
+            members: [
+              {
+                id: 'mem-1',
+                name: 'Worker',
+                role: 'implementer',
+                status: undefined as unknown as string,
+              },
+            ],
+          },
+        },
+      ],
+      worktrees: [],
+      cliProviders: [],
+      directProviders: [],
+      usage: { reported: false, inputTokens: 0, outputTokens: 0, costUsd: 0 },
+    };
+
+    renderWorld();
+    expect(await screen.findByTestId('open-world-agent-thread-1')).toBeInTheDocument();
+  });
+
+  it('renders forge and smithing-bench inspector cleanly when snapshot.worktrees is null', async () => {
+    const user = userEvent.setup();
+    live.focus.threads = [thread('running')];
+    live.snapshot = {
+      ...live.snapshot,
+      worktrees: null as unknown as Array<Record<string, unknown>>,
+    };
+
+    renderWorld('/world?scene=forge');
+
+    expect(await screen.findByTestId('diorama-scene-forge')).toBeInTheDocument();
+    const bench = screen.getByRole('button', { name: /Patch & Worktree Bench: 0 worktrees/i });
+    await user.click(bench);
+    const inspector = screen.getByTestId('diorama-inspector');
+    expect(inspector).toHaveTextContent('Active Worktrees (0)');
+  });
 });

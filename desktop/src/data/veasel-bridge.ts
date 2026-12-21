@@ -16,6 +16,7 @@
 import type {
   PluginAgentCatalog,
   PluginAgentSummary,
+  PluginAgentView,
   PluginLinkScope,
   PluginLinkScopeInput,
 } from '../lib/api/contracts';
@@ -800,10 +801,12 @@ function createVeaselRequest(baseUrl: string, fetchImpl?: FetchLike) {
       credentials: init?.credentials ?? 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     });
-    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown> | null;
+    const rawPayload = await response.json().catch(() => ({}));
+    const payload = rawPayload !== null && typeof rawPayload === 'object' ? rawPayload : {};
     if (!response.ok) {
+      const errorRecord = !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
       throw new VeaselHttpError(
-        payload && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`,
+        errorRecord && typeof errorRecord.error === 'string' ? errorRecord.error : `HTTP ${response.status}`,
         response.status,
       );
     }
@@ -812,20 +815,234 @@ function createVeaselRequest(baseUrl: string, fetchImpl?: FetchLike) {
   return { base, request };
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asOptionalString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function asBoolean(value: unknown, fallback = false): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+function asArrayOf<T>(value: unknown, normalize: (item: unknown) => T | null): T[] {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const item of value) {
+    const normalized = normalize(item);
+    if (normalized !== null) out.push(normalized);
+  }
+  return out;
+}
+
+function normalizeDiagnostics(value: unknown): VeaselPluginDiagnostic[] {
+  if (!Array.isArray(value)) return [];
+  const out: VeaselPluginDiagnostic[] = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      out.push({ component: 'plugin', message: item });
+      continue;
+    }
+    const rec = asRecord(item);
+    if (!rec) continue;
+    out.push({
+      component: asString(rec.component, 'plugin'),
+      message: asString(rec.message),
+    });
+  }
+  return out;
+}
+
+function normalizePluginScope(value: unknown): PluginLinkScope | undefined {
+  const rec = asRecord(value);
+  if (!rec) return undefined;
+  const rawScope = asOptionalString(rec.scope);
+  const scope: PluginLinkScope['scope'] =
+    rawScope === 'global' || rawScope === 'group' || rawScope === 'project' || rawScope === 'social'
+      ? rawScope
+      : 'global';
+  return {
+    scope,
+    ...(Array.isArray(rec.group_ids) ? { group_ids: asStringArray(rec.group_ids) } : {}),
+    ...(Array.isArray(rec.project_ids) ? { project_ids: asStringArray(rec.project_ids) } : {}),
+    ...(typeof rec.require_social_enabled === 'boolean' ? { require_social_enabled: rec.require_social_enabled } : {}),
+  };
+}
+
+function normalizeLibraryEntry(value: unknown): VeaselLibraryEntry | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  return {
+    id: asString(rec.id),
+    version: asString(rec.version),
+    license: asString(rec.license),
+    trust: asString(rec.trust),
+    review: asString(rec.review),
+    installable: asBoolean(rec.installable),
+    installable_reason: asString(rec.installable_reason),
+    opt_in_required: asBoolean(rec.opt_in_required),
+    permissions_summary: asString(rec.permissions_summary),
+    installed: asBoolean(rec.installed),
+    ...(typeof rec.review_provenance_valid === 'boolean'
+      ? { review_provenance_valid: rec.review_provenance_valid }
+      : {}),
+  };
+}
+
+function normalizePluginLink(value: unknown): VeaselPluginLink | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const scope = normalizePluginScope(rec.scope);
+  return {
+    name: asString(rec.name),
+    path: asString(rec.path),
+    ...(typeof rec.version === 'string' ? { version: rec.version } : {}),
+    ...(typeof rec.description === 'string' ? { description: rec.description } : {}),
+    ...(typeof rec.display_name === 'string' ? { display_name: rec.display_name } : {}),
+    skill_count: asNumber(rec.skill_count),
+    mcp_server_count: asNumber(rec.mcp_server_count),
+    ...(typeof rec.agent_count === 'number' && Number.isFinite(rec.agent_count)
+      ? { agent_count: rec.agent_count }
+      : {}),
+    ...(scope ? { scope } : {}),
+  };
+}
+
+function normalizePluginSkill(value: unknown): VeaselPluginSkillSummary | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  return {
+    name: asString(rec.name),
+    description: asString(rec.description),
+    ...(typeof rec.allowed_tools === 'string' ? { allowed_tools: rec.allowed_tools } : {}),
+    ...(typeof rec.allowed_tools_declared === 'boolean' ? { allowed_tools_declared: rec.allowed_tools_declared } : {}),
+    ...(typeof rec.disable_model_invocation === 'boolean'
+      ? { disable_model_invocation: rec.disable_model_invocation }
+      : {}),
+  };
+}
+
+function normalizePluginMcpServer(value: unknown): VeaselPluginMcpServerSummary | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  return {
+    name: asString(rec.name),
+    transport: asString(rec.transport),
+    ...(typeof rec.command === 'string' ? { command: rec.command } : {}),
+    ...(typeof rec.url === 'string' ? { url: rec.url } : {}),
+  };
+}
+
+function normalizePluginAgentSummary(value: unknown): PluginAgentSummary | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  return {
+    name: asString(rec.name),
+    description: asString(rec.description),
+    ...(typeof rec.kind === 'string' ? { kind: rec.kind } : {}),
+    ...(Array.isArray(rec.tools) ? { tools: asStringArray(rec.tools) } : {}),
+    ...(Array.isArray(rec.skills) ? { skills: asStringArray(rec.skills) } : {}),
+    ...(typeof rec.model_tier === 'string' ? { model_tier: rec.model_tier } : {}),
+    ...(typeof rec.effort === 'string' ? { effort: rec.effort } : {}),
+  };
+}
+
+function normalizePlugin(value: unknown): VeaselPluginCatalogEntry | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const extRec = asRecord(rec.veasel_extension);
+  const scope = normalizePluginScope(rec.scope);
+  return {
+    name: asString(rec.name),
+    version: asString(rec.version),
+    description: asString(rec.description),
+    skills: asArrayOf(rec.skills, normalizePluginSkill),
+    mcp_servers: asArrayOf(rec.mcp_servers, normalizePluginMcpServer),
+    agents: asArrayOf(rec.agents, normalizePluginAgentSummary),
+    diagnostics: normalizeDiagnostics(rec.diagnostics),
+    ...(typeof rec.origin === 'string' ? { origin: rec.origin } : {}),
+    ...(scope ? { scope } : {}),
+    ...(extRec
+      ? {
+          veasel_extension: {
+            ...(typeof extRec.display_name === 'string' ? { display_name: extRec.display_name } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+function normalizePluginAgentView(value: unknown): PluginAgentView | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const scope = normalizePluginScope(rec.scope) ?? { scope: 'global' };
+  return {
+    id: asString(rec.id),
+    plugin_name: asString(rec.plugin_name),
+    name: asString(rec.name),
+    description: asString(rec.description),
+    ...(typeof rec.kind === 'string' ? { kind: rec.kind } : {}),
+    ...(Array.isArray(rec.tools) ? { tools: asStringArray(rec.tools) } : {}),
+    ...(Array.isArray(rec.skills) ? { skills: asStringArray(rec.skills) } : {}),
+    ...(typeof rec.model_tier === 'string' ? { model_tier: rec.model_tier } : {}),
+    ...(typeof rec.effort === 'string' ? { effort: rec.effort } : {}),
+    scope,
+    enabled: asBoolean(rec.enabled, true),
+  };
+}
+
 export function createVeaselLibraryBridge(options: { baseUrl: string; fetch?: FetchLike }): VeaselLibraryBridge {
   const { request } = createVeaselRequest(options.baseUrl, options.fetch);
   return {
-    listLibrary: () => request<VeaselLibraryCatalog>('/v1/plugins/library'),
-    listPluginLinks: () => request<VeaselPluginLinkCatalog>('/v1/plugins/links'),
-    listPlugins: (directory?: string) => {
-      const trimmed = directory?.trim() ?? '';
-      const query = trimmed ? `?directory=${encodeURIComponent(trimmed)}` : '';
-      return request<VeaselPluginCatalog>(`/v1/plugins${query}`);
+    listLibrary: async () => {
+      const raw = asRecord(await request<unknown>('/v1/plugins/library'));
+      return {
+        name: asString(raw?.name),
+        entries: asArrayOf(raw?.entries, normalizeLibraryEntry),
+      };
     },
-    listPluginAgents: (directory?: string) => {
+    listPluginLinks: async () => {
+      const raw = asRecord(await request<unknown>('/v1/plugins/links'));
+      return {
+        links: asArrayOf(raw?.links, normalizePluginLink),
+        diagnostics: normalizeDiagnostics(raw?.diagnostics),
+      };
+    },
+    listPlugins: async (directory?: string) => {
       const trimmed = directory?.trim() ?? '';
       const query = trimmed ? `?directory=${encodeURIComponent(trimmed)}` : '';
-      return request<PluginAgentCatalog>(`/v1/plugins/agents${query}`);
+      const raw = asRecord(await request<unknown>(`/v1/plugins${query}`));
+      return {
+        plugins: asArrayOf(raw?.plugins, normalizePlugin),
+        diagnostics: normalizeDiagnostics(raw?.diagnostics),
+      };
+    },
+    listPluginAgents: async (directory?: string) => {
+      const trimmed = directory?.trim() ?? '';
+      const query = trimmed ? `?directory=${encodeURIComponent(trimmed)}` : '';
+      const raw = asRecord(await request<unknown>(`/v1/plugins/agents${query}`));
+      return {
+        ok: typeof raw?.ok === 'boolean' ? raw.ok : true,
+        directory: asString(raw?.directory),
+        agents: asArrayOf(raw?.agents, normalizePluginAgentView),
+      };
     },
     installLibraryEntry: (id: string, input: VeaselLibraryInstallInput = {}) =>
       request<VeaselPluginLink>(`/v1/plugins/library/${encodeURIComponent(id)}/install`, {
@@ -1039,7 +1256,9 @@ export function createVeaselFocusBridge(options: {
               interrupt: true,
               resume: status.session_resume_verified,
               modelSwitch: false,
-              permissionModes: PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode)),
+              permissionModes: Array.isArray(status.permission_modes)
+                ? PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode))
+                : [],
             },
             category: 'cli',
             checkedAt,
@@ -1506,7 +1725,7 @@ export function createVeaselFocusBridge(options: {
             priority: options?.priority ?? 'high',
           }),
         });
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).length === 0) {
           throw new Error('Invalid steering response from server.');
         }
         return {
@@ -1523,7 +1742,7 @@ export function createVeaselFocusBridge(options: {
     listSteer(id: string): Promise<FocusResult<FocusSteerResult>> {
       return result(async () => {
         const raw = await request<Partial<FocusSteerResult> | null>(`/v1/sessions/${encodeURIComponent(id)}/steer`);
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).length === 0) {
           throw new Error('Invalid steering queue response from server.');
         }
         return {

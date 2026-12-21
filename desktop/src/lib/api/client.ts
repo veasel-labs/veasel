@@ -253,7 +253,19 @@ export class ApiClient {
     options?: { body?: unknown; query?: Record<string, string>; headers?: Record<string, string> },
   ): Promise<T> {
     const response = await this.send(method, path, options);
-    return (await response.json()) as T;
+    if (response.status === 204) {
+      return {} as T;
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new ApiError('server', response.status, `invalid JSON payload from ${path}`);
+    }
+    if (payload === null || typeof payload !== 'object') {
+      throw new ApiError('server', response.status, `unexpected non-object JSON payload from ${path}`);
+    }
+    return payload as T;
   }
 
   private async errorMessage(response: Response): Promise<string> {
@@ -347,7 +359,7 @@ export class ApiClient {
       ok: true,
       message: '',
       config_path: catalog.path ?? catalog.project_path ?? '',
-      providers: (catalog.servers ?? []).map((server) => ({
+      providers: (Array.isArray(catalog.servers) ? catalog.servers : []).map((server) => ({
         id: server.name,
         display_name: server.name,
         transport: server.transport,
@@ -522,7 +534,7 @@ export class ApiClient {
     const catalog = await this.listPluginAgents(directory);
     return {
       ok: Boolean(catalog.ok ?? true),
-      agents: (catalog.agents ?? []).map((agent) => ({
+      agents: (Array.isArray(catalog.agents) ? catalog.agents : []).map((agent) => ({
         id: agent.id,
         name: agent.name,
         description: agent.description,
@@ -541,7 +553,7 @@ export class ApiClient {
 
   async librarySkills(directory?: string): Promise<LibrarySkillsResponse> {
     const catalog = await this.discoveredSkills(directory);
-    const skills = (catalog.skills ?? []).map((skill) => ({
+    const skills = (Array.isArray(catalog.skills) ? catalog.skills : []).map((skill) => ({
       id: skill.key || skill.name,
       name: skill.name,
       domain: skill.source || skill.scope || 'workspace',
@@ -1448,20 +1460,24 @@ export class ApiClient {
     ]);
     const list: ProvidersResponse['providers'] = [];
     const seen = new Set<string>();
-    for (const item of cli) {
+    for (const item of Array.isArray(cli) ? cli : []) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
       seen.add(item.id);
       const launchable = item.id === 'cursor-agent' ? item.launchable === true : item.launchable !== false;
       list.push({
         id: item.id,
-        available: item.installed && launchable,
+        available: Boolean(item.installed) && launchable,
         bin: item.exec || undefined,
         display_name: item.name,
       });
     }
-    if (modelSettings) {
-      const configured = new Set(modelSettings.configured_providers ?? []);
+    if (modelSettings && typeof modelSettings === 'object') {
+      const configured = new Set(
+        Array.isArray(modelSettings.configured_providers) ? modelSettings.configured_providers : [],
+      );
       if (modelSettings.active_provider) configured.add(modelSettings.active_provider);
-      for (const preset of modelSettings.providers ?? []) {
+      for (const preset of Array.isArray(modelSettings.providers) ? modelSettings.providers : []) {
+        if (!preset || typeof preset !== 'object' || typeof preset.id !== 'string') continue;
         if (seen.has(preset.id)) continue;
         seen.add(preset.id);
         list.push({

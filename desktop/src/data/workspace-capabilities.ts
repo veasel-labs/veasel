@@ -106,6 +106,119 @@ export interface ExecutionPolicySettingsInput {
   default_policy?: DefaultExecutionPolicy;
 }
 
+function asCapabilityRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+export function normalizeCliProviders(raw: unknown): CliProviderStatus[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(asCapabilityRecord(raw)?.providers)
+      ? (asCapabilityRecord(raw)!.providers as unknown[])
+      : [];
+  return list
+    .map((item) => asCapabilityRecord(item))
+    .filter((rec): rec is Record<string, unknown> => rec !== null)
+    .map((rec) => ({
+      ...(rec as unknown as CliProviderStatus),
+      id: typeof rec.id === 'string' ? rec.id : '',
+      name: typeof rec.name === 'string' ? rec.name : '',
+      exec: typeof rec.exec === 'string' ? rec.exec : '',
+      protocol: typeof rec.protocol === 'string' ? rec.protocol : '',
+      installed: Boolean(rec.installed),
+      version: typeof rec.version === 'string' ? rec.version : '',
+      auth_probe_present: Boolean(rec.auth_probe_present),
+      auth_state: (typeof rec.auth_state === 'string' ? rec.auth_state : 'unknown') as CliProviderStatus['auth_state'],
+      auth_method: typeof rec.auth_method === 'string' ? rec.auth_method : '',
+      account_mode: typeof rec.account_mode === 'string' ? rec.account_mode : '',
+      auth_error: typeof rec.auth_error === 'string' ? rec.auth_error : '',
+      permission_modes: Array.isArray(rec.permission_modes)
+        ? rec.permission_modes.filter((mode): mode is string => typeof mode === 'string')
+        : [],
+      session_resume_verified: Boolean(rec.session_resume_verified),
+      usage_reporting: typeof rec.usage_reporting === 'string' ? rec.usage_reporting : '',
+    }));
+}
+
+export function normalizeSkillCatalog(raw: unknown): SkillCatalog {
+  const rec = asCapabilityRecord(raw);
+  const rawSkills = Array.isArray(rec?.skills) ? rec.skills : [];
+  const rawDiagnostics = Array.isArray(rec?.diagnostics) ? rec.diagnostics : [];
+  const rawRoots = Array.isArray(rec?.roots) ? rec.roots : [];
+  return {
+    skills: rawSkills
+      .map((item) => asCapabilityRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null)
+      .map((skill) => ({
+        key: typeof skill.key === 'string' ? skill.key : '',
+        name: typeof skill.name === 'string' ? skill.name : '',
+        description: typeof skill.description === 'string' ? skill.description : '',
+        source: typeof skill.source === 'string' ? skill.source : '',
+        scope: typeof skill.scope === 'string' ? skill.scope : '',
+        root: typeof skill.root === 'string' ? skill.root : '',
+        allowed_tools_declared: Boolean(skill.allowed_tools_declared),
+        allowed_tools: Array.isArray(skill.allowed_tools)
+          ? skill.allowed_tools.filter((tool): tool is string => typeof tool === 'string')
+          : [],
+      })),
+    diagnostics: rawDiagnostics
+      .map((item) => asCapabilityRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null)
+      .map((diag) => ({
+        ...(typeof diag.code === 'string' ? { code: diag.code } : {}),
+        ...(typeof diag.message === 'string' ? { message: diag.message } : {}),
+        ...(typeof diag.severity === 'string' ? { severity: diag.severity } : {}),
+      })),
+    roots: rawRoots
+      .map((item) => asCapabilityRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null)
+      .map((root) => ({
+        path: typeof root.path === 'string' ? root.path : '',
+        source: typeof root.source === 'string' ? root.source : '',
+        scope: typeof root.scope === 'string' ? root.scope : '',
+        label: typeof root.label === 'string' ? root.label : '',
+      })),
+  };
+}
+
+export function normalizeMcpCatalog(raw: unknown): McpCatalog {
+  const rec = asCapabilityRecord(raw);
+  const rawServers = Array.isArray(rec?.servers) ? rec.servers : [];
+  const rawImportPaths = Array.isArray(rec?.import_paths)
+    ? rec.import_paths.filter((item): item is string => typeof item === 'string')
+    : undefined;
+  return {
+    scope: rec?.scope === 'mixed' ? 'mixed' : 'user',
+    ...(typeof rec?.path === 'string' ? { path: rec.path } : {}),
+    ...(typeof rec?.project_path === 'string' ? { project_path: rec.project_path } : {}),
+    ...(rawImportPaths ? { import_paths: rawImportPaths } : {}),
+    servers: rawServers
+      .map((item) => asCapabilityRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null)
+      .map((server) => ({
+        ...(server as unknown as ConfiguredMcpServer),
+        name: typeof server.name === 'string' ? server.name : '',
+        scope:
+          server.scope === 'project' || server.scope === 'project-import' || server.scope === 'user'
+            ? server.scope
+            : 'user',
+        enabled: Boolean(server.enabled),
+        transport: server.transport === 'streamable-http' ? 'streamable-http' : 'stdio',
+        ...(Array.isArray(server.args)
+          ? { args: server.args.filter((arg): arg is string => typeof arg === 'string') }
+          : {}),
+        ...(Array.isArray(server.env_keys)
+          ? { env_keys: server.env_keys.filter((key): key is string => typeof key === 'string') }
+          : {}),
+        ...(Array.isArray(server.header_names)
+          ? { header_names: server.header_names.filter((name): name is string => typeof name === 'string') }
+          : {}),
+      })),
+  };
+}
+
 export async function getExecutionPolicy(options?: {
   baseUrl?: string | null;
   fetcher?: typeof fetch;
@@ -121,7 +234,7 @@ export async function getExecutionPolicy(options?: {
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Veasel API request failed: ${detail}`);
   }
-  return body as ExecutionPolicySettingsView;
+  return (asCapabilityRecord(body) ?? {}) as unknown as ExecutionPolicySettingsView;
 }
 
 export async function updateExecutionPolicy(
@@ -141,7 +254,7 @@ export async function updateExecutionPolicy(
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Execution policy was not updated: ${detail}`);
   }
-  return body as ExecutionPolicySettingsView;
+  return (asCapabilityRecord(body) ?? {}) as unknown as ExecutionPolicySettingsView;
 }
 
 export type ShellSandboxNetwork = 'deny' | 'allow';
@@ -241,7 +354,7 @@ export async function getRuntimeSettings(options?: {
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Veasel API request failed: ${detail}`);
   }
-  return body as RuntimeSettingsView;
+  return (asCapabilityRecord(body) ?? {}) as unknown as RuntimeSettingsView;
 }
 
 export async function updateRuntimeSettings(
@@ -261,7 +374,7 @@ export async function updateRuntimeSettings(
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Runtime settings were not updated: ${detail}`);
   }
-  return body as RuntimeSettingsView;
+  return (asCapabilityRecord(body) ?? {}) as unknown as RuntimeSettingsView;
 }
 
 export async function veaselGet<T>(path: string, fetcher: typeof fetch = fetch): Promise<T> {
@@ -275,7 +388,22 @@ export async function veaselGet<T>(path: string, fetcher: typeof fetch = fetch):
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Veasel API request failed: ${detail}`);
   }
+  if (!body || typeof body !== 'object') {
+    return {} as T;
+  }
   return body as T;
+}
+
+export async function fetchCliProviders(fetcher: typeof fetch = fetch): Promise<CliProviderStatus[]> {
+  return normalizeCliProviders(await veaselGet<unknown>('/v1/providers/cli', fetcher));
+}
+
+export async function fetchSkillsCatalog(workspace: string, fetcher: typeof fetch = fetch): Promise<SkillCatalog> {
+  return normalizeSkillCatalog(await veaselGet<unknown>(skillsPath(workspace), fetcher));
+}
+
+export async function fetchMcpCatalog(workspace: string, fetcher: typeof fetch = fetch): Promise<McpCatalog> {
+  return normalizeMcpCatalog(await veaselGet<unknown>(mcpPath(workspace), fetcher));
 }
 
 export async function setMcpServerEnabled(
@@ -304,7 +432,7 @@ export async function setMcpServerEnabled(
     const detail = body && typeof body.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`MCP setting was not changed: ${detail}`);
   }
-  return body as ConfiguredMcpServer;
+  return (asCapabilityRecord(body) ?? {}) as unknown as ConfiguredMcpServer;
 }
 
 export function authStatusLabel(state: CliProviderStatus['auth_state']): string {
@@ -529,7 +657,12 @@ export function prioritizeModelProviders(
   activeProvider: string,
   configuredProviders: ReadonlySet<string>,
 ): CatalogModelProvider[] {
-  return [...providers].sort((left, right) => {
+  const safeProviders = Array.isArray(providers)
+    ? providers.filter((provider): provider is CatalogModelProvider =>
+        Boolean(provider && typeof provider === 'object' && typeof provider.id === 'string'),
+      )
+    : [];
+  return [...safeProviders].sort((left, right) => {
     const priority = (provider: CatalogModelProvider) =>
       provider.id === activeProvider ? 0 : configuredProviders.has(provider.id) ? 1 : 2;
     return priority(left) - priority(right);
@@ -542,13 +675,20 @@ export function mergeProvidersWithLocalCli(
   activeProvider = '',
   configuredProviders: readonly string[] = [],
 ): { providers: CatalogModelProvider[]; configuredProviders: string[] } {
-  const installedCli = Array.isArray(cliProviders)
-    ? cliProviders.filter((item) => Boolean(item && item.installed))
+  const safeProviders = Array.isArray(providers)
+    ? providers.filter((item): item is CatalogModelProvider =>
+        Boolean(item && typeof item === 'object' && typeof item.id === 'string'),
+      )
     : [];
-  const configured = new Set(configuredProviders);
+  const installedCli = Array.isArray(cliProviders)
+    ? cliProviders.filter((item): item is ModelSettingsCliStatus =>
+        Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.installed),
+      )
+    : [];
+  const configured = new Set(Array.isArray(configuredProviders) ? configuredProviders : []);
   if (installedCli.length === 0) {
     return {
-      providers: prioritizeModelProviders(providers, activeProvider, configured),
+      providers: prioritizeModelProviders(safeProviders, activeProvider, configured),
       configuredProviders: [...configured],
     };
   }
@@ -557,7 +697,7 @@ export function mergeProvidersWithLocalCli(
     if (isReadyLocalCli(cli)) configured.add(cli.id);
   }
   const cliEntries = installedCli.map(cliProviderToModelProvider);
-  const apiEntries = providers.filter((item) => !installedCliIds.has(item.id));
+  const apiEntries = safeProviders.filter((item) => !installedCliIds.has(item.id));
   return {
     providers: prioritizeModelProviders([...cliEntries, ...apiEntries], activeProvider, configured),
     configuredProviders: [...configured],
@@ -652,6 +792,7 @@ export function filterModelProviders(
   const needle = query.trim().toLocaleLowerCase();
   const terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
   return providers.filter((provider) => {
+    if (!provider || typeof provider !== 'object' || typeof provider.id !== 'string') return false;
     const inScope =
       scope === 'all' ||
       (scope === 'configured' && configuredProviders.has(provider.id)) ||
@@ -683,7 +824,7 @@ export async function getModelSettings(options?: {
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Veasel API request failed: ${detail}`);
   }
-  return body as ModelSettingsView;
+  return (asCapabilityRecord(body) ?? {}) as unknown as ModelSettingsView;
 }
 
 export async function updateModelSettings(
@@ -703,7 +844,16 @@ export async function updateModelSettings(
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Model settings were not updated: ${detail}`);
   }
-  return body as ModelSettingsView;
+  return (asCapabilityRecord(body) ?? {}) as unknown as ModelSettingsView;
+}
+
+function normalizeModelCatalogView(body: unknown, fallbackProvider: string): ModelCatalogView {
+  const rec = asCapabilityRecord(body);
+  return {
+    ...(rec as unknown as ModelCatalogView),
+    provider: typeof rec?.provider === 'string' ? rec.provider : fallbackProvider,
+    models: Array.isArray(rec?.models) ? (rec.models as ModelCatalogEntry[]) : [],
+  };
 }
 
 export async function listProviderModels(
@@ -724,7 +874,7 @@ export async function listProviderModels(
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Model catalog could not be loaded: ${detail}`);
   }
-  return body as ModelCatalogView;
+  return normalizeModelCatalogView(body, provider);
 }
 
 export async function discoverProviderModels(
@@ -744,5 +894,5 @@ export async function discoverProviderModels(
     const detail = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`Model discovery failed: ${detail}`);
   }
-  return body as ModelCatalogView;
+  return normalizeModelCatalogView(body, input.provider);
 }

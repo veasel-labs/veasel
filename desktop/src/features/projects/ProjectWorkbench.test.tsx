@@ -374,4 +374,24 @@ describe('ProjectWorkbench multi-repo support', () => {
     const graphList = await screen.findByRole('list', { name: 'Commit DAG graph' });
     expect(within(graphList).getByRole('button', { name: /abc1234 · commit in hornero/i })).toBeInTheDocument();
   });
+
+  it('renders cleanly when gitStatus and gitLog omit staged, unstaged, untracked, or commits arrays', async () => {
+    const user = userEvent.setup();
+    workbenchMocks.projectGitStatus.mockResolvedValueOnce({
+      ok: true,
+      project: 'hornero-os',
+      branch: 'main',
+    } as never);
+    workbenchMocks.projectGitLog.mockResolvedValueOnce({
+      ok: true,
+      project: 'hornero-os',
+    } as never);
+
+    renderWorkbench('/projects/hornero-os?workspace=%2Fws');
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'HorneroOS' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Engineering \(2\)/i }));
+    expect(await screen.findByText('Working tree clean.')).toBeInTheDocument();
+    expect(await screen.findByText('No commits found.')).toBeInTheDocument();
+  });
 });

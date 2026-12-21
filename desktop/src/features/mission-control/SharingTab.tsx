@@ -70,7 +70,7 @@ export function SharingTab() {
   const { push: pushReceipt } = useReceipts();
 
   const orgsQuery = useOrganizations();
-  const orgs = useMemo(() => orgsQuery.data?.orgs ?? [], [orgsQuery.data]);
+  const orgs = useMemo(() => (Array.isArray(orgsQuery.data?.orgs) ? orgsQuery.data.orgs : []), [orgsQuery.data]);
   const [selectedOrgId, setSelectedOrgId] = useState<string>('');
   const activeOrgId = selectedOrgId && orgs.some((o) => o.id === selectedOrgId) ? selectedOrgId : (orgs[0]?.id ?? '');
 
@@ -82,13 +82,16 @@ export function SharingTab() {
   const auditQuery = useEnterpriseAudit(activeOrgId || undefined);
   const projectsQuery = useUniversalProjects(context.workspace, { enabled: typeof client?.projects === 'function' });
 
-  const members = membersQuery.data?.members ?? [];
-  const teams = teamsQuery.data?.teams ?? [];
-  const invites = invitesQuery.data?.invites ?? [];
-  const fleets = fleetsQuery.data?.fleets ?? [];
-  const nodes = useMemo(() => nodesQuery.data?.nodes ?? [], [nodesQuery.data?.nodes]);
-  const auditEvents = auditQuery.data?.events ?? [];
-  const projects = projectsQuery.data?.projects ?? [];
+  const members = Array.isArray(membersQuery.data?.members) ? membersQuery.data.members : [];
+  const teams = Array.isArray(teamsQuery.data?.teams) ? teamsQuery.data.teams : [];
+  const invites = Array.isArray(invitesQuery.data?.invites) ? invitesQuery.data.invites : [];
+  const fleets = Array.isArray(fleetsQuery.data?.fleets) ? fleetsQuery.data.fleets : [];
+  const nodes = useMemo(
+    () => (Array.isArray(nodesQuery.data?.nodes) ? nodesQuery.data.nodes : []),
+    [nodesQuery.data?.nodes],
+  );
+  const auditEvents = Array.isArray(auditQuery.data?.events) ? auditQuery.data.events : [];
+  const projects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : [];
 
   const [nodeLabelFilter, setNodeLabelFilter] = useState('');
   const filteredNodes = useMemo(() => {
@@ -463,56 +466,60 @@ export function SharingTab() {
               </EmptyState>
             ) : (
               <div className={styles.list}>
-                {fleets.map((fleet) => (
-                  <div key={fleet.id} className={styles.rowCard}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge tone="info" label={fleet.handoff_mode} />
-                        <StatusBadge tone={fleet.visibility === 'org' ? 'ok' : 'idle'} label={fleet.visibility} />
-                        <span className={styles.rowTitle}>{fleet.name}</span>
-                        <span className={styles.mono}>@{fleet.slug}</span>
+                {fleets.map((fleet) => {
+                  const fleetMembers = Array.isArray(fleet.members) ? fleet.members : [];
+                  const sharedTeamIds = Array.isArray(fleet.shared_team_ids) ? fleet.shared_team_ids : [];
+                  return (
+                    <div key={fleet.id} className={styles.rowCard}>
+                      <div className={styles.rowMain}>
+                        <div className={styles.rowTitleLine}>
+                          <StatusBadge tone="info" label={fleet.handoff_mode} />
+                          <StatusBadge tone={fleet.visibility === 'org' ? 'ok' : 'idle'} label={fleet.visibility} />
+                          <span className={styles.rowTitle}>{fleet.name}</span>
+                          <span className={styles.mono}>@{fleet.slug}</span>
+                        </div>
+                        <span className={styles.rowDetail}>
+                          {fleetMembers.length} member(s) · policy:{fleet.execution_policy} · max{' '}
+                          {fleet.max_handoff_rounds} rounds{fleet.description ? ` · ${fleet.description}` : ''}
+                        </span>
                       </div>
-                      <span className={styles.rowDetail}>
-                        {fleet.members.length} member(s) · policy:{fleet.execution_policy} · max{' '}
-                        {fleet.max_handoff_rounds} rounds{fleet.description ? ` · ${fleet.description}` : ''}
-                      </span>
+                      <div className={styles.rowActions}>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => {
+                            setLaunchTarget(fleet);
+                            setLaunchProjectId(projects[0]?.id ?? '');
+                          }}
+                        >
+                          Launch
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            void shareFleet(fleet.id, {
+                              visibility: fleet.visibility === 'org' ? 'team' : 'org',
+                              shared_team_ids: sharedTeamIds,
+                            }).then(() => invalidateEnterprise())
+                          }
+                        >
+                          {fleet.visibility === 'org' ? 'Set Team' : 'Share Org'}
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => void handleExportFleet(fleet.id)}>
+                          Export
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => void deleteSharedFleet(fleet.id).then(() => invalidateEnterprise())}
+                        >
+                          Delete
+                        </Button>
+                      </div>
                     </div>
-                    <div className={styles.rowActions}>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          setLaunchTarget(fleet);
-                          setLaunchProjectId(projects[0]?.id ?? '');
-                        }}
-                      >
-                        Launch
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() =>
-                          void shareFleet(fleet.id, {
-                            visibility: fleet.visibility === 'org' ? 'team' : 'org',
-                            shared_team_ids: fleet.shared_team_ids,
-                          }).then(() => invalidateEnterprise())
-                        }
-                      >
-                        {fleet.visibility === 'org' ? 'Set Team' : 'Share Org'}
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => void handleExportFleet(fleet.id)}>
-                        Export
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => void deleteSharedFleet(fleet.id).then(() => invalidateEnterprise())}
-                      >
-                        Delete
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Panel>

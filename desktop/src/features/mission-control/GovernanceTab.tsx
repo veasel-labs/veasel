@@ -54,10 +54,16 @@ export function GovernanceTab() {
   const [includeResolved, setIncludeResolved] = useState(false);
 
   const budgetsQuery = useGovernanceBudgets();
-  const policies = useMemo(() => budgetsQuery.data?.policies ?? [], [budgetsQuery.data]);
+  const policies = useMemo(
+    () => (Array.isArray(budgetsQuery.data?.policies) ? budgetsQuery.data.policies : []),
+    [budgetsQuery.data],
+  );
 
   const breakersQuery = useGovernanceBreakers({ include_resolved: includeResolved });
-  const events = useMemo(() => breakersQuery.data?.events ?? [], [breakersQuery.data]);
+  const events = useMemo(
+    () => (Array.isArray(breakersQuery.data?.events) ? breakersQuery.data.events : []),
+    [breakersQuery.data],
+  );
 
   const createBudget = useCreateGovernanceBudget();
   const updateBudget = useUpdateGovernanceBudget();

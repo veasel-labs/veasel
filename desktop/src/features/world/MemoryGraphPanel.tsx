@@ -73,7 +73,12 @@ export function MemoryGraphPanel({
   });
 
   const entries = useMemo(
-    () => initialEntries ?? memoryQuery.data?.entries ?? [],
+    () =>
+      Array.isArray(initialEntries)
+        ? initialEntries
+        : Array.isArray(memoryQuery.data?.entries)
+          ? memoryQuery.data.entries
+          : [],
     [initialEntries, memoryQuery.data?.entries],
   );
   const graph = useMemo(() => buildMemoryBipartiteGraph(entries), [entries]);

@@ -42,7 +42,10 @@ export default function ProjectsView() {
   const workspace = context.workspace || backend?.harness?.path || '';
 
   const projectsQuery = useUniversalProjects(workspace);
-  const allProjects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
+  const allProjects = useMemo(
+    () => (Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []),
+    [projectsQuery.data],
+  );
 
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -99,10 +102,11 @@ export default function ProjectsView() {
       setNewDir('');
       const createdId = res.project.id || res.project.name;
       setContext({ project: createdId });
+      const repos = Array.isArray(res.project?.repositories) ? res.project.repositories : [];
       pushReceipt({
         tone: 'ok',
         title: `Created project ${res.project.name}`,
-        detail: `${res.project.kind} · ${res.project.repositories.length} repo(s)`,
+        detail: `${res.project.kind} · ${repos.length} repo(s)`,
       });
       navigate(href(`/projects/${encodeURIComponent(createdId)}`, { project: createdId }));
     },
@@ -112,10 +116,11 @@ export default function ProjectsView() {
     mutationFn: () => requireClient(client).syncProjects(workspace),
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
+      const syncedProjects = Array.isArray(res.projects) ? res.projects : [];
       pushReceipt({
         tone: 'info',
         title: 'Synchronized workspace projects',
-        detail: `${res.projects.length} project(s) indexed`,
+        detail: `${syncedProjects.length} project(s) indexed`,
       });
     },
   });
@@ -200,7 +205,7 @@ export default function ProjectsView() {
           <div className={styles.grid}>
             {filtered.map((proj) => {
               const id = proj.id || proj.name;
-              const repoCount = proj.repositories?.length ?? 0;
+              const repoCount = Array.isArray(proj.repositories) ? proj.repositories.length : 0;
               return (
                 <article key={id} className={styles.card}>
                   <div className={styles.cardHeader}>

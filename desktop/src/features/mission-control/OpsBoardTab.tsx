@@ -177,12 +177,21 @@ export function OpsBoardTab() {
   const projectsQuery = useUniversalProjects(context.workspace, {
     enabled: typeof client?.projects === 'function',
   });
-  const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
+  const projects = useMemo(
+    () => (Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []),
+    [projectsQuery.data],
+  );
   const sharedFleetsQuery = useSharedFleets();
-  const sharedFleets = useMemo(() => sharedFleetsQuery.data?.fleets ?? [], [sharedFleetsQuery.data]);
+  const sharedFleets = useMemo(
+    () => (Array.isArray(sharedFleetsQuery.data?.fleets) ? sharedFleetsQuery.data.fleets : []),
+    [sharedFleetsQuery.data],
+  );
 
   const issuesQuery = useBoardIssues({ project_id: projectFilter || undefined });
-  const issues = useMemo(() => issuesQuery.data?.issues ?? [], [issuesQuery.data]);
+  const issues = useMemo(
+    () => (Array.isArray(issuesQuery.data?.issues) ? issuesQuery.data.issues : []),
+    [issuesQuery.data],
+  );
 
   const createIssue = useCreateBoardIssue();
   const updateIssue = useUpdateBoardIssue();
@@ -198,7 +207,8 @@ export function OpsBoardTab() {
   const commentsQuery = useBoardIssueComments(selectedIssue?.id ?? '', {
     enabled: Boolean(selectedIssue?.id),
   });
-  const comments = commentsQuery.data?.comments ?? [];
+  const comments = Array.isArray(commentsQuery.data?.comments) ? commentsQuery.data.comments : [];
+  const triggerTargets = Array.isArray(triggerPreviewQuery.data?.targets) ? triggerPreviewQuery.data.targets : [];
 
   const projectOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -365,7 +375,9 @@ export function OpsBoardTab() {
 
   const handleTransition = async (issue: BoardIssue, nextStatus: BoardIssueStatus) => {
     if (issue.status === nextStatus) return;
-    const step = (workflowQuery.data?.workflow?.steps ?? []).find((s) => s.status === issue.status);
+    const step = (Array.isArray(workflowQuery.data?.workflow?.steps) ? workflowQuery.data.workflow.steps : []).find(
+      (s) => s.status === issue.status,
+    );
     const isRejection =
       step?.on_reject_status === nextStatus || (issue.status === 'in_review' && nextStatus === 'in_progress');
     if (isRejection) {
@@ -407,11 +419,12 @@ export function OpsBoardTab() {
       });
       setCommentBody('');
       setSuppressedTargets([]);
+      const commentMentions = Array.isArray(res.comment?.mentions) ? res.comment.mentions : [];
       pushReceipt({
         tone: res.wakeup_triggered ? 'info' : 'ok',
         title: 'Added issue comment',
         detail: res.wakeup_triggered
-          ? `Mention wakeup triggered (${res.comment.mentions.map((m) => `@${m}`).join(', ')})`
+          ? `Mention wakeup triggered (${commentMentions.map((m) => `@${m}`).join(', ')})`
           : undefined,
       });
     } catch (err) {
@@ -1035,29 +1048,32 @@ export function OpsBoardTab() {
                   <p className={styles.emptyNote}>No comments yet. Mention `@preset` to dispatch a wakeup.</p>
                 ) : (
                   <ul className={styles.commentList}>
-                    {comments.map((comment) => (
-                      <li key={comment.id} className={styles.commentItem}>
-                        <div className={styles.commentMeta}>
-                          <strong>{comment.author_id || comment.author_kind}</strong>
-                          <span className={styles.mono}>{formatIsoShort(comment.created_at)}</span>
-                        </div>
-                        <p className={styles.commentBody}>{comment.body}</p>
-                        {comment.read_by_agent_at ? (
-                          <span className={styles.readReceiptBadge}>
-                            Read by agent {formatIsoShort(comment.read_by_agent_at)}
-                          </span>
-                        ) : null}
-                        {comment.mentions.length > 0 ? (
-                          <div className={styles.mentionRow}>
-                            {comment.mentions.map((m) => (
-                              <span key={m} className={styles.mentionChip}>
-                                @{m}
-                              </span>
-                            ))}
+                    {comments.map((comment) => {
+                      const commentMentions = Array.isArray(comment.mentions) ? comment.mentions : [];
+                      return (
+                        <li key={comment.id} className={styles.commentItem}>
+                          <div className={styles.commentMeta}>
+                            <strong>{comment.author_id || comment.author_kind}</strong>
+                            <span className={styles.mono}>{formatIsoShort(comment.created_at)}</span>
                           </div>
-                        ) : null}
-                      </li>
-                    ))}
+                          <p className={styles.commentBody}>{comment.body}</p>
+                          {comment.read_by_agent_at ? (
+                            <span className={styles.readReceiptBadge}>
+                              Read by agent {formatIsoShort(comment.read_by_agent_at)}
+                            </span>
+                          ) : null}
+                          {commentMentions.length > 0 ? (
+                            <div className={styles.mentionRow}>
+                              {commentMentions.map((m) => (
+                                <span key={m} className={styles.mentionChip}>
+                                  @{m}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
 
@@ -1114,11 +1130,11 @@ export function OpsBoardTab() {
                   </Field>
                 </div>
 
-                {triggerPreviewQuery.data?.targets && triggerPreviewQuery.data.targets.length > 0 ? (
+                {triggerTargets.length > 0 ? (
                   <div className={styles.triggerPreviewBox} aria-label="Trigger preview">
                     <span className={styles.drawerLabel}>Trigger preview</span>
                     <ul className={styles.triggerPreviewList}>
-                      {triggerPreviewQuery.data.targets.map((target) => {
+                      {triggerTargets.map((target) => {
                         const suppressed = suppressedTargets.includes(target.id);
                         return (
                           <li key={target.id} className={styles.triggerPreviewRow}>

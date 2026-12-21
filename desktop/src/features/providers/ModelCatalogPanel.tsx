@@ -49,12 +49,12 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
 
   const merged = useMemo(() => {
     if (!data) return { providers: [] as CatalogModelProvider[], configuredProviders: [] as string[] };
-    const effectiveCli = cliProviders && cliProviders.length > 0 ? cliProviders : data.cli_providers;
+    const effectiveCli = Array.isArray(cliProviders) && cliProviders.length > 0 ? cliProviders : data.cli_providers;
     return mergeProvidersWithLocalCli(
       data.providers,
       effectiveCli,
       data.active_provider,
-      data.configured_providers ?? [],
+      Array.isArray(data.configured_providers) ? data.configured_providers : [],
     );
   }, [cliProviders, data]);
 
@@ -65,15 +65,18 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
     [merged.providers, search, scope, configuredSet, data?.profiles],
   );
 
-  const selectedProvider = useMemo(
-    () =>
-      merged.providers.find((p) => p.id === selectedId) ??
+  const selectedProvider = useMemo(() => {
+    const safeProviders = merged.providers.filter((p): p is CatalogModelProvider =>
+      Boolean(p && typeof p === 'object' && typeof p.id === 'string'),
+    );
+    return (
+      safeProviders.find((p) => p.id === selectedId) ??
       filteredProviders[0] ??
-      merged.providers.find((p) => p.id === data?.active_provider) ??
-      merged.providers[0] ??
-      null,
-    [data?.active_provider, filteredProviders, merged.providers, selectedId],
-  );
+      safeProviders.find((p) => p.id === data?.active_provider) ??
+      safeProviders[0] ??
+      null
+    );
+  }, [data?.active_provider, filteredProviders, merged.providers, selectedId]);
 
   useEffect(() => {
     if (!data || !selectedProvider) return;
@@ -130,14 +133,15 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
       return listProviderModels(selectedProvider.id);
     },
     onSuccess: (result) => {
-      setDiscoveredModels(result.models ?? []);
+      const models = Array.isArray(result?.models) ? result.models : [];
+      setDiscoveredModels(models);
       setCatalogMessage(
-        result.models.length > 0
-          ? `Loaded ${result.models.length} models from ${result.provider}.`
+        models.length > 0
+          ? `Loaded ${models.length} models from ${result.provider || selectedProvider?.id || 'provider'}.`
           : 'No models returned by endpoint; enter a model ID manually.',
       );
-      if (!modelDraft && result.models[0]?.id) {
-        setModelDraft(result.models[0].id);
+      if (!modelDraft && models[0]?.id) {
+        setModelDraft(models[0].id);
       }
     },
     onError: (err) => {

@@ -24,18 +24,17 @@ import type { ArtifactGCResult, ManifestApplyResult, ProviderCliQuota } from '..
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
   authStatusLabel,
+  fetchCliProviders,
+  fetchMcpCatalog,
+  fetchSkillsCatalog,
   getExecutionPolicy,
-  mcpPath,
   providerAuthTone,
-  skillsPath,
   setMcpServerEnabled,
   updateExecutionPolicy,
   veaselGet,
-  type CliProviderStatus,
   type DefaultExecutionPolicy,
   type ExecutionPolicySettingsInput,
   type McpCatalog,
-  type SkillCatalog,
 } from '../../data/workspace-capabilities';
 import styles from './providers.module.css';
 import ModelCatalogPanel from './ModelCatalogPanel';
@@ -64,7 +63,7 @@ export default function ProvidersView() {
   });
   const providers = useQuery({
     queryKey: ['veasel', 'providers-cli'],
-    queryFn: () => veaselGet<CliProviderStatus[]>('/v1/providers/cli'),
+    queryFn: () => fetchCliProviders(),
     retry: false,
   });
   const quotasQuery = useQuery({
@@ -80,17 +79,27 @@ export default function ProvidersView() {
     },
     retry: false,
   });
-  const quotaByProvider = new Map<string, ProviderCliQuota>((quotasQuery.data ?? []).map((q) => [q.provider_id, q]));
+  const quotaByProvider = new Map<string, ProviderCliQuota>(
+    (Array.isArray(quotasQuery.data) ? quotasQuery.data : [])
+      .filter((q): q is ProviderCliQuota => Boolean(q && typeof q === 'object' && typeof q.provider_id === 'string'))
+      .map((q) => [q.provider_id, q]),
+  );
   const skills = useQuery({
     queryKey: ['veasel', 'skills', context.workspace],
-    queryFn: () => veaselGet<SkillCatalog>(skillsPath(context.workspace)),
+    queryFn: () => fetchSkillsCatalog(context.workspace),
     retry: false,
   });
   const mcp = useQuery({
     queryKey: ['veasel', 'mcp-servers', context.workspace],
-    queryFn: () => veaselGet<McpCatalog>(mcpPath(context.workspace)),
+    queryFn: () => fetchMcpCatalog(context.workspace),
     retry: false,
   });
+  const cliProviders = Array.isArray(providers.data) ? providers.data : [];
+  const skillRoots = Array.isArray(skills.data?.roots) ? skills.data.roots : [];
+  const skillItems = Array.isArray(skills.data?.skills) ? skills.data.skills : [];
+  const skillDiagnostics = Array.isArray(skills.data?.diagnostics) ? skills.data.diagnostics : [];
+  const mcpServers = Array.isArray(mcp.data?.servers) ? mcp.data.servers : [];
+  const mcpImportPaths = Array.isArray(mcp.data?.import_paths) ? mcp.data.import_paths : [];
 
   // --- Workspace Manifest & Cache GC ---
   const [manifestYaml, setManifestYaml] = useState<string>('');
@@ -360,7 +369,7 @@ export default function ProvidersView() {
 
         <RuntimeControlsPanel />
 
-        <ModelCatalogPanel cliProviders={providers.data} />
+        <ModelCatalogPanel cliProviders={cliProviders} />
 
         <Panel title="Coding providers" meta="Detected on this machine through their supported CLI status contracts">
           {providers.isPending ? (
@@ -382,111 +391,112 @@ export default function ProvidersView() {
             </div>
           ) : null}
           {providers.data ? (
-            providers.data.length === 0 ? (
+            cliProviders.length === 0 ? (
               <EmptyState icon="providers" title="No provider adapters are registered." />
             ) : (
               <div className={styles.providerGrid}>
-                {providers.data.map((provider) => (
-                  <article
-                    className={styles.provider}
-                    key={provider.id}
-                    data-installed={provider.installed ? 'true' : 'false'}
-                    data-auth={provider.auth_state}
-                  >
-                    <header className={styles.providerHeader}>
-                      <h3>{provider.name}</h3>
-                      <StatusBadge
-                        tone={provider.installed ? 'ok' : 'idle'}
-                        label={provider.installed ? 'Installed' : 'Missing'}
+                {cliProviders.map((provider) => {
+                  const permModes = Array.isArray(provider.permission_modes) ? provider.permission_modes : [];
+                  return (
+                    <article
+                      className={styles.provider}
+                      key={provider.id}
+                      data-installed={provider.installed ? 'true' : 'false'}
+                      data-auth={provider.auth_state}
+                    >
+                      <header className={styles.providerHeader}>
+                        <h3>{provider.name}</h3>
+                        <StatusBadge
+                          tone={provider.installed ? 'ok' : 'idle'}
+                          label={provider.installed ? 'Installed' : 'Missing'}
+                        />
+                      </header>
+                      <KeyValue
+                        items={[
+                          {
+                            label: 'Version',
+                            value:
+                              provider.installed && provider.version
+                                ? provider.version
+                                : provider.installed
+                                  ? 'Unknown'
+                                  : '—',
+                          },
+                          {
+                            label: 'Sign-in',
+                            value: (
+                              <StatusBadge
+                                tone={providerAuthTone(provider.auth_state)}
+                                label={provider.installed ? authStatusLabel(provider.auth_state) : 'Not applicable'}
+                              />
+                            ),
+                          },
+                          ...(provider.installed && provider.exec
+                            ? [{ label: 'Executable', value: <Mono>{provider.exec}</Mono> }]
+                            : []),
+                          ...(provider.installed && provider.protocol
+                            ? [{ label: 'Adapter', value: provider.protocol }]
+                            : []),
+                          ...(provider.installed && provider.launch_reason
+                            ? [{ label: 'Runner availability', value: provider.launch_reason }]
+                            : []),
+                          ...(provider.installed && provider.auth_method
+                            ? [{ label: 'Login method', value: provider.auth_method }]
+                            : []),
+                          ...(provider.installed && provider.account_mode
+                            ? [{ label: 'Account mode', value: provider.account_mode }]
+                            : []),
+                          ...(provider.installed && provider.auth_error
+                            ? [{ label: 'Status detail', value: provider.auth_error }]
+                            : []),
+                          ...(provider.installed
+                            ? [{ label: 'Last successful probe', value: 'Timestamp not reported by backend' }]
+                            : []),
+                          ...(provider.installed
+                            ? [{ label: 'Model selection', value: 'Not reported by status endpoint' }]
+                            : []),
+                          ...(provider.installed
+                            ? [
+                                {
+                                  label: 'Session resume',
+                                  value: provider.session_resume_verified ? 'Verified' : 'Not verified',
+                                },
+                              ]
+                            : []),
+                          ...(provider.installed
+                            ? [
+                                {
+                                  label: 'Permission modes',
+                                  value: permModes.length > 0 ? permModes.join(', ') : 'Not reported',
+                                },
+                              ]
+                            : []),
+                          ...(provider.installed
+                            ? [
+                                {
+                                  label: 'Quota',
+                                  value: (() => {
+                                    const q = quotaByProvider.get(provider.id);
+                                    if (!q) return 'Unknown; this status check does not query quota';
+                                    if (q.status === 'unavailable') return 'No live quota signal';
+                                    const parts: string[] = [];
+                                    if (typeof q.window_5h_pct === 'number')
+                                      parts.push(`5h: ${Math.round(q.window_5h_pct)}%`);
+                                    if (typeof q.window_weekly_pct === 'number')
+                                      parts.push(`Weekly: ${Math.round(q.window_weekly_pct)}%`);
+                                    return parts.length > 0 ? parts.join(', ') : 'No live quota signal';
+                                  })(),
+                                },
+                              ]
+                            : []),
+                          ...(provider.installed
+                            ? [{ label: 'Usage reporting', value: provider.usage_reporting || 'Not reported' }]
+                            : []),
+                        ]}
                       />
-                    </header>
-                    <KeyValue
-                      items={[
-                        {
-                          label: 'Version',
-                          value:
-                            provider.installed && provider.version
-                              ? provider.version
-                              : provider.installed
-                                ? 'Unknown'
-                                : '—',
-                        },
-                        {
-                          label: 'Sign-in',
-                          value: (
-                            <StatusBadge
-                              tone={providerAuthTone(provider.auth_state)}
-                              label={provider.installed ? authStatusLabel(provider.auth_state) : 'Not applicable'}
-                            />
-                          ),
-                        },
-                        ...(provider.installed && provider.exec
-                          ? [{ label: 'Executable', value: <Mono>{provider.exec}</Mono> }]
-                          : []),
-                        ...(provider.installed && provider.protocol
-                          ? [{ label: 'Adapter', value: provider.protocol }]
-                          : []),
-                        ...(provider.installed && provider.launch_reason
-                          ? [{ label: 'Runner availability', value: provider.launch_reason }]
-                          : []),
-                        ...(provider.installed && provider.auth_method
-                          ? [{ label: 'Login method', value: provider.auth_method }]
-                          : []),
-                        ...(provider.installed && provider.account_mode
-                          ? [{ label: 'Account mode', value: provider.account_mode }]
-                          : []),
-                        ...(provider.installed && provider.auth_error
-                          ? [{ label: 'Status detail', value: provider.auth_error }]
-                          : []),
-                        ...(provider.installed
-                          ? [{ label: 'Last successful probe', value: 'Timestamp not reported by backend' }]
-                          : []),
-                        ...(provider.installed
-                          ? [{ label: 'Model selection', value: 'Not reported by status endpoint' }]
-                          : []),
-                        ...(provider.installed
-                          ? [
-                              {
-                                label: 'Session resume',
-                                value: provider.session_resume_verified ? 'Verified' : 'Not verified',
-                              },
-                            ]
-                          : []),
-                        ...(provider.installed
-                          ? [
-                              {
-                                label: 'Permission modes',
-                                value: provider.permission_modes.length
-                                  ? provider.permission_modes.join(', ')
-                                  : 'Not reported',
-                              },
-                            ]
-                          : []),
-                        ...(provider.installed
-                          ? [
-                              {
-                                label: 'Quota',
-                                value: (() => {
-                                  const q = quotaByProvider.get(provider.id);
-                                  if (!q) return 'Unknown; this status check does not query quota';
-                                  if (q.status === 'unavailable') return 'No live quota signal';
-                                  const parts: string[] = [];
-                                  if (typeof q.window_5h_pct === 'number')
-                                    parts.push(`5h: ${Math.round(q.window_5h_pct)}%`);
-                                  if (typeof q.window_weekly_pct === 'number')
-                                    parts.push(`Weekly: ${Math.round(q.window_weekly_pct)}%`);
-                                  return parts.length > 0 ? parts.join(', ') : 'No live quota signal';
-                                })(),
-                              },
-                            ]
-                          : []),
-                        ...(provider.installed
-                          ? [{ label: 'Usage reporting', value: provider.usage_reporting || 'Not reported' }]
-                          : []),
-                      ]}
-                    />
-                  </article>
-                ))}
+                    </article>
+                  );
+                })}
               </div>
             )
           ) : null}
@@ -514,11 +524,11 @@ export default function ProvidersView() {
             ) : null}
             {skills.data ? (
               <>
-                {skills.data.roots.length ? (
+                {skillRoots.length > 0 ? (
                   <details className={styles.summary}>
-                    <summary>Scanned {skills.data.roots.length} skill roots</summary>
+                    <summary>Scanned {skillRoots.length} skill roots</summary>
                     <ul>
-                      {skills.data.roots.map((root) => (
+                      {skillRoots.map((root) => (
                         <li key={`${root.source}:${root.path}`}>
                           {root.label}: <Mono>{root.path}</Mono> ({root.scope}, {root.source})
                         </li>
@@ -527,7 +537,7 @@ export default function ProvidersView() {
                     <p>Skills are discovered in place; this view does not copy or execute them.</p>
                   </details>
                 ) : null}
-                {skills.data.skills.length ? (
+                {skillItems.length > 0 ? (
                   <Table caption="Discovered skill metadata">
                     <thead>
                       <tr>
@@ -538,30 +548,33 @@ export default function ProvidersView() {
                       </tr>
                     </thead>
                     <tbody>
-                      {skills.data.skills.map((skill) => (
-                        <tr key={skill.key}>
-                          <th scope="row">
-                            <span>{skill.name}</span>
-                            <small className={styles.description}>{skill.description}</small>
-                          </th>
-                          <td>{skill.source}</td>
-                          <td>{skill.scope}</td>
-                          <td>
-                            {skill.allowed_tools_declared
-                              ? `Declared: ${skill.allowed_tools.join(', ') || 'empty list'}`
-                              : 'No allowlist declared'}
-                          </td>
-                        </tr>
-                      ))}
+                      {skillItems.map((skill) => {
+                        const allowedTools = Array.isArray(skill.allowed_tools) ? skill.allowed_tools : [];
+                        return (
+                          <tr key={skill.key}>
+                            <th scope="row">
+                              <span>{skill.name}</span>
+                              <small className={styles.description}>{skill.description}</small>
+                            </th>
+                            <td>{skill.source}</td>
+                            <td>{skill.scope}</td>
+                            <td>
+                              {skill.allowed_tools_declared
+                                ? `Declared: ${allowedTools.join(', ') || 'empty list'}`
+                                : 'No allowlist declared'}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </Table>
                 ) : (
                   <EmptyState icon="library" title="No skills discovered for this workspace." />
                 )}
-                {skills.data.diagnostics.length > 0 ? (
+                {skillDiagnostics.length > 0 ? (
                   <p className={styles.notice} role="status">
-                    {skills.data.diagnostics.length} discovery diagnostics are available from the Veasel backend; some
-                    entries may be unreadable or invalid.
+                    {skillDiagnostics.length} discovery diagnostics are available from the Veasel backend; some entries
+                    may be unreadable or invalid.
                   </p>
                 ) : null}
               </>
@@ -588,7 +601,7 @@ export default function ProvidersView() {
               </div>
             ) : null}
             {mcp.data ? (
-              mcp.data.servers.length ? (
+              mcpServers.length > 0 ? (
                 <Table caption="Discovered MCP server configuration">
                   <thead>
                     <tr>
@@ -600,71 +613,73 @@ export default function ProvidersView() {
                     </tr>
                   </thead>
                   <tbody>
-                    {mcp.data.servers.map((server) => (
-                      <tr key={`${server.scope}:${server.name}`}>
-                        <th scope="row">{server.name}</th>
-                        <td>{server.scope}</td>
-                        <td>{server.transport}</td>
-                        <td>
-                          <StatusBadge
-                            tone={server.enabled ? 'ok' : 'idle'}
-                            label={server.enabled ? 'Enabled in config' : 'Disabled'}
-                          />
-                          {server.scope !== 'project-import' ? (
-                            <div className={styles.serverAction}>
-                              <ConfirmAction
-                                label={server.enabled ? 'Disable' : 'Enable'}
-                                triggerVariant="ghost"
-                                size="sm"
-                                variant={server.enabled ? 'danger' : 'primary'}
-                                title={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}?`}
-                                description={
-                                  server.enabled
-                                    ? 'This keeps the configuration but prevents this server from being offered to future sessions. Existing session permissions are unchanged.'
-                                    : 'This makes the configured server available to future sessions. It does not approve or trust the server for any session.'
-                                }
-                                confirmLabel={server.enabled ? 'Disable server' : 'Enable server'}
-                                busy={
-                                  toggleMcp.isPending &&
-                                  toggleMcp.variables?.server.name === server.name &&
-                                  toggleMcp.variables.server.scope === server.scope
-                                }
-                                onConfirm={() => toggleMcp.mutate({ server, enabled: !server.enabled })}
-                              />
-                            </div>
-                          ) : null}
-                        </td>
-                        <td>
-                          {server.transport === 'streamable-http'
-                            ? (server.url_origin ?? 'Origin not reported')
-                            : (server.command?.split(/[\\/]/).at(-1) ?? 'Command not reported')}
-                          {server.credential ? (
-                            <small className={styles.description}>Credential reference: {server.credential}</small>
-                          ) : null}
-                          {server.env_keys?.length ? (
-                            <small className={styles.description}>
-                              Environment names: {server.env_keys.join(', ')}
-                            </small>
-                          ) : null}
-                          {server.header_names?.length ? (
-                            <small className={styles.description}>Header names: {server.header_names.join(', ')}</small>
-                          ) : null}
-                          {server.scope === 'project-import' ? (
-                            <small className={styles.description}>
-                              Read-only import from {server.config_file ?? 'a supported project config'}
-                            </small>
-                          ) : null}
-                        </td>
-                      </tr>
-                    ))}
+                    {mcpServers.map((server) => {
+                      const envKeys = Array.isArray(server.env_keys) ? server.env_keys : [];
+                      const headerNames = Array.isArray(server.header_names) ? server.header_names : [];
+                      return (
+                        <tr key={`${server.scope}:${server.name}`}>
+                          <th scope="row">{server.name}</th>
+                          <td>{server.scope}</td>
+                          <td>{server.transport}</td>
+                          <td>
+                            <StatusBadge
+                              tone={server.enabled ? 'ok' : 'idle'}
+                              label={server.enabled ? 'Enabled in config' : 'Disabled'}
+                            />
+                            {server.scope !== 'project-import' ? (
+                              <div className={styles.serverAction}>
+                                <ConfirmAction
+                                  label={server.enabled ? 'Disable' : 'Enable'}
+                                  triggerVariant="ghost"
+                                  size="sm"
+                                  variant={server.enabled ? 'danger' : 'primary'}
+                                  title={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}?`}
+                                  description={
+                                    server.enabled
+                                      ? 'This keeps the configuration but prevents this server from being offered to future sessions. Existing session permissions are unchanged.'
+                                      : 'This makes the configured server available to future sessions. It does not approve or trust the server for any session.'
+                                  }
+                                  confirmLabel={server.enabled ? 'Disable server' : 'Enable server'}
+                                  busy={
+                                    toggleMcp.isPending &&
+                                    toggleMcp.variables?.server.name === server.name &&
+                                    toggleMcp.variables.server.scope === server.scope
+                                  }
+                                  onConfirm={() => toggleMcp.mutate({ server, enabled: !server.enabled })}
+                                />
+                              </div>
+                            ) : null}
+                          </td>
+                          <td>
+                            {server.transport === 'streamable-http'
+                              ? (server.url_origin ?? 'Origin not reported')
+                              : (server.command?.split(/[\\/]/).at(-1) ?? 'Command not reported')}
+                            {server.credential ? (
+                              <small className={styles.description}>Credential reference: {server.credential}</small>
+                            ) : null}
+                            {envKeys.length > 0 ? (
+                              <small className={styles.description}>Environment names: {envKeys.join(', ')}</small>
+                            ) : null}
+                            {headerNames.length > 0 ? (
+                              <small className={styles.description}>Header names: {headerNames.join(', ')}</small>
+                            ) : null}
+                            {server.scope === 'project-import' ? (
+                              <small className={styles.description}>
+                                Read-only import from {server.config_file ?? 'a supported project config'}
+                              </small>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </Table>
               ) : (
                 <EmptyState icon="settings" title="No MCP servers were discovered." />
               )
             ) : null}
-            {mcp.data?.import_paths?.length ? (
-              <p className={styles.summary}>Read-only project sources: {mcp.data.import_paths.join(', ')}</p>
+            {mcpImportPaths.length > 0 ? (
+              <p className={styles.summary}>Read-only project sources: {mcpImportPaths.join(', ')}</p>
             ) : null}
           </Panel>
         </Grid>

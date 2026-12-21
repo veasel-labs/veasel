@@ -13,6 +13,7 @@ const creativeState = vi.hoisted(() => ({
     project: { id: 'proj_1', stage: String(patch.stage ?? 'brief') },
   })),
   openPath: vi.fn(async () => true),
+  partialMode: false,
 }));
 
 vi.mock('react-router', async () => {
@@ -28,77 +29,96 @@ vi.mock('../../data/backend', () => ({
   requireClient: (c: unknown) => c,
   useBackend: () => ({
     client: {
-      listCreativeProjects: async () => ({
-        ok: true,
-        projects: [
-          {
-            schema: 1,
-            id: 'proj_1',
-            title: 'HorneroOS Release Trailer',
-            root_path: '/ws/creative/hornero-trailer',
-            stage: 'edit',
-            aspect_ratio: '16:9',
-            target_lufs: -14,
-            brand_id: 'ulises',
-            sources: [
-              {
-                id: 'src_1',
-                rel_path: 'sources/demo.mp4',
-                sha256: 'a'.repeat(64),
-                size: 1024,
-                mtime_ns: 0,
-                mime: 'video/mp4',
-                rights_status: 'first-party-oss',
-                immutable: true,
-              },
-              {
-                id: 'src_2',
-                rel_path: 'sprites/hero.px.js',
-                sha256: 'b'.repeat(64),
-                size: 256,
-                mtime_ns: 0,
-                mime: 'text/javascript',
-                rights_status: 'first-party-oss',
-                immutable: true,
-              },
-              {
-                id: 'src_3',
-                rel_path: 'project.kdenlive',
-                sha256: 'c'.repeat(64),
-                size: 512,
-                mtime_ns: 0,
-                mime: 'application/xml',
-                rights_status: 'first-party-oss',
-                immutable: true,
-              },
-            ],
-            operations: [],
-            artifacts: [],
-            created_at: '2026-12-16T00:00:00Z',
-            updated_at: '2026-12-16T00:00:00Z',
-          },
-        ],
-      }),
+      listCreativeProjects: async () =>
+        creativeState.partialMode
+          ? ({
+              ok: true,
+              projects: [
+                {
+                  schema: 2,
+                  id: 'proj_partial',
+                  title: 'Partial Creative Project',
+                  root_path: '/ws/creative/partial',
+                  stage: 'brief',
+                  aspect_ratio: '16:9',
+                  target_lufs: -14,
+                },
+              ],
+            } as never)
+          : {
+              ok: true,
+              projects: [
+                {
+                  schema: 1,
+                  id: 'proj_1',
+                  title: 'HorneroOS Release Trailer',
+                  root_path: '/ws/creative/hornero-trailer',
+                  stage: 'edit',
+                  aspect_ratio: '16:9',
+                  target_lufs: -14,
+                  brand_id: 'ulises',
+                  sources: [
+                    {
+                      id: 'src_1',
+                      rel_path: 'sources/demo.mp4',
+                      sha256: 'a'.repeat(64),
+                      size: 1024,
+                      mtime_ns: 0,
+                      mime: 'video/mp4',
+                      rights_status: 'first-party-oss',
+                      immutable: true,
+                    },
+                    {
+                      id: 'src_2',
+                      rel_path: 'sprites/hero.px.js',
+                      sha256: 'b'.repeat(64),
+                      size: 256,
+                      mtime_ns: 0,
+                      mime: 'text/javascript',
+                      rights_status: 'first-party-oss',
+                      immutable: true,
+                    },
+                    {
+                      id: 'src_3',
+                      rel_path: 'project.kdenlive',
+                      sha256: 'c'.repeat(64),
+                      size: 512,
+                      mtime_ns: 0,
+                      mime: 'application/xml',
+                      rights_status: 'first-party-oss',
+                      immutable: true,
+                    },
+                  ],
+                  operations: [],
+                  artifacts: [],
+                  created_at: '2026-12-16T00:00:00Z',
+                  updated_at: '2026-12-16T00:00:00Z',
+                },
+              ],
+            },
       listCreativeRenders: async () => ({ ok: true, jobs: [] }),
       listCreativeQAReports: async () => ({ ok: true, reports: [] }),
-      searchCreativeAssets: async (query: string) => ({
-        ok: true,
-        assets: query
-          ? [
-              {
-                id: 'ast_1',
-                project_id: 'proj_1',
-                rel_path: 'sprites/hero.px.js',
-                kind: 'pxl',
-                mime: 'text/javascript',
-                sha256: 'd'.repeat(64),
-                bytes: 256,
-                rights_status: 'first-party-oss',
-                indexed_at: '',
-              },
-            ]
-          : [],
-      }),
+      searchCreativeAssets: async (query: string) =>
+        creativeState.partialMode
+          ? ({} as never)
+          : {
+              ok: true,
+              assets: query
+                ? [
+                    {
+                      id: 'ast_1',
+                      project_id: 'proj_1',
+                      rel_path: 'sprites/hero.px.js',
+                      kind: 'pxl',
+                      mime: 'text/javascript',
+                      sha256: 'd'.repeat(64),
+                      bytes: 256,
+                      rights_status: 'first-party-oss',
+                      indexed_at: '',
+                    },
+                  ]
+                : [],
+            },
       creativeMediaUrl: (id: string, rel: string) =>
         `http://127.0.0.1:4097/api/v1/creative/projects/${id}/media?path=${encodeURIComponent(rel)}`,
       patchCreativeProject: creativeState.patchProject,
@@ -107,6 +127,7 @@ vi.mock('../../data/backend', () => ({
       startCreativeRender: vi.fn(),
       cancelCreativeRender: vi.fn(),
       runCreativeQA: vi.fn(),
+      runCreativeQa: vi.fn(async () => ({ passed: true })),
       scanCreativeAssets: vi.fn(),
       handoffCreativeToSocial: vi.fn(),
     },
@@ -179,5 +200,21 @@ describe('CreativeView', () => {
     await waitFor(() => {
       expect(creativeState.openPath).toHaveBeenCalledWith('/ws/creative/hornero-trailer/project.kdenlive');
     });
+  });
+
+  it('renders cleanly when creative project sources, operations, artifacts, and QA checks are omitted', async () => {
+    const user = userEvent.setup();
+    creativeState.partialMode = true;
+    try {
+      renderCreative();
+      expect(await screen.findByRole('heading', { name: 'Partial Creative Project' })).toBeInTheDocument();
+      expect(screen.getByText('No sources ingested yet.')).toBeInTheDocument();
+      expect(screen.getByText('No operations logged yet.')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Run QA Gate' }));
+      expect(await screen.findByText(/Checks: none/i)).toBeInTheDocument();
+    } finally {
+      creativeState.partialMode = false;
+    }
   });
 });

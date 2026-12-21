@@ -110,7 +110,10 @@ function approvalKindLabel(kind: PendingApprovalItem['kind']): string {
 
 function ContinuousLoopsSync({ onSync }: { onSync: (loops: readonly ContinuousLoopRecord[]) => void }) {
   const loopsQuery = useContinuousLoops();
-  const loops = useMemo(() => loopsQuery.data?.loops ?? [], [loopsQuery.data?.loops]);
+  const loops = useMemo(
+    () => (Array.isArray(loopsQuery.data?.loops) ? loopsQuery.data.loops : []),
+    [loopsQuery.data?.loops],
+  );
   useEffect(() => {
     onSync(loops);
   }, [loops, onSync]);
@@ -137,10 +140,15 @@ function AttentionAndMobileSync({
   const attention = useAttentionFeed({ status: 'pending' });
   const devices = useMobileDevices();
   useEffect(() => {
-    onAttentionSignal(attentionSyncFingerprint(attention.data?.items ?? [], attention.dataUpdatedAt));
+    onAttentionSignal(
+      attentionSyncFingerprint(
+        Array.isArray(attention.data?.items) ? attention.data.items : [],
+        attention.dataUpdatedAt,
+      ),
+    );
   }, [attention.data?.items, attention.dataUpdatedAt, onAttentionSignal]);
   useEffect(() => {
-    onDevices(devices.data ?? []);
+    onDevices(Array.isArray(devices.data) ? devices.data : []);
   }, [devices.data, onDevices]);
   return null;
 }
@@ -174,7 +182,7 @@ export default function MissionControlView() {
   const automationsSummary = useAutomations();
   const breakersSummary = useGovernanceBreakers({ include_resolved: false });
   const runnerNodesQuery = useRunnerNodes(undefined, { enabled: Boolean(queryClient) });
-  const runnerNodes = runnerNodesQuery.data?.nodes ?? [];
+  const runnerNodes = Array.isArray(runnerNodesQuery.data?.nodes) ? runnerNodesQuery.data.nodes : [];
 
   const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
   const [continuousLoops, setContinuousLoops] = useState<readonly ContinuousLoopRecord[]>([]);
@@ -280,20 +288,23 @@ export default function MissionControlView() {
   }, [fleet.items, sessionFilter]);
 
   const readyCliCount = useMemo(
-    () => (snapshot?.cliProviders ?? []).filter((p) => p.installed && p.launchable !== false).length,
+    () =>
+      (Array.isArray(snapshot?.cliProviders) ? snapshot.cliProviders : []).filter(
+        (p) => p.installed && p.launchable !== false,
+      ).length,
     [snapshot],
   );
   const configuredDirectCount = useMemo(
-    () => (snapshot?.directProviders ?? []).filter((p) => p.configured).length,
+    () => (Array.isArray(snapshot?.directProviders) ? snapshot.directProviders : []).filter((p) => p.configured).length,
     [snapshot],
   );
 
-  const pendingApprovals = snapshot?.approvals ?? [];
-  const activeTeamwork = snapshot?.teamwork ?? [];
-  const goals = snapshot?.goals ?? [];
-  const worktrees = snapshot?.worktrees ?? [];
-  const cliProviders = snapshot?.cliProviders ?? [];
-  const directProviders = snapshot?.directProviders ?? [];
+  const pendingApprovals = Array.isArray(snapshot?.approvals) ? snapshot.approvals : [];
+  const activeTeamwork = Array.isArray(snapshot?.teamwork) ? snapshot.teamwork : [];
+  const goals = Array.isArray(snapshot?.goals) ? snapshot.goals : [];
+  const worktrees = Array.isArray(snapshot?.worktrees) ? snapshot.worktrees : [];
+  const cliProviders = Array.isArray(snapshot?.cliProviders) ? snapshot.cliProviders : [];
+  const directProviders = Array.isArray(snapshot?.directProviders) ? snapshot.directProviders : [];
 
   const handleLoopAction = async (loop: ContinuousLoopRecord, action: 'tick' | 'pause' | 'resume') => {
     if (!client) return;
@@ -370,11 +381,17 @@ export default function MissionControlView() {
         {MISSION_TABS.map((tabDef) => {
           const count =
             tabDef.id === 'board'
-              ? boardIssuesSummary.data?.issues?.length
+              ? Array.isArray(boardIssuesSummary.data?.issues)
+                ? boardIssuesSummary.data.issues.length
+                : undefined
               : tabDef.id === 'autopilots'
-                ? automationsSummary.data?.automations?.length
+                ? Array.isArray(automationsSummary.data?.automations)
+                  ? automationsSummary.data.automations.length
+                  : undefined
                 : tabDef.id === 'governance'
-                  ? breakersSummary.data?.events?.filter((e) => !e.resolved).length
+                  ? Array.isArray(breakersSummary.data?.events)
+                    ? breakersSummary.data.events.filter((e) => !e.resolved).length
+                    : undefined
                   : tabDef.id === 'sharing' && runnerNodes.length > 0
                     ? runnerNodes.length
                     : undefined;
@@ -508,9 +525,9 @@ export default function MissionControlView() {
                       const key = `${approval.kind}:${approval.sessionId}:${approval.id}`;
                       const busy = busyApprovalKey === key;
                       const linkedTeam = activeTeamwork.find((t) => t.sessionId === approval.sessionId);
-                      const blockedTasks = (linkedTeam?.snapshot.tasks ?? []).filter(
-                        (t) => t.status === 'blocked' || t.status === 'pending',
-                      );
+                      const blockedTasks = (
+                        Array.isArray(linkedTeam?.snapshot?.tasks) ? linkedTeam.snapshot.tasks : []
+                      ).filter((t) => t.status === 'blocked' || t.status === 'pending');
                       return (
                         <div key={key} className={styles.rowCard} data-kind="approval">
                           <AgentPortrait
@@ -655,15 +672,19 @@ export default function MissionControlView() {
                 ) : (
                   <div className={styles.list}>
                     {activeTeamwork.map(({ sessionId, sessionTitle, snapshot: snap, mergeQueue, ciRemediations }) => {
-                      const totalTasks = snap.tasks.length;
-                      const doneTasks = snap.tasks.filter((t) => t.status === 'completed').length;
-                      const specStatus = snap.run.spec_review_status || 'pending';
-                      const qualityStatus = snap.run.quality_review_status || 'pending';
-                      const queuedCount = mergeQueue.filter((q) => q.status === 'queued').length;
-                      const conflictCount = mergeQueue.filter(
+                      const snapTasks = Array.isArray(snap?.tasks) ? snap.tasks : [];
+                      const snapMembers = Array.isArray(snap?.members) ? snap.members : [];
+                      const safeMergeQueue = Array.isArray(mergeQueue) ? mergeQueue : [];
+                      const safeCiRemediations = Array.isArray(ciRemediations) ? ciRemediations : [];
+                      const totalTasks = snapTasks.length;
+                      const doneTasks = snapTasks.filter((t) => t.status === 'completed').length;
+                      const specStatus = snap?.run?.spec_review_status || 'pending';
+                      const qualityStatus = snap?.run?.quality_review_status || 'pending';
+                      const queuedCount = safeMergeQueue.filter((q) => q.status === 'queued').length;
+                      const conflictCount = safeMergeQueue.filter(
                         (q) => q.status === 'conflict' || q.status === 'failed',
                       ).length;
-                      const latestCi = ciRemediations[ciRemediations.length - 1];
+                      const latestCi = safeCiRemediations[safeCiRemediations.length - 1];
                       return (
                         <div key={`${sessionId}:${snap.run.id}`} className={styles.rowCard} data-kind="teamwork">
                           <AgentPortrait
@@ -686,22 +707,22 @@ export default function MissionControlView() {
                               />
                             </div>
                             <span className={styles.rowDetail}>
-                              {sessionTitle} · {snap.members.length} members (
-                              {snap.members
+                              {sessionTitle} · {snapMembers.length} members (
+                              {snapMembers
                                 .map(
                                   (m) =>
                                     `${m.name}:${m.ephemeral !== false && !m.person_id ? 'Ephemeral' : 'Persistent'}`,
                                 )
                                 .join(', ') || 'none'}
                               ) · {doneTasks}/{totalTasks} tasks complete
-                              {mergeQueue.length > 0
-                                ? ` · Refinery: ${mergeQueue.length} (${queuedCount} queued${conflictCount > 0 ? `, ${conflictCount} conflict` : ''})`
+                              {safeMergeQueue.length > 0
+                                ? ` · Refinery: ${safeMergeQueue.length} (${queuedCount} queued${conflictCount > 0 ? `, ${conflictCount} conflict` : ''})`
                                 : ''}
                               {latestCi
                                 ? ` · CI remediation: ${latestCi.attempt}/${latestCi.max_attempts} (${latestCi.status})`
                                 : ''}
                             </span>
-                            {mergeQueue.map((entry) => (
+                            {safeMergeQueue.map((entry) => (
                               <span key={entry.id} className={styles.rowDetail}>
                                 Queue #{entry.position}: {entry.branch} [{entry.status}]
                                 {entry.conflict_detail ? ` - ${entry.conflict_detail}` : ''}

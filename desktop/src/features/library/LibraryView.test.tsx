@@ -498,4 +498,70 @@ describe('LibraryView', () => {
       });
     });
   });
+
+  it('renders cleanly when /v1/plugins, /v1/plugins/links, and /v1/plugins/library omit or nullify array fields', async () => {
+    const partialBridge = makeBridge({
+      listLibrary: vi.fn().mockResolvedValue({
+        name: 'partial',
+        entries: [
+          {
+            id: 'partial-plugin',
+            version: '0.1.0',
+            license: 'MIT',
+            trust: 'verified',
+            review: 'approved',
+            installable: true,
+            installable_reason: '',
+            opt_in_required: false,
+            permissions_summary: null as unknown as string,
+            installed: false,
+          },
+        ],
+      }),
+      listPluginLinks: vi.fn().mockResolvedValue({} as unknown as VeaselPluginLinkCatalog),
+      listPlugins: vi.fn().mockResolvedValue({} as unknown as VeaselPluginCatalog),
+    });
+
+    const { unmount } = renderLibrary(partialBridge);
+    expect(await screen.findByRole('heading', { level: 3, name: 'partial-plugin' })).toBeInTheDocument();
+    expect(await screen.findByText('No operator-linked plugins yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No active plugins discovered in the runtime.')).toBeInTheDocument();
+    unmount();
+
+    const nestedNullBridge = makeBridge({
+      listLibrary: vi.fn().mockResolvedValue({} as unknown as VeaselLibraryCatalog),
+      listPluginLinks: vi.fn().mockResolvedValue({
+        links: [
+          {
+            name: 'broken-link',
+            path: '/opt/broken-link',
+            skill_count: 0,
+            mcp_server_count: 0,
+            scope: { scope: 'project', project_ids: null as unknown as string[] },
+          },
+        ],
+        diagnostics: null as unknown as VeaselPluginLinkCatalog['diagnostics'],
+      }),
+      listPlugins: vi.fn().mockResolvedValue({
+        plugins: [
+          {
+            name: 'partial-runtime-plugin',
+            version: '1.0.0',
+            description: 'Plugin with null nested arrays',
+            skills: null as unknown as VeaselPluginCatalog['plugins'][number]['skills'],
+            mcp_servers: undefined as unknown as VeaselPluginCatalog['plugins'][number]['mcp_servers'],
+            agents: null as unknown as VeaselPluginCatalog['plugins'][number]['agents'],
+            diagnostics: null as unknown as VeaselPluginCatalog['plugins'][number]['diagnostics'],
+          },
+        ],
+        diagnostics: null as unknown as VeaselPluginCatalog['diagnostics'],
+      }),
+    });
+
+    renderLibrary(nestedNullBridge);
+    expect(await screen.findByText('No plugins are listed in the Library catalog.')).toBeInTheDocument();
+    expect(await screen.findByText('broken-link')).toBeInTheDocument();
+    expect(await screen.findByText('partial-runtime-plugin')).toBeInTheDocument();
+    expect(screen.getAllByText('0 skills · 0 MCP')).toHaveLength(2);
+  });
 });

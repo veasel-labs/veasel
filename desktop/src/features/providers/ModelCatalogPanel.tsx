@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, ErrorState, Field, Mono, Panel, Select, StatusBadge, TextInput } from '../../ui';
+import { BrandMark, Button, ErrorState, Field, Mono, Panel, Select, StatusBadge, TextInput } from '../../ui';
 import { Skeleton, Stack } from '../../ui/primitives';
 import {
   discoverProviderModels,
@@ -262,7 +262,10 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
                     onClick={() => setSelectedId(provider.id)}
                   >
                     <div className={styles.catalogItemTop}>
-                      <strong>{provider.name}</strong>
+                      <span className={styles.providerTitleRow}>
+                        <BrandMark brand={provider.id} size={14} tinted />
+                        <strong>{provider.name}</strong>
+                      </span>
                       <div className={styles.catalogItemBadges}>
                         {isActive ? <StatusBadge tone="ok" label="Active" /> : null}
                         {!isActive && isConfigured ? <StatusBadge tone="info" label="Configured" /> : null}
@@ -284,7 +287,10 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
               <form className={styles.catalogDetail} onSubmit={handleSave}>
                 <header className={styles.providerHeader}>
                   <div>
-                    <h3>{selectedProvider.name}</h3>
+                    <div className={styles.providerTitleRow}>
+                      <BrandMark brand={selectedProvider.id} size={18} tinted />
+                      <h3>{selectedProvider.name}</h3>
+                    </div>
                     <span className={styles.description}>
                       ID: <Mono>{selectedProvider.id}</Mono> · Protocol: {selectedProvider.protocol}
                       {selectedProvider.environment_key ? ` · Env: ${selectedProvider.environment_key}` : ''}

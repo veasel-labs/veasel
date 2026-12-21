@@ -40,6 +40,15 @@ export { jobTone, selfcheckTone } from './tones';
 export { PixelIcon, type PixelIconName } from './PixelIcon';
 export { VectorIcon, VeaselMark, type VectorIconName } from './VectorIcon';
 export {
+  BRAND_META,
+  BrandMark,
+  resolveBrandKey,
+  type BrandCategory,
+  type BrandKey,
+  type BrandMarkProps,
+  type BrandMeta,
+} from './BrandMark';
+export {
   AgentPortrait,
   agentPortraitSrc,
   resolveAgentArchetype,

@@ -3,7 +3,7 @@ import { useBackend } from '../../data/backend';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import type { PluginAgentCatalog, PluginAgentView, Preset, PresetListResponse } from '../../lib/api';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
-import { Button, PixelIcon } from '../../ui';
+import { BrandMark, Button, PixelIcon } from '../../ui';
 import { AUTO_CONTEXT_VALUE, matchesStartProject, resolveAutoContext, type StartProject } from './autoContext';
 import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
 import { usePermissionModeGuard } from './PermissionModeGuard';
@@ -666,6 +666,7 @@ export function NewSession({
                   />
                   <span className={styles.providerName}>
                     <span className={styles.providerStatusDot} data-auth={dotTone} aria-hidden="true" />
+                    <BrandMark brand={provider.id} size={14} tinted />
                     <span>{provider.label}</span>
                     {provider.version ? (
                       <span className={styles.providerVersion}>{provider.version}</span>

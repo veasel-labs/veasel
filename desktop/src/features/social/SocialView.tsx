@@ -15,6 +15,7 @@ import {
 import { qk } from '../../lib/query/keys';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
+  BrandMark,
   Button,
   ButtonRow,
   EmptyState,
@@ -736,12 +737,19 @@ export default function SocialView(props: SocialViewProps = {}) {
                   return (
                     <li key={camp.id} className={styles.card}>
                       <div className={styles.cardHeader}>
-                        <strong>{camp.title}</strong>
+                        <span className={styles.brandTitle}>
+                          <BrandMark brand={camp.platform} size={15} tinted />
+                          <strong>{camp.title}</strong>
+                        </span>
                         <StatusBadge tone={campaignTone(camp.status)} label={camp.status} />
                       </div>
                       <p className={styles.notice}>{camp.body}</p>
                       <span className={styles.meta}>
-                        {camp.platform} · idem:{(camp.idempotency_key ?? '').slice(0, 12)}
+                        <span className={styles.platformBadge}>
+                          <BrandMark brand={camp.platform} size={13} tinted />
+                          <span>{camp.platform}</span>
+                        </span>
+                        {' · '}idem:{(camp.idempotency_key ?? '').slice(0, 12)}
                         {camp.scheduled_at ? ` · scheduled ${camp.scheduled_at}` : ''}
                         {camp.external_post_id ? ` · post ${camp.external_post_id}` : ''}
                       </span>
@@ -1225,9 +1233,12 @@ export default function SocialView(props: SocialViewProps = {}) {
                   {accounts.map((acc) => (
                     <li key={acc.id} className={styles.card}>
                       <div className={styles.cardHeader}>
-                        <strong>
-                          {acc.id} ({acc.platform})
-                        </strong>
+                        <span className={styles.brandTitle}>
+                          <BrandMark brand={acc.platform} size={15} tinted />
+                          <strong>
+                            {acc.id} ({acc.platform})
+                          </strong>
+                        </span>
                         <StatusBadge tone={acc.verified ? 'ok' : 'warn'} label={acc.identity_label} />
                       </div>
                       <span className={styles.meta}>
@@ -1333,9 +1344,12 @@ export default function SocialView(props: SocialViewProps = {}) {
               {adapters.map((adapter) => (
                 <li key={adapter.id} className={styles.card}>
                   <div className={styles.cardHeader}>
-                    <strong>
-                      {adapter.name} (Tier {adapter.tier})
-                    </strong>
+                    <span className={styles.brandTitle}>
+                      <BrandMark brand={adapter.id} size={15} tinted />
+                      <strong>
+                        {adapter.name} (Tier {adapter.tier})
+                      </strong>
+                    </span>
                     <StatusBadge
                       tone={adapter.available ? 'ok' : 'idle'}
                       label={adapter.available ? 'CLI/API Ready' : 'Draft-Only Fallback'}
@@ -1482,7 +1496,10 @@ export default function SocialView(props: SocialViewProps = {}) {
                     return (
                       <li key={camp.id} className={styles.card}>
                         <div className={styles.cardHeader}>
-                          <strong>{camp.title}</strong>
+                          <span className={styles.brandTitle}>
+                            <BrandMark brand={camp.platform || 'youtube'} size={15} tinted />
+                            <strong>{camp.title}</strong>
+                          </span>
                           <StatusBadge tone={campaignTone(camp.status)} label={camp.status} />
                         </div>
                         <KeyValue

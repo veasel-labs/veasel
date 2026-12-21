@@ -634,6 +634,9 @@
 }
 
 .speechHarness {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   color: var(--diorama-ink-muted);
   font-family: var(--font-mono, monospace);
   font-size: 0.63rem;

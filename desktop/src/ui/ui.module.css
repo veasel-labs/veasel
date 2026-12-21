@@ -856,6 +856,218 @@
   display: block;
 }
 
+/* ---------- Brand Mark (Offline Inline Brand Iconography) ---------- */
+
+.brandMark {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  align-self: center;
+  color: currentColor;
+}
+
+/* Dark theme defaults (Obsidian / Dusk, Signal Night, Grove, Ember) */
+.brandMark[data-tinted='true'][data-brand='claude'] {
+  color: #e28460;
+}
+
+.brandMark[data-tinted='true'][data-brand='openai'],
+.brandMark[data-tinted='true'][data-brand='cursor'],
+.brandMark[data-tinted='true'][data-brand='x'],
+.brandMark[data-tinted='true'][data-brand='github'] {
+  color: var(--text-primary);
+}
+
+.brandMark[data-tinted='true'][data-brand='meta'],
+.brandMark[data-tinted='true'][data-brand='linkedin'],
+.brandMark[data-tinted='true'][data-brand='kdenlive'] {
+  color: #60a5fa;
+}
+
+.brandMark[data-tinted='true'][data-brand='gemini'] {
+  color: #7dd3fc;
+}
+
+.brandMark[data-tinted='true'][data-brand='opencode'] {
+  color: #34d399;
+}
+
+.brandMark[data-tinted='true'][data-brand='copilot'] {
+  color: #93c5fd;
+}
+
+.brandMark[data-tinted='true'][data-brand='llama'] {
+  color: #c4b5fd;
+}
+
+.brandMark[data-tinted='true'][data-brand='veasel'] {
+  color: var(--accent-amber);
+}
+
+.brandMark[data-tinted='true'][data-brand='youtube'] {
+  color: #f87171;
+}
+
+.brandMark[data-tinted='true'][data-brand='discord'] {
+  color: #818cf8;
+}
+
+.brandMark[data-tinted='true'][data-brand='bluesky'] {
+  color: #38bdf8;
+}
+
+.brandMark[data-tinted='true'][data-brand='mastodon'] {
+  color: #a78bfa;
+}
+
+.brandMark[data-tinted='true'][data-brand='reddit'],
+.brandMark[data-tinted='true'][data-brand='blender'] {
+  color: #fb923c;
+}
+
+.brandMark[data-tinted='true'][data-brand='instagram'] {
+  color: #f472b6;
+}
+
+.brandMark[data-tinted='true'][data-brand='obs'] {
+  color: #94a3b8;
+}
+
+.brandMark[data-tinted='true'][data-brand='reaper'] {
+  color: #2dd4bf;
+}
+
+.brandMark[data-tinted='true'][data-brand='inkscape'] {
+  color: #a5b4fc;
+}
+
+.brandMark[data-tinted='true'][data-brand='gimp'] {
+  color: #fbbf24;
+}
+
+.brandMark[data-tinted='true'][data-brand='krita'] {
+  color: #e879f9;
+}
+
+.brandMark[data-tinted='true'][data-brand='ffmpeg'] {
+  color: #4ade80;
+}
+
+/* Light theme overrides (Daylight / Meadow, Signal Day, Iris) */
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='claude'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='claude'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='claude'] {
+  color: #c2410c;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='meta'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='meta'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='meta'],
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='kdenlive'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='kdenlive'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='kdenlive'] {
+  color: #1d4ed8;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='gemini'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='gemini'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='gemini'],
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='linkedin'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='linkedin'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='linkedin'] {
+  color: #0369a1;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='opencode'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='opencode'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='opencode'] {
+  color: #047857;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='copilot'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='copilot'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='copilot'] {
+  color: #2563eb;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='llama'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='llama'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='llama'],
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='mastodon'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='mastodon'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='mastodon'] {
+  color: #6d28d9;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='youtube'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='youtube'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='youtube'] {
+  color: #dc2626;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='discord'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='discord'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='discord'] {
+  color: #4f46e5;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='bluesky'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='bluesky'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='bluesky'] {
+  color: #0284c7;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='reddit'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='reddit'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='reddit'],
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='blender'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='blender'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='blender'] {
+  color: #c2410c;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='instagram'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='instagram'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='instagram'] {
+  color: #be185d;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='obs'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='obs'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='obs'] {
+  color: #334155;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='reaper'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='reaper'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='reaper'] {
+  color: #0f766e;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='inkscape'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='inkscape'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='inkscape'] {
+  color: #4338ca;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='gimp'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='gimp'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='gimp'] {
+  color: #a16207;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='krita'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='krita'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='krita'] {
+  color: #a21caf;
+}
+
+:global(:root[data-theme='meadow']) .brandMark[data-tinted='true'][data-brand='ffmpeg'],
+:global(:root[data-theme='hornero-signal-day']) .brandMark[data-tinted='true'][data-brand='ffmpeg'],
+:global(:root[data-theme='iris']) .brandMark[data-tinted='true'][data-brand='ffmpeg'] {
+  color: #15803d;
+}
+
 /* ---------- Visually hidden ---------- */
 
 .srOnly {

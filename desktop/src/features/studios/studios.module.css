@@ -65,6 +65,9 @@
 }
 
 .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   padding: 2px var(--space-1-5);

@@ -9,6 +9,7 @@ import { errorMessage, type StudioProfile, type StudioSetupResult, type StudioUn
 import { qk } from '../../lib/query/keys';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
+  BrandMark,
   Button,
   ButtonRow,
   ConfirmAction,
@@ -304,7 +305,8 @@ export default function StudiosView() {
                     ))}
                     {mcpRefs.map((mcp) => (
                       <span key={mcp} className={styles.chip}>
-                        mcp:{mcp}
+                        <BrandMark brand={mcp} size={14} tinted />
+                        <span>{mcp}</span>
                       </span>
                     ))}
                   </div>
@@ -437,19 +439,51 @@ export default function StudiosView() {
                   },
                   {
                     label: 'MCP refs',
-                    value: (Array.isArray(selectedStudio.mcp_refs) ? selectedStudio.mcp_refs : []).join(', ') || 'None',
+                    value:
+                      Array.isArray(selectedStudio.mcp_refs) && selectedStudio.mcp_refs.length > 0 ? (
+                        <span className={styles.chipRow}>
+                          {selectedStudio.mcp_refs.map((ref) => (
+                            <span key={ref} className={styles.chip}>
+                              <BrandMark brand={ref} size={14} tinted />
+                              <span>{ref}</span>
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        'None'
+                      ),
                   },
                   {
                     label: 'Required tools',
                     value:
-                      (Array.isArray(selectedStudio.required_bins) ? selectedStudio.required_bins : []).join(', ') ||
-                      'None',
+                      Array.isArray(selectedStudio.required_bins) && selectedStudio.required_bins.length > 0 ? (
+                        <span className={styles.chipRow}>
+                          {selectedStudio.required_bins.map((bin) => (
+                            <span key={bin} className={styles.chip}>
+                              <BrandMark brand={bin} size={14} tinted />
+                              <span>{bin}</span>
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        'None'
+                      ),
                   },
                   {
                     label: 'Optional tools',
                     value:
-                      (Array.isArray(selectedStudio.optional_bins) ? selectedStudio.optional_bins : []).join(', ') ||
-                      'None',
+                      Array.isArray(selectedStudio.optional_bins) && selectedStudio.optional_bins.length > 0 ? (
+                        <span className={styles.chipRow}>
+                          {selectedStudio.optional_bins.map((bin) => (
+                            <span key={bin} className={styles.chip}>
+                              <BrandMark brand={bin} size={14} tinted />
+                              <span>{bin}</span>
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        'None'
+                      ),
                   },
                 ]}
               />
@@ -578,6 +612,7 @@ export default function StudiosView() {
                     <li key={chk.id} className={styles.checkRow}>
                       <div className={styles.checkHeader}>
                         <div className={styles.checkMeta}>
+                          <BrandMark brand={chk.id} size={14} tinted />
                           <Mono>{chk.id}</Mono>
                           <span className={styles.chip}>{chk.category}</span>
                         </div>

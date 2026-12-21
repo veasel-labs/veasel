@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BrandMark,
   Button,
   ButtonRow,
   ConfirmAction,
@@ -405,7 +406,10 @@ export default function ProvidersView() {
                       data-auth={provider.auth_state}
                     >
                       <header className={styles.providerHeader}>
-                        <h3>{provider.name}</h3>
+                        <div className={styles.providerTitleRow}>
+                          <BrandMark brand={provider.id} size={18} tinted />
+                          <h3>{provider.name}</h3>
+                        </div>
                         <StatusBadge
                           tone={provider.installed ? 'ok' : 'idle'}
                           label={provider.installed ? 'Installed' : 'Missing'}

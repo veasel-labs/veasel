@@ -58,7 +58,10 @@ export default function StudiosView() {
 
   const studiosQuery = useStudios(workspace);
   const studios = useMemo(
-    () => (Array.isArray(studiosQuery.data?.studios) ? studiosQuery.data.studios : []),
+    () =>
+      (Array.isArray(studiosQuery.data?.studios) ? studiosQuery.data.studios : []).filter((s): s is StudioProfile =>
+        Boolean(s && typeof s === 'object' && typeof s.id === 'string'),
+      ),
     [studiosQuery.data],
   );
   const requestedId = params.get('studio');

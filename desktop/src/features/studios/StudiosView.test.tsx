@@ -288,4 +288,17 @@ describe('StudiosView', () => {
       mockState.packsOverride = null;
     }
   });
+
+  it('renders cleanly when /v1/studios contains a null entry', async () => {
+    mockState.listStudiosOverride = async () => ({
+      ok: true,
+      studios: [null as never],
+    });
+    try {
+      renderStudios();
+      expect(await screen.findByText('No studio profiles configured.')).toBeInTheDocument();
+    } finally {
+      mockState.listStudiosOverride = null;
+    }
+  });
 });

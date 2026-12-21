@@ -80,7 +80,9 @@ export default function ProvidersView() {
     retry: false,
   });
   const quotaByProvider = new Map<string, ProviderCliQuota>(
-    (Array.isArray(quotasQuery.data) ? quotasQuery.data : []).map((q) => [q.provider_id, q]),
+    (Array.isArray(quotasQuery.data) ? quotasQuery.data : [])
+      .filter((q): q is ProviderCliQuota => Boolean(q && typeof q === 'object' && typeof q.provider_id === 'string'))
+      .map((q) => [q.provider_id, q]),
   );
   const skills = useQuery({
     queryKey: ['veasel', 'skills', context.workspace],

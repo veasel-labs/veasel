@@ -811,24 +811,31 @@ export function DioramaInspector({
 
       {station.id === 'smithing-bench' ? (
         <section className={styles.inspectorSection} aria-label="Active git worktrees">
-          <h3 className={styles.inspectorSectionTitle}>
-            Active Worktrees (<span className={styles.tabular}>{snapshot.worktrees.length}</span>)
-          </h3>
-          {snapshot.worktrees.length > 0 ? (
-            <ul className={styles.lineageList}>
-              {snapshot.worktrees.slice(0, 5).map((wt) => (
-                <li key={wt.path} className={styles.lineageItem}>
-                  <span className={styles.lineageTag}>WT</span>
-                  <span className={styles.lineageText} title={wt.path}>
-                    {wt.branch || wt.path}
-                  </span>
-                  <span className={styles.lineageState}>{wt.sessionTitle}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className={styles.inspectorEmptyNote}>No isolated git worktrees detected for active sessions.</p>
-          )}
+          {(() => {
+            const worktrees = Array.isArray(snapshot.worktrees) ? snapshot.worktrees : [];
+            return (
+              <>
+                <h3 className={styles.inspectorSectionTitle}>
+                  Active Worktrees (<span className={styles.tabular}>{worktrees.length}</span>)
+                </h3>
+                {worktrees.length > 0 ? (
+                  <ul className={styles.lineageList}>
+                    {worktrees.slice(0, 5).map((wt) => (
+                      <li key={wt.path} className={styles.lineageItem}>
+                        <span className={styles.lineageTag}>WT</span>
+                        <span className={styles.lineageText} title={wt.path}>
+                          {wt.branch || wt.path}
+                        </span>
+                        <span className={styles.lineageState}>{wt.sessionTitle}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className={styles.inspectorEmptyNote}>No isolated git worktrees detected for active sessions.</p>
+                )}
+              </>
+            );
+          })()}
         </section>
       ) : null}
 

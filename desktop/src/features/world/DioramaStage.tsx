@@ -1385,7 +1385,7 @@ export function DioramaStage({
                   unit = 'queued';
                   tone = count > 0 ? 'working' : 'idle';
                 } else if (station.id === 'smithing-bench') {
-                  count = snapshot.worktrees.length;
+                  count = Array.isArray(snapshot.worktrees) ? snapshot.worktrees.length : 0;
                   unit = count === 1 ? 'worktree' : 'worktrees';
                   tone = count > 0 ? 'working' : 'idle';
                 } else {

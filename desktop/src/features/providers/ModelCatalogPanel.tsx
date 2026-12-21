@@ -65,15 +65,18 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
     [merged.providers, search, scope, configuredSet, data?.profiles],
   );
 
-  const selectedProvider = useMemo(
-    () =>
-      merged.providers.find((p) => p.id === selectedId) ??
+  const selectedProvider = useMemo(() => {
+    const safeProviders = merged.providers.filter((p): p is CatalogModelProvider =>
+      Boolean(p && typeof p === 'object' && typeof p.id === 'string'),
+    );
+    return (
+      safeProviders.find((p) => p.id === selectedId) ??
       filteredProviders[0] ??
-      merged.providers.find((p) => p.id === data?.active_provider) ??
-      merged.providers[0] ??
-      null,
-    [data?.active_provider, filteredProviders, merged.providers, selectedId],
-  );
+      safeProviders.find((p) => p.id === data?.active_provider) ??
+      safeProviders[0] ??
+      null
+    );
+  }, [data?.active_provider, filteredProviders, merged.providers, selectedId]);
 
   useEffect(() => {
     if (!data || !selectedProvider) return;

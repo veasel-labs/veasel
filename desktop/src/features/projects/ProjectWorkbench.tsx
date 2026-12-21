@@ -1630,8 +1630,13 @@ export default function ProjectWorkbench() {
                       </div>
                       <div className={styles.badgeRow}>
                         <span className={styles.chip}>{item.classification}</span>
-                        <span className={styles.chip}>conf:{item.confidence.toFixed(2)}</span>
-                        <span className={styles.chip}>duplicates:{item.duplicate_count}</span>
+                        <span className={styles.chip}>
+                          conf:
+                          {typeof item.confidence === 'number' && Number.isFinite(item.confidence)
+                            ? item.confidence.toFixed(2)
+                            : '0.00'}
+                        </span>
+                        <span className={styles.chip}>duplicates:{item.duplicate_count ?? 0}</span>
                         {item.follow_up_draft_id ? (
                           <span className={styles.chip}>follow_up_draft_id:{item.follow_up_draft_id}</span>
                         ) : null}

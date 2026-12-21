@@ -704,4 +704,37 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
     await user.click(within(catalogPanel).getByRole('button', { name: 'Fetch models' }));
     expect(await within(catalogPanel).findByText(/No models returned by endpoint/i)).toBeInTheDocument();
   });
+
+  it('renders cleanly when /v1/providers/cli/quotas or /v1/config/model providers contain null entries', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/providers/cli')) {
+          return new Response(
+            JSON.stringify([{ id: 'claude-code', name: 'Claude Code', installed: true, auth_state: 'verified' }]),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/providers/cli/quotas')) {
+          return new Response(JSON.stringify([null]), { status: 200 });
+        }
+        if (url.endsWith('/v1/config/model')) {
+          return new Response(JSON.stringify({ providers: [null] }), { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const headings = await screen.findAllByRole('heading', { level: 3, name: 'Claude Code' });
+    expect(headings.length).toBeGreaterThanOrEqual(1);
+  });
 });

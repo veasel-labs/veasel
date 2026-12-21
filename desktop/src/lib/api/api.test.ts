@@ -645,4 +645,12 @@ describe('ApiClient', () => {
       status: 200,
     });
   });
+
+  it('guards non-array cliProviders payloads (HTTP 204 or object) in ApiClient.providers()', async () => {
+    const res204 = await client(null, 204).providers();
+    expect(res204).toEqual({ ok: true, providers: [] });
+
+    const resObj = await client({}, 200).providers();
+    expect(resObj).toEqual({ ok: true, providers: [] });
+  });
 });

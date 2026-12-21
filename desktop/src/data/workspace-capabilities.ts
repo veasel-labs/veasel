@@ -432,7 +432,7 @@ export async function setMcpServerEnabled(
     const detail = body && typeof body.error === 'string' ? body.error : `HTTP ${response.status}`;
     throw new Error(`MCP setting was not changed: ${detail}`);
   }
-  return body as ConfiguredMcpServer;
+  return (asCapabilityRecord(body) ?? {}) as unknown as ConfiguredMcpServer;
 }
 
 export function authStatusLabel(state: CliProviderStatus['auth_state']): string {
@@ -657,7 +657,12 @@ export function prioritizeModelProviders(
   activeProvider: string,
   configuredProviders: ReadonlySet<string>,
 ): CatalogModelProvider[] {
-  return [...providers].sort((left, right) => {
+  const safeProviders = Array.isArray(providers)
+    ? providers.filter((provider): provider is CatalogModelProvider =>
+        Boolean(provider && typeof provider === 'object' && typeof provider.id === 'string'),
+      )
+    : [];
+  return [...safeProviders].sort((left, right) => {
     const priority = (provider: CatalogModelProvider) =>
       provider.id === activeProvider ? 0 : configuredProviders.has(provider.id) ? 1 : 2;
     return priority(left) - priority(right);
@@ -670,13 +675,20 @@ export function mergeProvidersWithLocalCli(
   activeProvider = '',
   configuredProviders: readonly string[] = [],
 ): { providers: CatalogModelProvider[]; configuredProviders: string[] } {
-  const installedCli = Array.isArray(cliProviders)
-    ? cliProviders.filter((item) => Boolean(item && item.installed))
+  const safeProviders = Array.isArray(providers)
+    ? providers.filter((item): item is CatalogModelProvider =>
+        Boolean(item && typeof item === 'object' && typeof item.id === 'string'),
+      )
     : [];
-  const configured = new Set(configuredProviders);
+  const installedCli = Array.isArray(cliProviders)
+    ? cliProviders.filter((item): item is ModelSettingsCliStatus =>
+        Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.installed),
+      )
+    : [];
+  const configured = new Set(Array.isArray(configuredProviders) ? configuredProviders : []);
   if (installedCli.length === 0) {
     return {
-      providers: prioritizeModelProviders(providers, activeProvider, configured),
+      providers: prioritizeModelProviders(safeProviders, activeProvider, configured),
       configuredProviders: [...configured],
     };
   }
@@ -685,7 +697,7 @@ export function mergeProvidersWithLocalCli(
     if (isReadyLocalCli(cli)) configured.add(cli.id);
   }
   const cliEntries = installedCli.map(cliProviderToModelProvider);
-  const apiEntries = providers.filter((item) => !installedCliIds.has(item.id));
+  const apiEntries = safeProviders.filter((item) => !installedCliIds.has(item.id));
   return {
     providers: prioritizeModelProviders([...cliEntries, ...apiEntries], activeProvider, configured),
     configuredProviders: [...configured],
@@ -780,6 +792,7 @@ export function filterModelProviders(
   const needle = query.trim().toLocaleLowerCase();
   const terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
   return providers.filter((provider) => {
+    if (!provider || typeof provider !== 'object' || typeof provider.id !== 'string') return false;
     const inScope =
       scope === 'all' ||
       (scope === 'configured' && configuredProviders.has(provider.id)) ||

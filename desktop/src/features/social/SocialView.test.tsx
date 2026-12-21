@@ -51,6 +51,7 @@ const socialState = vi.hoisted(() => ({
   })),
   approveSocialCampaign: vi.fn(async () => ({ ok: true, campaign: { id: 'camp_1', status: 'approved' } })),
   partialMode: false,
+  partialNestedMode: false,
 }));
 
 vi.mock('../../data/studios', () => ({
@@ -66,30 +67,32 @@ vi.mock('../../data/backend', () => ({
       listSocialAdapters: async () =>
         socialState.partialMode
           ? ({} as never)
-          : {
-              ok: true,
-              adapters: [
-                {
-                  id: 'x',
-                  name: 'X (Twitter)',
-                  tier: 1,
-                  available: true,
-                  notes: 'Draft-only safe without API credits',
-                  capabilities: {
-                    read_timeline: true,
-                    read_metrics: true,
-                    publish_text: true,
-                    publish_media: true,
-                    publish_thread: true,
-                    schedule_native: false,
-                    delete_post: true,
-                    auth_mode: 'oauth2-pkce-or-draft-only',
-                    cost_model: 'pay-per-use',
-                    draft_only_fallback: true,
+          : socialState.partialNestedMode
+            ? ({ ok: true, adapters: [{ id: 'x', name: 'X', tier: 1, available: true, notes: '' }] } as never)
+            : {
+                ok: true,
+                adapters: [
+                  {
+                    id: 'x',
+                    name: 'X (Twitter)',
+                    tier: 1,
+                    available: true,
+                    notes: 'Draft-only safe without API credits',
+                    capabilities: {
+                      read_timeline: true,
+                      read_metrics: true,
+                      publish_text: true,
+                      publish_media: true,
+                      publish_thread: true,
+                      schedule_native: false,
+                      delete_post: true,
+                      auth_mode: 'oauth2-pkce-or-draft-only',
+                      cost_model: 'pay-per-use',
+                      draft_only_fallback: true,
+                    },
                   },
-                },
-              ],
-            },
+                ],
+              },
       listSocialAccounts: async () =>
         socialState.partialMode
           ? ({} as never)
@@ -132,56 +135,84 @@ vi.mock('../../data/backend', () => ({
       listIntents: async () =>
         socialState.partialMode
           ? ({} as never)
-          : {
-              ok: true,
-              intents: [
-                {
-                  id: 'int_1',
-                  title: 'Weekly HorneroOS Dispatch',
-                  kind: 'campaign',
-                  scope: 'social',
-                  priority: 1,
-                  status: 'active',
-                  natural_language_spec: 'Post concise changelog updates',
-                  constraints: {
-                    public_source_allowlist: ['HorneroOS'],
-                    auto_reply_enabled: false,
-                    review_required: true,
-                    max_budget_usd: 2,
-                    max_daily_posts: 2,
-                    channel_exclusions: [],
+          : socialState.partialNestedMode
+            ? ({
+                ok: true,
+                intents: [
+                  {
+                    id: 'int_nested',
+                    title: 'Intent without constraints',
+                    kind: 'campaign',
+                    scope: 'global',
+                    priority: 50,
+                    status: 'active',
                   },
-                  revisions: [],
-                },
-              ],
-            },
+                ],
+              } as never)
+            : {
+                ok: true,
+                intents: [
+                  {
+                    id: 'int_1',
+                    title: 'Weekly HorneroOS Dispatch',
+                    kind: 'campaign',
+                    scope: 'social',
+                    priority: 1,
+                    status: 'active',
+                    natural_language_spec: 'Post concise changelog updates',
+                    constraints: {
+                      public_source_allowlist: ['HorneroOS'],
+                      auto_reply_enabled: false,
+                      review_required: true,
+                      max_budget_usd: 2,
+                      max_daily_posts: 2,
+                      channel_exclusions: [],
+                    },
+                    revisions: [],
+                  },
+                ],
+              },
       listSocialCampaigns: async () =>
         socialState.partialMode
           ? ({
               ok: true,
               campaigns: [{ id: 'camp_partial', title: 'Partial Camp', body: 'Body', status: 'draft' }],
             } as never)
-          : {
-              ok: true,
-              campaigns: [
-                {
-                  id: 'camp_1',
-                  platform: 'x',
-                  account_id: 'x_unverified',
-                  brand_id: 'ulises',
-                  title: 'HorneroOS 0.9',
-                  body: 'Released deterministic scheduler.',
-                  media_paths: [],
-                  content_hash: 'hash1',
-                  idempotency_key: 'idem1234567890',
-                  status: 'review_pending',
-                  lint_warnings: [],
-                  cost_estimate_usd: 0,
-                  created_at: '',
-                  updated_at: '',
-                },
-              ],
-            },
+          : socialState.partialNestedMode
+            ? ({
+                ok: true,
+                campaigns: [
+                  {
+                    id: 'camp_yt_null',
+                    platform: 'youtube',
+                    title: 'YT Null Checkpoints',
+                    body: 'Body',
+                    status: 'draft',
+                    checkpoints_json: 'null',
+                  },
+                ],
+              } as never)
+            : {
+                ok: true,
+                campaigns: [
+                  {
+                    id: 'camp_1',
+                    platform: 'x',
+                    account_id: 'x_unverified',
+                    brand_id: 'ulises',
+                    title: 'HorneroOS 0.9',
+                    body: 'Released deterministic scheduler.',
+                    media_paths: [],
+                    content_hash: 'hash1',
+                    idempotency_key: 'idem1234567890',
+                    status: 'review_pending',
+                    lint_warnings: [],
+                    cost_estimate_usd: 0,
+                    created_at: '',
+                    updated_at: '',
+                  },
+                ],
+              },
       listSocialMetrics: async () => (socialState.partialMode ? ({} as never) : { ok: true, metrics: [] }),
       listSocialExperiments: async () => (socialState.partialMode ? ({} as never) : { ok: true, experiments: [] }),
       estimateSocialCost: socialState.estimateSocialCost,
@@ -313,6 +344,26 @@ describe('SocialView', () => {
       expect(await screen.findByText('A/B Experiments')).toBeInTheDocument();
     } finally {
       socialState.partialMode = false;
+    }
+  });
+
+  it('renders cleanly when intents omit constraints, adapters omit capabilities, and youtube checkpoints_json is "null"', async () => {
+    const user = userEvent.setup();
+    socialState.partialNestedMode = true;
+    try {
+      renderSocial();
+      expect(await screen.findByText('YT Null Checkpoints')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'Persistent Intent Stack' }));
+      expect(await screen.findByText('Intent without constraints')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'X Wizard, Cost & Adapters' }));
+      expect(await screen.findByText(/X \(Tier 1\)/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'YouTube Tier-1 & Quota' }));
+      expect(await screen.findByText('YT Null Checkpoints')).toBeInTheDocument();
+    } finally {
+      socialState.partialNestedMode = false;
     }
   });
 });

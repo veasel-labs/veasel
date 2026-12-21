@@ -135,7 +135,11 @@ function parseDirectProviders(raw: unknown): DirectProviderModelStatus[] {
   const defaultProvider = typeof obj.default_provider === 'string' ? obj.default_provider : '';
   const providers = asArray<Record<string, unknown>>(obj.providers ?? raw, 'providers');
   return providers
-    .filter((entry) => typeof entry.id === 'string' || typeof entry.provider === 'string')
+    .filter((entry): entry is Record<string, unknown> =>
+      Boolean(
+        entry && typeof entry === 'object' && (typeof entry.id === 'string' || typeof entry.provider === 'string'),
+      ),
+    )
     .map((entry) => {
       const provider = String(entry.id ?? entry.provider ?? '');
       const model = String(entry.default_model ?? entry.model ?? '');
@@ -170,7 +174,9 @@ export async function fetchMissionControlSnapshot(
       }
     : { online: false, version: '', status: 'offline' };
 
-  const rawGoals = asArray<Record<string, unknown>>(goalsRaw, 'goals');
+  const rawGoals = asArray<Record<string, unknown>>(goalsRaw, 'goals').filter((g): g is Record<string, unknown> =>
+    Boolean(g && typeof g === 'object'),
+  );
   const goals: GoalSummary[] = await Promise.all(
     rawGoals.slice(0, 12).map(async (g) => {
       const id = String(g.id ?? '');
@@ -182,7 +188,9 @@ export async function fetchMissionControlSnapshot(
           {},
           fetcher,
         ).catch(() => null);
-        const tasks = Array.isArray(tasksProj?.tasks) ? tasksProj.tasks : [];
+        const tasks = Array.isArray(tasksProj?.tasks)
+          ? tasksProj.tasks.filter((t): t is { status?: string } => Boolean(t && typeof t === 'object'))
+          : [];
         taskCount = tasks.length;
         completedTaskCount = tasks.filter(
           (t) => t.status === 'completed' || t.status === 'accepted' || t.status === 'passed',
@@ -211,6 +219,7 @@ export async function fetchMissionControlSnapshot(
   const threadTitleById = new Map(threads.map((t) => [t.id, t.title || t.cwd || t.id]));
   const attentionItems = Array.isArray(attentionRaw?.items) ? attentionRaw.items : [];
   for (const item of attentionItems) {
+    if (!item || typeof item !== 'object') continue;
     approvals.push({
       id: item.item_id || item.id,
       attentionId: item.id,
@@ -257,6 +266,7 @@ export async function fetchMissionControlSnapshot(
         status?: string;
         created_at?: string;
       }>(cliApprovalsRaw)) {
+        if (!cliApp || typeof cliApp !== 'object') continue;
         if (cliApp.status !== 'pending') continue;
         if (approvals.some((a) => a.id === cliApp.id && a.sessionId === thread.id)) continue;
         approvals.push({
@@ -296,6 +306,7 @@ export async function fetchMissionControlSnapshot(
 
       if (worktreesRaw && Array.isArray(worktreesRaw.worktrees)) {
         for (const wt of worktreesRaw.worktrees) {
+          if (!wt || typeof wt !== 'object') continue;
           worktrees.push({
             ...wt,
             sessionId: thread.id,
@@ -308,7 +319,9 @@ export async function fetchMissionControlSnapshot(
 
   // Deduplicate worktrees by canonical path.
   const uniqueWorktrees = Array.from(new Map(worktrees.map((wt) => [wt.path, wt])).values());
-  const cliProviders = asArray<CliProviderStatus>(cliProvidersRaw, 'providers');
+  const cliProviders = asArray<CliProviderStatus>(cliProvidersRaw, 'providers').filter(
+    (entry): entry is CliProviderStatus => Boolean(entry && typeof entry === 'object' && typeof entry.id === 'string'),
+  );
 
   return {
     fetchedAt: new Date().toISOString(),

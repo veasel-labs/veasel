@@ -1035,8 +1035,9 @@ export default function SocialView(props: SocialViewProps = {}) {
                       />
                     </div>
                     <span className={styles.meta}>
-                      {intent.kind} · {intent.scope} · auto_reply:{String(intent.constraints.auto_reply_enabled)} ·
-                      review:{String(intent.constraints.review_required)}
+                      {intent.kind} · {intent.scope} · auto_reply:
+                      {String(Boolean(intent.constraints?.auto_reply_enabled))} · review:
+                      {String(Boolean(intent.constraints?.review_required))}
                     </span>
                     <ButtonRow>
                       <Button
@@ -1342,9 +1343,9 @@ export default function SocialView(props: SocialViewProps = {}) {
                   </div>
                   <p className={styles.notice}>{adapter.notes}</p>
                   <div className={styles.chipRow}>
-                    <span className={styles.chip}>auth:{adapter.capabilities.auth_mode}</span>
-                    <span className={styles.chip}>cost:{adapter.capabilities.cost_model}</span>
-                    {adapter.capabilities.draft_only_fallback ? (
+                    <span className={styles.chip}>auth:{adapter.capabilities?.auth_mode || 'unknown'}</span>
+                    <span className={styles.chip}>cost:{adapter.capabilities?.cost_model || 'unknown'}</span>
+                    {adapter.capabilities?.draft_only_fallback ? (
                       <span className={styles.chip}>draft_only_fallback</span>
                     ) : null}
                   </div>
@@ -1469,7 +1470,11 @@ export default function SocialView(props: SocialViewProps = {}) {
                     let cp: Partial<YouTubeUploadCheckpoints> = {};
                     if (camp.checkpoints_json) {
                       try {
-                        cp = JSON.parse(camp.checkpoints_json) as Partial<YouTubeUploadCheckpoints>;
+                        const parsed = JSON.parse(camp.checkpoints_json) as unknown;
+                        cp =
+                          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                            ? (parsed as Partial<YouTubeUploadCheckpoints>)
+                            : {};
                       } catch {
                         cp = {};
                       }

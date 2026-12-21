@@ -1256,7 +1256,9 @@ export function createVeaselFocusBridge(options: {
               interrupt: true,
               resume: status.session_resume_verified,
               modelSwitch: false,
-              permissionModes: PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode)),
+              permissionModes: Array.isArray(status.permission_modes)
+                ? PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode))
+                : [],
             },
             category: 'cli',
             checkedAt,

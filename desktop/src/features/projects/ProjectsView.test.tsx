@@ -222,4 +222,43 @@ describe('Projects Hub & Project Workbench (M8)', () => {
       projectMocks.partialMode = false;
     }
   });
+
+  it('renders Feedback & Growth tab cleanly when a feedback item omits confidence', async () => {
+    const user = userEvent.setup();
+    const prevFeedback = projectMocks.feedback;
+    projectMocks.feedback = [
+      {
+        id: 'fb_partial',
+        project_id: 'hornero-trailer',
+        source: 'youtube_comment',
+        author: '@viewer',
+        raw_summary: 'Missing confidence',
+        sanitized_payload: 'Missing confidence',
+        classification: 'bug',
+        status: 'pending_review',
+        duplicate_count: 1,
+      } as never,
+    ];
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <ReceiptsProvider>
+            <MemoryRouter initialEntries={['/projects/hornero-trailer?workspace=%2Fws']}>
+              <Routes>
+                <Route path="/projects/:id" element={<ProjectWorkbench />} />
+              </Routes>
+            </MemoryRouter>
+          </ReceiptsProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'HorneroOS Launch Film' })).toBeInTheDocument();
+      await user.click(screen.getByRole('tab', { name: /Feedback & Growth/i }));
+      expect(await screen.findByText('Missing confidence')).toBeInTheDocument();
+    } finally {
+      projectMocks.feedback = prevFeedback;
+    }
+  });
 });

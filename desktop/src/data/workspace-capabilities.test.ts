@@ -5,6 +5,7 @@ import {
   fetchMcpCatalog,
   fetchSkillsCatalog,
   mcpPath,
+  mergeProvidersWithLocalCli,
   providerAuthTone,
   setMcpServerEnabled,
   skillsPath,
@@ -86,5 +87,43 @@ describe('workspace capability routes', () => {
     expect(skills.skills[0]?.allowed_tools).toEqual([]);
     const mcp = await fetchMcpCatalog('/ws', partialFetcher);
     expect(mcp.servers).toEqual([]);
+  });
+
+  it('guards non-JSON 200 responses in setMcpServerEnabled and null provider entries in mergeProvidersWithLocalCli', async () => {
+    vi.stubGlobal('window', { atk: { backendUrl: 'http://127.0.0.1:4097' } });
+    try {
+      const server: ConfiguredMcpServer = { name: 'kdenlive-mcp', scope: 'user', enabled: true, transport: 'stdio' };
+      const htmlFetcher = vi.fn(
+        async () => new Response('<html>splash</html>', { status: 200 }),
+      ) as unknown as typeof fetch;
+      const res = await setMcpServerEnabled(server, '', false, htmlFetcher);
+      expect(res).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(() =>
+      mergeProvidersWithLocalCli(
+        [null as never],
+        [
+          {
+            id: 'claude',
+            name: 'Claude',
+            exec: 'claude',
+            protocol: 'stream-json',
+            installed: true,
+            version: '1.0',
+            auth_probe_present: true,
+            auth_state: 'verified',
+            auth_method: '',
+            account_mode: '',
+            auth_error: '',
+            permission_modes: [],
+            session_resume_verified: true,
+            usage_reporting: '',
+          },
+        ],
+      ),
+    ).not.toThrow();
   });
 });

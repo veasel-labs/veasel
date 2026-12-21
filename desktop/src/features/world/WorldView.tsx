@@ -423,8 +423,9 @@ export default function WorldView() {
       seen.add(ps.person_id);
     }
     for (const entry of Array.isArray(snapshot.teamwork) ? snapshot.teamwork : []) {
-      for (const member of Array.isArray(entry.snapshot?.members) ? entry.snapshot.members : []) {
-        const st = member.status.toLowerCase();
+      for (const member of Array.isArray(entry?.snapshot?.members) ? entry.snapshot.members : []) {
+        if (!member || typeof member !== 'object') continue;
+        const st = typeof member.status === 'string' ? member.status.toLowerCase() : '';
         if (st !== 'running' && st !== 'working' && st !== 'active' && st !== 'in_progress') continue;
         if (seen.has(member.id)) continue;
         const person = member.person_id ? peopleById.get(member.person_id) : undefined;
@@ -441,7 +442,7 @@ export default function WorldView() {
           workstationId: resolveCreativeWorkstationId(member.role || member.name || member.id),
           portrait: hero.portrait,
           accent: person?.avatar?.accent || hero.accent,
-          projectRef: entry.snapshot.run.goal || undefined,
+          projectRef: entry.snapshot?.run?.goal || undefined,
           threadId: entry.sessionId,
           persistent: Boolean(member.person_id && member.ephemeral === false),
           personId: member.person_id || undefined,
@@ -456,20 +457,28 @@ export default function WorldView() {
   // Idle bound People rendered strictly as Standby NPCs (never fabricated as Running/Working)
   const standbyNpcs = useMemo<StandbyNpcSeat[]>(() => {
     const activePersonIds = new Set(
-      studioPresence.personSessions
-        .filter((ps) => ps.status === 'running' || ps.status === 'launching')
+      (Array.isArray(studioPresence.personSessions) ? studioPresence.personSessions : [])
+        .filter((ps) => ps && (ps.status === 'running' || ps.status === 'launching'))
         .map((ps) => ps.person_id),
     );
     for (const entry of Array.isArray(snapshot.teamwork) ? snapshot.teamwork : []) {
-      for (const member of Array.isArray(entry.snapshot?.members) ? entry.snapshot.members : []) {
-        const st = member.status.toLowerCase();
+      for (const member of Array.isArray(entry?.snapshot?.members) ? entry.snapshot.members : []) {
+        if (!member || typeof member !== 'object') continue;
+        const st = typeof member.status === 'string' ? member.status.toLowerCase() : '';
         if (st !== 'running' && st !== 'working' && st !== 'active' && st !== 'in_progress') continue;
         if (member.person_id) activePersonIds.add(member.person_id);
       }
     }
-    const projectById = new Map(studioPresence.projects.map((p) => [p.id || p.name, p]));
-    return studioPresence.people
-      .filter((person) => !person.archived && !activePersonIds.has(person.id))
+    const projectById = new Map(
+      (Array.isArray(studioPresence.projects) ? studioPresence.projects : [])
+        .filter((p) => Boolean(p && typeof p === 'object'))
+        .map((p) => [p.id || p.name, p]),
+    );
+    return (Array.isArray(studioPresence.people) ? studioPresence.people : [])
+      .filter(
+        (person) =>
+          Boolean(person && typeof person === 'object') && !person.archived && !activePersonIds.has(person.id),
+      )
       .map((person) => {
         const scenes = new Set<DioramaSceneId>(resolvePersonStudioScenes(person.studio_bindings, person.role));
         for (const pid of Array.isArray(person.project_bindings) ? person.project_bindings : []) {

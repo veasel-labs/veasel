@@ -1895,4 +1895,35 @@ describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
     expect(agents?.agents).toHaveLength(1);
     expect(agents?.agents[0]?.scope).toEqual({ scope: 'global' });
   });
+
+  it('normalizes null or missing permission_modes in FocusBridge.providers()', async () => {
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string) => {
+        if (input.endsWith('/v1/providers/cli')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                id: 'claude-code',
+                name: 'Claude Code',
+                exec: 'claude',
+                protocol: 'stream-json',
+                installed: true,
+                auth_state: 'verified',
+                permission_modes: null,
+              },
+            ],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      }) as FetchLike,
+    });
+
+    const providers = await bridge.providers();
+    const claude = providers.find((item) => item.id === 'claude');
+    expect(claude).toBeDefined();
+    expect(claude?.capabilities.permissionModes).toEqual([]);
+  });
 });

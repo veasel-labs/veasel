@@ -1460,20 +1460,24 @@ export class ApiClient {
     ]);
     const list: ProvidersResponse['providers'] = [];
     const seen = new Set<string>();
-    for (const item of cli) {
+    for (const item of Array.isArray(cli) ? cli : []) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
       seen.add(item.id);
       const launchable = item.id === 'cursor-agent' ? item.launchable === true : item.launchable !== false;
       list.push({
         id: item.id,
-        available: item.installed && launchable,
+        available: Boolean(item.installed) && launchable,
         bin: item.exec || undefined,
         display_name: item.name,
       });
     }
-    if (modelSettings) {
-      const configured = new Set(modelSettings.configured_providers ?? []);
+    if (modelSettings && typeof modelSettings === 'object') {
+      const configured = new Set(
+        Array.isArray(modelSettings.configured_providers) ? modelSettings.configured_providers : [],
+      );
       if (modelSettings.active_provider) configured.add(modelSettings.active_provider);
-      for (const preset of modelSettings.providers ?? []) {
+      for (const preset of Array.isArray(modelSettings.providers) ? modelSettings.providers : []) {
+        if (!preset || typeof preset !== 'object' || typeof preset.id !== 'string') continue;
         if (seen.has(preset.id)) continue;
         seen.add(preset.id);
         list.push({

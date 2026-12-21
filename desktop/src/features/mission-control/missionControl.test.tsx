@@ -1103,4 +1103,23 @@ describe('Mission Control 2.0: Ops Board, Autopilots & Governance', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('ignores null provider entries returned by /v1/config/models in fetchMissionControlSnapshot', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/config/models')) {
+          return new Response(JSON.stringify({ providers: [null] }), { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+    try {
+      const snap = await fetchMissionControlSnapshot([]);
+      expect(snap.directProviders).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

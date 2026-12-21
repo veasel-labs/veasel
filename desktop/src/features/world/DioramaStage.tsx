@@ -10,6 +10,7 @@ import {
   type WheelEvent,
 } from 'react';
 import { Link } from 'react-router';
+import { BrandMark } from '../../ui';
 import { readSurfaceTokens } from '../../design/surfaceTheme';
 import { useAppearance } from '../../design/theme';
 import {
@@ -1029,7 +1030,10 @@ export function DioramaStage({
         <span className={styles.speechBubble} data-tone={tone}>
           <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
           <span className={styles.speechText}>{phrase}</span>
-          <span className={styles.speechHarness}>{harnessLabel}</span>
+          <span className={styles.speechHarness}>
+            <BrandMark brand={agent.thread.provider} size={11} />
+            <span>{harnessLabel}</span>
+          </span>
         </span>
         <WorldNpcCharacter
           appearance={appearance}
@@ -1092,7 +1096,10 @@ export function DioramaStage({
         <span className={styles.speechBubble} data-tone="idle">
           <span className={styles.speechDot} data-tone="idle" aria-hidden="true" />
           <span className={styles.speechText}>Standby · Idle</span>
-          <span className={styles.speechHarness}>{harnessLabel}</span>
+          <span className={styles.speechHarness}>
+            <BrandMark brand={npc.provider || npc.harness} size={11} />
+            <span>{harnessLabel}</span>
+          </span>
         </span>
         <WorldNpcCharacter
           appearance={npc.appearance}
@@ -1254,8 +1261,11 @@ export function DioramaStage({
                         {seat.status} · {motion?.stationLabel ?? 'Creative Atelier'}
                       </span>
                       <span className={styles.speechHarness}>
-                        {seat.persistent ? 'Persistent' : 'Ephemeral'}
-                        {seat.runner ? ` · ${seat.runner}` : ''}
+                        <BrandMark brand={seat.runner} size={11} />
+                        <span>
+                          {seat.persistent ? 'Persistent' : 'Ephemeral'}
+                          {seat.runner ? ` · ${seat.runner}` : ''}
+                        </span>
                       </span>
                     </span>
                     <WorldNpcCharacter
@@ -1516,8 +1526,11 @@ export function DioramaStage({
                           {seat.status} · {motion?.stationLabel ?? ws.label}
                         </span>
                         <span className={styles.speechHarness}>
-                          {seat.persistent ? 'Persistent' : 'Ephemeral'}
-                          {seat.runner ? ` · ${seat.runner}` : ''}
+                          <BrandMark brand={seat.runner} size={11} />
+                          <span>
+                            {seat.persistent ? 'Persistent' : 'Ephemeral'}
+                            {seat.runner ? ` · ${seat.runner}` : ''}
+                          </span>
                         </span>
                       </span>
                       <WorldNpcCharacter

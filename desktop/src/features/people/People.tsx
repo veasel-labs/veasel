@@ -25,6 +25,7 @@ import { qk } from '../../lib/query/keys';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
+  BrandMark,
   Button,
   ButtonRow,
   ConfirmAction,
@@ -1239,7 +1240,20 @@ export default function People() {
                         </span>
                         <span className={styles.cardText}>
                           <strong>{person.name}</strong>
-                          <small>{person.role}</small>
+                          <small className={styles.cardMetaRow}>
+                            <span>{person.role}</span>
+                            {person.harness || person.preferred_provider || person.preferred_model ? (
+                              <span className={styles.harnessBadge}>
+                                <BrandMark brand={person.harness || person.preferred_provider} size={14} tinted />
+                                <span>
+                                  {person.preferred_model ||
+                                    (person.preferred_provider && person.preferred_provider !== person.harness
+                                      ? person.preferred_provider
+                                      : person.harness)}
+                                </span>
+                              </span>
+                            ) : null}
+                          </small>
                         </span>
                         <StatusBadge
                           tone={isActive ? 'ok' : person.archived ? 'idle' : 'idle'}
@@ -1320,10 +1334,13 @@ export default function People() {
                               }
                               label={personSessionStatusLabel(session.status)}
                             />
-                            <small>
-                              {session.provider || 'default'}
-                              {session.model ? ` · ${session.model}` : ''}
-                              {session.session_id ? ` · Focus ${session.session_id}` : ''}
+                            <small className={styles.inlineBrandRow}>
+                              <BrandMark brand={session.provider} size={14} tinted />
+                              <span>
+                                {session.provider || 'default'}
+                                {session.model ? ` · ${session.model}` : ''}
+                                {session.session_id ? ` · Focus ${session.session_id}` : ''}
+                              </span>
                             </small>
                             {isLivePersonSessionStatus(session.status) ? (
                               <ButtonRow>
@@ -1373,9 +1390,14 @@ export default function People() {
                     <dt>Definition</dt>
                     <dd>{selected.definition_id || 'Choose when starting'}</dd>
                     <dt>Harness</dt>
-                    <dd>
-                      {selected.harness || 'veasel'}
-                      {selected.harness === 'custom' && selected.custom_command ? ` · ${selected.custom_command}` : ''}
+                    <dd className={styles.inlineBrandRow}>
+                      <BrandMark brand={selected.harness || selected.preferred_provider || 'veasel'} size={14} tinted />
+                      <span>
+                        {selected.harness || 'veasel'}
+                        {selected.harness === 'custom' && selected.custom_command
+                          ? ` · ${selected.custom_command}`
+                          : ''}
+                      </span>
                     </dd>
                     {selected.cli_flags?.length ? (
                       <>
@@ -1384,7 +1406,18 @@ export default function People() {
                       </>
                     ) : null}
                     <dt>Runner</dt>
-                    <dd>{selectedBackendActiveSession?.provider || selected.preferred_provider || 'Default runner'}</dd>
+                    <dd className={styles.inlineBrandRow}>
+                      <BrandMark
+                        brand={
+                          selectedBackendActiveSession?.provider || selected.preferred_provider || selected.harness
+                        }
+                        size={14}
+                        tinted
+                      />
+                      <span>
+                        {selectedBackendActiveSession?.provider || selected.preferred_provider || 'Default runner'}
+                      </span>
+                    </dd>
                     <dt>Model</dt>
                     <dd>{selectedBackendActiveSession?.model || selected.preferred_model || 'Runner default'}</dd>
                     <dt>Permission mode</dt>

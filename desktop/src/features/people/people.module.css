@@ -65,6 +65,29 @@
 .cardText small {
   color: var(--text-muted);
 }
+.cardMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.harnessBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+}
+.inlineBrandRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .profile {
   display: grid;
   gap: var(--space-4);

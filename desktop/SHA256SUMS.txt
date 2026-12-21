@@ -1,4 +1,4 @@
-26abccca6779136f129e7f363e7da0b97c91b1da3a2f0db91008c8bef2b294d4  ./build/icon.png
+f482aa75e2016973cc5da804669c4c7897af13e354dbae6f6d13cc9c71b3263c  ./build/icon.png
 70428aa7ffbb12d1f7edcd90daef274e9eba64c76ad0200485188d971c684192  ./e2e/electron/capture.spec.ts
 bf1efe46576000e2fb377ccb1441b2de0dceed5a2b3c86d0e5518c47bfa9805c  ./e2e/electron/desktop.spec.ts
 35477cfbd5398707ee527eebb2c6e70730b369d91ae8d47c399efb3a79335f27  ./e2e/electron/fixtures.ts

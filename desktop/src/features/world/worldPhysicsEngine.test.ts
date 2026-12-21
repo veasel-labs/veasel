@@ -213,4 +213,38 @@ describe('worldPhysicsEngine', () => {
     expect(world.particles.length).toBe(0);
     expect(world.ripples.length).toBe(0);
   });
+
+  it('caps active ambient chatter bubbles to at most 1 across the map and separates 15 NPCs', () => {
+    const actors: PhysicsActorInput[] = Array.from({ length: 15 }, (_, idx) => ({
+      id: `standby:person-${idx}`,
+      scene: 'open-world',
+      homeWaypointId: idx % 2 === 0 ? 'compass-plaza' : 'north-bridge',
+      baseState: 'idle',
+      slotIndex: idx,
+    }));
+
+    let world = createWorldPhysicsState('open-world', actors);
+    const initialList = Object.values(world.npcs);
+    let initialMinDist = Infinity;
+    for (let i = 0; i < initialList.length; i += 1) {
+      for (let j = i + 1; j < initialList.length; j += 1) {
+        const d = Math.hypot(initialList[i]!.x - initialList[j]!.x, initialList[i]!.y - initialList[j]!.y);
+        initialMinDist = Math.min(initialMinDist, d);
+      }
+    }
+    expect(initialMinDist).toBeGreaterThan(5.0);
+
+    let maxSimultaneousBanter = 0;
+    let sawBanter = false;
+    for (let step = 0; step < 500; step += 1) {
+      world = stepWorldPhysics(world, actors, 0.08);
+      const activeBanterCount = Object.values(world.npcs).filter((n) => n.banterText !== null).length;
+      if (activeBanterCount > 0) sawBanter = true;
+      maxSimultaneousBanter = Math.max(maxSimultaneousBanter, activeBanterCount);
+      expect(activeBanterCount).toBeLessThanOrEqual(1);
+    }
+
+    expect(sawBanter).toBe(true);
+    expect(maxSimultaneousBanter).toBe(1);
+  });
 });

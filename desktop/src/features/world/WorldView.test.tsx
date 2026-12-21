@@ -112,11 +112,13 @@ describe('WorldView HD-2D Isometric Diorama', () => {
       usage: { reported: false, inputTokens: 0, outputTokens: 0, costUsd: 0 },
     };
     live.decideApproval.mockClear();
+    window.localStorage.removeItem('veasel:world-label-mode');
     document.documentElement.removeAttribute('data-motion');
     document.body.removeAttribute('data-motion');
   });
 
   afterEach(() => {
+    window.localStorage.removeItem('veasel:world-label-mode');
     document.documentElement.removeAttribute('data-motion');
     document.body.removeAttribute('data-motion');
   });
@@ -989,5 +991,266 @@ describe('WorldView HD-2D Isometric Diorama', () => {
     await user.click(bench);
     const inspector = screen.getByTestId('diorama-inspector');
     expect(inspector).toHaveTextContent('Active Worktrees (0)');
+  });
+
+  it('toggles Smart, Minimal, and All label modes, persists choice, and hides idle clutter pills by default in Smart mode', async () => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    live.focus.threads = [{ ...thread('running'), id: 'thread-active', title: 'Active Runner' }];
+    live.operations.data = [{ id: 'op-1', sessionId: 'thread-active', status: 'running' }];
+    live.client = {
+      url: 'http://127.0.0.1:4097',
+      listStudios: vi.fn(async () => ({ ok: true, studios: [] })),
+      personSessions: vi.fn(async () => ({ ok: true, sessions: [] })),
+      people: vi.fn(async () => ({
+        ok: true,
+        people: [
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'aria',
+            name: 'Aria Architect',
+            role: 'architect',
+            goal: 'Keep systems clean',
+            archived: false,
+            harness: 'claude-code',
+            preferred_provider: 'claude-code',
+            preferred_model: 'default',
+            studio_bindings: ['open-world'],
+          },
+        ],
+      })),
+      projects: vi.fn(async () => ({ ok: true, projects: [] })),
+    };
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/world']}>
+          <WorldView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const floor = screen.getByTestId('diorama-walkable-floor');
+    const switcher = screen.getByTestId('world-label-mode-switcher');
+    const smartBtn = within(switcher).getByRole('button', { name: 'Smart' });
+    const minimalBtn = within(switcher).getByRole('button', { name: 'Minimal' });
+    const allBtn = within(switcher).getByRole('button', { name: 'All' });
+
+    // Default is Smart
+    expect(floor).toHaveAttribute('data-label-mode', 'smart');
+    expect(smartBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const activeToken = screen.getByTestId('open-world-agent-thread-active');
+    const standbyToken = await screen.findByTestId('standby-npc-aria');
+    const activePill = within(activeToken)
+      .getByText(/Running/i)
+      .closest('span[data-tone]') as HTMLElement;
+    const standbyPill = within(standbyToken).getByText('Standby · Idle').closest('span[data-tone]') as HTMLElement;
+    const standbyName = within(standbyToken).getByText('Aria Architect');
+
+    // Active NPC always shows status pill; idle standby NPC hides status pill in Smart mode while keeping compact nameplate
+    expect(activePill).toBeVisible();
+    expect(standbyPill).not.toBeVisible();
+    expect(standbyName).toBeVisible();
+
+    // Selecting idle standby NPC reveals its status pill cleanly
+    await user.click(standbyToken);
+    expect(standbyToken).toHaveAttribute('data-selected', 'true');
+    expect(standbyPill).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Close inspector' }));
+    expect(standbyPill).not.toBeVisible();
+
+    // Minimal mode hides idle nameplates and keeps active status pills
+    await user.click(minimalBtn);
+    expect(floor).toHaveAttribute('data-label-mode', 'minimal');
+    expect(window.localStorage.getItem('veasel:world-label-mode')).toBe('minimal');
+    expect(standbyName).not.toBeVisible();
+    expect(standbyPill).not.toBeVisible();
+    expect(activePill).toBeVisible();
+
+    // All mode shows both nameplates and status pills for idle NPCs
+    await user.click(allBtn);
+    expect(floor).toHaveAttribute('data-label-mode', 'all');
+    expect(window.localStorage.getItem('veasel:world-label-mode')).toBe('all');
+    expect(standbyName).toBeVisible();
+    expect(standbyPill).toBeVisible();
+
+    // Persisted choice survives remount
+    view.unmount();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/world']}>
+          <WorldView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId('diorama-walkable-floor')).toHaveAttribute('data-label-mode', 'all');
+  });
+
+  it('deduplicates identical harness and provider labels and keeps distinct models', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    live.client = {
+      url: 'http://127.0.0.1:4097',
+      listStudios: vi.fn(async () => ({ ok: true, studios: [] })),
+      personSessions: vi.fn(async () => ({ ok: true, sessions: [] })),
+      people: vi.fn(async () => ({
+        ok: true,
+        people: [
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'p-claude',
+            name: 'Claude Builder',
+            role: 'implementer',
+            archived: false,
+            harness: 'claude-code',
+            preferred_provider: 'claude-code',
+            preferred_model: 'default',
+            studio_bindings: ['open-world'],
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'p-codex',
+            name: 'Codex Reviewer',
+            role: 'reviewer',
+            archived: false,
+            harness: 'codex',
+            preferred_provider: 'codex',
+            preferred_model: 'default',
+            studio_bindings: ['open-world'],
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'p-muse',
+            name: 'Muse Designer',
+            role: 'creative-director',
+            archived: false,
+            harness: 'muse',
+            preferred_provider: 'muse',
+            preferred_model: 'default',
+            studio_bindings: ['open-world'],
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'p-agy',
+            name: 'Agy Planner',
+            role: 'architect',
+            archived: false,
+            harness: 'agy',
+            preferred_provider: 'agy',
+            preferred_model: 'gemini-4-neon',
+            studio_bindings: ['open-world'],
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'p-veasel',
+            name: 'Veasel Default',
+            role: 'security',
+            archived: false,
+            harness: 'veasel',
+            preferred_provider: 'default',
+            preferred_model: 'default',
+            studio_bindings: ['open-world'],
+          },
+        ],
+      })),
+      projects: vi.fn(async () => ({ ok: true, projects: [] })),
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/world']}>
+          <WorldView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const claudeToken = await screen.findByTestId('standby-npc-p-claude');
+    const codexToken = screen.getByTestId('standby-npc-p-codex');
+    const museToken = screen.getByTestId('standby-npc-p-muse');
+    const agyToken = screen.getByTestId('standby-npc-p-agy');
+    const veaselToken = screen.getByTestId('standby-npc-p-veasel');
+
+    expect(claudeToken).toHaveTextContent('claude-code');
+    expect(claudeToken).not.toHaveTextContent('claude-code · claude-code');
+    expect(codexToken).toHaveTextContent('codex');
+    expect(codexToken).not.toHaveTextContent('codex · codex');
+    expect(museToken).toHaveTextContent('muse');
+    expect(museToken).not.toHaveTextContent('muse · muse');
+    expect(agyToken).toHaveTextContent('agy · gemini-4-neon');
+    expect(agyToken).not.toHaveTextContent('agy · agy');
+    expect(veaselToken).toHaveTextContent('veasel');
+    expect(veaselToken).not.toHaveTextContent('default');
+  });
+
+  it('distributes 15 NPCs across the map and caps ambient chatter bubbles to max 1 at a time', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const roles = ['architect', 'implementer', 'reviewer', 'creative-director', 'security'];
+    live.client = {
+      url: 'http://127.0.0.1:4097',
+      listStudios: vi.fn(async () => ({ ok: true, studios: [] })),
+      personSessions: vi.fn(async () => ({ ok: true, sessions: [] })),
+      people: vi.fn(async () => ({
+        ok: true,
+        people: Array.from({ length: 15 }, (_, idx) => ({
+          spec: 'agent-toolkit/person@1',
+          id: `npc-${idx}`,
+          name: `Member ${idx}`,
+          role: roles[idx % roles.length],
+          archived: false,
+          harness: 'claude-code',
+          preferred_provider: 'claude-code',
+          studio_bindings: ['open-world', 'studio'],
+        })),
+      })),
+      projects: vi.fn(async () => ({ ok: true, projects: [] })),
+    };
+
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/world']}>
+          <WorldView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const firstNpc = await screen.findByTestId('standby-npc-npc-0');
+    expect(firstNpc).toBeInTheDocument();
+
+    // Verify all 15 NPCs spawn with distinct non-stacked coordinates across the map
+    const coords: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < 15; i += 1) {
+      const el = screen.getByTestId(`standby-npc-npc-${i}`);
+      coords.push({
+        x: Number.parseFloat(el.style.left),
+        y: Number.parseFloat(el.style.top),
+      });
+    }
+    let minDist = Infinity;
+    for (let i = 0; i < coords.length; i += 1) {
+      for (let j = i + 1; j < coords.length; j += 1) {
+        minDist = Math.min(minDist, Math.hypot(coords[i]!.x - coords[j]!.x, coords[i]!.y - coords[j]!.y));
+      }
+    }
+    expect(minDist).toBeGreaterThan(5.0);
+
+    // Run simulated animation ticks and verify at most 1 banter bubble renders at any moment
+    vi.useFakeTimers();
+    try {
+      for (let step = 0; step < 30; step += 1) {
+        await act(async () => {
+          vi.advanceTimersByTime(400);
+        });
+        expect(container.querySelectorAll('[data-banter="true"]').length).toBeLessThanOrEqual(1);
+      }
+
+      // Switching to Minimal mode hides all ambient chatter bubbles
+      const switcher = screen.getByTestId('world-label-mode-switcher');
+      await act(async () => {
+        within(switcher).getByRole('button', { name: 'Minimal' }).click();
+      });
+      expect(container.querySelectorAll('[data-banter="true"]').length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

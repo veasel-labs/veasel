@@ -456,6 +456,7 @@
 
 .buildingHotspot {
   position: absolute;
+  z-index: 2;
   transform: translate(-50%, -50%);
   border: none;
   background: transparent;
@@ -465,6 +466,11 @@
   align-items: flex-end;
   justify-content: center;
   border-radius: 18px;
+}
+
+.buildingHotspot:hover,
+.buildingHotspot[data-selected='true'] {
+  z-index: 4;
 }
 
 .buildingHalo {
@@ -643,7 +649,9 @@
   box-shadow:
     0 8px 20px rgba(0, 0, 0, 0.72),
     0 0 0 2px rgba(11, 14, 20, 0.85);
-  transition: transform 140ms ease, border-color 140ms ease;
+  transition:
+    transform 140ms ease,
+    border-color 140ms ease;
 }
 
 .agentToken:hover .agentTokenFrame,
@@ -675,6 +683,12 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition:
+    max-width 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
 }
 
 /* ---------- Full-Body HD-2D Animated NPC Sprites ---------- */
@@ -689,14 +703,147 @@
     transform 140ms ease;
 }
 
+.npcCharacterPin[data-tone='working'],
+.npcCharacterPin[data-tone='review'],
+.npcCharacterPin[data-tone='urgent'] {
+  z-index: 8;
+}
+
 .npcCharacterPin:hover,
 .npcCharacterPin[data-selected='true'] {
-  z-index: 9;
+  z-index: 16;
+  opacity: 1;
+  transform: translate(-50%, -77%) scale(1.04);
+}
+
+.npcCharacterPin:focus-visible {
+  z-index: 16;
+  opacity: 1;
   transform: translate(-50%, -77%) scale(1.04);
 }
 
 .npcCharacterPin[data-standby='true'] {
   opacity: 0.92;
+}
+
+.npcCharacterPin .speechBubble {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease,
+    visibility 140ms ease;
+}
+
+/* Smart label mode (default): hide idle status pills unless hovered/focused/selected; compact subtle idle nameplates */
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle'] .speechBubble {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 4px) scale(0.96);
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle']:hover .speechBubble,
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle'][data-selected='true'] .speechBubble {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle']:focus-visible .speechBubble {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle'] .agentTokenName {
+  max-width: 112px;
+  padding: 1px 6px;
+  font-size: 0.66rem;
+  background: rgba(11, 14, 20, 0.68);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: rgba(244, 240, 232, 0.82);
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle']:hover .agentTokenName,
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle'][data-selected='true'] .agentTokenName {
+  max-width: 220px;
+  background: rgba(14, 17, 24, 0.96);
+  border-color: rgba(246, 202, 120, 0.65);
+  color: #fff7e6;
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle']:focus-visible .agentTokenName {
+  max-width: 220px;
+  background: rgba(14, 17, 24, 0.96);
+  border-color: rgba(246, 202, 120, 0.65);
+  color: #fff7e6;
+}
+
+/* Minimal label mode: sprites + active/approval badges only; reveal name & status pill on hover/focus/select */
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin[data-tone='idle'] .speechBubble {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 4px) scale(0.96);
+}
+
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin .agentTokenName {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin:hover .speechBubble,
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin[data-selected='true'] .speechBubble {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin:focus-visible .speechBubble {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin:hover .agentTokenName,
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin[data-selected='true'] .agentTokenName {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  background: rgba(14, 17, 24, 0.96);
+  border-color: rgba(246, 202, 120, 0.65);
+  color: #fff7e6;
+}
+
+.stageCanvasFrame[data-label-mode='minimal'] .npcCharacterPin:focus-visible .agentTokenName {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  background: rgba(14, 17, 24, 0.96);
+  border-color: rgba(246, 202, 120, 0.65);
+  color: #fff7e6;
+}
+
+.stageCanvasFrame[data-label-mode='minimal'] .banterBubble {
+  display: none;
+}
+
+/* All label mode: compact status pills and all nameplates visible */
+.stageCanvasFrame[data-label-mode='all'] .npcCharacterPin[data-tone='idle'] .speechBubble {
+  padding: 2px 7px;
+  font-size: 0.64rem;
+}
+
+.stageCanvasFrame[data-label-mode='all'] .npcCharacterPin[data-tone='idle'] .agentTokenName {
+  max-width: 132px;
 }
 
 .npcSpriteRoot {
@@ -818,7 +965,7 @@
 
 .banterBubble {
   position: absolute;
-  bottom: calc(100% + 26px);
+  bottom: calc(100% + 32px);
   left: 50%;
   transform: translateX(-50%);
   max-width: 170px;
@@ -833,8 +980,21 @@
   white-space: normal;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.62);
   pointer-events: none;
-  z-index: 9;
+  z-index: 12;
   animation: npc-emote-pop 0.25s ease-out;
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle'] .banterBubble {
+  bottom: calc(100% + 8px);
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle']:hover .banterBubble,
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle'][data-selected='true'] .banterBubble {
+  bottom: calc(100% + 32px);
+}
+
+.stageCanvasFrame[data-label-mode='smart'] .npcCharacterPin[data-tone='idle']:focus-visible .banterBubble {
+  bottom: calc(100% + 32px);
 }
 
 .workstationMarker {
@@ -852,7 +1012,9 @@
   font-weight: 600;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.52);
-  transition: border-color 140ms ease, transform 140ms ease;
+  transition:
+    border-color 140ms ease,
+    transform 140ms ease;
 }
 
 .workstationMarker:hover,
@@ -1822,6 +1984,8 @@
   .buildingHalo,
   .buildingPlate,
   .agentTokenFrame,
+  .agentTokenName,
+  .speechBubble,
   .npcCharacterPin,
   .workstationMarker,
   .hotbarSlot {
@@ -1854,6 +2018,8 @@
 :global([data-motion='reduced']) .buildingHalo,
 :global([data-motion='reduced']) .buildingPlate,
 :global([data-motion='reduced']) .agentTokenFrame,
+:global([data-motion='reduced']) .agentTokenName,
+:global([data-motion='reduced']) .speechBubble,
 :global([data-motion='reduced']) .npcCharacterPin,
 :global([data-motion='reduced']) .workstationMarker,
 :global([data-motion='reduced']) .hotbarSlot,
@@ -1889,7 +2055,9 @@
   inset: 0;
   pointer-events: none;
   z-index: 5;
-  transition: background 240ms ease, opacity 240ms ease;
+  transition:
+    background 240ms ease,
+    opacity 240ms ease;
 }
 
 .stageAmbienceWash[data-ambience='twilight'] {

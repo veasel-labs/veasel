@@ -30,6 +30,7 @@ import {
 import { DioramaParticles, isReducedMotionActive } from './DioramaParticles';
 import {
   appearanceFromArchetype,
+  formatNpcHarnessLabel,
   statusLabelForAgent,
   toneForAgentStatus,
   type CozyAmbienceMode,
@@ -38,7 +39,9 @@ import {
   type LiveAgentSeat,
   type StandbyNpcSeat,
   type WorldDioramaSnapshot,
+  type WorldLabelMode,
 } from './dioramaTypes';
+import { ROOM_WAYPOINTS } from './npcMovement';
 import {
   commandNpcWalkTo,
   computeGroundShadowScale,
@@ -294,24 +297,141 @@ function openWorldHomeForAgent(agent: LiveAgentSeat): OpenWorldDistrict['id'] | 
   return 'guild-town-square';
 }
 
-function openWorldHomeForStandby(npc: StandbyNpcSeat, index: number): string {
+function standbyWaypointCandidates(scene: DioramaSceneId, npc: StandbyNpcSeat): readonly string[] {
   const role = npc.role.toLowerCase();
-  if (/creative|director|social|media|brand/.test(role)) return 'creative-atelier';
-  if (/forge|ci|sec|ops|release/.test(role)) return 'refinery-forge';
-  if (/arch|plan/.test(role)) return 'citadel-observatory';
-  const order = [
-    'compass-plaza',
-    'guild-town-square',
-    'citadel-observatory',
-    'refinery-forge',
-    'creative-atelier',
-  ] as const;
-  return order[index % order.length]!;
+  const allIds = ROOM_WAYPOINTS[scene].map((wp) => wp.id);
+
+  if (scene === 'open-world') {
+    if (/creative|director|social|media|brand/.test(role)) {
+      return [
+        'east-promenade',
+        'south-garden',
+        'creative-atelier',
+        'compass-plaza',
+        'north-bridge',
+        'west-promenade',
+        'guild-town-square',
+        'citadel-observatory',
+        'refinery-forge',
+      ];
+    }
+    if (/forge|ci|sec|ops|release/.test(role)) {
+      return [
+        'west-promenade',
+        'south-garden',
+        'refinery-forge',
+        'compass-plaza',
+        'east-promenade',
+        'north-bridge',
+        'citadel-observatory',
+        'guild-town-square',
+        'creative-atelier',
+      ];
+    }
+    if (/arch|plan/.test(role)) {
+      return [
+        'north-bridge',
+        'west-promenade',
+        'citadel-observatory',
+        'compass-plaza',
+        'east-promenade',
+        'south-garden',
+        'guild-town-square',
+        'refinery-forge',
+        'creative-atelier',
+      ];
+    }
+    return [
+      'compass-plaza',
+      'north-bridge',
+      'east-promenade',
+      'south-garden',
+      'west-promenade',
+      'guild-town-square',
+      'citadel-observatory',
+      'refinery-forge',
+      'creative-atelier',
+    ];
+  }
+
+  if (scene === 'village') {
+    if (/creative|director|social|media|brand/.test(role)) {
+      return ['creative-studio', ...allIds.filter((id) => id !== 'creative-studio')];
+    }
+    if (/forge|ci|sec|ops|release/.test(role)) {
+      return ['forge', ...allIds.filter((id) => id !== 'forge')];
+    }
+    if (/arch|plan/.test(role)) {
+      return ['observatory', ...allIds.filter((id) => id !== 'observatory')];
+    }
+    if (/review|qa|doc|skill|lib/.test(role)) {
+      return ['library', ...allIds.filter((id) => id !== 'library')];
+    }
+    return allIds;
+  }
+
+  if (scene === 'studio') {
+    return [
+      'studio-aisle',
+      'west-alcove',
+      'east-alcove',
+      'hearth-dais',
+      'supply-stall',
+      'architecture-table',
+      'alchemy-bench',
+      'code-desk',
+      'tinker-bench',
+    ];
+  }
+
+  return allIds;
+}
+
+function pickBalancedStandbyWaypoint(
+  scene: DioramaSceneId,
+  npc: StandbyNpcSeat,
+  index: number,
+  occupancy: Map<string, number>,
+): { waypointId: string; slotIndex: number } {
+  const candidates = standbyWaypointCandidates(scene, npc);
+  let bestId = candidates[index % candidates.length]!;
+  let bestCount = Infinity;
+
+  for (let offset = 0; offset < candidates.length; offset += 1) {
+    const candidateId = candidates[(index + offset) % candidates.length]!;
+    const count = occupancy.get(candidateId) ?? 0;
+    if (count < bestCount) {
+      bestCount = count;
+      bestId = candidateId;
+    }
+  }
+
+  const assignedSlot = occupancy.get(bestId) ?? 0;
+  occupancy.set(bestId, assignedSlot + 1);
+  return { waypointId: bestId, slotIndex: assignedSlot };
 }
 
 const CAMERA_MIN_SCALE = 1.0;
 const CAMERA_MAX_SCALE = 2.2;
 const CAMERA_ZOOM_STEP = 0.25;
+
+const LABEL_MODE_STORAGE_KEY = 'veasel:world-label-mode';
+
+const LABEL_MODE_OPTIONS: readonly { id: WorldLabelMode; label: string }[] = [
+  { id: 'smart', label: 'Smart' },
+  { id: 'minimal', label: 'Minimal' },
+  { id: 'all', label: 'All' },
+];
+
+function readStoredLabelMode(): WorldLabelMode {
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage?.getItem(LABEL_MODE_STORAGE_KEY) : null;
+    if (raw === 'smart' || raw === 'minimal' || raw === 'all') return raw;
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return 'smart';
+}
 
 function clampCameraPan(scale: number, panX: number, panY: number): { panX: number; panY: number } {
   if (scale <= 1.001) return { panX: 0, panY: 0 };
@@ -335,16 +455,6 @@ function villageHomeForAgent(agent: LiveAgentSeat): VillageHotspot['id'] | 'vill
   if (agent.archetype.id === 'reviewer') return 'library';
   if (agent.archetype.id === 'security') return 'forge';
   return 'guild-hall';
-}
-
-function villageHomeForStandby(npc: StandbyNpcSeat, index: number): string {
-  const role = npc.role.toLowerCase();
-  if (/creative|director|social|media|brand/.test(role)) return 'creative-studio';
-  if (/forge|ci|sec|ops|release/.test(role)) return 'forge';
-  if (/arch|plan/.test(role)) return 'observatory';
-  if (/review|qa|doc|skill|lib/.test(role)) return 'library';
-  const order = ['village-square', 'guild-hall', 'observatory', 'library', 'forge'] as const;
-  return order[index % order.length]!;
 }
 
 function contextualAgentPhrase(agent: LiveAgentSeat, statusText: string, stationLabel?: string): string {
@@ -573,23 +683,21 @@ export function DioramaStage({
       });
     }
 
+    const occupancy = new Map<string, number>();
+    for (const actor of list) {
+      if (actor.homeWaypointId) {
+        occupancy.set(actor.homeWaypointId, (occupancy.get(actor.homeWaypointId) ?? 0) + 1);
+      }
+    }
+
     sceneStandbyNpcs.forEach((npc, idx) => {
-      const home =
-        scene === 'open-world'
-          ? openWorldHomeForStandby(npc, idx)
-          : scene === 'village'
-            ? villageHomeForStandby(npc, idx)
-            : scene === 'studio'
-              ? STUDIO_WORKSTATIONS[idx % 4]!.id
-              : scene === 'forge'
-                ? FORGE_STATIONS[idx % FORGE_STATIONS.length]!.id
-                : CREATIVE_STUDIO_WORKSTATIONS[idx % CREATIVE_STUDIO_WORKSTATIONS.length]!.id;
+      const { waypointId, slotIndex } = pickBalancedStandbyWaypoint(scene, npc, idx, occupancy);
       list.push({
         id: `standby:${npc.id}`,
         scene,
-        homeWaypointId: home,
+        homeWaypointId: waypointId,
         baseState: 'idle',
-        slotIndex: idx + 1,
+        slotIndex,
       });
     });
 
@@ -621,6 +729,17 @@ export function DioramaStage({
   });
   const [followAgent, setFollowAgent] = useState(false);
   const [ambience, setAmbience] = useState<CozyAmbienceMode>('twilight');
+  const [labelMode, setLabelMode] = useState<WorldLabelMode>(() => readStoredLabelMode());
+  const handleSelectLabelMode = useCallback((mode: WorldLabelMode) => {
+    setLabelMode(mode);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage?.setItem(LABEL_MODE_STORAGE_KEY, mode);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
   const [isPanning, setIsPanning] = useState(false);
   const dragRef = useRef<{
     pointerId: number;
@@ -839,6 +958,93 @@ export function DioramaStage({
     };
   }, [camera.panX, camera.panY, camera.scale]);
 
+  const activeBanterActorId = useMemo(() => {
+    if (labelMode === 'minimal') return null;
+    let bestId: string | null = null;
+    let bestTimer = -1;
+    for (const actor of sceneActors) {
+      const m = motionById[actor.id];
+      if (!m?.banterText) continue;
+      if (actor.id === selectedNpcActorId) return actor.id;
+      if (m.banterTimer > bestTimer) {
+        bestTimer = m.banterTimer;
+        bestId = actor.id;
+      }
+    }
+    return bestId;
+  }, [labelMode, sceneActors, motionById, selectedNpcActorId]);
+
+  const renderLiveAgentToken = (
+    agent: LiveAgentSeat,
+    opts: {
+      key: string;
+      testId: string;
+      fallbackX: number;
+      fallbackY: number;
+      fallbackStation?: string;
+      ariaLabel: (phrase: string, statusText: string) => string;
+    },
+  ) => {
+    const tone = toneForAgentStatus(agent.status, agent.attention.state);
+    const statusText = statusLabelForAgent(agent.status, agent.attention.state);
+    const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
+    const actorId = `agent:${agent.id}`;
+    const actor = sceneActors.find((a) => a.id === actorId);
+    const motion = motionById[actorId];
+    const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
+    const appearance = agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
+    const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel ?? opts.fallbackStation);
+    const showBanter = actorId === activeBanterActorId && Boolean(motion?.banterText);
+    const persistenceLabel = agent.persistent ? 'Persistent' : 'Ephemeral';
+    const harnessLabel = agent.thread.provider ? `${persistenceLabel} · ${agent.thread.provider}` : persistenceLabel;
+
+    return (
+      <button
+        key={opts.key}
+        type="button"
+        className={`${styles.agentToken} ${styles.npcCharacterPin}`}
+        data-tone={tone}
+        data-selected={selected || undefined}
+        data-testid={opts.testId}
+        style={
+          {
+            left: `${motion?.x ?? opts.fallbackX}%`,
+            top: `${motion?.y ?? opts.fallbackY}%`,
+            '--hero-accent': appearance.accent,
+          } as CSSProperties
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          triggerHop(actorId);
+          onSelectAgent(agent.id);
+        }}
+        aria-pressed={selected}
+        aria-label={opts.ariaLabel(phrase, statusText)}
+      >
+        {showBanter ? (
+          <span className={styles.banterBubble} data-banter="true">
+            {motion!.banterText}
+          </span>
+        ) : null}
+        <span className={styles.speechBubble} data-tone={tone}>
+          <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
+          <span className={styles.speechText}>{phrase}</span>
+          <span className={styles.speechHarness}>{harnessLabel}</span>
+        </span>
+        <WorldNpcCharacter
+          appearance={appearance}
+          state={visualState}
+          facing={motion?.facing ?? 'right'}
+          jumpZ={motion?.jumpZ ?? 0}
+          shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
+          emote={motion?.emote ?? null}
+          size="map"
+        />
+        <span className={styles.agentTokenName}>{agent.title}</span>
+      </button>
+    );
+  };
+
   const renderStandbyNpc = (npc: StandbyNpcSeat, idx: number) => {
     const actorId = `standby:${npc.id}`;
     const actor = sceneActors.find((a) => a.id === actorId);
@@ -847,6 +1053,12 @@ export function DioramaStage({
     const selected = selection?.kind === 'standby-npc' && selection.personId === npc.id;
     const x = motion?.x ?? (scene === 'village' ? 24 + (idx % 4) * 14 : 34 + (idx % 3) * 14);
     const y = motion?.y ?? (scene === 'village' ? 62 : 58);
+    const showBanter = actorId === activeBanterActorId && Boolean(motion?.banterText);
+    const harnessLabel = formatNpcHarnessLabel({
+      harness: npc.harness,
+      provider: npc.provider,
+      model: npc.model,
+    });
 
     return (
       <button
@@ -872,17 +1084,15 @@ export function DioramaStage({
         aria-pressed={selected}
         aria-label={`${npc.name} (${npc.role}, Standby · Idle)`}
       >
-        {motion?.banterText ? (
-          <span className={styles.banterBubble} data-testid={`banter-${npc.id}`}>
-            {motion.banterText}
+        {showBanter ? (
+          <span className={styles.banterBubble} data-banter="true" data-testid={`banter-${npc.id}`}>
+            {motion!.banterText}
           </span>
         ) : null}
         <span className={styles.speechBubble} data-tone="idle">
           <span className={styles.speechDot} data-tone="idle" aria-hidden="true" />
           <span className={styles.speechText}>Standby · Idle</span>
-          <span className={styles.speechHarness}>
-            {npc.harness} · {npc.provider}
-          </span>
+          <span className={styles.speechHarness}>{harnessLabel}</span>
         </span>
         <WorldNpcCharacter
           appearance={npc.appearance}
@@ -906,6 +1116,7 @@ export function DioramaStage({
         className={styles.stageCanvasFrame}
         data-testid="diorama-walkable-floor"
         data-ambience={ambience}
+        data-label-mode={labelMode}
         data-zoomed={camera.scale > 1.01 ? 'true' : undefined}
         data-panning={isPanning ? 'true' : undefined}
         onPointerDown={handleFloorPointerDown}
@@ -990,62 +1201,15 @@ export function DioramaStage({
                 );
               })}
 
-              {agents.map((agent) => {
-                const tone = toneForAgentStatus(agent.status, agent.attention.state);
-                const statusText = statusLabelForAgent(agent.status, agent.attention.state);
-                const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-                const actorId = `agent:${agent.id}`;
-                const actor = sceneActors.find((a) => a.id === actorId);
-                const motion = motionById[actorId];
-                const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
-                const appearance =
-                  agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
-                const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel);
-
-                return (
-                  <button
-                    key={`open-world-agent-${agent.id}`}
-                    type="button"
-                    className={`${styles.agentToken} ${styles.npcCharacterPin}`}
-                    data-tone={tone}
-                    data-selected={selected || undefined}
-                    data-testid={`open-world-agent-${agent.id}`}
-                    style={
-                      {
-                        left: `${motion?.x ?? 50}%`,
-                        top: `${motion?.y ?? 49}%`,
-                        '--hero-accent': appearance.accent,
-                      } as CSSProperties
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      triggerHop(actorId);
-                      onSelectAgent(agent.id);
-                    }}
-                    aria-pressed={selected}
-                    aria-label={`${agent.title} in Floating Island Open World (${phrase})`}
-                  >
-                    {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
-                    <span className={styles.speechBubble} data-tone={tone}>
-                      <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
-                      <span className={styles.speechText}>{phrase}</span>
-                      <span className={styles.speechHarness}>
-                        {agent.persistent ? 'Persistent' : 'Ephemeral'} · {agent.thread.provider}
-                      </span>
-                    </span>
-                    <WorldNpcCharacter
-                      appearance={appearance}
-                      state={visualState}
-                      facing={motion?.facing ?? 'right'}
-                      jumpZ={motion?.jumpZ ?? 0}
-                      shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
-                      emote={motion?.emote ?? null}
-                      size="map"
-                    />
-                    <span className={styles.agentTokenName}>{agent.title}</span>
-                  </button>
-                );
-              })}
+              {agents.map((agent) =>
+                renderLiveAgentToken(agent, {
+                  key: `open-world-agent-${agent.id}`,
+                  testId: `open-world-agent-${agent.id}`,
+                  fallbackX: 50,
+                  fallbackY: 49,
+                  ariaLabel: (phrase) => `${agent.title} in Floating Island Open World (${phrase})`,
+                }),
+              )}
 
               {creativeSeats.map((seat) => {
                 const selected = selection?.kind === 'creative-seat' && selection.seatId === seat.id;
@@ -1054,6 +1218,7 @@ export function DioramaStage({
                 const motion = motionById[actorId];
                 const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'working';
                 const appearance = seat.appearance ?? appearanceFromArchetype('architect', seat.accent);
+                const showBanter = actorId === activeBanterActorId && Boolean(motion?.banterText);
 
                 return (
                   <button
@@ -1078,14 +1243,19 @@ export function DioramaStage({
                     aria-pressed={selected}
                     aria-label={`${seat.name} (${seat.role}) in Creative Atelier & Garden`}
                   >
-                    {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
+                    {showBanter ? (
+                      <span className={styles.banterBubble} data-banter="true">
+                        {motion!.banterText}
+                      </span>
+                    ) : null}
                     <span className={styles.speechBubble} data-tone="working">
                       <span className={styles.speechDot} data-tone="working" aria-hidden="true" />
                       <span className={styles.speechText}>
                         {seat.status} · {motion?.stationLabel ?? 'Creative Atelier'}
                       </span>
                       <span className={styles.speechHarness}>
-                        {seat.persistent ? 'Persistent' : 'Ephemeral'} · {seat.runner}
+                        {seat.persistent ? 'Persistent' : 'Ephemeral'}
+                        {seat.runner ? ` · ${seat.runner}` : ''}
                       </span>
                     </span>
                     <WorldNpcCharacter
@@ -1154,62 +1324,15 @@ export function DioramaStage({
                 );
               })}
 
-              {agents.map((agent) => {
-                const tone = toneForAgentStatus(agent.status, agent.attention.state);
-                const statusText = statusLabelForAgent(agent.status, agent.attention.state);
-                const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-                const actorId = `agent:${agent.id}`;
-                const actor = sceneActors.find((a) => a.id === actorId);
-                const motion = motionById[actorId];
-                const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
-                const appearance =
-                  agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
-                const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel);
-
-                return (
-                  <button
-                    key={`village-agent-${agent.id}`}
-                    type="button"
-                    className={`${styles.agentToken} ${styles.npcCharacterPin}`}
-                    data-tone={tone}
-                    data-selected={selected || undefined}
-                    data-testid={`village-agent-${agent.id}`}
-                    style={
-                      {
-                        left: `${motion?.x ?? 52}%`,
-                        top: `${motion?.y ?? 56}%`,
-                        '--hero-accent': appearance.accent,
-                      } as CSSProperties
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      triggerHop(actorId);
-                      onSelectAgent(agent.id);
-                    }}
-                    aria-pressed={selected}
-                    aria-label={`${agent.title} in Engineering Village (${phrase})`}
-                  >
-                    {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
-                    <span className={styles.speechBubble} data-tone={tone}>
-                      <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
-                      <span className={styles.speechText}>{phrase}</span>
-                      <span className={styles.speechHarness}>
-                        {agent.persistent ? 'Persistent' : 'Ephemeral'} · {agent.thread.provider}
-                      </span>
-                    </span>
-                    <WorldNpcCharacter
-                      appearance={appearance}
-                      state={visualState}
-                      facing={motion?.facing ?? 'right'}
-                      jumpZ={motion?.jumpZ ?? 0}
-                      shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
-                      emote={motion?.emote ?? null}
-                      size="map"
-                    />
-                    <span className={styles.agentTokenName}>{agent.title}</span>
-                  </button>
-                );
-              })}
+              {agents.map((agent) =>
+                renderLiveAgentToken(agent, {
+                  key: `village-agent-${agent.id}`,
+                  testId: `village-agent-${agent.id}`,
+                  fallbackX: 52,
+                  fallbackY: 56,
+                  ariaLabel: (phrase) => `${agent.title} in Engineering Village (${phrase})`,
+                }),
+              )}
 
               {sceneStandbyNpcs.map((npc, idx) => renderStandbyNpc(npc, idx))}
             </div>
@@ -1220,60 +1343,14 @@ export function DioramaStage({
               {STUDIO_WORKSTATIONS.map((ws) => {
                 const agent = seatedBySlot.get(ws.id);
                 if (agent) {
-                  const tone = toneForAgentStatus(agent.status, agent.attention.state);
-                  const statusText = statusLabelForAgent(agent.status, agent.attention.state);
-                  const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-                  const actorId = `agent:${agent.id}`;
-                  const actor = sceneActors.find((a) => a.id === actorId);
-                  const motion = motionById[actorId];
-                  const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
-                  const appearance =
-                    agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
-                  const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel ?? ws.label);
-
-                  return (
-                    <button
-                      key={ws.id}
-                      type="button"
-                      className={`${styles.agentToken} ${styles.npcCharacterPin}`}
-                      data-tone={tone}
-                      data-selected={selected || undefined}
-                      data-testid={`studio-agent-${agent.id}`}
-                      style={
-                        {
-                          left: `${motion?.x ?? ws.x}%`,
-                          top: `${motion?.y ?? ws.y}%`,
-                          '--hero-accent': appearance.accent,
-                        } as CSSProperties
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        triggerHop(actorId);
-                        onSelectAgent(agent.id);
-                      }}
-                      aria-pressed={selected}
-                      aria-label={`${agent.title} at ${ws.label} (${statusText})`}
-                    >
-                      {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
-                      <span className={styles.speechBubble} data-tone={tone}>
-                        <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
-                        <span className={styles.speechText}>{phrase}</span>
-                        <span className={styles.speechHarness}>
-                          {agent.persistent ? 'Persistent' : 'Ephemeral'} · {agent.thread.provider}
-                        </span>
-                      </span>
-                      <WorldNpcCharacter
-                        appearance={appearance}
-                        state={visualState}
-                        facing={motion?.facing ?? 'right'}
-                        jumpZ={motion?.jumpZ ?? 0}
-                        shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
-                        emote={motion?.emote ?? null}
-                        size="map"
-                      />
-                      <span className={styles.agentTokenName}>{agent.title}</span>
-                    </button>
-                  );
+                  return renderLiveAgentToken(agent, {
+                    key: ws.id,
+                    testId: `studio-agent-${agent.id}`,
+                    fallbackX: ws.x,
+                    fallbackY: ws.y,
+                    fallbackStation: ws.label,
+                    ariaLabel: (_phrase, statusText) => `${agent.title} at ${ws.label} (${statusText})`,
+                  });
                 }
 
                 // Primary 4 workstations remain clickable even when empty
@@ -1298,62 +1375,16 @@ export function DioramaStage({
 
               {agents
                 .filter((agent) => !slotByAgentId.has(agent.id))
-                .map((agent) => {
-                  const tone = toneForAgentStatus(agent.status, agent.attention.state);
-                  const statusText = statusLabelForAgent(agent.status, agent.attention.state);
-                  const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-                  const actorId = `agent:${agent.id}`;
-                  const actor = sceneActors.find((a) => a.id === actorId);
-                  const motion = motionById[actorId];
-                  const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
-                  const appearance =
-                    agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
-                  const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel ?? 'Guild Hall Aisle');
-
-                  return (
-                    <button
-                      key={`studio-overflow-${agent.id}`}
-                      type="button"
-                      className={`${styles.agentToken} ${styles.npcCharacterPin}`}
-                      data-tone={tone}
-                      data-selected={selected || undefined}
-                      data-testid={`studio-agent-${agent.id}`}
-                      style={
-                        {
-                          left: `${motion?.x ?? 48}%`,
-                          top: `${motion?.y ?? 58}%`,
-                          '--hero-accent': appearance.accent,
-                        } as CSSProperties
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        triggerHop(actorId);
-                        onSelectAgent(agent.id);
-                      }}
-                      aria-pressed={selected}
-                      aria-label={`${agent.title} in Guild Studio (${statusText})`}
-                    >
-                      {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
-                      <span className={styles.speechBubble} data-tone={tone}>
-                        <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
-                        <span className={styles.speechText}>{phrase}</span>
-                        <span className={styles.speechHarness}>
-                          {agent.persistent ? 'Persistent' : 'Ephemeral'} · {agent.thread.provider}
-                        </span>
-                      </span>
-                      <WorldNpcCharacter
-                        appearance={appearance}
-                        state={visualState}
-                        facing={motion?.facing ?? 'right'}
-                        jumpZ={motion?.jumpZ ?? 0}
-                        shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
-                        emote={motion?.emote ?? null}
-                        size="map"
-                      />
-                      <span className={styles.agentTokenName}>{agent.title}</span>
-                    </button>
-                  );
-                })}
+                .map((agent) =>
+                  renderLiveAgentToken(agent, {
+                    key: `studio-overflow-${agent.id}`,
+                    testId: `studio-agent-${agent.id}`,
+                    fallbackX: 48,
+                    fallbackY: 58,
+                    fallbackStation: 'Guild Hall Aisle',
+                    ariaLabel: (_phrase, statusText) => `${agent.title} in Guild Studio (${statusText})`,
+                  }),
+                )}
 
               {sceneStandbyNpcs.map((npc, idx) => renderStandbyNpc(npc, idx))}
 
@@ -1423,62 +1454,15 @@ export function DioramaStage({
                 );
               })}
 
-              {forgeAgents.map((agent) => {
-                const tone = toneForAgentStatus(agent.status, agent.attention.state);
-                const statusText = statusLabelForAgent(agent.status, agent.attention.state);
-                const selected = selection?.kind === 'agent' && selection.sessionId === agent.id;
-                const actorId = `agent:${agent.id}`;
-                const actor = sceneActors.find((a) => a.id === actorId);
-                const motion = motionById[actorId];
-                const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'idle';
-                const appearance =
-                  agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
-                const phrase = contextualAgentPhrase(agent, statusText, motion?.stationLabel);
-
-                return (
-                  <button
-                    key={`forge-agent-${agent.id}`}
-                    type="button"
-                    className={`${styles.agentToken} ${styles.npcCharacterPin}`}
-                    data-tone={tone}
-                    data-selected={selected || undefined}
-                    data-testid={`forge-agent-${agent.id}`}
-                    style={
-                      {
-                        left: `${motion?.x ?? 50}%`,
-                        top: `${motion?.y ?? 56}%`,
-                        '--hero-accent': appearance.accent,
-                      } as CSSProperties
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      triggerHop(actorId);
-                      onSelectAgent(agent.id);
-                    }}
-                    aria-pressed={selected}
-                    aria-label={`${agent.title} in Refinery Forge (${phrase})`}
-                  >
-                    {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
-                    <span className={styles.speechBubble} data-tone={tone}>
-                      <span className={styles.speechDot} data-tone={tone} aria-hidden="true" />
-                      <span className={styles.speechText}>{phrase}</span>
-                      <span className={styles.speechHarness}>
-                        {agent.persistent ? 'Persistent' : 'Ephemeral'} · {agent.thread.provider}
-                      </span>
-                    </span>
-                    <WorldNpcCharacter
-                      appearance={appearance}
-                      state={visualState}
-                      facing={motion?.facing ?? 'right'}
-                      jumpZ={motion?.jumpZ ?? 0}
-                      shadowScale={computeGroundShadowScale(motion?.jumpZ ?? 0)}
-                      emote={motion?.emote ?? null}
-                      size="map"
-                    />
-                    <span className={styles.agentTokenName}>{agent.title}</span>
-                  </button>
-                );
-              })}
+              {forgeAgents.map((agent) =>
+                renderLiveAgentToken(agent, {
+                  key: `forge-agent-${agent.id}`,
+                  testId: `forge-agent-${agent.id}`,
+                  fallbackX: 50,
+                  fallbackY: 56,
+                  ariaLabel: (phrase) => `${agent.title} in Refinery Forge (${phrase})`,
+                }),
+              )}
 
               {sceneStandbyNpcs.map((npc, idx) => renderStandbyNpc(npc, idx))}
             </div>
@@ -1495,6 +1479,7 @@ export function DioramaStage({
                   const motion = motionById[actorId];
                   const visualState = motion && actor ? physicsToVisualState(motion, actor.baseState) : 'working';
                   const appearance = seat.appearance ?? appearanceFromArchetype(ws.archetype, seat.accent);
+                  const showBanter = actorId === activeBanterActorId && Boolean(motion?.banterText);
 
                   return (
                     <button
@@ -1520,14 +1505,19 @@ export function DioramaStage({
                       aria-pressed={selected}
                       aria-label={`${seat.name} (${seat.role}) at ${ws.label} (${seat.status})`}
                     >
-                      {motion?.banterText ? <span className={styles.banterBubble}>{motion.banterText}</span> : null}
+                      {showBanter ? (
+                        <span className={styles.banterBubble} data-banter="true">
+                          {motion!.banterText}
+                        </span>
+                      ) : null}
                       <span className={styles.speechBubble} data-tone="working">
                         <span className={styles.speechDot} data-tone="working" aria-hidden="true" />
                         <span className={styles.speechText}>
                           {seat.status} · {motion?.stationLabel ?? ws.label}
                         </span>
                         <span className={styles.speechHarness}>
-                          {seat.persistent ? 'Persistent' : 'Ephemeral'} · {seat.runner}
+                          {seat.persistent ? 'Persistent' : 'Ephemeral'}
+                          {seat.runner ? ` · ${seat.runner}` : ''}
                         </span>
                       </span>
                       <WorldNpcCharacter
@@ -1581,8 +1571,28 @@ export function DioramaStage({
           ) : null}
         </div>
 
-        {/* Cozy MMO Camera & Ambience HUD */}
-        <div className={styles.mmoHudBar} data-mmo-hud="true" aria-label="World camera and ambience controls">
+        {/* Cozy MMO Camera, Label Density & Ambience HUD */}
+        <div className={styles.mmoHudBar} data-mmo-hud="true" aria-label="World camera, labels, and ambience controls">
+          <div
+            className={styles.mmoHudGroup}
+            role="group"
+            aria-label="NPC label density"
+            data-testid="world-label-mode-switcher"
+          >
+            {LABEL_MODE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={styles.mmoHudBtn}
+                data-active={labelMode === opt.id || undefined}
+                aria-pressed={labelMode === opt.id}
+                onClick={() => handleSelectLabelMode(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <div
             className={styles.mmoHudGroup}
             role="group"

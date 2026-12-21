@@ -69,7 +69,7 @@ fn main() {
 		version:           version
 		binary:            binary
 		icon:              icon_rel
-		description:       'Veasel Desktop — native graphical client for Veasel Code'
+		description:       'Open-source agentic platform (Focus, Code IDE, World & Studios)'
 		webview2_loader:   wv2_loader
 		architecture:      pkg_arch
 		maintainer:        'ulises-jeremias <https://github.com/veasel-labs/veasel>'
@@ -96,6 +96,13 @@ fn main() {
 			cfg.materialize_deb_staging(project_dir, deb_stage) or {
 				eprintln('deb staging failed: ${err.msg()}')
 				exit(1)
+			}
+			// Polish the Linux launcher entry so desktop environments display
+			// "Veasel Desktop" with proper categories, keywords, and WM class.
+			desktop_entry_path := os.join_path(deb_stage, 'usr', 'share', 'applications', 'veasel-desktop.desktop')
+			os.mkdir_all(os.dir(desktop_entry_path)) or { panic(err) }
+			os.write_file(desktop_entry_path, '[Desktop Entry]\nType=Application\nVersion=1.0\nName=Veasel Desktop\nGenericName=Open-Source Agentic Platform\nComment=Open-source agentic platform (Focus, Code IDE, World & Studios)\nExec=veasel-desktop %U\nIcon=veasel-desktop\nTerminal=false\nCategories=Development;IDE;\nKeywords=veasel;ai;agent;coding;ide;world;studio;\nStartupWMClass=veasel-desktop\n') or {
+				panic(err)
 			}
 			// `materialize_deb_staging` intentionally omits `resources_dir` and maintainer scripts
 			// (unlike private `write_deb_extras`); stage `resources/` into `usr/share/veasel-desktop/dist`

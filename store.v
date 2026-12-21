@@ -4727,6 +4727,18 @@ fn (mut store Store) list_person_configs(workspace string) map[string]PersonConf
 	return out
 }
 
+fn (mut store Store) delete_person_config(workspace string, person_id string) !bool {
+	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
+	pid := person_id.trim_space().to_lower()
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	existing := store.db.exec_param_many('SELECT person_id FROM person_configs WHERE workspace = ? AND person_id = ?',
+		[ws, pid])!
+	_ = store.db.exec_param_many('DELETE FROM person_configs WHERE workspace = ? AND person_id = ?',
+		[ws, pid])!
+	return existing.len > 0
+}
+
 const default_social_blocked_patterns_json = '["nanlabs/*","skypiea*",".audit-private"]'
 
 fn migrate_clean_slate_core(mut db sqlite.DB) ! {

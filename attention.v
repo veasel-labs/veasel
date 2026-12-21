@@ -278,45 +278,38 @@ pub fn (app &App) list_attention_route(mut ctx Context) veb.Result {
 	})
 }
 
-@['/v1/attention/:id/decide'; post]
-pub fn (app &App) decide_attention_route(mut ctx Context, id string) veb.Result {
-	input := json2.decode[AttentionDecideInput](ctx.req.data) or {
-		return json_request_error(mut ctx, 'Expected attention decision JSON')
-	}
+fn (mut store Store) resolve_attention_item(id string, input AttentionDecideInput) !string {
 	dec := input.decision.trim_space().to_lower()
 	if dec !in ['approve', 'reject'] {
-		return json_request_error(mut ctx, 'decision must be approve or reject')
+		return error('request: decision must be approve or reject')
 	}
 	kind, scope_id, item_id := parse_attention_composite_id(id) or {
-		return json_request_error(mut ctx, err.msg())
+		return error('request: ${err.msg()}')
 	}
-	mut store := app.store
 	match kind {
 		'edit' {
 			if dec == 'approve' {
-				sess := store.get_session(scope_id) or {
-					return json_request_error(mut ctx, err.msg())
-				}
+				sess := store.get_session(scope_id) or { return error('request: ${err.msg()}') }
 				_ = store.review_workspace_edit(scope_id, item_id) or { WorkspaceEditProposal{} }
 				edit := store.begin_workspace_edit(scope_id, item_id) or {
-					return json_conflict_error(mut ctx, err.msg())
+					return error('conflict: ${err.msg()}')
 				}
 				apply_workspace_edit(sess.directory, edit) or {
 					store.finish_workspace_edit(scope_id, item_id, 'conflict') or {}
-					return json_conflict_error(mut ctx, err.msg())
+					return error('conflict: ${err.msg()}')
 				}
 				store.finish_workspace_edit(scope_id, item_id, 'applied') or {
-					return json_server_error(mut ctx, err.msg())
+					return error('server: ${err.msg()}')
 				}
 			} else {
 				store.reject_workspace_edit(scope_id, item_id) or {
-					return json_conflict_error(mut ctx, err.msg())
+					return error('conflict: ${err.msg()}')
 				}
 			}
 		}
 		'cli' {
 			_ = store.decide_cli_tool_approval(scope_id, item_id, dec == 'approve') or {
-				return json_conflict_error(mut ctx, err.msg())
+				return error('conflict: ${err.msg()}')
 			}
 		}
 		'mcp' {
@@ -325,11 +318,11 @@ pub fn (app &App) decide_attention_route(mut ctx Context, id string) veb.Result 
 					PluginMCPToolCallApproval{}
 				}
 				store.approve_plugin_mcp_tool_call(scope_id, item_id) or {
-					return json_conflict_error(mut ctx, err.msg())
+					return error('conflict: ${err.msg()}')
 				}
 			} else {
 				store.reject_plugin_mcp_tool_call(scope_id, item_id) or {
-					return json_conflict_error(mut ctx, err.msg())
+					return error('conflict: ${err.msg()}')
 				}
 			}
 		}
@@ -338,19 +331,19 @@ pub fn (app &App) decide_attention_route(mut ctx Context, id string) veb.Result 
 				_ = store.approve_social_campaign_with_revision(input.workspace, item_id,
 					input.expected_revision_hash) or {
 					if err.msg().starts_with('revision conflict:') {
-						return json_conflict_error(mut ctx, err.msg())
+						return error('conflict: ${err.msg()}')
 					}
-					return json_request_error(mut ctx, err.msg())
+					return error('request: ${err.msg()}')
 				}
 			} else {
 				_ = store.cancel_social_campaign(item_id) or {
-					return json_request_error(mut ctx, err.msg())
+					return error('request: ${err.msg()}')
 				}
 			}
 		}
 		'feedback' {
 			_ = store.decide_feedback_item(item_id, dec == 'approve', input.note, input.linked_goal_id) or {
-				return json_request_error(mut ctx, err.msg())
+				return error('request: ${err.msg()}')
 			}
 		}
 		'creative_qa' {
@@ -358,19 +351,38 @@ pub fn (app &App) decide_attention_route(mut ctx Context, id string) veb.Result 
 				input.note) or {
 				if err.msg().starts_with('qa conflict:') || err.msg().contains('immutable')
 					|| err.msg().contains('tampered') {
-					return json_conflict_error(mut ctx, err.msg())
+					return error('conflict: ${err.msg()}')
 				}
-				return json_request_error(mut ctx, err.msg())
+				return error('request: ${err.msg()}')
 			}
 		}
 		else {
-			return json_request_error(mut ctx, 'Unsupported attention decision target: ${kind}')
+			return error('request: Unsupported attention decision target: ${kind}')
 		}
 	}
 	store.publish_system_event('attention.updated', EventData{
 		attention_id: id
 		status:       if dec == 'approve' { 'approved' } else { 'rejected' }
 	})
+	return dec
+}
+
+@['/v1/attention/:id/decide'; post]
+pub fn (app &App) decide_attention_route(mut ctx Context, id string) veb.Result {
+	input := json2.decode[AttentionDecideInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected attention decision JSON')
+	}
+	mut store := app.store
+	dec := store.resolve_attention_item(id, input) or {
+		msg := err.msg()
+		if msg.starts_with('conflict: ') {
+			return json_conflict_error(mut ctx, msg.all_after('conflict: '))
+		}
+		if msg.starts_with('server: ') {
+			return json_server_error(mut ctx, msg.all_after('server: '))
+		}
+		return json_request_error(mut ctx, msg.all_after('request: '))
+	}
 	return ctx.json({
 		'ok':       json2.Any(true)
 		'id':       json2.Any(id)

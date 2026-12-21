@@ -656,18 +656,23 @@ fn test_assistant_scoping_security_and_offtopic_refusal() {
 	fixture.mu.unlock()
 	req := json2.decode[OpenAIRequest](req_raw) or { panic(err) }
 
-	// System prompt contains strict refusal contract.
+	// System prompt contains strict refusal contract and cross-project control plane tools.
 	assert req.messages.len >= 2
 	assert req.messages[0].role == 'system'
 	assert req.messages[0].content.contains('/focus')
 	assert req.messages[0].content.contains('/code')
 	assert req.messages[0].content.contains('NOT a general coding')
+	assert req.messages[0].content.contains('veasel_inspect_path')
+	assert req.messages[0].content.contains('veasel_github_inspect')
+	assert req.messages[0].content.contains('veasel_dispatch_session')
 
-	// Tool schema contains ONLY the 19 veasel_* tools and ZERO workspace_*/subagent_*/agent_skill_* tools.
+	// Tool schema contains ONLY the 26 veasel_* tools (11 readonly + 15 write) and ZERO workspace_*/subagent_*/agent_skill_* tools.
 	expected_names := veasel_assistant_tool_names()
-	assert expected_names.len == 19
+	assert veasel_assistant_readonly_tool_names().len == 11
+	assert veasel_assistant_write_tool_names().len == 15
+	assert expected_names.len == 26
 	actual_names := req.tools.map(it.function.name)
-	assert actual_names.len == 19
+	assert actual_names.len == 26
 	for expected in expected_names {
 		assert expected in actual_names
 	}
@@ -880,14 +885,14 @@ fn test_assistant_cli_parsing_and_mcp_jsonrpc_roundtrip() {
 		executor)
 	assert !notif_send && notif_resp == ''
 
-	// tools/list returns all 19 veasel_* tools
+	// tools/list returns all 26 veasel_* tools
 	list_resp, list_send := handle_assistant_mcp_frame('{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
 		executor)
 	assert list_send
 	list_map := json2.decode[map[string]json2.Any](list_resp) or { panic(err) }
 	list_res := (list_map['result'] or { panic('missing result') }).as_map()
 	tools_arr := (list_res['tools'] or { panic('missing tools') }).as_array()
-	assert tools_arr.len == 19
+	assert tools_arr.len == 26
 	mut mcp_names := []string{}
 	for item in tools_arr {
 		tm := item.as_map()
@@ -995,4 +1000,557 @@ fn test_assistant_gate2_acp_call_mcp_tool_turn_plan_mode_and_fork_guard() {
 	} else {
 		assert err.msg() == 'cannot fork veasel_assistant session'
 	}
+}
+
+fn test_assistant_project_status_and_inspect_path_security() {
+	mut env := new_assistant_test_env('veasel-asst-inspect', true)
+	defer { env.close() }
+
+	sess_resp := json2.decode[AssistantSessionResponse](env.http_req(.get, '/v1/assistant/session',
+		'', {}).body) or { panic(err) }
+	sess := sess_resp.session
+
+	repo_dir := os.join_path(env.root, 'proj-repo')
+	outside_dir := os.join_path(env.root, 'outside-dir')
+	fake_home := os.join_path(env.root, 'fake-home')
+	dotfiles_dir := os.join_path(fake_home, '.dotfiles')
+	ai_ws_dir := os.join_path(fake_home, '.ai-workspace')
+	cfg_veasel_dir := os.join_path(fake_home, '.config', 'veasel')
+	for d in [repo_dir, outside_dir, dotfiles_dir, ai_ws_dir, cfg_veasel_dir] {
+		os.mkdir_all(d) or { panic(err) }
+	}
+	os.write_file(os.join_path(repo_dir, 'README.md'), 'Hello Veasel\nLine 2') or { panic(err) }
+	os.write_file(os.join_path(repo_dir, 'large.txt'), 'A'.repeat(20_000)) or { panic(err) }
+	os.write_file(os.join_path(outside_dir, 'secret-outside.txt'), 'outside content') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(dotfiles_dir, '.zshrc'), 'export EDITOR=nvim\n') or { panic(err) }
+	os.write_file(os.join_path(ai_ws_dir, 'context.md'), '# Workspace\n') or { panic(err) }
+	os.write_file(os.join_path(cfg_veasel_dir, 'notes.txt'), 'manifest config\n') or { panic(err) }
+
+	// 1. veasel_upsert_project status support (active | archived, preserve omitted, reject invalid)
+	up1_res, up1_ok := execute_veasel_assistant_tool(env.app, 'veasel_upsert_project',
+		json2.encode({
+			'id':     json2.Any('alpha-proj')
+			'name':   json2.Any('Alpha Project')
+			'target': json2.Any(repo_dir)
+			'status': json2.Any('archived')
+		}), sess)
+	assert up1_ok, up1_res
+	assert up1_res.contains('"status":"archived"')
+
+	// Omitting status preserves existing 'archived' status.
+	up2_res, up2_ok := execute_veasel_assistant_tool(env.app, 'veasel_upsert_project',
+		json2.encode({
+			'id':   json2.Any('alpha-proj')
+			'name': json2.Any('Alpha Project Renamed')
+		}), sess)
+	assert up2_ok, up2_res
+	assert up2_res.contains('"status":"archived"')
+
+	// Setting status back to 'active' works.
+	up3_res, up3_ok := execute_veasel_assistant_tool(env.app, 'veasel_upsert_project',
+		json2.encode({
+			'id':     json2.Any('alpha-proj')
+			'status': json2.Any('active')
+		}), sess)
+	assert up3_ok, up3_res
+	assert up3_res.contains('"status":"active"')
+
+	// Invalid status is rejected.
+	bad_status_res, bad_status_ok := execute_veasel_assistant_tool(env.app, 'veasel_upsert_project',
+		json2.encode({
+			'id':     json2.Any('alpha-proj')
+			'status': json2.Any('deleted')
+		}), sess)
+	assert !bad_status_ok
+	assert bad_status_res.contains('active or archived')
+
+	// 2. veasel_inspect_path directory listing (capped at 200) and bounded file snippet (max 16 KiB)
+	bulk_dir := os.join_path(repo_dir, 'bulk')
+	os.mkdir_all(bulk_dir) or { panic(err) }
+	for i in 0 .. 210 {
+		os.write_file(os.join_path(bulk_dir, 'file-${i:03}.txt'), 'x') or { panic(err) }
+	}
+	// Secret file inside bulk_dir must be omitted from listing.
+	os.write_file(os.join_path(bulk_dir, '.env'), 'SECRET=1') or { panic(err) }
+
+	list_res, list_ok := execute_veasel_assistant_tool(env.app, 'veasel_inspect_path',
+		json2.encode({
+			'path': json2.Any(bulk_dir)
+		}), sess)
+	assert list_ok, list_res
+	list_map := json2.decode[map[string]json2.Any](list_res) or { panic(err) }
+	assert (list_map['count'] or { json2.Any(0) }).int() == 200
+	assert (list_map['truncated'] or { json2.Any(false) }).bool()
+	assert (list_map['omitted_secret_entries'] or { json2.Any(0) }).int() == 1
+	assert !list_res.contains('".env"')
+
+	read_res, read_ok := execute_veasel_assistant_tool(env.app, 'veasel_inspect_path',
+		json2.encode({
+			'path': json2.Any(os.join_path(repo_dir, 'large.txt'))
+		}), sess)
+	assert read_ok, read_res
+	read_map := json2.decode[map[string]json2.Any](read_res) or { panic(err) }
+	assert (read_map['byte_length'] or { json2.Any(0) }).int() == 16 * 1024
+	assert (read_map['truncated'] or { json2.Any(false) }).bool()
+
+	// 3. Authorized home roots (~/.dotfiles, ~/.ai-workspace, ~/.config/veasel)
+	prior_home := os.getenv_opt('HOME')
+	os.setenv('HOME', fake_home, true)
+	defer {
+		if h := prior_home {
+			os.setenv('HOME', h, true)
+		} else {
+			os.unsetenv('HOME')
+		}
+	}
+	for auth_file in [
+		'~/.dotfiles/.zshrc',
+		'~/.ai-workspace/context.md',
+		'~/.config/veasel/notes.txt',
+	] {
+		r, ok := execute_veasel_assistant_tool(env.app, 'veasel_inspect_path', json2.encode({
+			'path': json2.Any(auth_file)
+		}), sess)
+		assert ok, 'expected authorized inspect for ${auth_file}: ${r}'
+	}
+
+	// 4. Reject traversal, symlink escapes, data_dir/api-token, and outside paths
+	os.symlink(os.join_path(outside_dir, 'secret-outside.txt'), os.join_path(repo_dir,
+		'escape-file.txt')) or { panic(err) }
+	os.symlink(outside_dir, os.join_path(repo_dir, 'escape-dir')) or { panic(err) }
+
+	for bad_path in [
+		os.join_path(repo_dir, '..', 'outside-dir', 'secret-outside.txt'),
+		os.join_path(repo_dir, 'escape-file.txt'),
+		os.join_path(repo_dir, 'escape-dir'),
+		outside_dir,
+		env.data_dir,
+		api_token_path(env.data_dir),
+	] {
+		_, ok := execute_veasel_assistant_tool(env.app, 'veasel_inspect_path', json2.encode({
+			'path': json2.Any(bad_path)
+		}), sess)
+		assert !ok, 'expected rejection for ${bad_path}'
+	}
+
+	// 5. Fail-closed on all secret path patterns inside authorized roots
+	secret_sub := os.join_path(repo_dir, '.ssh')
+	os.mkdir_all(secret_sub) or { panic(err) }
+	os.mkdir_all(os.join_path(repo_dir, 'credentials')) or { panic(err) }
+	os.mkdir_all(os.join_path(repo_dir, 'secrets')) or { panic(err) }
+	secret_rel_paths := [
+		'.env',
+		'.env.production',
+		'api-token',
+		'credentials/db.json',
+		'private_credentials.json',
+		'.ssh/config',
+		'.ssh/id_rsa',
+		'id_ed25519',
+		'cert.pem',
+		'private.key',
+		'auth.json',
+		'secrets/app.yaml',
+		'keychain',
+		'hosts.yml',
+		'.npmrc',
+		'.pypirc',
+		'.netrc',
+	]
+	for rel in secret_rel_paths {
+		full := os.join_path(repo_dir, rel)
+		os.write_file(full, 'top-secret') or { panic(err) }
+		res, ok := execute_veasel_assistant_tool(env.app, 'veasel_inspect_path', json2.encode({
+			'path': json2.Any(full)
+		}), sess)
+		assert !ok, 'expected secret path rejection for ${rel}: ${res}'
+		assert res.contains('secret paths is forbidden')
+	}
+}
+
+fn test_assistant_github_inspect_validation_and_process() {
+	mut env := new_assistant_test_env('veasel-asst-gh', true)
+	defer { env.close() }
+
+	sess_resp := json2.decode[AssistantSessionResponse](env.http_req(.get, '/v1/assistant/session',
+		'', {}).body) or { panic(err) }
+	sess := sess_resp.session
+
+	// 1. Validate argv construction and slug sanitization
+	act1, argv1 := build_veasel_github_inspect_args(json2.decode[map[string]json2.Any]('{"action":"org_repos","org":"veasel-labs","limit":500}') or {
+		panic(err)
+	}) or { panic(err) }
+	assert act1 == 'org_repos'
+	assert argv1[0] == 'repo' && argv1[1] == 'list' && argv1[2] == 'veasel-labs'
+	assert '--limit' in argv1 && '100' in argv1
+
+	act2, argv2 := build_veasel_github_inspect_args(json2.decode[map[string]json2.Any]('{"action":"prs","repo":"veasel-labs/veasel","state":"all","limit":15}') or {
+		panic(err)
+	}) or { panic(err) }
+	assert act2 == 'prs'
+	assert argv2[0] == 'pr' && argv2[1] == 'list' && '--state' in argv2 && 'all' in argv2
+
+	for bad_payload in [
+		'{"action":"org_repos","org":"-badorg"}',
+		'{"action":"org_repos","org":"bad;rm -rf /"}',
+		'{"action":"repo","repo":"onlyone"}',
+		'{"action":"repo","repo":"a/b/c"}',
+		'{"action":"prs","repo":"owner/-bad"}',
+		'{"action":"issues","repo":"owner/repo;ls","state":"open"}',
+		'{"action":"prs","repo":"owner/repo","state":"merged"}',
+		'{"action":"unknown"}',
+	] {
+		m := json2.decode[map[string]json2.Any](bad_payload) or { panic(err) }
+		if _, _ := build_veasel_github_inspect_args(m) {
+			assert false, 'expected validation error for ${bad_payload}'
+		}
+	}
+
+	// 2. Missing gh executable returns clear error
+	prior_path := os.getenv_opt('PATH')
+	defer {
+		if p := prior_path {
+			os.setenv('PATH', p, true)
+		} else {
+			os.unsetenv('PATH')
+		}
+	}
+	empty_bin := os.join_path(env.root, 'empty-bin')
+	os.mkdir_all(empty_bin) or { panic(err) }
+	os.setenv('PATH', empty_bin, true)
+	miss_res, miss_ok := execute_veasel_assistant_tool(env.app, 'veasel_github_inspect',
+		'{"action":"repo","repo":"veasel-labs/veasel"}', sess)
+	assert !miss_ok
+	assert miss_res.contains('gh CLI is missing')
+
+	// 3. Fake gh executable tests unauthenticated error and clean JSON response via os.new_process
+	fake_bin := os.join_path(env.root, 'fake-bin')
+	os.mkdir_all(fake_bin) or { panic(err) }
+	gh_stub := os.join_path(fake_bin, 'gh')
+	os.write_file(gh_stub, '#!/bin/sh\nif [ "\$1" = "repo" ] && [ "\$2" = "list" ]; then\n  echo "You are not logged into any GitHub hosts. Run gh auth login." >&2\n  exit 1\nfi\necho \'{"name":"veasel","nameWithOwner":"veasel-labs/veasel"}\'\n') or {
+		panic(err)
+	}
+	os.chmod(gh_stub, 0o755) or { panic(err) }
+	os.setenv('PATH', '${fake_bin}:${empty_bin}', true)
+
+	unauth_res, unauth_ok := execute_veasel_assistant_tool(env.app, 'veasel_github_inspect',
+		'{"action":"org_repos","org":"veasel-labs"}', sess)
+	assert !unauth_ok
+	assert unauth_res.contains('not authenticated')
+
+	ok_res, ok := execute_veasel_assistant_tool(env.app, 'veasel_github_inspect',
+		'{"action":"repo","repo":"veasel-labs/veasel"}', sess)
+	assert ok, ok_res
+	assert ok_res.contains('veasel-labs/veasel')
+}
+
+fn test_assistant_manage_person_work_plugins_attention_and_dispatch() {
+	mut env := new_assistant_test_env('veasel-asst-ctrl', true)
+	defer { env.close() }
+
+	sess_resp := json2.decode[AssistantSessionResponse](env.http_req(.get, '/v1/assistant/session',
+		'', {}).body) or { panic(err) }
+	sess := sess_resp.session
+
+	mut st := env.store
+	ws_dir := os.join_path(env.root, 'ctrl-ws')
+	unlinked_dir := os.join_path(env.root, 'unlinked-ws')
+	os.mkdir_all(ws_dir) or { panic(err) }
+	os.mkdir_all(unlinked_dir) or { panic(err) }
+
+	_ = st.upsert_universal_project(UniversalProject{
+		id:           'ctrl-proj'
+		name:         'Control Project'
+		kind:         'engineering'
+		target:       ws_dir
+		repositories: [ProjectRepositorySpec{
+			name: 'ctrl-repo'
+			path: ws_dir
+		}]
+	}) or { panic(err) }
+
+	// 1. veasel_manage_person (upsert create -> list -> get -> upsert update -> delete)
+	p_create, p_create_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_person',
+		json2.encode({
+			'action':     json2.Any('upsert')
+			'project_id': json2.Any('ctrl-proj')
+			'id':         json2.Any('ada-reviewer')
+			'name':       json2.Any('Ada Lovelace')
+			'role':       json2.Any('reviewer')
+			'goal':       json2.Any('Review critical architecture changes')
+			'department': json2.Any('Platform')
+		}), sess)
+	assert p_create_ok, p_create
+	assert p_create.contains('ada-reviewer')
+
+	p_list, p_list_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_person',
+		json2.encode({
+			'action':    json2.Any('list')
+			'workspace': json2.Any(ws_dir)
+		}), sess)
+	assert p_list_ok, p_list
+	assert p_list.contains('ada-reviewer')
+
+	p_upd, p_upd_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_person',
+		json2.encode({
+			'action':    json2.Any('upsert')
+			'workspace': json2.Any(ws_dir)
+			'id':        json2.Any('ada-reviewer')
+			'title':     json2.Any('Principal Reviewer')
+		}), sess)
+	assert p_upd_ok, p_upd
+	assert p_upd.contains('Principal Reviewer')
+	assert p_upd.contains('Review critical architecture changes')
+
+	p_get, p_get_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_person',
+		json2.encode({
+			'action':    json2.Any('get')
+			'workspace': json2.Any(ws_dir)
+			'id':        json2.Any('ada-reviewer')
+		}), sess)
+	assert p_get_ok, p_get
+	assert p_get.contains('Platform')
+
+	p_del, p_del_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_person',
+		json2.encode({
+			'action':    json2.Any('delete')
+			'workspace': json2.Any(ws_dir)
+			'id':        json2.Any('ada-reviewer')
+		}), sess)
+	assert p_del_ok, p_del
+	assert p_del.contains('"deleted":"ada-reviewer"')
+
+	// 2. veasel_manage_work (list_goals, create_task, list_tasks, update_task)
+	_ = st.admit_goal(GoalAdmission{
+		schema_version:          1
+		id:                      'goal-ctrl-1'
+		title:                   'Ship Control Plane'
+		project_id:              'ctrl-proj'
+		authorized_repositories: [GoalRepository{
+			owner: 'veasel-labs'
+			name:  'veasel'
+			path:  ws_dir
+		}]
+		acceptance_criteria:     [
+			GoalCriterion{
+				id:           'ac-1'
+				description:  'Tests pass'
+				verification: 'v test assistant_test.v'
+			},
+		]
+		deadline:                '2027-01-01T00:00:00Z'
+		budget:                  GoalBudget{
+			max_attempts:   3
+			wall_seconds:   600
+			provider_turns: 10
+		}
+		delivery_mode:           'report'
+		tasks:                   [
+			GoalTask{
+				id:         't1'
+				title:      'Verify tools'
+				repository: 'veasel-labs/veasel'
+				base_sha:   '0123456789abcdef0123456789abcdef01234567'
+				paths:      ['assistant_tools.v']
+				recipe:     'feature'
+				runner:     'veasel'
+				verifier:   'v test'
+			},
+		]
+	}) or { panic(err) }
+
+	goals_res, goals_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_work',
+		'{"action":"list_goals","project_id":"ctrl-proj"}', sess)
+	assert goals_ok, goals_res
+	assert goals_res.contains('goal-ctrl-1')
+
+	t1_res, t1_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_work',
+		'{"action":"create_task","id":"task-a","goal_id":"goal-ctrl-1","title":"Task A"}',
+		sess)
+	assert t1_ok, t1_res
+	t2_res, t2_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_work',
+		'{"action":"create_task","id":"task-b","goal_id":"goal-ctrl-1","title":"Task B"}',
+		sess)
+	assert t2_ok, t2_res
+	dep_res, dep_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_work',
+		'{"action":"update_task","id":"task-b","transition":"depend","depends_on_task_id":"task-a"}',
+		sess)
+	assert dep_ok, dep_res
+
+	ready_res, ready_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_work',
+		'{"action":"list_tasks","goal_id":"goal-ctrl-1","ready_only":true}', sess)
+	assert ready_ok, ready_res
+	assert ready_res.contains('task-a')
+	assert !ready_res.contains('task-b')
+
+	claim_res, claim_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_work',
+		'{"action":"update_task","id":"task-a","transition":"claim","worker_id":"worker-1"}',
+		sess)
+	assert claim_ok, claim_res
+	assert claim_res.contains('"status":"claimed"')
+
+	done_res, done_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_work',
+		'{"action":"update_task","id":"task-a","transition":"done","worker_id":"worker-1"}',
+		sess)
+	assert done_ok, done_res
+	assert done_res.contains('"status":"done"')
+
+	// 3. veasel_manage_plugins (list, disable_component, enable_component)
+	pkg_dir := os.join_path(env.root, 'ext-plugin')
+	os.mkdir_all(os.join_path(pkg_dir, 'skills', 'ops')) or { panic(err) }
+	os.write_file(os.join_path(pkg_dir, 'plugin.json'), '{"${plugin_schema_key}":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"ext-plugin","version":"1.0.0","description":"Ops plugin"}') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(pkg_dir, 'skills', 'ops', 'SKILL.md'), '---\nname: ops\ndescription: Ops\n---\nBody\n') or {
+		panic(err)
+	}
+	_ = add_plugin_link(env.plugin_dir, st.plugin_links_path(), pkg_dir, true) or { panic(err) }
+
+	plug_list, plug_list_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_plugins',
+		'{"action":"list","project_id":"ctrl-proj"}', sess)
+	assert plug_list_ok, plug_list
+	assert plug_list.contains('ext-plugin')
+
+	plug_dis, plug_dis_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_plugins',
+		'{"action":"disable_component","plugin":"ext-plugin","kind":"skill","name":"ops"}',
+		sess)
+	assert plug_dis_ok, plug_dis
+	assert plug_dis.contains('"enabled":false')
+
+	mut comp_state := env.app.plugin_components
+	assert !comp_state.is_enabled('ext-plugin', 'skill', 'ops')
+
+	plug_en, plug_en_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_plugins',
+		'{"action":"enable_component","plugin":"ext-plugin","kind":"skill","name":"ops"}',
+		sess)
+	assert plug_en_ok, plug_en
+	assert plug_en.contains('"enabled":true')
+	assert comp_state.is_enabled('ext-plugin', 'skill', 'ops')
+
+	// 4. veasel_resolve_attention (decide)
+	fb := st.ingest_community_feedback('ctrl-proj', 'github_issue', 'gh-42', 'user1',
+		'Feature request for dark mode') or { panic(err) }
+	att_id := 'feedback:ctrl-proj:${fb.id}'
+	att_list_before, _ := execute_veasel_assistant_tool(env.app, 'veasel_list_attention',
+		'{"project_id":"ctrl-proj","status":"pending"}', sess)
+	assert att_list_before.contains(att_id)
+
+	att_dec_res, att_dec_ok := execute_veasel_assistant_tool(env.app, 'veasel_resolve_attention',
+		json2.encode({
+			'action':   json2.Any('decide')
+			'id':       json2.Any(att_id)
+			'decision': json2.Any('approve')
+			'note':     json2.Any('Approved via assistant')
+		}), sess)
+	assert att_dec_ok, att_dec_res
+	assert att_dec_res.contains('"decision":"approve"')
+
+	att_list_after, _ := execute_veasel_assistant_tool(env.app, 'veasel_list_attention',
+		'{"project_id":"ctrl-proj","status":"pending"}', sess)
+	assert !att_list_after.contains(att_id)
+
+	// 5. veasel_dispatch_session (cross-project delegation & safety checks)
+	mut fixture := &AssistantMockOpenAIFixture{
+		steps: [
+			AssistantMockStep{
+				content: 'Dispatched focus turn 1 completed.'
+			},
+			AssistantMockStep{
+				content: 'Dispatched focus turn 2 completed.'
+			},
+		]
+	}
+	mut mock_srv, mock_thread := start_assistant_mock_openai(mut fixture)
+	defer {
+		mock_srv.stop()
+		mock_thread.wait()
+	}
+	env.app.model_settings.update(ModelSettingsInput{
+		provider: 'openai-compatible'
+		model:    'mock-focus'
+		base_url: 'http://${mock_srv.addr}/v1'
+		api_key:  'mock-focus-key'
+	}) or { panic(err) }
+
+	// Reject bypass permission_mode
+	bypass_res, bypass_ok := execute_veasel_assistant_tool(env.app, 'veasel_dispatch_session',
+		json2.encode({
+			'project_id':      json2.Any('ctrl-proj')
+			'prompt':          json2.Any('Run tests')
+			'permission_mode': json2.Any('bypass')
+		}), sess)
+	assert !bypass_ok
+	assert bypass_res.contains('bypass')
+
+	// Reject unlinked directory
+	unlink_res, unlink_ok := execute_veasel_assistant_tool(env.app, 'veasel_dispatch_session',
+		json2.encode({
+			'directory': json2.Any(unlinked_dir)
+			'prompt':    json2.Any('Run tests')
+		}), sess)
+	assert !unlink_ok
+	assert unlink_res.contains('linked Veasel project')
+
+	// Reject veasel_assistant session_id
+	asst_target_res, asst_target_ok := execute_veasel_assistant_tool(env.app, 'veasel_dispatch_session',
+		json2.encode({
+			'session_id': json2.Any(sess.id)
+			'prompt':     json2.Any('Run tests')
+		}), sess)
+	assert !asst_target_ok
+	assert asst_target_res.contains('workspace session')
+
+	// Dispatch new /focus session by project_id
+	disp1_res, disp1_ok := execute_veasel_assistant_tool(env.app, 'veasel_dispatch_session',
+		json2.encode({
+			'project_id':      json2.Any('ctrl-proj')
+			'prompt':          json2.Any('Inspect ctrl-proj status')
+			'permission_mode': json2.Any('plan')
+		}), sess)
+	assert disp1_ok, disp1_res
+	disp1 := json2.decode[map[string]json2.Any](disp1_res) or { panic(err) }
+	dispatched_sid := (disp1['session_id'] or { json2.Any('') }).str()
+	assert dispatched_sid.len > 0
+	assert (disp1['status'] or { json2.Any('') }).str() == 'queued'
+	assert (disp1['permission_mode'] or { json2.Any('') }).str() == 'plan'
+	assert (disp1['directory'] or { json2.Any('') }).str() == os.real_path(ws_dir)
+
+	// Wait for durable operation 1 to finish
+	for _ in 0 .. 100 {
+		if !env.app.session_has_active_turn(dispatched_sid) {
+			ops := st.list_session_operations(dispatched_sid) or { []SessionOperation{} }
+			if ops.len > 0 && ops[0].status !in ['queued', 'running', 'cancelling'] {
+				break
+			}
+		}
+		time.sleep(20 * time.millisecond)
+	}
+	msgs1 := st.messages_for_session(dispatched_sid, 10) or { panic(err) }
+	assert msgs1.len >= 2
+	assert msgs1.any(it.content.contains('Dispatched focus turn 1 completed'))
+
+	// Reuse dispatched_sid for a second turn
+	disp2_res, disp2_ok := execute_veasel_assistant_tool(env.app, 'veasel_dispatch_session',
+		json2.encode({
+			'session_id':      json2.Any(dispatched_sid)
+			'prompt':          json2.Any('Follow up in focus session')
+			'permission_mode': json2.Any('ask')
+		}), sess)
+	assert disp2_ok, disp2_res
+	disp2 := json2.decode[map[string]json2.Any](disp2_res) or { panic(err) }
+	assert (disp2['session_id'] or { json2.Any('') }).str() == dispatched_sid
+
+	for _ in 0 .. 100 {
+		if !env.app.session_has_active_turn(dispatched_sid) {
+			msgs := st.messages_for_session(dispatched_sid, 10) or { []ChatTurn{} }
+			if msgs.any(it.content.contains('Dispatched focus turn 2 completed')) {
+				break
+			}
+		}
+		time.sleep(20 * time.millisecond)
+	}
+	msgs2 := st.messages_for_session(dispatched_sid, 10) or { panic(err) }
+	assert msgs2.any(it.content.contains('Dispatched focus turn 2 completed'))
 }

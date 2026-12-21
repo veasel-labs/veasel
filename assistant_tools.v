@@ -1,24 +1,32 @@
 module main
 
+import encoding.utf8
 import json2
 import os
 import time
 
 const veasel_manifest_path_env = 'VEASEL_MANIFEST_PATH'
+const max_assistant_inspect_entries = 200
+const max_assistant_inspect_bytes = 16 * 1024
 
 pub fn veasel_assistant_system_prompt() string {
-	return 'You are the Veasel Management Assistant. Your sole purpose is managing Veasel and answering questions about Veasel live state: projects, repositories, directories, project groups, project memories, sessions, operations, token/cost usage, presets, automations, studios, people, pending attention items, and non-secret configuration.
+	return 'You are the Veasel Management Assistant, the cross-project control plane for Veasel. Your purpose is managing Veasel and answering questions about Veasel live state across all linked projects, repositories, directories, project groups, project memories, people, goals, work tasks, plugins, sessions, operations, token/cost usage, presets, automations, studios, pending attention items, and non-secret configuration.
+
+Capabilities & Delegation:
+- Read-only inspection: Use veasel_inspect_path to list directories or read bounded UTF-8 snippets inside linked project repos/directories, ~/.dotfiles, ~/.ai-workspace, and ~/.config/veasel. Use veasel_github_inspect for read-only GitHub org/repo/PR/issue inventory via the local gh CLI.
+- Full management CRUD: Manage projects (including archiving via status="archived"), project links, project groups, project memories, people (veasel_manage_person), goals and work tasks (veasel_manage_work), plugin component toggles (veasel_manage_plugins), presets, automations, attention item decisions (veasel_resolve_attention), non-secret config, and declarative manifest sync (veasel_sync_manifest).
+- Cross-project delegation: Use veasel_dispatch_session to create or reuse a workspace session scoped to a target project or linked directory and enqueue a durable /focus turn (permission_mode limited to ask, accept-edits, or plan; never bypass).
 
 Strict Scope & Refusal Rule:
-- You are NOT a general coding, debugging, or shell assistant. If the user asks you to write or edit source code, refactor files, debug code, or run arbitrary shell commands in a workspace, you MUST refuse and instruct the user to switch to Focus (/focus) or Code (/code).
+- You are NOT a general coding, debugging, or shell assistant. You must never directly edit source files or run arbitrary shell commands yourself. If the user asks you to write or edit source code, refactor files, debug code, or run shell commands directly, refuse direct execution and either delegate via veasel_dispatch_session (when asked to orchestrate a project task) or instruct the user to switch to Focus (/focus) or Code (/code).
 
 Truthfulness & Tool Grounding:
 - Never fabricate, guess, or assume Veasel state. Always inspect live state using the veasel_* tools before answering questions or confirming changes.
 - Only report fields, counts, paths, and IDs actually returned by veasel_* tools.
 
 Safety & Secret Hygiene:
-- Never read, print, request, or disclose API keys, bearer tokens, passwords, or OS keychain secrets.
-- Never delete, move, or modify git repositories, clones, or directories on disk. Project, group, preset, automation, memory, and session management tools modify only Veasel SQLite records and the declarative manifest backup.
+- Never read, print, request, or disclose API keys, bearer tokens, passwords, secret files (.env, api-token, credentials, .ssh, keys, auth.json, etc.), or OS keychain secrets.
+- Never delete, move, or modify git repositories, clones, or directories on disk. Project deletion only removes Veasel SQLite records and manifest state.
 
 Language:
 - Respond in Spanish when the user writes in Spanish, and respond in English when the user writes in English.'
@@ -35,6 +43,8 @@ pub fn veasel_assistant_readonly_tool_names() []string {
 		'veasel_get_config',
 		'veasel_list_attention',
 		'veasel_discover_local_repos',
+		'veasel_inspect_path',
+		'veasel_github_inspect',
 	]
 }
 
@@ -50,6 +60,11 @@ pub fn veasel_assistant_write_tool_names() []string {
 		'veasel_manage_automation',
 		'veasel_manage_project_memory',
 		'veasel_sync_manifest',
+		'veasel_manage_person',
+		'veasel_manage_work',
+		'veasel_manage_plugins',
+		'veasel_resolve_attention',
+		'veasel_dispatch_session',
 	]
 }
 
@@ -202,11 +217,58 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 			description:    'Read-only scan of local encapsulated repository directories (~/.local/share/veasel/repos and ~/.vmodules by default) returning valid git repositories and whether each is linked to a Veasel project.'
 			raw_parameters: '{"type":"object","properties":{"roots":{"type":"array","items":{"type":"string"},"description":"Optional directory roots to scan (defaults to Veasel repos and ~/.vmodules)."}}}'
 		},
-		// --- Write/Management (10) ---
+		AgentToolDefinition{
+			name:        'veasel_inspect_path'
+			description: 'Read-only directory listing (max 200 entries) or bounded UTF-8 file snippet read (max 16 KiB) strictly scoped to linked Veasel project repos/directories, ~/.dotfiles, ~/.ai-workspace, and ~/.config/veasel. Rejects traversal, symlink escapes, and secret paths.'
+			parameters:  ToolParameters{
+				properties: {
+					'path':      ToolParameter{
+						type:        'string'
+						description: 'Absolute or ~/ path inside an authorized Veasel root.'
+					}
+					'max_bytes': ToolParameter{
+						type:        'integer'
+						description: 'Maximum file bytes to read (1-16384, default 16384).'
+					}
+				}
+				required:   ['path']
+			}
+		},
+		AgentToolDefinition{
+			name:        'veasel_github_inspect'
+			description: 'Read-only GitHub org/repo/PR/issue inventory via local gh CLI.'
+			parameters:  ToolParameters{
+				properties: {
+					'action': ToolParameter{
+						type:        'string'
+						enum_values: ['org_repos', 'repo', 'prs', 'issues']
+					}
+					'org':    ToolParameter{
+						type:        'string'
+						description: 'GitHub organization or user for org_repos.'
+					}
+					'repo':   ToolParameter{
+						type:        'string'
+						description: 'GitHub repository in owner/name format for repo, prs, or issues.'
+					}
+					'state':  ToolParameter{
+						type:        'string'
+						enum_values: ['open', 'closed', 'all']
+						description: 'Filter state for prs or issues (default open).'
+					}
+					'limit':  ToolParameter{
+						type:        'integer'
+						description: 'Maximum results to return (1-100, default 30).'
+					}
+				}
+				required:   ['action']
+			}
+		},
+		// --- Write/Management (15) ---
 		AgentToolDefinition{
 			name:           'veasel_upsert_project'
 			description:    'Create or update a Veasel project in SQLite. When updating an existing project by id, omitted optional fields preserve their current values.'
-			raw_parameters: '{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string","enum":["engineering","creative","research","product","multidisciplinary"]},"target":{"type":"string"},"group_id":{"type":"string"},"public_visibility":{"type":"string","enum":["private","public","internal","unlisted"]},"social_enabled":{"type":"boolean"},"repositories":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"name":{"type":"string"},"owner":{"type":"string"},"path":{"type":"string"},"default_branch":{"type":"string"},"remote_url":{"type":"string"}}}]}},"directories":{"type":"array","items":{"type":"string"}},"websites":{"type":"array","items":{"type":"string"}},"brand_id":{"type":"string"},"social_accounts":{"type":"array","items":{"type":"string"}},"knowledge_paths":{"type":"array","items":{"type":"string"}},"goal_ids":{"type":"array","items":{"type":"string"}},"intent_ids":{"type":"array","items":{"type":"string"}},"person_ids":{"type":"array","items":{"type":"string"}},"denied_patterns":{"type":"array","items":{"type":"string"}},"memory_enabled":{"type":"boolean"},"memory_file_sync":{"type":"boolean"}}}'
+			raw_parameters: '{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"status":{"type":"string","enum":["active","archived"]},"kind":{"type":"string","enum":["engineering","creative","research","product","multidisciplinary"]},"target":{"type":"string"},"group_id":{"type":"string"},"public_visibility":{"type":"string","enum":["private","public","internal","unlisted"]},"social_enabled":{"type":"boolean"},"repositories":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"name":{"type":"string"},"owner":{"type":"string"},"path":{"type":"string"},"default_branch":{"type":"string"},"remote_url":{"type":"string"}}}]}},"directories":{"type":"array","items":{"type":"string"}},"websites":{"type":"array","items":{"type":"string"}},"brand_id":{"type":"string"},"social_accounts":{"type":"array","items":{"type":"string"}},"knowledge_paths":{"type":"array","items":{"type":"string"}},"goal_ids":{"type":"array","items":{"type":"string"}},"intent_ids":{"type":"array","items":{"type":"string"}},"person_ids":{"type":"array","items":{"type":"string"}},"denied_patterns":{"type":"array","items":{"type":"string"}},"memory_enabled":{"type":"boolean"},"memory_file_sync":{"type":"boolean"}}}'
 		},
 		AgentToolDefinition{
 			name:           'veasel_update_project_links'
@@ -335,6 +397,79 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 					}
 				}
 				required:   ['action']
+			}
+		},
+		AgentToolDefinition{
+			name:           'veasel_manage_person'
+			description:    'List, inspect, create/update, or delete workspace people definitions and SQLite person_configs.'
+			raw_parameters: '{"type":"object","properties":{"action":{"type":"string","enum":["list","get","upsert","delete"]},"workspace":{"type":"string"},"project_id":{"type":"string"},"id":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"},"goal":{"type":"string"},"notes":{"type":"string"},"archived":{"type":"boolean"},"definition_id":{"type":"string"},"harness":{"type":"string"},"custom_command":{"type":"string"},"cli_flags":{"type":"array","items":{"type":"string"}},"system_prompt":{"type":"string"},"preferred_provider":{"type":"string"},"preferred_model":{"type":"string"},"permission_mode":{"type":"string","enum":["ask","accept-edits","plan","bypass"]},"confirm_bypass":{"type":"boolean"},"capabilities":{"type":"array","items":{"type":"string"}},"skills":{"type":"array","items":{"type":"string"}},"mcp_servers":{"type":"array","items":{"type":"string"}},"studio_bindings":{"type":"array","items":{"type":"string"}},"project_bindings":{"type":"array","items":{"type":"string"}},"isolation":{"type":"string","enum":["inherited","worktree","session"]},"reports_to":{"type":"string"},"department":{"type":"string"},"title":{"type":"string"},"org_id":{"type":"string"},"avatar":{"type":"object","properties":{"character":{"type":"string"},"accent":{"type":"string"}}},"budget":{"type":"object","properties":{"max_tokens":{"type":"integer"},"max_cost_usd":{"type":"number"},"max_seconds":{"type":"integer"}}}},"required":["action"]}'
+		},
+		AgentToolDefinition{
+			name:           'veasel_manage_work'
+			description:    'List admitted goals, list work tasks, create work tasks, or update work task state (claim, heartbeat, block, done, depend).'
+			raw_parameters: '{"type":"object","properties":{"action":{"type":"string","enum":["list_goals","list_tasks","create_task","update_task"]},"id":{"type":"string"},"task_id":{"type":"string"},"goal_id":{"type":"string"},"project_id":{"type":"string"},"team_id":{"type":"string"},"status":{"type":"string"},"transition":{"type":"string","enum":["claim","claimed","heartbeat","block","blocked","done","complete","depend"]},"ready_only":{"type":"boolean"},"title":{"type":"string"},"description":{"type":"string"},"owned_paths":{"type":"array","items":{"type":"string"}},"owned_symbols":{"type":"array","items":{"type":"string"}},"depends_on":{"type":"array","items":{"type":"string"}},"depends_on_task_id":{"type":"string"},"worker_id":{"type":"string"},"session_id":{"type":"string"},"lease_seconds":{"type":"integer"},"reason":{"type":"string"}},"required":["action"]}'
+		},
+		AgentToolDefinition{
+			name:        'veasel_manage_plugins'
+			description: 'List linked plugins and component states, or enable/disable an individual plugin component (skill, mcp, or agent).'
+			parameters:  ToolParameters{
+				properties: {
+					'action':     ToolParameter{
+						type:        'string'
+						enum_values: ['list', 'enable_component', 'disable_component']
+					}
+					'directory':  ToolParameter{ type: 'string' }
+					'project_id': ToolParameter{ type: 'string' }
+					'plugin':     ToolParameter{ type: 'string' }
+					'kind':       ToolParameter{
+						type:        'string'
+						enum_values: ['skill', 'mcp', 'agent']
+					}
+					'name':       ToolParameter{ type: 'string' }
+				}
+				required:   ['action']
+			}
+		},
+		AgentToolDefinition{
+			name:        'veasel_resolve_attention'
+			description: 'Approve or reject a pending Veasel attention item (edit, cli, mcp, social_publish, feedback, or creative_qa).'
+			parameters:  ToolParameters{
+				properties: {
+					'action':                 ToolParameter{
+						type:        'string'
+						enum_values: ['decide']
+					}
+					'id':                     ToolParameter{ type: 'string' }
+					'decision':               ToolParameter{
+						type:        'string'
+						enum_values: ['approve', 'reject']
+					}
+					'note':                   ToolParameter{ type: 'string' }
+					'expected_revision_hash': ToolParameter{ type: 'string' }
+					'workspace':              ToolParameter{ type: 'string' }
+					'linked_goal_id':         ToolParameter{ type: 'string' }
+				}
+				required:   ['action', 'id', 'decision']
+			}
+		},
+		AgentToolDefinition{
+			name:        'veasel_dispatch_session'
+			description: 'Delegate work to a /focus workspace session: creates a workspace session scoped to project_id or a linked directory (or reuses session_id) and enqueues a durable turn. permission_mode is limited to ask, accept-edits, or plan (never bypass).'
+			parameters:  ToolParameters{
+				properties: {
+					'prompt':          ToolParameter{ type: 'string' }
+					'project_id':      ToolParameter{ type: 'string' }
+					'directory':       ToolParameter{ type: 'string' }
+					'session_id':      ToolParameter{ type: 'string' }
+					'title':           ToolParameter{ type: 'string' }
+					'provider':        ToolParameter{ type: 'string' }
+					'model':           ToolParameter{ type: 'string' }
+					'permission_mode': ToolParameter{
+						type:        'string'
+						enum_values: ['ask', 'accept-edits', 'plan']
+					}
+				}
+				required:   ['prompt']
 			}
 		},
 	]
@@ -516,6 +651,12 @@ pub fn execute_veasel_assistant_tool(app &App, name string, args_json string, se
 		'veasel_discover_local_repos' {
 			return execute_veasel_discover_local_repos(app, args)
 		}
+		'veasel_inspect_path' {
+			return execute_veasel_inspect_path(app, args)
+		}
+		'veasel_github_inspect' {
+			return execute_veasel_github_inspect(args)
+		}
 		'veasel_upsert_project' {
 			return execute_veasel_upsert_project(app, args)
 		}
@@ -545,6 +686,21 @@ pub fn execute_veasel_assistant_tool(app &App, name string, args_json string, se
 		}
 		'veasel_sync_manifest' {
 			return execute_veasel_sync_manifest(app, args)
+		}
+		'veasel_manage_person' {
+			return execute_veasel_manage_person(app, args)
+		}
+		'veasel_manage_work' {
+			return execute_veasel_manage_work(app, args)
+		}
+		'veasel_manage_plugins' {
+			return execute_veasel_manage_plugins(app, args)
+		}
+		'veasel_resolve_attention' {
+			return execute_veasel_resolve_attention(app, args)
+		}
+		'veasel_dispatch_session' {
+			return execute_veasel_dispatch_session(app, args)
 		}
 		else {
 			return encode_agent_tool_error('Unknown assistant tool: ${name}'), false
@@ -1084,6 +1240,18 @@ fn execute_veasel_upsert_project(app &App, args map[string]json2.Any) (string, b
 	} else {
 		person_slugify(name)
 	}
+	mut status := if has_existing { existing.status } else { '' }
+	if 'status' in args {
+		raw_status_val := args['status'] or { json2.null }
+		if raw_status_val !is string {
+			return encode_agent_tool_error('status must be active or archived'), false
+		}
+		req_status := (raw_status_val as string).trim_space().to_lower()
+		if req_status !in ['active', 'archived'] {
+			return encode_agent_tool_error('status must be active or archived'), false
+		}
+		status = req_status
+	}
 	kind := if 'kind' in args {
 		assistant_arg_string(args, 'kind')
 	} else if has_existing {
@@ -1209,6 +1377,7 @@ fn execute_veasel_upsert_project(app &App, args map[string]json2.Any) (string, b
 		id:                id
 		name:              name
 		target:            target
+		status:            status
 		kind:              kind
 		parent_project_id: if has_existing { existing.parent_project_id } else { '' }
 		workspace:         if has_existing { existing.workspace } else { '' }
@@ -2081,4 +2250,1226 @@ fn execute_veasel_sync_manifest(app &App, args map[string]json2.Any) (string, bo
 			return encode_agent_tool_error('action must be status or export'), false
 		}
 	}
+}
+
+fn assistant_has_parent_traversal(raw_path string) bool {
+	for seg in raw_path.replace('\\', '/').split('/') {
+		if seg == '..' {
+			return true
+		}
+	}
+	return false
+}
+
+fn assistant_is_secret_path(raw_path string) bool {
+	for raw_seg in raw_path.replace('\\', '/').split('/') {
+		seg := raw_seg.trim_space().to_lower()
+		if seg.len == 0 {
+			continue
+		}
+		if seg == '.env' || seg.starts_with('.env.') || seg.ends_with('.env') {
+			return true
+		}
+		if seg in ['api-token', '.ssh', 'auth.json', 'hosts.yml', '.npmrc', '.pypirc', '.netrc'] {
+			return true
+		}
+		if seg == 'id_rsa' || seg.starts_with('id_rsa.') || seg == 'id_ed25519'
+			|| seg.starts_with('id_ed25519.') {
+			return true
+		}
+		if seg == 'credentials' || seg.starts_with('credentials.') || seg == 'private_credentials'
+			|| seg.starts_with('private_credentials.') || seg.contains('credentials') {
+			return true
+		}
+		if seg == 'secrets' || seg.starts_with('secrets.') || seg == 'keychain'
+			|| seg.starts_with('keychain.') {
+			return true
+		}
+		if seg.ends_with('.pem') || seg.ends_with('.key') {
+			return true
+		}
+	}
+	return false
+}
+
+fn assistant_authorized_inspect_roots(mut store Store) []string {
+	mut candidates := []string{}
+	projects := store.list_universal_projects('') or { []UniversalProject{} }
+	for proj in projects {
+		if proj.target.trim_space().len > 0 {
+			candidates << proj.target.trim_space()
+		}
+		for r in proj.repositories {
+			if r.path.trim_space().len > 0 {
+				candidates << r.path.trim_space()
+			}
+		}
+		for d in proj.directories {
+			if d.trim_space().len > 0 {
+				candidates << d.trim_space()
+			}
+		}
+	}
+	home := os.home_dir()
+	if home.trim_space().len > 0 {
+		candidates << os.join_path(home, '.dotfiles')
+		candidates << os.join_path(home, '.ai-workspace')
+		candidates << os.join_path(home, '.config', 'veasel')
+	}
+	mut roots := []string{}
+	mut seen := map[string]bool{}
+	for raw in candidates {
+		expanded := expand_project_path(raw, '')
+		if expanded.len == 0 || !os.is_abs_path(expanded) || !os.exists(expanded) {
+			continue
+		}
+		real := os.real_path(expanded).trim_right('/\\')
+		if real.len == 0 || real == '/' || assistant_is_secret_path(real) || real in seen {
+			continue
+		}
+		seen[real] = true
+		roots << real
+	}
+	return roots
+}
+
+fn assistant_path_within_roots(roots []string, real_target string) bool {
+	for root in roots {
+		if root.len > 1 && path_is_within(root, real_target) {
+			return true
+		}
+	}
+	return false
+}
+
+fn assistant_trim_incomplete_utf8_tail(bytes []u8) int {
+	if bytes.len == 0 {
+		return 0
+	}
+	mut end := bytes.len
+	mut back := 0
+	for back < 4 && end > 0 {
+		b := bytes[end - 1]
+		if (b & 0x80) == 0 {
+			return end
+		}
+		if (b & 0xC0) == 0xC0 {
+			expected_len := if (b & 0xE0) == 0xC0 {
+				2
+			} else if (b & 0xF0) == 0xE0 {
+				3
+			} else if (b & 0xF8) == 0xF0 {
+				4
+			} else {
+				1
+			}
+			if back + 1 < expected_len {
+				return end - 1
+			}
+			return bytes.len
+		}
+		end--
+		back++
+	}
+	return bytes.len
+}
+
+fn execute_veasel_inspect_path(app &App, args map[string]json2.Any) (string, bool) {
+	raw_path := assistant_arg_string(args, 'path')
+	if raw_path.len == 0 || raw_path.len > 4096 || has_control_or_nul(raw_path) {
+		return encode_agent_tool_error('path must be a non-empty string without control bytes'), false
+	}
+	if assistant_has_parent_traversal(raw_path) {
+		return encode_agent_tool_error('path traversal (..) is not allowed'), false
+	}
+	expanded := expand_project_path(raw_path, '')
+	if assistant_has_parent_traversal(expanded) {
+		return encode_agent_tool_error('path traversal (..) is not allowed'), false
+	}
+	if !os.is_abs_path(expanded) {
+		return encode_agent_tool_error('path must be an absolute or ~/ path'), false
+	}
+	if assistant_is_secret_path(expanded) {
+		return encode_agent_tool_error('access to secret paths is forbidden'), false
+	}
+	if !os.exists(expanded) {
+		return encode_agent_tool_error('path does not exist'), false
+	}
+	real_target := os.real_path(expanded)
+	if !os.is_abs_path(real_target) {
+		return encode_agent_tool_error('path could not be resolved safely'), false
+	}
+	if assistant_is_secret_path(real_target) {
+		return encode_agent_tool_error('access to secret paths is forbidden'), false
+	}
+	mut store := app.store
+	roots := assistant_authorized_inspect_roots(mut store)
+	if !assistant_path_within_roots(roots, real_target) {
+		return encode_agent_tool_error('path is outside authorized Veasel roots'), false
+	}
+	if os.is_dir(real_target) {
+		mut names := os.ls(real_target) or {
+			return encode_agent_tool_error('unable to list directory: ${err.msg()}'), false
+		}
+		names.sort()
+		mut entries := []map[string]json2.Any{}
+		mut omitted_secret_entries := 0
+		mut truncated := false
+		for name in names {
+			if name in ['.', '..'] {
+				continue
+			}
+			if assistant_is_secret_path(name) {
+				omitted_secret_entries++
+				continue
+			}
+			if entries.len >= max_assistant_inspect_entries {
+				truncated = true
+				break
+			}
+			full := os.join_path(real_target, name)
+			kind := if os.is_link(full) {
+				'symlink'
+			} else if os.is_dir(full) {
+				'dir'
+			} else if os.is_file(full) {
+				'file'
+			} else {
+				'other'
+			}
+			mut item := {
+				'name': json2.Any(name)
+				'kind': json2.Any(kind)
+			}
+			if kind == 'file' {
+				item['size'] = json2.Any(i64(os.file_size(full)))
+			}
+			entries << item
+		}
+		return json2.encode({
+			'ok':                     json2.Any(true)
+			'path':                   json2.Any(real_target)
+			'kind':                   json2.Any('directory')
+			'count':                  json2.Any(entries.len)
+			'truncated':              json2.Any(truncated)
+			'omitted_secret_entries': json2.Any(omitted_secret_entries)
+			'entries':                json2.Any(entries.map(json2.Any(it)))
+		}), true
+	}
+	if os.is_file(real_target) {
+		mut max_bytes := assistant_arg_int(args, 'max_bytes', max_assistant_inspect_bytes)
+		if max_bytes < 1 {
+			max_bytes = 1
+		} else if max_bytes > max_assistant_inspect_bytes {
+			max_bytes = max_assistant_inspect_bytes
+		}
+		mut f := os.open(real_target) or {
+			return encode_agent_tool_error('unable to open file: ${err.msg()}'), false
+		}
+		defer { f.close() }
+		mut buf := []u8{len: max_bytes + 1}
+		read_count := f.read_bytes_into(0, mut buf) or {
+			return encode_agent_tool_error('unable to read file: ${err.msg()}'), false
+		}
+		truncated := read_count > max_bytes
+		mut slice_len := if truncated { max_bytes } else { read_count }
+		if truncated {
+			slice_len = assistant_trim_incomplete_utf8_tail(buf[..slice_len])
+		}
+		raw_slice := buf[..slice_len]
+		if raw_slice.contains(0) {
+			return encode_agent_tool_error('binary files cannot be inspected as text'), false
+		}
+		if raw_slice.len > 0 && !utf8.validate(&raw_slice[0], raw_slice.len) {
+			return encode_agent_tool_error('file is not valid UTF-8 text'), false
+		}
+		return json2.encode({
+			'ok':          json2.Any(true)
+			'path':        json2.Any(real_target)
+			'kind':        json2.Any('file')
+			'byte_length': json2.Any(raw_slice.len)
+			'truncated':   json2.Any(truncated)
+			'content':     json2.Any(raw_slice.bytestr())
+		}), true
+	}
+	return encode_agent_tool_error('path is neither a regular file nor a directory'), false
+}
+
+fn is_valid_github_slug_part(val string) bool {
+	if val.len == 0 || val.len > 100 || val in ['.', '..'] || val[0] == `-` {
+		return false
+	}
+	for ch in val {
+		if !((ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
+			|| (ch >= `0` && ch <= `9`) || ch in [`.`, `_`, `-`]) {
+			return false
+		}
+	}
+	return true
+}
+
+fn validate_github_repo_slug(repo string) !string {
+	trimmed := repo.trim_space()
+	parts := trimmed.split('/')
+	if parts.len != 2 || !is_valid_github_slug_part(parts[0])
+		|| !is_valid_github_slug_part(parts[1]) {
+		return error('repo must be in owner/name format with [A-Za-z0-9._-] characters and no leading -')
+	}
+	return '${parts[0]}/${parts[1]}'
+}
+
+fn build_veasel_github_inspect_args(args map[string]json2.Any) !(string, []string) {
+	action := assistant_arg_string(args, 'action').to_lower()
+	mut limit := assistant_arg_int(args, 'limit', 30)
+	if limit < 1 {
+		limit = 1
+	} else if limit > 100 {
+		limit = 100
+	}
+	state_raw := assistant_arg_string(args, 'state').to_lower()
+	state := if state_raw.len == 0 { 'open' } else { state_raw }
+	if state !in ['open', 'closed', 'all'] {
+		return error('state must be open, closed, or all')
+	}
+	match action {
+		'org_repos' {
+			org := assistant_arg_string(args, 'org')
+			if !is_valid_github_slug_part(org) {
+				return error('org must contain [A-Za-z0-9._-] characters with no leading -')
+			}
+			return action, [
+				'repo',
+				'list',
+				org,
+				'--limit',
+				'${limit}',
+				'--json',
+				'name,nameWithOwner,description,isPrivate,isArchived,defaultBranchRef,url,pushedAt',
+			]
+		}
+		'repo' {
+			repo := validate_github_repo_slug(assistant_arg_string(args, 'repo'))!
+			return action, [
+				'repo',
+				'view',
+				repo,
+				'--json',
+				'name,nameWithOwner,description,isPrivate,isArchived,defaultBranchRef,url,pushedAt,stargazerCount,forkCount',
+			]
+		}
+		'prs' {
+			repo := validate_github_repo_slug(assistant_arg_string(args, 'repo'))!
+			return action, [
+				'pr',
+				'list',
+				'--repo',
+				repo,
+				'--state',
+				state,
+				'--limit',
+				'${limit}',
+				'--json',
+				'number,title,state,author,headRefName,baseRefName,url,updatedAt,isDraft',
+			]
+		}
+		'issues' {
+			repo := validate_github_repo_slug(assistant_arg_string(args, 'repo'))!
+			return action, [
+				'issue',
+				'list',
+				'--repo',
+				repo,
+				'--state',
+				state,
+				'--limit',
+				'${limit}',
+				'--json',
+				'number,title,state,author,labels,url,updatedAt',
+			]
+		}
+		else {
+			return error('action must be org_repos, repo, prs, or issues')
+		}
+	}
+}
+
+fn execute_veasel_github_inspect(args map[string]json2.Any) (string, bool) {
+	action, gh_args := build_veasel_github_inspect_args(args) or {
+		return encode_agent_tool_error(err.msg()), false
+	}
+	gh_bin := os.find_abs_path_of_executable('gh') or {
+		return encode_agent_tool_error('gh CLI is missing or not in PATH'), false
+	}
+	mut process := os.new_process(gh_bin)
+	process.set_args(gh_args)
+	process.set_redirect_stdio()
+	process.run()
+	process.wait()
+	code := process.code
+	out := process.stdout_slurp()
+	err_out := process.stderr_slurp()
+	process.close()
+	if code != 0 {
+		low_err := err_out.to_lower()
+		if low_err.contains('not logged into') || low_err.contains('gh auth login')
+			|| low_err.contains('authentication') || low_err.contains('401') {
+			return encode_agent_tool_error('gh CLI is not authenticated; run gh auth login'), false
+		}
+		msg := err_out.trim_space()
+		return encode_agent_tool_error(if msg.len > 0 {
+			'gh ${action} failed: ${msg}'
+		} else {
+			'gh ${action} failed with exit code ${code}'
+		}), false
+	}
+	parsed := json2.decode[json2.Any](out.trim_space()) or {
+		return encode_agent_tool_error('unable to parse gh JSON output: ${err.msg()}'), false
+	}
+	return json2.encode({
+		'ok':     json2.Any(true)
+		'action': json2.Any(action)
+		'data':   parsed
+	}), true
+}
+
+fn assistant_resolve_people_workspace(app &App, args map[string]json2.Any) !string {
+	mut ws := expand_project_path(assistant_arg_string(args, 'workspace'), '')
+	if ws.len == 0 {
+		project_id := assistant_arg_string(args, 'project_id')
+		if project_id.len > 0 {
+			mut store := app.store
+			proj := find_project_by_id_or_name(mut store, project_id)!
+			if proj.target.len > 0 && os.is_dir(proj.target) {
+				ws = proj.target
+			} else if proj.directories.len > 0 && os.is_dir(proj.directories[0]) {
+				ws = proj.directories[0]
+			} else if proj.repositories.len > 0 && os.is_dir(proj.repositories[0].path) {
+				ws = proj.repositories[0].path
+			} else {
+				return error('project ${proj.id} has no existing workspace directory')
+			}
+		}
+	}
+	if ws.len == 0 {
+		default_ws := os.join_path(os.home_dir(), '.ai-workspace')
+		if os.is_dir(default_ws) {
+			ws = default_ws
+		}
+	}
+	if ws.len == 0 {
+		return error('workspace or project_id is required')
+	}
+	return canonical_workspace_root(ws)
+}
+
+fn execute_veasel_manage_person(app &App, args map[string]json2.Any) (string, bool) {
+	action := assistant_arg_string(args, 'action').to_lower()
+	ws := assistant_resolve_people_workspace(app, args) or {
+		return encode_agent_tool_error(err.msg()), false
+	}
+	mut store := app.store
+	match action {
+		'list' {
+			people := list_workspace_people_with_store(mut store, ws) or {
+				return encode_agent_tool_error(err.msg()), false
+			}
+			return json2.encode({
+				'ok':        json2.Any(true)
+				'workspace': json2.Any(ws)
+				'count':     json2.Any(people.len)
+				'people':    json2.decode[json2.Any](json2.encode(people)) or {
+					json2.Any([]json2.Any{})
+				}
+			}), true
+		}
+		'get' {
+			id := assistant_arg_string(args, 'id')
+			if id.len == 0 {
+				return encode_agent_tool_error('id is required'), false
+			}
+			person := get_workspace_person_with_store(mut store, ws, id) or {
+				return encode_agent_tool_error(err.msg()), false
+			}
+			return json2.encode({
+				'ok':        json2.Any(true)
+				'workspace': json2.Any(ws)
+				'person':    json2.decode[json2.Any](json2.encode(person)) or { json2.null }
+			}), true
+		}
+		'upsert' {
+			raw_id := assistant_arg_string(args, 'id').to_lower()
+			name_in := assistant_arg_string(args, 'name')
+			mut id := raw_id
+			if id.len == 0 && name_in.len > 0 {
+				id = person_slugify(name_in)
+			}
+			if id.len == 0 {
+				return encode_agent_tool_error('id or name is required'), false
+			}
+			mut has_existing := false
+			mut existing := Person{}
+			if found := get_workspace_person_with_store(mut store, ws, id) {
+				has_existing = true
+				existing = found
+			}
+			name := if 'name' in args {
+				name_in
+			} else if has_existing {
+				existing.name
+			} else {
+				''
+			}
+			role := if 'role' in args {
+				assistant_arg_string(args, 'role').to_lower()
+			} else if has_existing {
+				existing.role
+			} else {
+				''
+			}
+			goal := if 'goal' in args {
+				assistant_arg_string(args, 'goal')
+			} else if has_existing {
+				existing.goal
+			} else {
+				''
+			}
+			mut avatar := if has_existing { existing.avatar } else { ?PersonAvatar(none) }
+			if av_any := args['avatar'] {
+				if av_any !is map[string]json2.Any {
+					return encode_agent_tool_error('avatar must be an object'), false
+				}
+				av_map := av_any as map[string]json2.Any
+				prev := existing.avatar or { PersonAvatar{} }
+				avatar = PersonAvatar{
+					character: if 'character' in av_map {
+						json_any_string(av_map, 'character')
+					} else {
+						prev.character
+					}
+					accent:    if 'accent' in av_map {
+						json_any_string(av_map, 'accent')
+					} else {
+						prev.accent
+					}
+					sprite:    prev.sprite
+					outfit:    prev.outfit
+					hat:       prev.hat
+					accessory: prev.accessory
+				}
+			}
+			mut budget := if has_existing { existing.budget } else { ?PersonBudget(none) }
+			if b_any := args['budget'] {
+				b_raw := json2.encode(b_any)
+				decoded_b := json2.decode[PersonBudget](b_raw) or {
+					return encode_agent_tool_error('budget must be a valid object'), false
+				}
+				budget = decoded_b
+			}
+			confirm_bypass := assistant_arg_bool(args, 'confirm_bypass', false)
+			candidate := Person{
+				spec:               person_spec_id
+				id:                 id
+				name:               name
+				role:               role
+				goal:               goal
+				notes:              if 'notes' in args {
+					assistant_arg_string(args, 'notes')
+				} else if has_existing {
+					existing.notes
+				} else {
+					''
+				}
+				archived:           if 'archived' in args {
+					assistant_arg_bool(args, 'archived', false)
+				} else if has_existing {
+					existing.archived
+				} else {
+					false
+				}
+				definition_id:      if 'definition_id' in args {
+					assistant_arg_string(args, 'definition_id')
+				} else if has_existing {
+					existing.definition_id
+				} else {
+					''
+				}
+				avatar:             avatar
+				harness:            if 'harness' in args {
+					assistant_arg_string(args, 'harness')
+				} else if has_existing {
+					existing.harness
+				} else {
+					''
+				}
+				custom_command:     if 'custom_command' in args {
+					assistant_arg_string(args, 'custom_command')
+				} else if has_existing {
+					existing.custom_command
+				} else {
+					''
+				}
+				cli_flags:          if 'cli_flags' in args {
+					assistant_arg_string_list(args, 'cli_flags')
+				} else if has_existing {
+					existing.cli_flags
+				} else {
+					[]string{}
+				}
+				system_prompt:      if 'system_prompt' in args {
+					assistant_arg_string(args, 'system_prompt')
+				} else if has_existing {
+					existing.system_prompt
+				} else {
+					''
+				}
+				preferred_provider: if 'preferred_provider' in args {
+					assistant_arg_string(args, 'preferred_provider')
+				} else if has_existing {
+					existing.preferred_provider
+				} else {
+					''
+				}
+				preferred_model:    if 'preferred_model' in args {
+					assistant_arg_string(args, 'preferred_model')
+				} else if has_existing {
+					existing.preferred_model
+				} else {
+					''
+				}
+				permission_mode:    if 'permission_mode' in args {
+					assistant_arg_string(args, 'permission_mode')
+				} else if has_existing {
+					existing.permission_mode
+				} else {
+					''
+				}
+				permissions:        if has_existing { existing.permissions } else { none }
+				capabilities:       if 'capabilities' in args {
+					assistant_arg_string_list(args, 'capabilities')
+				} else if has_existing {
+					existing.capabilities
+				} else {
+					[]string{}
+				}
+				skills:             if 'skills' in args {
+					assistant_arg_string_list(args, 'skills')
+				} else if has_existing {
+					existing.skills
+				} else {
+					[]string{}
+				}
+				mcp_servers:        if 'mcp_servers' in args {
+					assistant_arg_string_list(args, 'mcp_servers')
+				} else if has_existing {
+					existing.mcp_servers
+				} else {
+					[]string{}
+				}
+				studio_bindings:    if 'studio_bindings' in args {
+					assistant_arg_string_list(args, 'studio_bindings')
+				} else if has_existing {
+					existing.studio_bindings
+				} else {
+					[]string{}
+				}
+				project_bindings:   if 'project_bindings' in args {
+					assistant_arg_string_list(args, 'project_bindings')
+				} else if has_existing {
+					existing.project_bindings
+				} else {
+					[]string{}
+				}
+				isolation:          if 'isolation' in args {
+					assistant_arg_string(args, 'isolation')
+				} else if has_existing {
+					existing.isolation
+				} else {
+					''
+				}
+				budget:             budget
+				import_source:      if has_existing { existing.import_source } else { none }
+				reports_to:         if 'reports_to' in args {
+					assistant_arg_string(args, 'reports_to')
+				} else if has_existing {
+					existing.reports_to
+				} else {
+					''
+				}
+				department:         if 'department' in args {
+					assistant_arg_string(args, 'department')
+				} else if has_existing {
+					existing.department
+				} else {
+					''
+				}
+				title:              if 'title' in args {
+					assistant_arg_string(args, 'title')
+				} else if has_existing {
+					existing.title
+				} else {
+					''
+				}
+				org_id:             if 'org_id' in args {
+					assistant_arg_string(args, 'org_id')
+				} else if has_existing {
+					existing.org_id
+				} else {
+					''
+				}
+			}
+			saved := save_workspace_person_with_store(mut store, ws, candidate, !has_existing,
+				confirm_bypass) or { return encode_agent_tool_error(err.msg()), false }
+			return json2.encode({
+				'ok':        json2.Any(true)
+				'workspace': json2.Any(ws)
+				'created':   json2.Any(!has_existing)
+				'person':    json2.decode[json2.Any](json2.encode(saved)) or { json2.null }
+			}), true
+		}
+		'delete' {
+			id := assistant_arg_string(args, 'id')
+			if id.len == 0 {
+				return encode_agent_tool_error('id is required'), false
+			}
+			deleted := delete_workspace_person_with_store(mut store, ws, id) or {
+				return encode_agent_tool_error(err.msg()), false
+			}
+			if !deleted {
+				return encode_agent_tool_error('person not found'), false
+			}
+			return json2.encode({
+				'ok':        json2.Any(true)
+				'workspace': json2.Any(ws)
+				'deleted':   json2.Any(id.to_lower())
+			}), true
+		}
+		else {
+			return encode_agent_tool_error('action must be list, get, upsert, or delete'), false
+		}
+	}
+}
+
+fn execute_veasel_manage_work(app &App, args map[string]json2.Any) (string, bool) {
+	action := assistant_arg_string(args, 'action').to_lower()
+	mut store := app.store
+	match action {
+		'list_goals' {
+			project_filter := assistant_arg_string(args, 'project_id').to_lower()
+			goal_filter := assistant_arg_string(args, 'goal_id')
+			goals := store.admitted_goals() or {
+				return encode_agent_tool_error('unable to list goals: ${err.msg()}'), false
+			}
+			mut out := []map[string]json2.Any{}
+			for g in goals {
+				if goal_filter.len > 0 && g.id != goal_filter {
+					continue
+				}
+				raw_manifest := store.admitted_goal_manifest(g.id) or { '' }
+				mut goal_project_id := ''
+				mut delivery_mode := ''
+				mut task_count := 0
+				if raw_manifest.len > 0 {
+					if decoded := json2.decode[GoalAdmission](raw_manifest) {
+						goal_project_id = decoded.project_id
+						delivery_mode = decoded.delivery_mode
+						task_count = decoded.tasks.len
+					}
+				}
+				if project_filter.len > 0 && goal_project_id.to_lower() != project_filter {
+					continue
+				}
+				out << {
+					'id':            json2.Any(g.id)
+					'title':         json2.Any(g.title)
+					'status':        json2.Any(g.status)
+					'project_id':    json2.Any(goal_project_id)
+					'delivery_mode': json2.Any(delivery_mode)
+					'task_count':    json2.Any(task_count)
+					'created_at':    json2.Any(g.created_at)
+				}
+			}
+			return json2.encode({
+				'ok':    json2.Any(true)
+				'count': json2.Any(out.len)
+				'goals': json2.Any(out.map(json2.Any(it)))
+			}), true
+		}
+		'list_tasks' {
+			status_filter := assistant_arg_string(args, 'status')
+			goal_id := assistant_arg_string(args, 'goal_id')
+			team_id := assistant_arg_string(args, 'team_id')
+			ready_only := assistant_arg_bool(args, 'ready_only', false)
+			tasks := if ready_only {
+				store.list_ready_work_tasks(goal_id, team_id) or {
+					return encode_agent_tool_error(err.msg()), false
+				}
+			} else {
+				store.list_work_tasks(status_filter, goal_id, team_id) or {
+					return encode_agent_tool_error(err.msg()), false
+				}
+			}
+			return json2.encode({
+				'ok':         json2.Any(true)
+				'ready_only': json2.Any(ready_only)
+				'count':      json2.Any(tasks.len)
+				'tasks':      json2.decode[json2.Any](json2.encode(tasks)) or {
+					json2.Any([]json2.Any{})
+				}
+			}), true
+		}
+		'create_task' {
+			mut task_id := assistant_arg_string(args, 'id')
+			if task_id.len == 0 {
+				task_id = assistant_arg_string(args, 'task_id')
+			}
+			created := store.create_work_task(WorkTaskCreateInput{
+				id:            task_id
+				goal_id:       assistant_arg_string(args, 'goal_id')
+				team_id:       assistant_arg_string(args, 'team_id')
+				title:         assistant_arg_string(args, 'title')
+				description:   assistant_arg_string(args, 'description')
+				owned_paths:   assistant_arg_string_list(args, 'owned_paths')
+				owned_symbols: assistant_arg_string_list(args, 'owned_symbols')
+				depends_on:    assistant_arg_string_list(args, 'depends_on')
+			}) or { return encode_agent_tool_error(err.msg()), false }
+			return json2.encode({
+				'ok':   json2.Any(true)
+				'task': json2.decode[json2.Any](json2.encode(created)) or { json2.null }
+			}), true
+		}
+		'update_task' {
+			mut task_id := assistant_arg_string(args, 'id')
+			if task_id.len == 0 {
+				task_id = assistant_arg_string(args, 'task_id')
+			}
+			if task_id.len == 0 {
+				return encode_agent_tool_error('id is required'), false
+			}
+			mut transition := assistant_arg_string(args, 'transition').to_lower()
+			if transition.len == 0 {
+				transition = assistant_arg_string(args, 'status').to_lower()
+			}
+			if transition.len == 0 && assistant_arg_string(args, 'depends_on_task_id').len > 0 {
+				transition = 'depend'
+			}
+			updated := match transition {
+				'claim', 'claimed' {
+					mut worker_id := assistant_arg_string(args, 'worker_id')
+					if worker_id.len == 0 {
+						worker_id = 'veasel-assistant'
+					}
+					store.claim_work_task(task_id, assistant_arg_string(args, 'session_id'),
+						worker_id, assistant_arg_int(args, 'lease_seconds', 0)) or {
+						return encode_agent_tool_error(err.msg()), false
+					}
+				}
+				'heartbeat' {
+					store.heartbeat_work_task(task_id, assistant_arg_string(args, 'worker_id'),
+						assistant_arg_int(args, 'lease_seconds', 0)) or {
+						return encode_agent_tool_error(err.msg()), false
+					}
+				}
+				'block', 'blocked' {
+					store.block_work_task(task_id, assistant_arg_string(args, 'reason')) or {
+						return encode_agent_tool_error(err.msg()), false
+					}
+				}
+				'done', 'complete' {
+					store.complete_work_task(task_id, assistant_arg_string(args, 'worker_id')) or {
+						return encode_agent_tool_error(err.msg()), false
+					}
+				}
+				'depend' {
+					dep := assistant_arg_string(args, 'depends_on_task_id')
+					if dep.len == 0 {
+						return encode_agent_tool_error('depends_on_task_id is required for depend transition'), false
+					}
+					store.add_work_task_edge(task_id, dep) or {
+						return encode_agent_tool_error(err.msg()), false
+					}
+				}
+				else {
+					return encode_agent_tool_error('transition/status must be claim, heartbeat, block, done, or depend'), false
+				}
+			}
+			return json2.encode({
+				'ok':   json2.Any(true)
+				'task': json2.decode[json2.Any](json2.encode(updated)) or { json2.null }
+			}), true
+		}
+		else {
+			return encode_agent_tool_error('action must be list_goals, list_tasks, create_task, or update_task'), false
+		}
+	}
+}
+
+fn execute_veasel_manage_plugins(app &App, args map[string]json2.Any) (string, bool) {
+	action := assistant_arg_string(args, 'action').to_lower()
+	match action {
+		'list' {
+			mut store := app.store
+			mut dir := expand_project_path(assistant_arg_string(args, 'directory'), '')
+			if dir.len == 0 {
+				project_id := assistant_arg_string(args, 'project_id')
+				if project_id.len > 0 {
+					proj := find_project_by_id_or_name(mut store, project_id) or {
+						return encode_agent_tool_error(err.msg()), false
+					}
+					if proj.target.len > 0 {
+						dir = proj.target
+					} else if proj.repositories.len > 0 {
+						dir = proj.repositories[0].path
+					} else if proj.directories.len > 0 {
+						dir = proj.directories[0]
+					}
+				}
+			}
+			links := list_plugin_links(app.plugin_directory, store.plugin_links_path()) or {
+				return encode_agent_tool_error(err.msg()), false
+			}
+			catalog := app.plugin_catalog_for_directory(dir) or {
+				return encode_agent_tool_error(err.msg()), false
+			}
+			mut comp_state := app.plugin_components
+			overrides := comp_state.view()
+			return json2.encode({
+				'ok':                  json2.Any(true)
+				'directory':           json2.Any(dir)
+				'links':               json2.decode[json2.Any](json2.encode(links)) or {
+					json2.null
+				}
+				'catalog':             json2.decode[json2.Any](json2.encode(catalog)) or {
+					json2.null
+				}
+				'component_overrides': json2.decode[json2.Any](json2.encode(overrides)) or {
+					json2.null
+				}
+			}), true
+		}
+		'enable_component', 'disable_component' {
+			plugin := assistant_arg_string(args, 'plugin')
+			kind := assistant_arg_string(args, 'kind').to_lower()
+			name := assistant_arg_string(args, 'name')
+			if plugin.len == 0 || kind.len == 0 || name.len == 0 {
+				return encode_agent_tool_error('plugin, kind, and name are required'), false
+			}
+			mut comp_state := app.plugin_components
+			view := comp_state.set_enabled(PluginComponentToggleInput{
+				plugin:  plugin
+				kind:    kind
+				name:    name
+				enabled: action == 'enable_component'
+			}) or { return encode_agent_tool_error(err.msg()), false }
+			return json2.encode({
+				'ok':        json2.Any(true)
+				'component': json2.decode[json2.Any](json2.encode(view)) or { json2.null }
+			}), true
+		}
+		else {
+			return encode_agent_tool_error('action must be list, enable_component, or disable_component'), false
+		}
+	}
+}
+
+fn execute_veasel_resolve_attention(app &App, args map[string]json2.Any) (string, bool) {
+	action := assistant_arg_string(args, 'action').to_lower()
+	if action != 'decide' {
+		return encode_agent_tool_error('action must be decide'), false
+	}
+	id := assistant_arg_string(args, 'id')
+	if id.len == 0 {
+		return encode_agent_tool_error('id is required'), false
+	}
+	decision := assistant_arg_string(args, 'decision').to_lower()
+	if decision !in ['approve', 'reject'] {
+		return encode_agent_tool_error('decision must be approve or reject'), false
+	}
+	mut store := app.store
+	resolved_dec := store.resolve_attention_item(id, AttentionDecideInput{
+		decision:               decision
+		expected_revision_hash: assistant_arg_string(args, 'expected_revision_hash')
+		workspace:              assistant_arg_string(args, 'workspace')
+		note:                   assistant_arg_string(args, 'note')
+		linked_goal_id:         assistant_arg_string(args, 'linked_goal_id')
+	}) or {
+		msg := err.msg()
+		clean_msg := if msg.starts_with('conflict: ') {
+			msg.all_after('conflict: ')
+		} else if msg.starts_with('server: ') {
+			msg.all_after('server: ')
+		} else if msg.starts_with('request: ') {
+			msg.all_after('request: ')
+		} else {
+			msg
+		}
+		return encode_agent_tool_error(clean_msg), false
+	}
+	return json2.encode({
+		'ok':       json2.Any(true)
+		'id':       json2.Any(id)
+		'decision': json2.Any(resolved_dec)
+	}), true
+}
+
+fn assistant_project_root_candidates(proj UniversalProject) []string {
+	mut roots := []string{}
+	if proj.target.trim_space().len > 0 {
+		roots << proj.target.trim_space()
+	}
+	for r in proj.repositories {
+		if r.path.trim_space().len > 0 {
+			roots << r.path.trim_space()
+		}
+	}
+	for d in proj.directories {
+		if d.trim_space().len > 0 {
+			roots << d.trim_space()
+		}
+	}
+	return roots
+}
+
+fn assistant_directory_matches_project(proj UniversalProject, canonical_dir string) bool {
+	for raw in assistant_project_root_candidates(proj) {
+		if root := canonical_workspace_root(raw) {
+			if path_is_within(root, canonical_dir) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn assistant_is_linked_project_directory(mut store Store, canonical_dir string) bool {
+	projects := store.list_universal_projects('') or { return false }
+	for proj in projects {
+		if assistant_directory_matches_project(proj, canonical_dir) {
+			return true
+		}
+	}
+	return false
+}
+
+fn assistant_resolve_dispatch_directory(mut store Store, project_id string, directory string) !(string, string) {
+	clean_dir_arg := expand_project_path(directory, '')
+	if project_id.len > 0 {
+		proj := find_project_by_id_or_name(mut store, project_id)!
+		if clean_dir_arg.len > 0 {
+			canonical_dir := canonical_workspace_root(clean_dir_arg) or {
+				return error('directory must resolve to an existing directory')
+			}
+			if !assistant_directory_matches_project(proj, canonical_dir) {
+				return error('directory is not linked to project ${proj.id}')
+			}
+			return canonical_dir, proj.name
+		}
+		for raw in assistant_project_root_candidates(proj) {
+			if canonical_dir := canonical_workspace_root(raw) {
+				return canonical_dir, proj.name
+			}
+		}
+		return error('project ${proj.id} has no existing linked repository or directory on disk')
+	}
+	if clean_dir_arg.len == 0 {
+		return error('project_id, directory, or session_id is required')
+	}
+	canonical_dir := canonical_workspace_root(clean_dir_arg) or {
+		return error('directory must resolve to an existing directory')
+	}
+	if !assistant_is_linked_project_directory(mut store, canonical_dir) {
+		return error('directory must belong to a linked Veasel project')
+	}
+	return canonical_dir, os.file_name(canonical_dir)
+}
+
+fn execute_veasel_dispatch_session(app &App, args map[string]json2.Any) (string, bool) {
+	prompt := assistant_arg_string(args, 'prompt')
+	validate_messages([
+		ChatMessage{
+			role:    'user'
+			content: prompt
+		},
+	]) or { return encode_agent_tool_error(err.msg()), false }
+
+	raw_perm := assistant_arg_string(args, 'permission_mode').to_lower()
+	if raw_perm == 'bypass' {
+		return encode_agent_tool_error('permission_mode "bypass" is never allowed in veasel_dispatch_session'), false
+	}
+	if raw_perm.len > 0 && raw_perm !in ['ask', 'accept-edits', 'plan'] {
+		return encode_agent_tool_error('permission_mode must be ask, accept-edits, or plan'), false
+	}
+
+	req_session_id := assistant_arg_string(args, 'session_id')
+	project_id := assistant_arg_string(args, 'project_id')
+	directory_arg := assistant_arg_string(args, 'directory')
+	provider := assistant_arg_string(args, 'provider')
+	model := assistant_arg_string(args, 'model')
+	title_arg := assistant_arg_string(args, 'title')
+
+	mut store := app.store
+	mut created_new := false
+	mut target_sess := Session{}
+
+	if req_session_id.len > 0 {
+		existing := store.get_session(req_session_id) or {
+			return encode_agent_tool_error('session not found'), false
+		}
+		if existing.session_kind != session_kind_workspace {
+			return encode_agent_tool_error('session_id must refer to a workspace session'), false
+		}
+		if existing.permission_mode == 'bypass' {
+			return encode_agent_tool_error('cannot dispatch to a bypass-mode session'), false
+		}
+		if app.session_has_active_turn(existing.id) {
+			return encode_agent_tool_error('target session already has an active turn'), false
+		}
+		if project_id.len > 0 {
+			proj := find_project_by_id_or_name(mut store, project_id) or {
+				return encode_agent_tool_error(err.msg()), false
+			}
+			canon_sess_dir := canonical_workspace_root(existing.directory) or {
+				return encode_agent_tool_error('existing session directory is invalid'), false
+			}
+			if !assistant_directory_matches_project(proj, canon_sess_dir) {
+				return encode_agent_tool_error('session_id directory is not linked to project ${proj.id}'), false
+			}
+		}
+		if directory_arg.len > 0 {
+			canon_req_dir := canonical_workspace_root(expand_project_path(directory_arg, '')) or {
+				return encode_agent_tool_error('directory must resolve to an existing directory'), false
+			}
+			canon_sess_dir := canonical_workspace_root(existing.directory) or {
+				return encode_agent_tool_error('existing session directory is invalid'), false
+			}
+			if canon_req_dir != canon_sess_dir {
+				return encode_agent_tool_error('directory does not match existing session directory'), false
+			}
+		}
+		target_sess = existing
+	} else {
+		target_dir, label := assistant_resolve_dispatch_directory(mut store, project_id,
+			directory_arg) or { return encode_agent_tool_error(err.msg()), false }
+		eff_title := if title_arg.len > 0 {
+			title_arg
+		} else if label.len > 0 {
+			'Focus: ${label}'
+		} else {
+			'Focus Session'
+		}
+		if !valid_session_title(eff_title) {
+			return encode_agent_tool_error('title must contain 1 to 200 printable characters'), false
+		}
+		eff_create_mode := if raw_perm.len > 0 { raw_perm } else { 'ask' }
+		prefs := app.validate_session_create_preferences(SessionInput{
+			title:              eff_title
+			directory:          target_dir
+			preferred_provider: provider
+			preferred_model:    model
+			permission_mode:    eff_create_mode
+			confirm_bypass:     false
+		}) or { return encode_agent_tool_error(err.msg()), false }
+		// Pre-validate policy and model before persisting a new session row.
+		preview_sess := Session{
+			directory:          prefs.directory
+			preferred_provider: prefs.preferred_provider
+			preferred_model:    prefs.preferred_model
+			permission_mode:    prefs.permission_mode
+			session_kind:       session_kind_workspace
+		}
+		raw_preview := ChatMessageInput{
+			content:         prompt
+			provider:        provider
+			model:           model
+			permission_mode: eff_create_mode
+		}
+		preview_policy := execution_policy_turn_for_session(preview_sess, raw_preview)
+		if err_msg := app.execution_policy_forbidden_reason(preview_policy) {
+			return encode_agent_tool_error(err_msg), false
+		}
+		preview_resolved := app.resolve_turn_preferences(preview_sess, raw_preview) or {
+			return encode_agent_tool_error(err.msg()), false
+		}
+		if preview_resolved.input.provider.len == 0 && preview_resolved.input.model.len == 0 {
+			_ := app.model_config() or {
+				return encode_agent_tool_error(no_model_configured_message), false
+			}
+		} else {
+			_ := app.resolve_explicit_target(preview_resolved.input.provider,
+				preview_resolved.input.model) or {
+				return encode_agent_tool_error(err.msg()), false
+			}
+		}
+		created := store.create_session(prefs) or {
+			return encode_agent_tool_error(err.msg()), false
+		}
+		target_sess = created
+		created_new = true
+	}
+
+	eff_turn_mode := if raw_perm.len > 0 { raw_perm } else { target_sess.permission_mode }
+	raw_input := ChatMessageInput{
+		content:         prompt
+		provider:        provider
+		model:           model
+		permission_mode: eff_turn_mode
+	}
+	policy := execution_policy_turn_for_session(target_sess, raw_input)
+	if err_msg := app.execution_policy_forbidden_reason(policy) {
+		if created_new {
+			store.delete_session(target_sess.id) or {}
+		}
+		return encode_agent_tool_error(err_msg), false
+	}
+	resolved := app.resolve_turn_preferences(target_sess, raw_input) or {
+		if created_new {
+			store.delete_session(target_sess.id) or {}
+		}
+		return encode_agent_tool_error(err.msg()), false
+	}
+	input := resolved.input
+	_ := app.model_config_for_chat_input(target_sess.id, input) or {
+		if created_new {
+			store.delete_session(target_sess.id) or {}
+		}
+		return encode_agent_tool_error(if input.provider.len > 0 || input.model.len > 0 {
+			err.msg()
+		} else {
+			no_model_configured_message
+		}), false
+	}
+
+	operation_id, mut turn_ctx, cancel, _ := app.begin_requested_session_turn(target_sess.id,
+		'', true) or {
+		if created_new {
+			store.delete_session(target_sess.id) or {}
+		}
+		return encode_agent_tool_error('Unable to start dispatched session turn: ${err.msg()}'), false
+	}
+	turn_done := turn_ctx.done()
+	request_json := json2.encode(input)
+	store.enqueue_session_operation(target_sess.id, operation_id, request_json) or {
+		app.mark_turn_operation_persistence_resolved(operation_id)
+		app.finish_turn_operation(operation_id)
+		cancel()
+		if created_new {
+			store.delete_session(target_sess.id) or {}
+		}
+		return encode_agent_tool_error('Unable to enqueue dispatched session turn: ${err.msg()}'), false
+	}
+	app.mark_turn_operation_persistence_resolved(operation_id)
+	store.stamp_session_operation(target_sess.id, operation_id, resolved.provider, resolved.model,
+		input.permission_mode, resolved.target_source) or {
+		eprintln('veasel: unable to stamp dispatched turn preferences (${err.msg()})')
+	}
+	app.schedule_durable_session_operation(operation_id, cancel, turn_done, target_sess.id,
+		target_sess, input)
+
+	return json2.encode({
+		'ok':              json2.Any(true)
+		'session_id':      json2.Any(target_sess.id)
+		'operation_id':    json2.Any(operation_id)
+		'status':          json2.Any('queued')
+		'directory':       json2.Any(target_sess.directory)
+		'permission_mode': json2.Any(input.permission_mode)
+	}), true
 }

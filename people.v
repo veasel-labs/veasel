@@ -860,6 +860,44 @@ fn save_workspace_person_with_store(mut store Store, workspace string, person Pe
 	return saved
 }
 
+fn delete_workspace_person_with_store(mut store Store, workspace string, id string) !bool {
+	clean_id := id.trim_space().to_lower()
+	if !is_valid_person_slug(clean_id) {
+		return error('invalid person id')
+	}
+	ws := canonical_workspace_root(workspace)!
+	people_dir := os.join_path(ws, 'people')
+	if os.is_link(people_dir) {
+		return error('people directory must not be a symlink')
+	}
+	mut removed_file := false
+	if os.is_dir(people_dir) {
+		file_name := '${clean_id}.json'
+		target := os.join_path(people_dir, file_name)
+		if os.is_link(target) {
+			return error('person file must not be a symlink')
+		}
+		if os.exists(target) {
+			$if !windows {
+				dirfd := C.open(&char(people_dir.str), C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW | C.O_CLOEXEC,
+					0)
+				if dirfd < 0 {
+					return error('people directory cannot be opened safely')
+				}
+				defer { confined_close(dirfd) }
+				if C.unlinkat(dirfd, &char(file_name.str), 0) != 0 {
+					return error('unable to remove person file')
+				}
+			} $else {
+				os.rm(target) or { return error('unable to remove person file: ${err.msg()}') }
+			}
+			removed_file = true
+		}
+	}
+	removed_cfg := store.delete_person_config(ws, clean_id)!
+	return removed_file || removed_cfg
+}
+
 // validate_reports_to_no_cycle ensures adding or updating `candidate` does not
 // introduce a self-report or multi-hop reporting cycle.
 fn validate_reports_to_no_cycle(people []Person, candidate Person) ! {

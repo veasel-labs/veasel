@@ -4,7 +4,13 @@ import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import type { PluginAgentCatalog, PluginAgentView, Preset, PresetListResponse } from '../../lib/api';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
 import { BrandMark, Button, PixelIcon } from '../../ui';
-import { AUTO_CONTEXT_VALUE, matchesStartProject, resolveAutoContext, type StartProject } from './autoContext';
+import {
+  AUTO_CONTEXT_VALUE,
+  isStartProjectAvailable,
+  matchesStartProject,
+  resolveAutoContext,
+  type StartProject,
+} from './autoContext';
 import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import styles from './focus.module.css';
@@ -17,7 +23,7 @@ export interface NewSessionDefaults {
 
 /** Never silently substitute a different repository for an explicit project selection. */
 export function selectStartProject(projects: readonly StartProject[], selected: string): StartProject | undefined {
-  const usable = projects.filter((entry) => entry.status === 'ok');
+  const usable = projects.filter((entry) => isStartProjectAvailable(entry.status));
   if (!selected || selected === AUTO_CONTEXT_VALUE) return usable[0];
   return usable.find((entry) => matchesStartProject(entry, selected));
 }
@@ -88,7 +94,7 @@ export function NewSession({
   const focusStore = useOptionalFocusStore();
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
-  const usable = useMemo(() => projects.filter((project) => project.status === 'ok'), [projects]);
+  const usable = useMemo(() => projects.filter((project) => isStartProjectAvailable(project.status)), [projects]);
   const ready = useMemo(() => providers.filter((provider) => providerBlocker(provider) === null), [providers]);
   // Default to Auto (Veasel decides) unless a specific project was deep-linked.
   const [project, setProject] = useState(defaults?.project ?? AUTO_CONTEXT_VALUE);

@@ -181,7 +181,9 @@ export function PersonStartDialog({
     setProjectName((current) => {
       if (!current) return '';
       const matched = projects.find(
-        (project) => (project.name === current || project.id === current) && project.status === 'ok',
+        (project) =>
+          (project.name === current || project.id === current) &&
+          (project.status === 'ok' || project.status === 'active'),
       );
       return matched ? matched.name : '';
     });
@@ -382,7 +384,7 @@ export function PersonStartDialog({
                 <Select {...control} value={projectName} onChange={(event) => setProjectName(event.target.value)}>
                   <option value="">Workspace root</option>
                   {projects
-                    .filter((project) => project.status === 'ok')
+                    .filter((project) => project.status === 'ok' || project.status === 'active')
                     .map((project) => (
                       <option key={project.name} value={project.name}>
                         {project.name} · {project.target}

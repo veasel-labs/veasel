@@ -50,6 +50,7 @@ const socialState = vi.hoisted(() => ({
     updated_at: '',
   })),
   approveSocialCampaign: vi.fn(async () => ({ ok: true, campaign: { id: 'camp_1', status: 'approved' } })),
+  partialMode: false,
 }));
 
 vi.mock('../../data/studios', () => ({
@@ -62,109 +63,127 @@ vi.mock('../../data/backend', () => ({
   useBackend: () => ({
     client: {
       socialStatus: async () => ({ ok: true, paused: false, updated_at: '' }),
-      listSocialAdapters: async () => ({
-        ok: true,
-        adapters: [
-          {
-            id: 'x',
-            name: 'X (Twitter)',
-            tier: 1,
-            available: true,
-            notes: 'Draft-only safe without API credits',
-            capabilities: {
-              read_timeline: true,
-              read_metrics: true,
-              publish_text: true,
-              publish_media: true,
-              publish_thread: true,
-              schedule_native: false,
-              delete_post: true,
-              auth_mode: 'oauth2-pkce-or-draft-only',
-              cost_model: 'pay-per-use',
-              draft_only_fallback: true,
+      listSocialAdapters: async () =>
+        socialState.partialMode
+          ? ({} as never)
+          : {
+              ok: true,
+              adapters: [
+                {
+                  id: 'x',
+                  name: 'X (Twitter)',
+                  tier: 1,
+                  available: true,
+                  notes: 'Draft-only safe without API credits',
+                  capabilities: {
+                    read_timeline: true,
+                    read_metrics: true,
+                    publish_text: true,
+                    publish_media: true,
+                    publish_thread: true,
+                    schedule_native: false,
+                    delete_post: true,
+                    auth_mode: 'oauth2-pkce-or-draft-only',
+                    cost_model: 'pay-per-use',
+                    draft_only_fallback: true,
+                  },
+                },
+              ],
             },
-          },
-        ],
-      }),
-      listSocialAccounts: async () => ({
-        ok: true,
-        accounts: [
-          {
-            id: 'x_unverified',
-            platform: 'x',
-            handle: '',
-            verified: false,
-            identity_label: 'Unverified / Draft-Only',
-            auth_mode: 'draft-only',
-            status: 'draft-only',
-            paused: false,
-            auto_reply_enabled: false,
-            updated_at: '',
-          },
-        ],
-      }),
-      listSocialBrands: async () => ({
-        ok: true,
-        brands: [
-          {
-            id: 'ulises',
-            owner: 'ulises',
-            voice_traits: ['technical', 'direct'],
-            languages: ['en'],
-            banned_phrases: ['delve', 'game-changer'],
-            ban_em_dashes: true,
-            require_claim_links: true,
-            public_source_allowlist: ['HorneroOS'],
-            feedback_log: [],
-          },
-        ],
-      }),
-      listIntents: async () => ({
-        ok: true,
-        intents: [
-          {
-            id: 'int_1',
-            title: 'Weekly HorneroOS Dispatch',
-            kind: 'campaign',
-            scope: 'social',
-            priority: 1,
-            status: 'active',
-            natural_language_spec: 'Post concise changelog updates',
-            constraints: {
-              public_source_allowlist: ['HorneroOS'],
-              auto_reply_enabled: false,
-              review_required: true,
-              max_budget_usd: 2,
-              max_daily_posts: 2,
-              channel_exclusions: [],
+      listSocialAccounts: async () =>
+        socialState.partialMode
+          ? ({} as never)
+          : {
+              ok: true,
+              accounts: [
+                {
+                  id: 'x_unverified',
+                  platform: 'x',
+                  handle: '',
+                  verified: false,
+                  identity_label: 'Unverified / Draft-Only',
+                  auth_mode: 'draft-only',
+                  status: 'draft-only',
+                  paused: false,
+                  auto_reply_enabled: false,
+                  updated_at: '',
+                },
+              ],
             },
-            revisions: [],
-          },
-        ],
-      }),
-      listSocialCampaigns: async () => ({
-        ok: true,
-        campaigns: [
-          {
-            id: 'camp_1',
-            platform: 'x',
-            account_id: 'x_unverified',
-            brand_id: 'ulises',
-            title: 'HorneroOS 0.9',
-            body: 'Released deterministic scheduler.',
-            media_paths: [],
-            content_hash: 'hash1',
-            idempotency_key: 'idem1234567890',
-            status: 'review_pending',
-            lint_warnings: [],
-            cost_estimate_usd: 0,
-            created_at: '',
-            updated_at: '',
-          },
-        ],
-      }),
-      listSocialMetrics: async () => ({ ok: true, metrics: [] }),
-      listSocialExperiments: async () => ({ ok: true, experiments: [] }),
+      listSocialBrands: async () =>
+        socialState.partialMode
+          ? ({} as never)
+          : {
+              ok: true,
+              brands: [
+                {
+                  id: 'ulises',
+                  owner: 'ulises',
+                  voice_traits: ['technical', 'direct'],
+                  languages: ['en'],
+                  banned_phrases: ['delve', 'game-changer'],
+                  ban_em_dashes: true,
+                  require_claim_links: true,
+                  public_source_allowlist: ['HorneroOS'],
+                  feedback_log: [],
+                },
+              ],
+            },
+      listIntents: async () =>
+        socialState.partialMode
+          ? ({} as never)
+          : {
+              ok: true,
+              intents: [
+                {
+                  id: 'int_1',
+                  title: 'Weekly HorneroOS Dispatch',
+                  kind: 'campaign',
+                  scope: 'social',
+                  priority: 1,
+                  status: 'active',
+                  natural_language_spec: 'Post concise changelog updates',
+                  constraints: {
+                    public_source_allowlist: ['HorneroOS'],
+                    auto_reply_enabled: false,
+                    review_required: true,
+                    max_budget_usd: 2,
+                    max_daily_posts: 2,
+                    channel_exclusions: [],
+                  },
+                  revisions: [],
+                },
+              ],
+            },
+      listSocialCampaigns: async () =>
+        socialState.partialMode
+          ? ({
+              ok: true,
+              campaigns: [{ id: 'camp_partial', title: 'Partial Camp', body: 'Body', status: 'draft' }],
+            } as never)
+          : {
+              ok: true,
+              campaigns: [
+                {
+                  id: 'camp_1',
+                  platform: 'x',
+                  account_id: 'x_unverified',
+                  brand_id: 'ulises',
+                  title: 'HorneroOS 0.9',
+                  body: 'Released deterministic scheduler.',
+                  media_paths: [],
+                  content_hash: 'hash1',
+                  idempotency_key: 'idem1234567890',
+                  status: 'review_pending',
+                  lint_warnings: [],
+                  cost_estimate_usd: 0,
+                  created_at: '',
+                  updated_at: '',
+                },
+              ],
+            },
+      listSocialMetrics: async () => (socialState.partialMode ? ({} as never) : { ok: true, metrics: [] }),
+      listSocialExperiments: async () => (socialState.partialMode ? ({} as never) : { ok: true, experiments: [] }),
       estimateSocialCost: socialState.estimateSocialCost,
       parseIntentDiff: socialState.parseIntentDiff,
       applyIntentDiff: socialState.applyIntentDiff,
@@ -259,5 +278,41 @@ describe('SocialView', () => {
     await waitFor(() => {
       expect(socialState.applyIntentDiff).toHaveBeenCalledWith('int_1', 'pause social posting');
     });
+  });
+
+  it('renders cleanly when social endpoints omit optional arrays on campaigns, experiments, NL diffs, and cost estimates', async () => {
+    const user = userEvent.setup();
+    socialState.partialMode = true;
+    socialState.estimateSocialCost.mockResolvedValueOnce({
+      ok: true,
+      platform: 'x',
+      draft_only: true,
+      estimated_cost_usd: 0,
+      has_url: false,
+      subscription_truth: 'Draft-only mode',
+    } as never);
+    socialState.parseIntentDiff.mockResolvedValueOnce({
+      ok: true,
+      safe_to_apply: false,
+    } as never);
+
+    try {
+      renderSocial();
+      expect(await screen.findByText('Partial Camp')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'X Wizard, Cost & Adapters' }));
+      await user.click(screen.getByRole('button', { name: 'Estimate Pre-Flight Cost' }));
+      expect(await screen.findByText('$0.000 USD')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'Persistent Intent Stack' }));
+      await user.type(screen.getByLabelText(/Natural-language instruction/i), 'pause');
+      await user.click(screen.getByRole('button', { name: 'Preview NL Diff' }));
+      expect(await screen.findByText('Blocked fail-closed')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'Metrics, A/B & Loops' }));
+      expect(await screen.findByText('A/B Experiments')).toBeInTheDocument();
+    } finally {
+      socialState.partialMode = false;
+    }
   });
 });

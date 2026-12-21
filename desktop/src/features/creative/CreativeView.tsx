@@ -108,7 +108,10 @@ export default function CreativeView(props: CreativeViewProps = {}) {
     enabled: client !== null,
   });
 
-  const allProjects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
+  const allProjects = useMemo(
+    () => (Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []),
+    [projectsQuery.data],
+  );
   const projects = useMemo(() => {
     if (!projectId) return allProjects;
     const matched = allProjects.filter(
@@ -127,6 +130,15 @@ export default function CreativeView(props: CreativeViewProps = {}) {
   });
 
   const project: CreativeProjectManifest | undefined = detailQuery.data?.project ?? selectedSummary;
+  const projectSources = useMemo(() => (Array.isArray(project?.sources) ? project.sources : []), [project?.sources]);
+  const projectArtifacts = useMemo(
+    () => (Array.isArray(project?.artifacts) ? project.artifacts : []),
+    [project?.artifacts],
+  );
+  const projectOperations = useMemo(
+    () => (Array.isArray(project?.operations) ? project.operations : []),
+    [project?.operations],
+  );
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -156,11 +168,11 @@ export default function CreativeView(props: CreativeViewProps = {}) {
   useEffect(() => {
     if (!project) return;
     const firstMedia =
-      (project.artifacts ?? []).find((a) => mediaKind(a.rel_path) !== 'other')?.rel_path ??
-      (project.sources ?? []).find((s) => mediaKind(s.rel_path) !== 'other')?.rel_path ??
+      projectArtifacts.find((a) => mediaKind(a.rel_path) !== 'other')?.rel_path ??
+      projectSources.find((s) => mediaKind(s.rel_path) !== 'other')?.rel_path ??
       '';
     setPreviewRelPath((cur) => cur || firstMedia);
-  }, [project]);
+  }, [project, projectArtifacts, projectSources]);
 
   const assetsQuery = useQuery({
     queryKey: qk.creative.assets(assetQuery, assetRightsFilter),
@@ -171,6 +183,7 @@ export default function CreativeView(props: CreativeViewProps = {}) {
       }),
     enabled: client !== null,
   });
+  const discoveredAssets = Array.isArray(assetsQuery.data?.assets) ? assetsQuery.data.assets : [];
 
   const renderJobPoll = useQuery({
     queryKey: ['creative', 'render-job', activeProjectId, activeRenderJob?.id ?? ''],
@@ -272,10 +285,11 @@ export default function CreativeView(props: CreativeViewProps = {}) {
     mutationFn: () => requireClient(client).runCreativeQa(activeProjectId, previewRelPath.trim() || undefined),
     onSuccess: (report) => {
       setQaReport(report);
+      const qaChecks = Array.isArray(report.checks) ? report.checks : [];
       pushReceipt({
         tone: report.passed ? 'ok' : 'warn',
         title: report.passed ? 'Creative QA passed' : 'Creative QA reported warnings',
-        detail: `${report.checks.length} checks`,
+        detail: `${qaChecks.length} checks`,
       });
     },
   });
@@ -447,7 +461,7 @@ export default function CreativeView(props: CreativeViewProps = {}) {
                   { label: 'Aspect ratio', value: project.aspect_ratio || '16:9' },
                   { label: 'Target loudness', value: `${project.target_lufs} LUFS` },
                   { label: 'Brand', value: project.brand_id || 'Unlinked' },
-                  { label: 'Sources', value: `${(project.sources ?? []).length} immutable` },
+                  { label: 'Sources', value: `${projectSources.length} immutable` },
                 ]}
               />
 
@@ -535,7 +549,7 @@ export default function CreativeView(props: CreativeViewProps = {}) {
             </Panel>
 
             <Grid>
-              <Panel title="Immutable Sources" meta={`${(project.sources ?? []).length} locked`}>
+              <Panel title="Immutable Sources" meta={`${projectSources.length} locked`}>
                 <form
                   className={styles.toolbar}
                   onSubmit={(event) => {
@@ -589,16 +603,16 @@ export default function CreativeView(props: CreativeViewProps = {}) {
                   </Button>
                 </form>
 
-                {project.sources.length === 0 ? (
+                {projectSources.length === 0 ? (
                   <p className={styles.notice}>No sources ingested yet.</p>
                 ) : (
                   <ul className={styles.list}>
-                    {project.sources.map((src) => (
+                    {projectSources.map((src) => (
                       <li key={src.id} className={styles.row}>
                         <div className={styles.rowMain}>
                           <span className={styles.rowTitle}>{src.rel_path}</span>
                           <span className={styles.rowDetail}>
-                            sha256:{src.sha256.slice(0, 12)} · {src.size} B · {src.mime}
+                            sha256:{(src.sha256 ?? '').slice(0, 12)} · {src.size} B · {src.mime}
                           </span>
                         </div>
                         <StatusBadge tone={rightsTone(src.rights_status)} label={src.rights_status} />
@@ -696,21 +710,29 @@ export default function CreativeView(props: CreativeViewProps = {}) {
                   </div>
                 ) : null}
 
-                {qaReport ? (
-                  <div className={styles.row} role="status">
-                    <div className={styles.rowMain}>
-                      <span className={styles.rowTitle}>QA Report · {qaReport.passed ? 'Passed' : 'Warnings'}</span>
-                      <span className={styles.rowDetail}>
-                        Checks: {qaReport.checks.join(', ') || 'none'}
-                        {qaReport.warnings.length > 0 ? ` · Warnings: ${qaReport.warnings.join('; ')}` : ''}
-                      </span>
-                    </div>
-                  </div>
-                ) : null}
+                {qaReport
+                  ? (() => {
+                      const qaChecks = Array.isArray(qaReport.checks) ? qaReport.checks : [];
+                      const qaWarnings = Array.isArray(qaReport.warnings) ? qaReport.warnings : [];
+                      return (
+                        <div className={styles.row} role="status">
+                          <div className={styles.rowMain}>
+                            <span className={styles.rowTitle}>
+                              QA Report · {qaReport.passed ? 'Passed' : 'Warnings'}
+                            </span>
+                            <span className={styles.rowDetail}>
+                              Checks: {qaChecks.join(', ') || 'none'}
+                              {qaWarnings.length > 0 ? ` · Warnings: ${qaWarnings.join('; ')}` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  : null}
 
-                {(project.artifacts ?? []).length > 0 ? (
+                {projectArtifacts.length > 0 ? (
                   <ul className={styles.list} aria-label="Project artifacts">
-                    {(project.artifacts ?? []).map((art) => (
+                    {projectArtifacts.map((art) => (
                       <li key={art.id} className={styles.row}>
                         <div className={styles.rowMain}>
                           <span className={styles.rowTitle}>{art.rel_path}</span>
@@ -737,15 +759,12 @@ export default function CreativeView(props: CreativeViewProps = {}) {
               </Panel>
             </Grid>
 
-            <Panel
-              title="Operation Log & Crash Resume History"
-              meta={`${(project.operations ?? []).length} checkpoints`}
-            >
-              {(project.operations ?? []).length === 0 ? (
+            <Panel title="Operation Log & Crash Resume History" meta={`${projectOperations.length} checkpoints`}>
+              {projectOperations.length === 0 ? (
                 <p className={styles.notice}>No operations logged yet.</p>
               ) : (
                 <ul className={styles.list}>
-                  {project.operations
+                  {projectOperations
                     .slice(-8)
                     .reverse()
                     .map((op) => (
@@ -828,11 +847,11 @@ export default function CreativeView(props: CreativeViewProps = {}) {
         </div>
 
         {assetsQuery.data ? (
-          (assetsQuery.data.assets ?? []).length === 0 ? (
+          discoveredAssets.length === 0 ? (
             <p className={styles.notice}>No indexed creative assets match the current query.</p>
           ) : (
             <ul className={styles.list} aria-label="Discovered creative assets">
-              {(assetsQuery.data.assets ?? []).map((asset) => (
+              {discoveredAssets.map((asset) => (
                 <li key={asset.id} className={styles.row}>
                   <div className={styles.rowMain}>
                     <span className={styles.rowTitle}>{asset.rel_path}</span>

@@ -44,8 +44,8 @@ interface PermissionPart {
   elevated: boolean;
 }
 
-export function parsePermissionsSummary(summary: string): PermissionPart[] {
-  if (!summary.trim()) return [];
+export function parsePermissionsSummary(summary?: string | null): PermissionPart[] {
+  if (typeof summary !== 'string' || !summary.trim()) return [];
   return summary
     .trim()
     .split(/\s+/)
@@ -62,7 +62,7 @@ export function parsePermissionsSummary(summary: string): PermissionPart[] {
     });
 }
 
-export function hasDangerousPermissions(summary: string): boolean {
+export function hasDangerousPermissions(summary?: string | null): boolean {
   return parsePermissionsSummary(summary).some(
     (part) => part.key === 'dangerous_permissions' && part.value !== 'none' && part.value !== 'false',
   );
@@ -116,10 +116,9 @@ function normalizeScopeKind(raw?: string): PluginScopeKind {
 }
 
 function scopeBadge(scope?: PluginLinkScope): { tone: Tone; label: string } {
-  if (
-    !scope ||
-    (!scope.scope && !scope.require_social_enabled && !scope.group_ids?.length && !scope.project_ids?.length)
-  ) {
+  const groupIds = Array.isArray(scope?.group_ids) ? scope.group_ids : [];
+  const projectIds = Array.isArray(scope?.project_ids) ? scope.project_ids : [];
+  if (!scope || (!scope.scope && !scope.require_social_enabled && groupIds.length === 0 && projectIds.length === 0)) {
     return { tone: 'idle', label: 'Global' };
   }
   if (
@@ -127,16 +126,16 @@ function scopeBadge(scope?: PluginLinkScope): { tone: Tone; label: string } {
     (scope.require_social_enabled && scope.scope !== 'group' && scope.scope !== 'project')
   ) {
     const parts: string[] = [];
-    if (scope.group_ids?.length) parts.push(`group ${scope.group_ids.join(', ')}`);
-    if (scope.project_ids?.length) parts.push(`project ${scope.project_ids.join(', ')}`);
+    if (groupIds.length > 0) parts.push(`group ${groupIds.join(', ')}`);
+    if (projectIds.length > 0) parts.push(`project ${projectIds.join(', ')}`);
     return { tone: 'warn', label: parts.length > 0 ? `Social only (${parts.join('; ')})` : 'Social only' };
   }
   if (scope.scope === 'group') {
-    const groups = scope.group_ids?.join(', ') ?? '';
+    const groups = groupIds.join(', ');
     return { tone: 'info', label: groups ? `Group: ${groups}` : 'Group' };
   }
   if (scope.scope === 'project') {
-    const projects = scope.project_ids?.join(', ') ?? '';
+    const projects = projectIds.join(', ');
     return { tone: 'info', label: projects ? `Project: ${projects}` : 'Project' };
   }
   if (scope.scope === 'global') {
@@ -394,20 +393,31 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
     },
   });
 
+  const links = useMemo(() => (Array.isArray(linksQuery.data?.links) ? linksQuery.data.links : []), [linksQuery.data]);
+  const linkDiagnostics = Array.isArray(linksQuery.data?.diagnostics) ? linksQuery.data.diagnostics : [];
+  const plugins = useMemo(
+    () => (Array.isArray(pluginsQuery.data?.plugins) ? pluginsQuery.data.plugins : []),
+    [pluginsQuery.data],
+  );
+  const pluginDiagnostics = Array.isArray(pluginsQuery.data?.diagnostics) ? pluginsQuery.data.diagnostics : [];
+
   const linksByName = useMemo(() => {
     const map = new Map<string, VeaselPluginLink>();
-    for (const link of linksQuery.data?.links ?? []) map.set(link.name, link);
+    for (const link of links) map.set(link.name, link);
     return map;
-  }, [linksQuery.data]);
+  }, [links]);
 
   const pluginsByName = useMemo(() => {
     const map = new Map<string, VeaselPluginCatalogEntry>();
-    for (const plugin of pluginsQuery.data?.plugins ?? []) map.set(plugin.name, plugin);
+    for (const plugin of plugins) map.set(plugin.name, plugin);
     return map;
-  }, [pluginsQuery.data]);
+  }, [plugins]);
 
   const needle = search.trim().toLocaleLowerCase();
-  const entries = useMemo(() => libraryQuery.data?.entries ?? [], [libraryQuery.data]);
+  const entries = useMemo(
+    () => (Array.isArray(libraryQuery.data?.entries) ? libraryQuery.data.entries : []),
+    [libraryQuery.data],
+  );
   const filteredEntries = useMemo(() => {
     return entries.filter((entry) => {
       const link = linksByName.get(entry.id);
@@ -446,8 +456,8 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
     const kind = normalizeScopeKind(link.scope?.scope);
     setEditScopeLink(link);
     setEditScope(kind);
-    setEditGroupIds((link.scope?.group_ids ?? []).join(', '));
-    setEditProjectIds((link.scope?.project_ids ?? []).join(', '));
+    setEditGroupIds((Array.isArray(link.scope?.group_ids) ? link.scope.group_ids : []).join(', '));
+    setEditProjectIds((Array.isArray(link.scope?.project_ids) ? link.scope.project_ids : []).join(', '));
     setEditRequireSocial(Boolean(link.scope?.require_social_enabled || kind === 'social'));
   };
 
@@ -711,7 +721,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
         <div className={styles.bottomGrid}>
           <Panel
             title="Managed plugin links"
-            meta={linksQuery.data ? `${linksQuery.data.links.length} linked packages` : 'GET /v1/plugins/links'}
+            meta={linksQuery.data ? `${links.length} linked packages` : 'GET /v1/plugins/links'}
           >
             {bridge === null || linksQuery.isPending ? (
               <Stack>
@@ -731,7 +741,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
             ) : null}
             {linksQuery.data ? (
               <>
-                {linksQuery.data.links.length === 0 ? (
+                {links.length === 0 ? (
                   <EmptyState icon="library" title="No operator-linked plugins yet.">
                     Install a plugin from the curated catalog above or link a local Agent Plugin directory.
                   </EmptyState>
@@ -746,8 +756,10 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                       </tr>
                     </thead>
                     <tbody>
-                      {linksQuery.data.links.map((link) => {
+                      {links.map((link) => {
                         const badge = scopeBadge(link.scope);
+                        const skillCount = link.skill_count ?? 0;
+                        const mcpCount = link.mcp_server_count ?? 0;
                         return (
                           <tr key={link.name}>
                             <th scope="row" className={styles.tableCellTop}>
@@ -761,8 +773,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                               </div>
                             </th>
                             <td className={styles.tableCellTop}>
-                              {link.skill_count} {link.skill_count === 1 ? 'skill' : 'skills'} · {link.mcp_server_count}{' '}
-                              MCP
+                              {skillCount} {skillCount === 1 ? 'skill' : 'skills'} · {mcpCount} MCP
                               {(link.agent_count ?? 0) > 0
                                 ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}`
                                 : ''}
@@ -793,11 +804,11 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                     </tbody>
                   </Table>
                 )}
-                {linksQuery.data.diagnostics.length > 0 ? (
+                {linkDiagnostics.length > 0 ? (
                   <details className={styles.diagnostics}>
-                    <summary>{linksQuery.data.diagnostics.length} link diagnostics</summary>
+                    <summary>{linkDiagnostics.length} link diagnostics</summary>
                     <ul>
-                      {linksQuery.data.diagnostics.map((diag, index) => (
+                      {linkDiagnostics.map((diag, index) => (
                         <li key={`${diag.component}-${index}`}>
                           <Mono>{diag.component}</Mono>: {diag.message}
                         </li>
@@ -816,11 +827,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
 
           <Panel
             title="Active runtime plugins"
-            meta={
-              pluginsQuery.data
-                ? `${pluginsQuery.data.plugins.length} discovered`
-                : context.workspace || 'GET /v1/plugins'
-            }
+            meta={pluginsQuery.data ? `${plugins.length} discovered` : context.workspace || 'GET /v1/plugins'}
           >
             {bridge === null || pluginsQuery.isPending ? (
               <Stack>
@@ -840,7 +847,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
             ) : null}
             {pluginsQuery.data ? (
               <>
-                {pluginsQuery.data.plugins.length === 0 ? (
+                {plugins.length === 0 ? (
                   <EmptyState icon="library" title="No active plugins discovered in the runtime." />
                 ) : (
                   <Table caption="Discovered plugins and standalone skills exposed to sessions">
@@ -852,8 +859,10 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                       </tr>
                     </thead>
                     <tbody>
-                      {pluginsQuery.data.plugins.map((plugin) => {
-                        const agents = plugin.agents ?? [];
+                      {plugins.map((plugin) => {
+                        const skills = Array.isArray(plugin.skills) ? plugin.skills : [];
+                        const mcpServers = Array.isArray(plugin.mcp_servers) ? plugin.mcp_servers : [];
+                        const agents = Array.isArray(plugin.agents) ? plugin.agents : [];
                         const activeBadge = plugin.scope ? scopeBadge(plugin.scope) : null;
                         return (
                           <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
@@ -872,23 +881,22 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                             </td>
                             <td className={styles.tableCellTop}>
                               <span>
-                                {plugin.skills.length} {plugin.skills.length === 1 ? 'skill' : 'skills'} ·{' '}
-                                {plugin.mcp_servers.length} MCP
+                                {skills.length} {skills.length === 1 ? 'skill' : 'skills'} · {mcpServers.length} MCP
                                 {agents.length > 0
                                   ? ` · ${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
                                   : ''}
                               </span>
-                              {plugin.skills.length > 0 || plugin.mcp_servers.length > 0 || agents.length > 0 ? (
+                              {skills.length > 0 || mcpServers.length > 0 || agents.length > 0 ? (
                                 <details className={styles.componentDetails}>
                                   <summary>Inspect components</summary>
                                   <ul>
-                                    {plugin.skills.map((skill) => (
+                                    {skills.map((skill) => (
                                       <li key={`skill:${skill.name}`}>
                                         skill <Mono>{skill.name}</Mono>
                                         {skill.description ? `: ${skill.description}` : ''}
                                       </li>
                                     ))}
-                                    {plugin.mcp_servers.map((mcp) => (
+                                    {mcpServers.map((mcp) => (
                                       <li key={`mcp:${mcp.name}`}>
                                         mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
                                       </li>
@@ -910,11 +918,11 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                     </tbody>
                   </Table>
                 )}
-                {pluginsQuery.data.diagnostics.length > 0 ? (
+                {pluginDiagnostics.length > 0 ? (
                   <details className={styles.diagnostics}>
-                    <summary>{pluginsQuery.data.diagnostics.length} discovery diagnostics</summary>
+                    <summary>{pluginDiagnostics.length} discovery diagnostics</summary>
                     <ul>
-                      {pluginsQuery.data.diagnostics.map((diag, index) => (
+                      {pluginDiagnostics.map((diag, index) => (
                         <li key={`${diag.component}-${index}`}>
                           <Mono>{diag.component}</Mono>: {diag.message}
                         </li>

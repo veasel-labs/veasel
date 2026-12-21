@@ -124,9 +124,18 @@ function WorldStudiosSync({
   const sessionsQuery = usePersonSessions(workspace);
   const peopleQuery = usePeople(workspace, true);
   const projectsQuery = useProjects(workspace);
-  const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data?.sessions]);
-  const people = useMemo(() => peopleQuery.data?.people ?? [], [peopleQuery.data?.people]);
-  const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data?.projects]);
+  const sessions = useMemo(
+    () => (Array.isArray(sessionsQuery.data?.sessions) ? sessionsQuery.data.sessions : []),
+    [sessionsQuery.data?.sessions],
+  );
+  const people = useMemo(
+    () => (Array.isArray(peopleQuery.data?.people) ? peopleQuery.data.people : []),
+    [peopleQuery.data?.people],
+  );
+  const projects = useMemo(
+    () => (Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []),
+    [projectsQuery.data?.projects],
+  );
   useEffect(() => {
     onSync({ creativeEnabled, socialEnabled, personSessions: sessions, people, projects });
   }, [creativeEnabled, onSync, people, projects, sessions, socialEnabled]);
@@ -206,12 +215,12 @@ export default function WorldView() {
         if (!cancelled) {
           setSnapshot({
             health: data.health,
-            goals: data.goals,
-            approvals: data.approvals,
-            teamwork: data.teamwork,
-            worktrees: data.worktrees,
-            cliProviders: data.cliProviders,
-            directProviders: data.directProviders,
+            goals: Array.isArray(data.goals) ? data.goals : [],
+            approvals: Array.isArray(data.approvals) ? data.approvals : [],
+            teamwork: Array.isArray(data.teamwork) ? data.teamwork : [],
+            worktrees: Array.isArray(data.worktrees) ? data.worktrees : [],
+            cliProviders: Array.isArray(data.cliProviders) ? data.cliProviders : [],
+            directProviders: Array.isArray(data.directProviders) ? data.directProviders : [],
           });
         }
       } catch {
@@ -229,7 +238,7 @@ export default function WorldView() {
 
   const tools = useMemo(
     () =>
-      (providersQuery.data ?? []).map((provider) => ({
+      (Array.isArray(providersQuery.data) ? providersQuery.data : []).map((provider) => ({
         id: provider.id,
         toolName: provider.label,
         detected: provider.installed,
@@ -251,7 +260,7 @@ export default function WorldView() {
     for (const tool of tools) {
       if (tool.detected) labels.add(tool.toolName);
     }
-    for (const cli of snapshot.cliProviders) {
+    for (const cli of Array.isArray(snapshot.cliProviders) ? snapshot.cliProviders : []) {
       if (cli.installed) labels.add(cli.name || cli.id);
     }
     return [...labels];
@@ -260,7 +269,7 @@ export default function WorldView() {
   const operationsBySession = useMemo(() => {
     const latest = new Map<string, string>();
     const counts = new Map<string, number>();
-    for (const operation of operationsQuery.data ?? []) {
+    for (const operation of Array.isArray(operationsQuery.data) ? operationsQuery.data : []) {
       if (!latest.has(operation.sessionId)) latest.set(operation.sessionId, operation.status);
       counts.set(operation.sessionId, (counts.get(operation.sessionId) ?? 0) + 1);
     }
@@ -303,13 +312,15 @@ export default function WorldView() {
 
   const agents: LiveAgentSeat[] = useMemo(() => {
     const approvalsBySession = new Map<string, PendingApprovalItem[]>();
-    for (const approval of snapshot.approvals) {
+    for (const approval of Array.isArray(snapshot.approvals) ? snapshot.approvals : []) {
       const list = approvalsBySession.get(approval.sessionId) ?? [];
       list.push(approval);
       approvalsBySession.set(approval.sessionId, list);
     }
-    const teamworkBySession = new Map(snapshot.teamwork.map((entry) => [entry.sessionId, entry]));
-    const worktreeBySession = new Map(snapshot.worktrees.map((wt) => [wt.sessionId, wt]));
+    const snapshotTeamwork = Array.isArray(snapshot.teamwork) ? snapshot.teamwork : [];
+    const snapshotWorktrees = Array.isArray(snapshot.worktrees) ? snapshot.worktrees : [];
+    const teamworkBySession = new Map(snapshotTeamwork.map((entry) => [entry.sessionId, entry]));
+    const worktreeBySession = new Map(snapshotWorktrees.map((wt) => [wt.sessionId, wt]));
 
     const activePersonSessionByThreadId = new Map<string, PersonSession>();
     for (const ps of studioPresence.personSessions) {
@@ -411,8 +422,8 @@ export default function WorldView() {
       });
       seen.add(ps.person_id);
     }
-    for (const entry of snapshot.teamwork) {
-      for (const member of entry.snapshot.members ?? []) {
+    for (const entry of Array.isArray(snapshot.teamwork) ? snapshot.teamwork : []) {
+      for (const member of Array.isArray(entry.snapshot?.members) ? entry.snapshot.members : []) {
         const st = member.status.toLowerCase();
         if (st !== 'running' && st !== 'working' && st !== 'active' && st !== 'in_progress') continue;
         if (seen.has(member.id)) continue;
@@ -449,8 +460,8 @@ export default function WorldView() {
         .filter((ps) => ps.status === 'running' || ps.status === 'launching')
         .map((ps) => ps.person_id),
     );
-    for (const entry of snapshot.teamwork) {
-      for (const member of entry.snapshot.members ?? []) {
+    for (const entry of Array.isArray(snapshot.teamwork) ? snapshot.teamwork : []) {
+      for (const member of Array.isArray(entry.snapshot?.members) ? entry.snapshot.members : []) {
         const st = member.status.toLowerCase();
         if (st !== 'running' && st !== 'working' && st !== 'active' && st !== 'in_progress') continue;
         if (member.person_id) activePersonIds.add(member.person_id);
@@ -461,7 +472,7 @@ export default function WorldView() {
       .filter((person) => !person.archived && !activePersonIds.has(person.id))
       .map((person) => {
         const scenes = new Set<DioramaSceneId>(resolvePersonStudioScenes(person.studio_bindings, person.role));
-        for (const pid of person.project_bindings ?? []) {
+        for (const pid of Array.isArray(person.project_bindings) ? person.project_bindings : []) {
           const proj = projectById.get(pid);
           if (proj?.kind === 'creative' || proj?.social_enabled) {
             scenes.add('creative-studio');

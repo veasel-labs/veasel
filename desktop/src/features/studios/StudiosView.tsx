@@ -57,7 +57,10 @@ export default function StudiosView() {
   const workspace = context.workspace;
 
   const studiosQuery = useStudios(workspace);
-  const studios = useMemo(() => studiosQuery.data?.studios ?? [], [studiosQuery.data]);
+  const studios = useMemo(
+    () => (Array.isArray(studiosQuery.data?.studios) ? studiosQuery.data.studios : []),
+    [studiosQuery.data],
+  );
   const requestedId = params.get('studio');
   const [selectedId, setSelectedId] = useState<string>(requestedId || 'creative-studio');
 
@@ -102,6 +105,9 @@ export default function StudiosView() {
   const activatePack = useActivateWorkspacePack(workspace);
   const projectsQuery = useProjects(workspace);
   const linkProject = useLinkProject(workspace);
+  const packs = Array.isArray(packsQuery.data?.packs) ? packsQuery.data.packs : [];
+  const linkedProjects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : [];
+  const doctorChecks = Array.isArray(doctorQuery.data?.checks) ? doctorQuery.data.checks : [];
 
   const invalidateStudios = async () => {
     await queryClient.invalidateQueries({ queryKey: qk.domain('studios') });
@@ -172,14 +178,15 @@ export default function StudiosView() {
     onSuccess: async (res) => {
       setSetupPlan(res);
       if (res.applied) {
+        const configuredMcps = Array.isArray(res.configured_mcps) ? res.configured_mcps : [];
         await invalidateStudios();
         await doctorQuery.refetch();
         pushReceipt({
           tone: 'ok',
           title: `${activeStudioId} setup applied`,
           detail:
-            res.configured_mcps.length > 0
-              ? `Configured MCP: ${res.configured_mcps.join(', ')}`
+            configuredMcps.length > 0
+              ? `Configured MCP: ${configuredMcps.join(', ')}`
               : 'Studio enabled and configured.',
         });
       }
@@ -192,10 +199,11 @@ export default function StudiosView() {
       setUninstallResult(res);
       await invalidateStudios();
       await doctorQuery.refetch();
+      const preservedPaths = Array.isArray(res.preserved_paths) ? res.preserved_paths : [];
       pushReceipt({
         tone: 'info',
         title: `Disabled ${res.studio_id} (non-destructive)`,
-        detail: `Preserved ${res.preserved_paths.length} user data location(s).`,
+        detail: `Preserved ${preservedPaths.length} user data location(s).`,
       });
     },
   });
@@ -261,6 +269,8 @@ export default function StudiosView() {
           <div className={styles.profileGrid}>
             {studios.map((studio) => {
               const selected = studio.id === activeStudioId;
+              const surfaces = Array.isArray(studio.surfaces) ? studio.surfaces : [];
+              const mcpRefs = Array.isArray(studio.mcp_refs) ? studio.mcp_refs : [];
               return (
                 <article
                   key={studio.id}
@@ -284,12 +294,12 @@ export default function StudiosView() {
                   </div>
                   <p className={styles.profileDesc}>{studio.description}</p>
                   <div className={styles.chipRow}>
-                    {studio.surfaces.map((surface) => (
+                    {surfaces.map((surface) => (
                       <span key={surface} className={styles.chip}>
                         {surface}
                       </span>
                     ))}
-                    {studio.mcp_refs.map((mcp) => (
+                    {mcpRefs.map((mcp) => (
                       <span key={mcp} className={styles.chip}>
                         mcp:{mcp}
                       </span>
@@ -312,11 +322,11 @@ export default function StudiosView() {
                     >
                       {studio.enabled ? 'Disable' : 'Enable'}
                     </Button>
-                    {studio.enabled && studio.surfaces.includes('/creative') ? (
+                    {studio.enabled && surfaces.includes('/creative') ? (
                       <Button size="sm" variant="ghost" onClick={() => navigate(href('/creative'))}>
                         Open Creative →
                       </Button>
-                    ) : studio.enabled && studio.surfaces.includes('/social') ? (
+                    ) : studio.enabled && surfaces.includes('/social') ? (
                       <Button size="sm" variant="ghost" onClick={() => navigate(href('/social'))}>
                         Open Social →
                       </Button>
@@ -416,10 +426,28 @@ export default function StudiosView() {
               <KeyValue
                 items={[
                   { label: 'Team template', value: selectedStudio.team_template || 'None' },
-                  { label: 'Plugins', value: (selectedStudio.plugin_refs ?? []).join(', ') || 'None' },
-                  { label: 'MCP refs', value: (selectedStudio.mcp_refs ?? []).join(', ') || 'None' },
-                  { label: 'Required tools', value: (selectedStudio.required_bins ?? []).join(', ') || 'None' },
-                  { label: 'Optional tools', value: (selectedStudio.optional_bins ?? []).join(', ') || 'None' },
+                  {
+                    label: 'Plugins',
+                    value:
+                      (Array.isArray(selectedStudio.plugin_refs) ? selectedStudio.plugin_refs : []).join(', ') ||
+                      'None',
+                  },
+                  {
+                    label: 'MCP refs',
+                    value: (Array.isArray(selectedStudio.mcp_refs) ? selectedStudio.mcp_refs : []).join(', ') || 'None',
+                  },
+                  {
+                    label: 'Required tools',
+                    value:
+                      (Array.isArray(selectedStudio.required_bins) ? selectedStudio.required_bins : []).join(', ') ||
+                      'None',
+                  },
+                  {
+                    label: 'Optional tools',
+                    value:
+                      (Array.isArray(selectedStudio.optional_bins) ? selectedStudio.optional_bins : []).join(', ') ||
+                      'None',
+                  },
                 ]}
               />
 
@@ -427,10 +455,15 @@ export default function StudiosView() {
                 <div className={styles.checkRow} role="status">
                   <strong>Non-destructive uninstall complete</strong>
                   <p className={styles.checkDetail}>
-                    Removed MCPs: {uninstallResult.removed_mcps.join(', ') || 'None'}
+                    Removed MCPs:{' '}
+                    {(Array.isArray(uninstallResult.removed_mcps) ? uninstallResult.removed_mcps : []).join(', ') ||
+                      'None'}
                   </p>
                   <p className={styles.checkDetail}>
-                    Preserved user data: {uninstallResult.preserved_paths.join(', ') || '~/.ai-workspace, ~/Videos'}
+                    Preserved user data:{' '}
+                    {(Array.isArray(uninstallResult.preserved_paths) ? uninstallResult.preserved_paths : []).join(
+                      ', ',
+                    ) || '~/.ai-workspace, ~/Videos'}
                   </p>
                 </div>
               ) : null}
@@ -446,9 +479,9 @@ export default function StudiosView() {
               }
             >
               {packsQuery.data ? (
-                packsQuery.data.packs.length > 0 ? (
+                packs.length > 0 ? (
                   <ul className={styles.packList} aria-label="Workspace context packs">
-                    {packsQuery.data.packs.map((pack) => {
+                    {packs.map((pack) => {
                       const active = packsQuery.data.active_pack === pack.path;
                       return (
                         <li key={pack.path} className={styles.packRow}>
@@ -474,8 +507,8 @@ export default function StudiosView() {
               ) : null}
               {projectsQuery.data ? (
                 <p className={styles.notice}>
-                  Linked repositories ({projectsQuery.data.projects.length}):{' '}
-                  {projectsQuery.data.projects.map((p) => p.name).join(', ') || 'None yet'}
+                  Linked repositories ({linkedProjects.length}):{' '}
+                  {linkedProjects.map((p) => p.name).join(', ') || 'None yet'}
                 </p>
               ) : null}
             </Panel>
@@ -520,9 +553,11 @@ export default function StudiosView() {
                   <div className={styles.checkHeader}>
                     <strong>HorneroOS Delegation (`horneroctl studio doctor --json`)</strong>
                     <StatusBadge
-                      tone={doctorQuery.data.hornero.available ? (doctorQuery.data.hornero.ok ? 'ok' : 'warn') : 'idle'}
+                      tone={
+                        doctorQuery.data.hornero?.available ? (doctorQuery.data.hornero.ok ? 'ok' : 'warn') : 'idle'
+                      }
                       label={
-                        doctorQuery.data.hornero.available
+                        doctorQuery.data.hornero?.available
                           ? doctorQuery.data.hornero.ok
                             ? 'Hornero verified'
                             : 'Hornero reported issues'
@@ -530,13 +565,13 @@ export default function StudiosView() {
                       }
                     />
                   </div>
-                  {doctorQuery.data.hornero.message ? (
+                  {doctorQuery.data.hornero?.message ? (
                     <p className={styles.checkDetail}>{doctorQuery.data.hornero.message}</p>
                   ) : null}
                 </div>
 
                 <ul className={styles.checkList} aria-label="Doctor diagnostic checks">
-                  {doctorQuery.data.checks.map((chk) => (
+                  {doctorChecks.map((chk) => (
                     <li key={chk.id} className={styles.checkRow}>
                       <div className={styles.checkHeader}>
                         <div className={styles.checkMeta}>
@@ -584,7 +619,12 @@ export default function StudiosView() {
               variant="primary"
               busy={runSetup.isPending && Boolean(runSetup.variables)}
               busyLabel="Applying…"
-              disabled={(setupPlan?.trust_gate.includes('community') && !allowCommunity) || runSetup.isPending}
+              disabled={
+                (typeof setupPlan?.trust_gate === 'string' &&
+                  setupPlan.trust_gate.includes('community') &&
+                  !allowCommunity) ||
+                runSetup.isPending
+              }
               onClick={() => runSetup.mutate(true)}
             >
               Apply Guided Setup
@@ -637,18 +677,23 @@ export default function StudiosView() {
             <Stack>
               <KeyValue
                 items={[
-                  { label: 'Trust gate', value: setupPlan.trust_gate },
+                  { label: 'Trust gate', value: setupPlan.trust_gate || 'Unknown' },
                   { label: 'Applied', value: setupPlan.applied ? 'Yes' : 'Dry-run preview only' },
-                  { label: 'Configured MCPs', value: setupPlan.configured_mcps.join(', ') || 'None yet' },
+                  {
+                    label: 'Configured MCPs',
+                    value:
+                      (Array.isArray(setupPlan.configured_mcps) ? setupPlan.configured_mcps : []).join(', ') ||
+                      'None yet',
+                  },
                 ]}
               />
-              {setupPlan.warnings?.length ? (
+              {Array.isArray(setupPlan.warnings) && setupPlan.warnings.length > 0 ? (
                 <p className={styles.notice} role="alert">
                   {setupPlan.warnings.join(' · ')}
                 </p>
               ) : null}
               <ul className={styles.checkList} aria-label="Setup steps">
-                {setupPlan.steps.map((step) => (
+                {(Array.isArray(setupPlan.steps) ? setupPlan.steps : []).map((step) => (
                   <li key={step.id} className={styles.checkRow}>
                     <div className={styles.checkHeader}>
                       <strong>{step.title}</strong>

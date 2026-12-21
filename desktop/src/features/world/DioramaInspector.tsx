@@ -81,8 +81,9 @@ export function DioramaInspector({
     const tone = toneForAgentStatus(agent.status, agent.attention.state);
     const statusLabel = statusLabelForAgent(agent.status, agent.attention.state);
     const modelLabel = agent.thread.resolvedModel ?? agent.thread.model ?? 'Default model';
-    const activeGoals = snapshot.goals.slice(0, 3);
-    const teamworkTasks = agent.teamwork?.snapshot.tasks ?? [];
+    const activeGoals = (Array.isArray(snapshot.goals) ? snapshot.goals : []).slice(0, 3);
+    const teamworkTasks = Array.isArray(agent.teamwork?.snapshot?.tasks) ? agent.teamwork.snapshot.tasks : [];
+    const agentApprovals = Array.isArray(agent.approvals) ? agent.approvals : [];
     const activeTasks = teamworkTasks.filter((task) => task.status !== 'completed').slice(0, 3);
     const appearance = agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
     const npcState = tone === 'urgent' ? 'attention' : tone === 'working' || tone === 'review' ? 'working' : 'idle';
@@ -149,10 +150,10 @@ export function DioramaInspector({
           ) : null}
         </dl>
 
-        {agent.approvals.length > 0 ? (
+        {agentApprovals.length > 0 ? (
           <section className={styles.inspectorSection} aria-label="Pending approvals">
             <h3 className={styles.inspectorSectionTitle}>
-              Needs Your Approval (<span className={styles.tabular}>{agent.approvals.length}</span>)
+              Needs Your Approval (<span className={styles.tabular}>{agentApprovals.length}</span>)
             </h3>
             {approvalError ? (
               <p className={styles.inspectorError} role="alert">
@@ -160,7 +161,7 @@ export function DioramaInspector({
               </p>
             ) : null}
             <ul className={styles.approvalList}>
-              {agent.approvals.slice(0, 3).map((item) => {
+              {agentApprovals.slice(0, 3).map((item) => {
                 const busy = busyApprovalId === item.id;
                 return (
                   <li key={item.id} className={styles.approvalCard}>
@@ -265,9 +266,9 @@ export function DioramaInspector({
               Project Workbench
             </Link>
           ) : null}
-          {agent.approvals.length > 0 ? (
+          {agentApprovals.length > 0 ? (
             <Link className={styles.secondaryActionBtn} to={href('/mission-control')}>
-              Attention ({agent.approvals.length})
+              Attention ({agentApprovals.length})
             </Link>
           ) : null}
           <Link className={styles.secondaryActionBtn} to={href('/code')}>
@@ -346,8 +347,18 @@ export function DioramaInspector({
     const building = VILLAGE_HOTSPOTS.find((item) => item.id === selection.buildingId);
     if (!building) return null;
 
-    const mergeQueueCount = snapshot.teamwork.reduce((sum, entry) => sum + entry.mergeQueue.length, 0);
-    const ciCount = snapshot.teamwork.reduce((sum, entry) => sum + entry.ciRemediations.length, 0);
+    const snapshotTeamwork = Array.isArray(snapshot.teamwork) ? snapshot.teamwork : [];
+    const snapshotApprovals = Array.isArray(snapshot.approvals) ? snapshot.approvals : [];
+    const snapshotGoals = Array.isArray(snapshot.goals) ? snapshot.goals : [];
+    const snapshotDirectProviders = Array.isArray(snapshot.directProviders) ? snapshot.directProviders : [];
+    const mergeQueueCount = snapshotTeamwork.reduce(
+      (sum, entry) => sum + (Array.isArray(entry.mergeQueue) ? entry.mergeQueue.length : 0),
+      0,
+    );
+    const ciCount = snapshotTeamwork.reduce(
+      (sum, entry) => sum + (Array.isArray(entry.ciRemediations) ? entry.ciRemediations.length : 0),
+      0,
+    );
 
     return (
       <aside
@@ -381,7 +392,7 @@ export function DioramaInspector({
               </div>
               <div>
                 <dt>Pending Approvals</dt>
-                <dd className={styles.tabular}>{snapshot.approvals.length}</dd>
+                <dd className={styles.tabular}>{snapshotApprovals.length}</dd>
               </div>
             </>
           ) : null}
@@ -405,7 +416,7 @@ export function DioramaInspector({
               </div>
               <div>
                 <dt>Active Goals</dt>
-                <dd className={styles.tabular}>{snapshot.goals.length}</dd>
+                <dd className={styles.tabular}>{snapshotGoals.length}</dd>
               </div>
             </>
           ) : null}
@@ -417,7 +428,7 @@ export function DioramaInspector({
               </div>
               <div>
                 <dt>Direct Models</dt>
-                <dd className={styles.tabular}>{snapshot.directProviders.filter((p) => p.configured).length}</dd>
+                <dd className={styles.tabular}>{snapshotDirectProviders.filter((p) => p.configured).length}</dd>
               </div>
             </>
           ) : null}
@@ -726,8 +737,11 @@ export function DioramaInspector({
   const station = FORGE_STATIONS.find((item) => item.id === selection.stationId);
   if (!station) return null;
 
-  const allMergeItems = snapshot.teamwork.flatMap((entry) => entry.mergeQueue);
-  const allCiRuns = snapshot.teamwork.flatMap((entry) => entry.ciRemediations);
+  const snapshotTeamwork = Array.isArray(snapshot.teamwork) ? snapshot.teamwork : [];
+  const allMergeItems = snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.mergeQueue) ? entry.mergeQueue : []));
+  const allCiRuns = snapshotTeamwork.flatMap((entry) =>
+    Array.isArray(entry.ciRemediations) ? entry.ciRemediations : [],
+  );
   const completedMergeItems = allMergeItems.filter((item) => item.status === 'merged' || item.status === 'completed');
 
   return (

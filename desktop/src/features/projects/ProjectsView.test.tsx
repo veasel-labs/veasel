@@ -68,6 +68,8 @@ const projectMocks = vi.hoisted(() => ({
       updated_at: '2026-12-16T00:00:00Z',
     },
   })),
+  syncProjects: vi.fn(async () => ({ ok: true, projects: projectMocks.projects })),
+  partialMode: false,
   draftFeedbackFollowup: vi.fn(async () => ({
     ok: true,
     item: { ...projectMocks.feedback[0]!, follow_up_draft_id: 'camp_followup_1' },
@@ -79,13 +81,16 @@ vi.mock('../../data/backend', () => ({
   requireClient: (c: unknown) => c,
   useBackend: () => ({
     client: {
-      projects: async () => ({ ok: true, projects: projectMocks.projects }),
+      projects: async () =>
+        projectMocks.partialMode
+          ? ({ ok: true, projects: [{ id: 'p_partial', name: 'Partial Project' }] } as never)
+          : { ok: true, projects: projectMocks.projects },
       getProject: async (id: string) => ({
         ok: true,
         project: projectMocks.projects.find((p) => p.id === id) ?? projectMocks.projects[0]!,
       }),
       createProject: projectMocks.createProject,
-      syncProjects: async () => ({ ok: true, projects: projectMocks.projects }),
+      syncProjects: projectMocks.syncProjects,
       listAttention: async () => ({ ok: true, items: [] }),
       listProjectArtifacts: async () => ({
         ok: true,
@@ -177,5 +182,44 @@ describe('Projects Hub & Project Workbench (M8)', () => {
 
     await user.click(screen.getByRole('tab', { name: /Artifacts/i }));
     expect(await screen.findByText('Master Cut')).toBeInTheDocument();
+  });
+
+  it('renders cleanly when projects, createProject, and syncProjects omit repositories or projects arrays', async () => {
+    const user = userEvent.setup();
+    projectMocks.partialMode = true;
+    projectMocks.syncProjects.mockResolvedValueOnce({} as never);
+    projectMocks.createProject.mockResolvedValueOnce({
+      ok: true,
+      project: { id: 'created-partial', name: 'Created Partial', kind: 'creative' },
+    } as never);
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <ReceiptsProvider>
+            <MemoryRouter initialEntries={['/projects?workspace=%2Fws']}>
+              <Routes>
+                <Route path="/projects" element={<ProjectsView />} />
+                <Route path="/projects/:id" element={<ProjectWorkbench />} />
+              </Routes>
+            </MemoryRouter>
+          </ReceiptsProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText('Partial Project')).toBeInTheDocument();
+      expect(screen.getByText('0 repos · Non-Git')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Sync Workspace' }));
+      await waitFor(() => expect(projectMocks.syncProjects).toHaveBeenCalled());
+
+      await user.click(screen.getByRole('button', { name: 'New Project' }));
+      await user.type(screen.getByLabelText('Project name'), 'Created Partial');
+      await user.click(screen.getByRole('button', { name: 'Create Project' }));
+      await waitFor(() => expect(projectMocks.createProject).toHaveBeenCalled());
+    } finally {
+      projectMocks.partialMode = false;
+    }
   });
 });

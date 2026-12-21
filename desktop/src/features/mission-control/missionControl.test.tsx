@@ -986,4 +986,121 @@ describe('Mission Control 2.0: Ops Board, Autopilots & Governance', () => {
     await user.click(await screen.findByRole('button', { name: 'Replay' }));
     expect(replayAutopilotRun).toHaveBeenCalledWith('ap-1', 'run-1');
   });
+
+  it('renders cleanly when teamwork, board comments/trigger-preview, and shared fleets omit nested arrays', async () => {
+    const partialFetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/v1/health')) {
+        return new Response(JSON.stringify({ status: 'ok', version: '0.156.0' }), { status: 200 });
+      }
+      if (url.includes('/v1/fleets')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            fleets: [
+              {
+                id: 'flt-partial',
+                name: 'Partial Fleet',
+                slug: 'partial-fleet',
+                handoff_mode: 'leader',
+                visibility: 'org',
+                execution_policy: 'ask',
+                max_handoff_rounds: 3,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/teamwork')) {
+        return new Response(
+          JSON.stringify({
+            runs: [
+              {
+                run: { id: 'run-partial', status: 'running', goal: 'Partial teamwork' },
+                tasks: null,
+                members: null,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', partialFetcher);
+
+    viewMocks.threads = [makeThread('t-partial', '/ws')];
+    viewMocks.client = {
+      listBoardIssues: async () => ({
+        ok: true,
+        issues: [
+          {
+            id: 'iss-partial',
+            project_id: 'veasel',
+            title: 'Partial issue',
+            status: 'todo',
+            priority: 'medium',
+          },
+        ],
+      }),
+      listBoardIssueComments: async () => ({
+        ok: true,
+        comments: [
+          {
+            id: 'c-partial',
+            body: 'Comment without mentions',
+            author_kind: 'human',
+            author_id: 'operator',
+            created_at: '2026-12-21T00:00:00Z',
+          },
+        ],
+      }),
+      previewBoardIssueTrigger: async () => ({ ok: true }),
+      listSharedFleets: async () => ({
+        ok: true,
+        fleets: [
+          {
+            id: 'flt-partial',
+            name: 'Partial Fleet',
+            slug: 'partial-fleet',
+            handoff_mode: 'leader',
+            visibility: 'org',
+            execution_policy: 'ask',
+            max_handoff_rounds: 3,
+          },
+        ],
+      }),
+      listGovernanceBreakers: async () => ({ ok: true, events: [] }),
+    };
+
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <ReceiptsProvider>
+            <MemoryRouter initialEntries={['/mission-control']}>
+              <MissionControlView />
+            </MemoryRouter>
+          </ReceiptsProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText('Partial teamwork')).toBeInTheDocument();
+      expect(screen.getByText(/0 members \(none\) · 0\/0 tasks complete/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: /Ops Board/i }));
+      await user.click(await screen.findByRole('button', { name: 'Partial issue' }));
+      expect(await screen.findByText('Comment without mentions')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: /Sharing & Nodes/i }));
+      expect(await screen.findByText('Partial Fleet')).toBeInTheDocument();
+      expect(screen.getByText(/0 member\(s\)/)).toBeInTheDocument();
+    } finally {
+      viewMocks.threads = [];
+      viewMocks.client = {};
+      vi.unstubAllGlobals();
+    }
+  });
 });

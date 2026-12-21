@@ -630,4 +630,19 @@ describe('ApiClient', () => {
       'GET /api/v1/projects/veasel/activity?event_kind=steer&limit=25',
     ]);
   });
+
+  it('rejects null, primitive, and invalid JSON payloads in ApiClient.json()', async () => {
+    await expect(client(null, 200).listStudios()).rejects.toMatchObject({
+      kind: 'server',
+      status: 200,
+    });
+    await expect(client('not-json', 200).listStudios()).rejects.toMatchObject({
+      kind: 'server',
+      status: 200,
+    });
+    await expect(client('"plain-string"', 200).listStudios()).rejects.toMatchObject({
+      kind: 'server',
+      status: 200,
+    });
+  });
 });

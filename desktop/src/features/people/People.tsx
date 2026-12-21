@@ -177,20 +177,24 @@ function PersonForm({
     enabled: Boolean(modelLookupProvider) && draft.harness !== 'custom',
   });
 
-  const skillOptions: ReferenceOption[] = (skillsQuery.data?.skills ?? []).map((skill) => ({
-    value: skill.key || skill.name,
-    label: skill.name,
-    detail: `${skill.source} · ${skill.scope}`,
-  }));
-  const mcpOptions: ReferenceOption[] = (mcpQuery.data?.servers ?? []).map((server) => ({
-    value: server.name,
-    label: server.name,
-    detail: `${server.transport} · ${server.scope}${server.enabled ? '' : ' · disabled'}`,
-  }));
+  const skillOptions: ReferenceOption[] = (Array.isArray(skillsQuery.data?.skills) ? skillsQuery.data.skills : []).map(
+    (skill) => ({
+      value: skill.key || skill.name,
+      label: skill.name,
+      detail: `${skill.source} · ${skill.scope}`,
+    }),
+  );
+  const mcpOptions: ReferenceOption[] = (Array.isArray(mcpQuery.data?.servers) ? mcpQuery.data.servers : []).map(
+    (server) => ({
+      value: server.name,
+      label: server.name,
+      detail: `${server.transport} · ${server.scope}${server.enabled ? '' : ' · disabled'}`,
+    }),
+  );
   const studioOptions: ReferenceOption[] = useMemo(() => {
     const map = new Map<string, ReferenceOption>();
     for (const std of STANDARD_STUDIO_OPTIONS) map.set(std.value, std);
-    for (const studio of studiosQuery.data?.studios ?? []) {
+    for (const studio of Array.isArray(studiosQuery.data?.studios) ? studiosQuery.data.studios : []) {
       map.set(studio.id, {
         value: studio.id,
         label: studio.name,
@@ -199,20 +203,33 @@ function PersonForm({
     }
     return [...map.values()];
   }, [studiosQuery.data]);
-  const projectOptions: ReferenceOption[] = (projectsQuery.data?.projects ?? []).map((proj) => ({
+  const projectOptions: ReferenceOption[] = (
+    Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []
+  ).map((proj) => ({
     value: proj.name || proj.id || proj.target,
     label: proj.name || proj.id || proj.target,
     detail: proj.target,
   }));
 
-  const cliProviders = useMemo(() => cliProvidersQuery.data ?? [], [cliProvidersQuery.data]);
-  const httpProviders = useMemo(() => modelSettingsQuery.data?.providers ?? [], [modelSettingsQuery.data]);
+  const cliProviders = useMemo(
+    () => (Array.isArray(cliProvidersQuery.data) ? cliProvidersQuery.data : []),
+    [cliProvidersQuery.data],
+  );
+  const httpProviders = useMemo(
+    () => (Array.isArray(modelSettingsQuery.data?.providers) ? modelSettingsQuery.data.providers : []),
+    [modelSettingsQuery.data],
+  );
   const configuredSet = useMemo(() => {
-    const s = new Set(modelSettingsQuery.data?.configured_providers ?? []);
+    const s = new Set(
+      Array.isArray(modelSettingsQuery.data?.configured_providers) ? modelSettingsQuery.data.configured_providers : [],
+    );
     if (modelSettingsQuery.data?.active_provider) s.add(modelSettingsQuery.data.active_provider);
     return s;
   }, [modelSettingsQuery.data]);
-  const discoveredModels = useMemo(() => modelsQuery.data?.models ?? [], [modelsQuery.data]);
+  const discoveredModels = useMemo(
+    () => (Array.isArray(modelsQuery.data?.models) ? modelsQuery.data.models : []),
+    [modelsQuery.data],
+  );
 
   const editing = existing;
   const parsedFlags = useMemo(() => parseCliFlagsInput(cliFlagsText), [cliFlagsText]);
@@ -306,7 +323,7 @@ function PersonForm({
               onChange={(event) => update({ definition_id: optionalText(event.target.value) })}
             >
               <option value="">Choose later</option>
-              {agents.data?.agents.map((agent) => (
+              {(Array.isArray(agents.data?.agents) ? agents.data.agents : []).map((agent) => (
                 <option key={agent.id} value={agent.id}>
                   {agent.plugin_name ? `${agent.name} (${agent.plugin_name})` : agent.name}
                 </option>
@@ -827,7 +844,7 @@ export default function People() {
   });
   const workspace = useMemo(() => {
     if (!shouldFallbackToProject) return rawWorkspace;
-    const projects = fallbackProjectsQuery.data?.projects ?? [];
+    const projects = Array.isArray(fallbackProjectsQuery.data?.projects) ? fallbackProjectsQuery.data.projects : [];
     if (projects.length === 0) return rawWorkspace;
     const selectedProjectId = context.project?.trim();
     const selectedProject = selectedProjectId
@@ -932,7 +949,7 @@ export default function People() {
   const addCreativeTeam = useMutation({
     mutationFn: async () => {
       const api = requireClient(client);
-      const existingIds = new Set((list.data?.people ?? []).map((p) => p.id));
+      const existingIds = new Set((Array.isArray(list.data?.people) ? list.data.people : []).map((p) => p.id));
       const added: string[] = [];
       for (const member of CREATIVE_SOCIAL_TEAM_TEMPLATE) {
         if (existingIds.has(member.id)) continue;
@@ -1007,16 +1024,20 @@ export default function People() {
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.people.list(workspace) }),
   });
 
-  const people = useMemo(() => list.data?.people ?? [], [list.data]);
+  const people = useMemo(() => (Array.isArray(list.data?.people) ? list.data.people : []), [list.data]);
   const selected = people.find((person) => person.id === selectedId) ?? people[0];
   const requestedSessionId = params.get('session');
   const workspacePersonSessions = useMemo(
     () => activePersonSessionsForWorkspace(terminals.sessions, workspace),
     [terminals.sessions, workspace],
   );
-  const backendActiveSessions = useMemo(
-    () => (sessionHistory.data?.sessions ?? []).filter((s) => isLivePersonSessionStatus(s.status)),
+  const backendSessions = useMemo(
+    () => (Array.isArray(sessionHistory.data?.sessions) ? sessionHistory.data.sessions : []),
     [sessionHistory.data],
+  );
+  const backendActiveSessions = useMemo(
+    () => backendSessions.filter((s) => isLivePersonSessionStatus(s.status)),
+    [backendSessions],
   );
   const selectedPtySession = selected
     ? selectActivePersonSession(workspacePersonSessions, selected.id, requestedSessionId)
@@ -1030,7 +1051,7 @@ export default function People() {
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
     : undefined;
   const selectedSessionHistory = selected
-    ? (sessionHistory.data?.sessions.filter((session) => session.person_id === selected.id).slice(0, 5) ?? [])
+    ? backendSessions.filter((session) => session.person_id === selected.id).slice(0, 5)
     : [];
   const activePersonIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1070,7 +1091,7 @@ export default function People() {
   useEffect(() => {
     if (params.get('start') !== '1' || !list.isSuccess) return;
     const personId = params.get('person');
-    const person = list.data?.people.find((candidate) => candidate.id === personId);
+    const person = people.find((candidate) => candidate.id === personId);
     if (person && !person.archived) {
       setStartingFrom(null);
       setStarting(person);
@@ -1078,7 +1099,7 @@ export default function People() {
     const next = new URLSearchParams(params);
     next.delete('start');
     setParams(next, { replace: true });
-  }, [list.data, list.isSuccess, params, setParams]);
+  }, [list.isSuccess, params, people, setParams]);
 
   const isSelectedActive = Boolean(selectedPtySession || selectedBackendActiveSession);
 
@@ -1516,16 +1537,19 @@ export default function People() {
             ) : null}
           </div>
 
-          {bindingsQuery.data && bindingsQuery.data.roles.length > 0 ? (
+          {Array.isArray(bindingsQuery.data?.roles) && bindingsQuery.data.roles.length > 0 ? (
             <Panel title="Role Bindings (`people/bindings.yaml`)" meta={`${bindingsQuery.data.roles.length} roles`}>
               <ul className={styles.sessionHistory}>
-                {bindingsQuery.data.roles.map((b) => (
-                  <li key={b.role}>
-                    <span>{b.role}</span>
-                    <StatusBadge tone="info" label={b.person_id || 'Unassigned'} />
-                    {b.preferred_people.length > 0 ? <small>Priority: {b.preferred_people.join(' → ')}</small> : null}
-                  </li>
-                ))}
+                {bindingsQuery.data.roles.map((b) => {
+                  const preferredPeople = Array.isArray(b.preferred_people) ? b.preferred_people : [];
+                  return (
+                    <li key={b.role}>
+                      <span>{b.role}</span>
+                      <StatusBadge tone="info" label={b.person_id || 'Unassigned'} />
+                      {preferredPeople.length > 0 ? <small>Priority: {preferredPeople.join(' → ')}</small> : null}
+                    </li>
+                  );
+                })}
               </ul>
             </Panel>
           ) : null}

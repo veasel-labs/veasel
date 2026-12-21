@@ -25,8 +25,9 @@ export function DioramaTableView({
   onSelectAgent,
   onSelectScene,
 }: DioramaTableViewProps) {
-  const mergeQueue = snapshot.teamwork.flatMap((entry) => entry.mergeQueue);
-  const ciRuns = snapshot.teamwork.flatMap((entry) => entry.ciRemediations);
+  const snapshotTeamwork = Array.isArray(snapshot.teamwork) ? snapshot.teamwork : [];
+  const mergeQueue = snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.mergeQueue) ? entry.mergeQueue : []));
+  const ciRuns = snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.ciRemediations) ? entry.ciRemediations : []));
 
   return (
     <div

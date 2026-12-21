@@ -649,4 +649,59 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
     expect(await screen.findByText('5h: 33%, Weekly: 50%')).toBeInTheDocument();
     expect(await screen.findByText('No live quota signal')).toBeInTheDocument();
   });
+
+  it('renders cleanly when cli providers, skills, mcp, and model endpoints return null or partial payloads', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/providers/cli')) {
+          return new Response(
+            JSON.stringify([{ id: 'claude-code', name: 'Claude Code', installed: true, auth_state: 'verified' }]),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/skills') || url.includes('/v1/mcp-servers') || url.endsWith('/v1/config/models')) {
+          return new Response('null', { status: 200 });
+        }
+        if (url.endsWith('/v1/config/model')) {
+          return new Response(
+            JSON.stringify({
+              active_provider: 'openai',
+              providers: [
+                {
+                  id: 'openai',
+                  name: 'OpenAI',
+                  description: 'OpenAI API',
+                  protocol: 'openai',
+                  base_url: 'https://api.openai.com/v1',
+                  environment_key: 'OPENAI_API_KEY',
+                  requires_api_key: true,
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('null', { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 3, name: 'Claude Code' })).toBeInTheDocument();
+    expect(await screen.findByText('No skills discovered for this workspace.')).toBeInTheDocument();
+    expect(await screen.findByText('No MCP servers were discovered.')).toBeInTheDocument();
+
+    const catalogPanel = await screen.findByRole('region', { name: 'AI Providers & Models' });
+    await user.click(within(catalogPanel).getByRole('button', { name: 'Fetch models' }));
+    expect(await within(catalogPanel).findByText(/No models returned by endpoint/i)).toBeInTheDocument();
+  });
 });

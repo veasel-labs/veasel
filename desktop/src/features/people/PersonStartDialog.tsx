@@ -68,8 +68,14 @@ export function PersonStartDialog({
   const cliProvidersQuery = useCliProviders();
   const modelSettingsQuery = useModelSettings();
 
-  const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
-  const cliProviders = useMemo(() => cliProvidersQuery.data ?? [], [cliProvidersQuery.data]);
+  const projects = useMemo(
+    () => (Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []),
+    [projectsQuery.data],
+  );
+  const cliProviders = useMemo(
+    () => (Array.isArray(cliProvidersQuery.data) ? cliProvidersQuery.data : []),
+    [cliProvidersQuery.data],
+  );
   const modelSettings = modelSettingsQuery.data;
 
   // Determine which provider to query models for
@@ -104,9 +110,11 @@ export function PersonStartDialog({
               : cli.auth_state,
       });
     }
-    const configured = new Set(modelSettings?.configured_providers ?? []);
+    const configured = new Set(
+      Array.isArray(modelSettings?.configured_providers) ? modelSettings.configured_providers : [],
+    );
     if (modelSettings?.active_provider) configured.add(modelSettings.active_provider);
-    for (const preset of modelSettings?.providers ?? []) {
+    for (const preset of Array.isArray(modelSettings?.providers) ? modelSettings.providers : []) {
       if (seen.has(preset.id)) continue;
       seen.add(preset.id);
       const isConfigured = configured.has(preset.id) || !preset.requires_api_key;
@@ -128,7 +136,10 @@ export function PersonStartDialog({
 
   const effectiveRunnerId = providerId || (harness !== 'veasel' && harness !== 'custom' ? harness : '');
   const chosenProvider = runnerOptions.find((provider) => provider.id === effectiveRunnerId);
-  const discoveredModels = useMemo(() => providerModelsQuery.data?.models ?? [], [providerModelsQuery.data]);
+  const discoveredModels = useMemo(
+    () => (Array.isArray(providerModelsQuery.data?.models) ? providerModelsQuery.data.models : []),
+    [providerModelsQuery.data],
+  );
   const chosenProject = projects.find((project) => project.name === projectName || project.id === projectName);
   const initialPrompt = person ? personInitialPrompt(person, task) : null;
   const canSendInitialPrompt = chosenProvider ? initialPromptMode(chosenProvider.id) !== 'unsupported' : false;
@@ -258,7 +269,8 @@ export function PersonStartDialog({
           await api.updatePersonSession(workspace, record.session.id, 'running', -1, session.id);
         } catch (updateError) {
           const current = await api.personSessions(workspace).catch(() => null);
-          const saved = current?.sessions.find((candidate) => candidate.id === record.session.id);
+          const sessions = Array.isArray(current?.sessions) ? current.sessions : [];
+          const saved = sessions.find((candidate) => candidate.id === record.session.id);
           if (!saved || !['completed', 'failed', 'stopped', 'timed_out', 'interrupted'].includes(saved.status))
             throw updateError;
         }

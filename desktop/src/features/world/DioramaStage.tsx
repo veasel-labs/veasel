@@ -286,7 +286,7 @@ function useWorldPhysics(
 }
 
 function openWorldHomeForAgent(agent: LiveAgentSeat): OpenWorldDistrict['id'] | 'compass-plaza' {
-  if (agent.approvals.length > 0) return 'citadel-observatory';
+  if (Array.isArray(agent.approvals) && agent.approvals.length > 0) return 'citadel-observatory';
   if (agent.worktree) return 'refinery-forge';
   if (agent.archetype.id === 'architect') return 'citadel-observatory';
   if (agent.archetype.id === 'security') return 'refinery-forge';
@@ -329,7 +329,7 @@ const AMBIENCE_OPTIONS: readonly { id: CozyAmbienceMode; label: string }[] = [
 ];
 
 function villageHomeForAgent(agent: LiveAgentSeat): VillageHotspot['id'] | 'village-square' {
-  if (agent.approvals.length > 0) return 'observatory';
+  if (Array.isArray(agent.approvals) && agent.approvals.length > 0) return 'observatory';
   if (agent.worktree) return 'forge';
   if (agent.archetype.id === 'architect') return 'observatory';
   if (agent.archetype.id === 'reviewer') return 'library';
@@ -350,7 +350,7 @@ function villageHomeForStandby(npc: StandbyNpcSeat, index: number): string {
 function contextualAgentPhrase(agent: LiveAgentSeat, statusText: string, stationLabel?: string): string {
   const tone = toneForAgentStatus(agent.status, agent.attention.state);
   if (tone === 'urgent') {
-    return agent.approvals.length > 0 ? 'Approval needed' : statusText;
+    return Array.isArray(agent.approvals) && agent.approvals.length > 0 ? 'Approval needed' : statusText;
   }
   if (tone === 'working') {
     return stationLabel ? `${statusText} · ${stationLabel}` : `${statusText} · Active`;
@@ -383,8 +383,11 @@ export function DioramaStage({
 }: DioramaStageProps) {
   const sceneMeta = getDioramaScene(scene);
 
-  const mergeQueue = snapshot.teamwork.flatMap((entry) => entry.mergeQueue);
-  const ciRuns = snapshot.teamwork.flatMap((entry) => entry.ciRemediations);
+  const snapshotTeamwork = Array.isArray(snapshot.teamwork) ? snapshot.teamwork : [];
+  const snapshotApprovals = Array.isArray(snapshot.approvals) ? snapshot.approvals : [];
+  const snapshotGoals = Array.isArray(snapshot.goals) ? snapshot.goals : [];
+  const mergeQueue = snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.mergeQueue) ? entry.mergeQueue : []));
+  const ciRuns = snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.ciRemediations) ? entry.ciRemediations : []));
   const completedMerges = mergeQueue.filter((item) => item.status === 'merged' || item.status === 'completed');
 
   const buildingBadge = (id: VillageHotspot['id']): { text: string; tone: 'urgent' | 'working' | 'idle' } => {
@@ -401,8 +404,8 @@ export function DioramaStage({
       return { text: 'Clear', tone: 'idle' };
     }
     if (id === 'observatory') {
-      if (snapshot.approvals.length > 0) return { text: `${snapshot.approvals.length} approvals`, tone: 'urgent' };
-      if (snapshot.goals.length > 0) return { text: `${snapshot.goals.length} goals`, tone: 'working' };
+      if (snapshotApprovals.length > 0) return { text: `${snapshotApprovals.length} approvals`, tone: 'urgent' };
+      if (snapshotGoals.length > 0) return { text: `${snapshotGoals.length} goals`, tone: 'working' };
       return { text: snapshot.health?.online ? 'Online' : 'Telemetry', tone: 'idle' };
     }
     if (id === 'creative-studio') {
@@ -469,7 +472,11 @@ export function DioramaStage({
   const forgeAgents = useMemo(() => {
     return agents.filter((agent) => {
       if (agent.worktree) return true;
-      if (agent.teamwork && (agent.teamwork.mergeQueue.length > 0 || agent.teamwork.ciRemediations.length > 0)) {
+      if (
+        agent.teamwork &&
+        ((Array.isArray(agent.teamwork.mergeQueue) && agent.teamwork.mergeQueue.length > 0) ||
+          (Array.isArray(agent.teamwork.ciRemediations) && agent.teamwork.ciRemediations.length > 0))
+      ) {
         return true;
       }
       return /forge|ci|merge|build|worktree|patch|release|pr/i.test(`${agent.title} ${agent.projectName}`);

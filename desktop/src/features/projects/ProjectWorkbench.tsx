@@ -358,7 +358,7 @@ export default function ProjectWorkbench() {
   const project = detailQuery.data?.project;
 
   const attentionQuery = useAttentionFeed({ project_id: projectId, status: 'pending' });
-  const attentionItems = attentionQuery.data?.items ?? [];
+  const attentionItems = Array.isArray(attentionQuery.data?.items) ? attentionQuery.data.items : [];
 
   const hasListProjectActivity = typeof client?.listProjectActivity === 'function';
   const activityQuery = useQuery<ProjectActivityPage>({
@@ -368,17 +368,17 @@ export default function ProjectWorkbench() {
     staleTime: 5_000,
     retry: false,
   });
-  const activityItems = activityQuery.data?.items ?? [];
+  const activityItems = Array.isArray(activityQuery.data?.items) ? activityQuery.data.items : [];
 
   const boardIssuesQuery = useBoardIssues({
     project_id: projectId,
     enabled: typeof client?.listBoardIssues === 'function' && projectId.trim().length > 0 && tab === 'overview',
   });
-  const boardIssues = boardIssuesQuery.data?.issues ?? [];
+  const boardIssues = Array.isArray(boardIssuesQuery.data?.issues) ? boardIssuesQuery.data.issues : [];
 
   // --- Engineering git tab ---
-  const repositories = project?.repositories ?? [];
-  const directories = project?.directories ?? [];
+  const repositories = Array.isArray(project?.repositories) ? project.repositories : [];
+  const directories = Array.isArray(project?.directories) ? project.directories : [];
   const repoCount = repositories.length;
   const [selectedRepoState, setSelectedRepoState] = useState<{ projectId: string; repo: string }>({
     projectId,
@@ -510,7 +510,7 @@ export default function ProjectWorkbench() {
     kind: artifactKindFilter || undefined,
     q: artifactSearch.trim() || undefined,
   });
-  const artifacts = artifactsQuery.data?.artifacts ?? [];
+  const artifacts = Array.isArray(artifactsQuery.data?.artifacts) ? artifactsQuery.data.artifacts : [];
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
   const [nativeNotice, setNativeNotice] = useState<string | null>(null);
 
@@ -535,7 +535,7 @@ export default function ProjectWorkbench() {
 
   // --- Feedback & Growth tab ---
   const feedbackQuery = useFeedbackList({ project_id: projectId });
-  const feedbackItems = feedbackQuery.data?.items ?? [];
+  const feedbackItems = Array.isArray(feedbackQuery.data?.items) ? feedbackQuery.data.items : [];
   const [fbSource, setFbSource] = useState('youtube_comment');
   const [fbAuthor, setFbAuthor] = useState('');
   const [fbBody, setFbBody] = useState('');
@@ -595,11 +595,13 @@ export default function ProjectWorkbench() {
     retry: false,
   });
   const projectIntents = useMemo(() => {
-    const all = intentsQuery.data?.intents ?? [];
-    const linked = new Set(project?.intent_ids ?? []);
+    const all = Array.isArray(intentsQuery.data?.intents) ? intentsQuery.data.intents : [];
+    const linked = new Set(Array.isArray(project?.intent_ids) ? project.intent_ids : []);
     return all.filter(
       (i) =>
-        linked.has(i.id) || i.scope.includes(projectId) || (project?.name ? i.scope.includes(project.name) : false),
+        linked.has(i.id) ||
+        (typeof i.scope === 'string' &&
+          (i.scope.includes(projectId) || (project?.name ? i.scope.includes(project.name) : false))),
     );
   }, [intentsQuery.data, project, projectId]);
 
@@ -1133,91 +1135,100 @@ export default function ProjectWorkbench() {
                       onRetry={() => void gitStatusQuery.refetch()}
                     />
                   ) : null}
-                  {gitStatusQuery.data ? (
-                    <div className={styles.list}>
-                      {gitStatusQuery.data.staged.length === 0 &&
-                      gitStatusQuery.data.unstaged.length === 0 &&
-                      gitStatusQuery.data.untracked.length === 0 ? (
-                        <EmptyState title="Working tree clean." />
-                      ) : null}
-                      {['staged', 'unstaged', 'untracked'].map((group) => {
-                        const list =
-                          group === 'staged'
-                            ? gitStatusQuery.data.staged
-                            : group === 'unstaged'
-                              ? gitStatusQuery.data.unstaged
-                              : gitStatusQuery.data.untracked;
-                        if (list.length === 0) return null;
+                  {gitStatusQuery.data
+                    ? (() => {
+                        const stagedFiles = Array.isArray(gitStatusQuery.data.staged) ? gitStatusQuery.data.staged : [];
+                        const unstagedFiles = Array.isArray(gitStatusQuery.data.unstaged)
+                          ? gitStatusQuery.data.unstaged
+                          : [];
+                        const untrackedFiles = Array.isArray(gitStatusQuery.data.untracked)
+                          ? gitStatusQuery.data.untracked
+                          : [];
                         return (
-                          <div key={group} className={styles.card}>
-                            <strong>
-                              {group} ({list.length})
-                            </strong>
-                            <ul className={styles.list}>
-                              {list.map((f) => (
-                                <li key={`${group}-${f.path}`} className={styles.cardHeader}>
-                                  <button
-                                    type="button"
-                                    className={styles.tabBtn}
-                                    onClick={() => {
-                                      setCommitSelection({ projectId, repo: selectedRepo, hash: '' });
-                                      setDiffSelection({
-                                        projectId,
-                                        repo: selectedRepo,
-                                        path: f.path,
-                                        staged: group === 'staged',
-                                      });
-                                    }}
-                                  >
-                                    {f.code} {f.path}
-                                  </button>
-                                  {group === 'staged' ? (
-                                    <Button size="sm" onClick={() => unstageMutation.mutate([f.path])}>
-                                      Unstage
-                                    </Button>
-                                  ) : (
-                                    <Button size="sm" onClick={() => stageMutation.mutate([f.path])}>
-                                      Stage
-                                    </Button>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
+                          <div className={styles.list}>
+                            {stagedFiles.length === 0 && unstagedFiles.length === 0 && untrackedFiles.length === 0 ? (
+                              <EmptyState title="Working tree clean." />
+                            ) : null}
+                            {(['staged', 'unstaged', 'untracked'] as const).map((group) => {
+                              const list =
+                                group === 'staged'
+                                  ? stagedFiles
+                                  : group === 'unstaged'
+                                    ? unstagedFiles
+                                    : untrackedFiles;
+                              if (list.length === 0) return null;
+                              return (
+                                <div key={group} className={styles.card}>
+                                  <strong>
+                                    {group} ({list.length})
+                                  </strong>
+                                  <ul className={styles.list}>
+                                    {list.map((f) => (
+                                      <li key={`${group}-${f.path}`} className={styles.cardHeader}>
+                                        <button
+                                          type="button"
+                                          className={styles.tabBtn}
+                                          onClick={() => {
+                                            setCommitSelection({ projectId, repo: selectedRepo, hash: '' });
+                                            setDiffSelection({
+                                              projectId,
+                                              repo: selectedRepo,
+                                              path: f.path,
+                                              staged: group === 'staged',
+                                            });
+                                          }}
+                                        >
+                                          {f.code} {f.path}
+                                        </button>
+                                        {group === 'staged' ? (
+                                          <Button size="sm" onClick={() => unstageMutation.mutate([f.path])}>
+                                            Unstage
+                                          </Button>
+                                        ) : (
+                                          <Button size="sm" onClick={() => stageMutation.mutate([f.path])}>
+                                            Stage
+                                          </Button>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              );
+                            })}
+                            <div className={styles.formGrid}>
+                              <Field label="Commit message">
+                                {(control) => (
+                                  <TextInput
+                                    {...control}
+                                    value={commitMessage}
+                                    placeholder="feat: update project changes"
+                                    onChange={(event) => setCommitMessage(event.target.value)}
+                                  />
+                                )}
+                              </Field>
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={!commitMessage.trim()}
+                                busy={commitMutation.isPending}
+                                onClick={() => {
+                                  commitMutation.mutate(commitMessage.trim(), {
+                                    onSuccess: () => setCommitMessage(''),
+                                  });
+                                }}
+                              >
+                                Commit Staged
+                              </Button>
+                            </div>
                           </div>
                         );
-                      })}
-                      <div className={styles.formGrid}>
-                        <Field label="Commit message">
-                          {(control) => (
-                            <TextInput
-                              {...control}
-                              value={commitMessage}
-                              placeholder="feat: update project changes"
-                              onChange={(event) => setCommitMessage(event.target.value)}
-                            />
-                          )}
-                        </Field>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={!commitMessage.trim()}
-                          busy={commitMutation.isPending}
-                          onClick={() => {
-                            commitMutation.mutate(commitMessage.trim(), {
-                              onSuccess: () => setCommitMessage(''),
-                            });
-                          }}
-                        >
-                          Commit Staged
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
+                      })()
+                    : null}
                 </Panel>
 
                 <Panel
                   title={`Recent Commits (${selectedRepo || project.name})`}
-                  meta={`${gitLogQuery.data?.commits?.length ?? 0} commits`}
+                  meta={`${(Array.isArray(gitLogQuery.data?.commits) ? gitLogQuery.data.commits : []).length} commits`}
                 >
                   {gitLogQuery.isPending ? <Skeleton variant="row" label="Reading git log" /> : null}
                   {gitLogQuery.isError ? (
@@ -1227,26 +1238,28 @@ export default function ProjectWorkbench() {
                       onRetry={() => void gitLogQuery.refetch()}
                     />
                   ) : null}
-                  {gitLogQuery.data ? (
-                    (
-                      (gitGraphQuery.data && gitGraphQuery.data.length > 0 ? gitGraphQuery.data : null) ??
-                      gitLogQuery.data.commits
-                    ).length === 0 ? (
-                      <EmptyState title="No commits found." />
-                    ) : (
-                      <CommitGraph
-                        commits={
-                          (gitGraphQuery.data && gitGraphQuery.data.length > 0 ? gitGraphQuery.data : null) ??
-                          gitLogQuery.data.commits
-                        }
-                        selectedHash={selectedCommitHash}
-                        onSelectCommit={(hash) => {
-                          setDiffSelection({ projectId, repo: selectedRepo, path: '', staged: false });
-                          setCommitSelection({ projectId, repo: selectedRepo, hash });
-                        }}
-                      />
-                    )
-                  ) : null}
+                  {gitLogQuery.data
+                    ? (() => {
+                        const logCommits = Array.isArray(gitLogQuery.data.commits) ? gitLogQuery.data.commits : [];
+                        const graphCommits =
+                          Array.isArray(gitGraphQuery.data) && gitGraphQuery.data.length > 0
+                            ? gitGraphQuery.data
+                            : null;
+                        const displayCommits = graphCommits ?? logCommits;
+                        return displayCommits.length === 0 ? (
+                          <EmptyState title="No commits found." />
+                        ) : (
+                          <CommitGraph
+                            commits={displayCommits}
+                            selectedHash={selectedCommitHash}
+                            onSelectCommit={(hash) => {
+                              setDiffSelection({ projectId, repo: selectedRepo, path: '', staged: false });
+                              setCommitSelection({ projectId, repo: selectedRepo, hash });
+                            }}
+                          />
+                        );
+                      })()
+                    : null}
                 </Panel>
               </Stack>
 
@@ -1356,7 +1369,8 @@ export default function ProjectWorkbench() {
 
                   {projectMemoriesQuery.isPending ? (
                     <Skeleton variant="row" label="Loading project memories" />
-                  ) : (projectMemoriesQuery.data?.memories ?? []).length === 0 ? (
+                  ) : (Array.isArray(projectMemoriesQuery.data?.memories) ? projectMemoriesQuery.data.memories : [])
+                      .length === 0 ? (
                     <EmptyState
                       title={
                         projectMemorySearch.trim()
@@ -1366,7 +1380,10 @@ export default function ProjectWorkbench() {
                     />
                   ) : (
                     <ul className={styles.list}>
-                      {(projectMemoriesQuery.data?.memories ?? []).map((mem) => (
+                      {(Array.isArray(projectMemoriesQuery.data?.memories)
+                        ? projectMemoriesQuery.data.memories
+                        : []
+                      ).map((mem) => (
                         <li key={mem.id} className={styles.card}>
                           <div className={styles.cardHeader}>
                             <strong>{mem.title}</strong>
@@ -1451,7 +1468,10 @@ export default function ProjectWorkbench() {
           </Panel>
 
           <div className={styles.columns}>
-            <Panel title="Knowledge Paths & Memory" meta={(project.knowledge_paths ?? []).length + ' paths'}>
+            <Panel
+              title="Knowledge Paths & Memory"
+              meta={(Array.isArray(project.knowledge_paths) ? project.knowledge_paths.length : 0) + ' paths'}
+            >
               <div className={styles.list}>
                 <Field label="Filter workspace memory">
                   {(control) => (
@@ -1463,12 +1483,12 @@ export default function ProjectWorkbench() {
                     />
                   )}
                 </Field>
-                {(memoryQuery.data?.entries ?? [])
+                {(Array.isArray(memoryQuery.data?.entries) ? memoryQuery.data.entries : [])
                   .filter(
                     (e) =>
                       !memorySearch.trim() ||
-                      e.title.toLowerCase().includes(memorySearch.toLowerCase()) ||
-                      e.body.toLowerCase().includes(memorySearch.toLowerCase()),
+                      (e.title ?? '').toLowerCase().includes(memorySearch.toLowerCase()) ||
+                      (e.body ?? '').toLowerCase().includes(memorySearch.toLowerCase()),
                   )
                   .slice(0, 12)
                   .map((entry) => (
@@ -1478,7 +1498,7 @@ export default function ProjectWorkbench() {
                         <StatusBadge tone="info" label={entry.kind} />
                       </div>
                       <p className={styles.notice}>{entry.snippet}</p>
-                      <span className={styles.meta}>{entry.provenance.file}</span>
+                      <span className={styles.meta}>{entry.provenance?.file ?? ''}</span>
                     </div>
                   ))}
               </div>

@@ -1781,4 +1781,118 @@ describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
     });
     expect(requests[1]?.body).not.toHaveProperty('plugin_agent');
   });
+
+  it('normalizes empty, null, non-JSON, and partial array payloads across library and plugin endpoints', async () => {
+    const emptyBridge = createVeaselLibraryBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      })) as FetchLike,
+    });
+    await expect(emptyBridge.listLibrary()).resolves.toEqual({ name: '', entries: [] });
+    await expect(emptyBridge.listPluginLinks()).resolves.toEqual({ links: [], diagnostics: [] });
+    await expect(emptyBridge.listPlugins()).resolves.toEqual({ plugins: [], diagnostics: [] });
+    await expect(emptyBridge.listPluginAgents?.()).resolves.toEqual({ ok: true, directory: '', agents: [] });
+
+    const nullBridge = createVeaselLibraryBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => null,
+      })) as FetchLike,
+    });
+    await expect(nullBridge.listLibrary()).resolves.toEqual({ name: '', entries: [] });
+    await expect(nullBridge.listPluginLinks()).resolves.toEqual({ links: [], diagnostics: [] });
+    await expect(nullBridge.listPlugins()).resolves.toEqual({ plugins: [], diagnostics: [] });
+    await expect(nullBridge.listPluginAgents?.()).resolves.toEqual({ ok: true, directory: '', agents: [] });
+
+    const invalidJsonBridge = createVeaselLibraryBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      })) as FetchLike,
+    });
+    await expect(invalidJsonBridge.listPlugins()).resolves.toEqual({ plugins: [], diagnostics: [] });
+
+    const partialBridge = createVeaselLibraryBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string) => {
+        const path = input.replace('http://veasel.test', '');
+        if (path === '/v1/plugins/library') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              entries: [{ id: 'p1', permissions_summary: null, installable: true }],
+            }),
+          };
+        }
+        if (path === '/v1/plugins/links') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              links: [{ name: 'p1', path: '/opt/p1', scope: { scope: 'project', project_ids: null } }],
+              diagnostics: null,
+            }),
+          };
+        }
+        if (path === '/v1/plugins/agents') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              agents: [{ id: 'p1/a1', name: 'a1', plugin_name: 'p1', scope: null }],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            plugins: [
+              {
+                name: 'p1',
+                skills: null,
+                mcp_servers: undefined,
+                agents: null,
+                diagnostics: 'non-fatal warning',
+              },
+            ],
+            diagnostics: null,
+          }),
+        };
+      }) as FetchLike,
+    });
+
+    const lib = await partialBridge.listLibrary();
+    expect(lib.entries).toHaveLength(1);
+    expect(lib.entries[0]?.permissions_summary).toBe('');
+
+    const links = await partialBridge.listPluginLinks();
+    expect(links.links).toHaveLength(1);
+    expect(links.diagnostics).toEqual([]);
+
+    const plugins = await partialBridge.listPlugins();
+    expect(plugins.plugins).toHaveLength(1);
+    expect(plugins.plugins[0]).toMatchObject({
+      name: 'p1',
+      skills: [],
+      mcp_servers: [],
+      agents: [],
+      diagnostics: [],
+    });
+    expect(plugins.diagnostics).toEqual([]);
+
+    const agents = await partialBridge.listPluginAgents?.();
+    expect(agents?.agents).toHaveLength(1);
+    expect(agents?.agents[0]?.scope).toEqual({ scope: 'global' });
+  });
 });

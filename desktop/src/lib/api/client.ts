@@ -253,7 +253,19 @@ export class ApiClient {
     options?: { body?: unknown; query?: Record<string, string>; headers?: Record<string, string> },
   ): Promise<T> {
     const response = await this.send(method, path, options);
-    return (await response.json()) as T;
+    if (response.status === 204) {
+      return {} as T;
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new ApiError('server', response.status, `invalid JSON payload from ${path}`);
+    }
+    if (payload === null || typeof payload !== 'object') {
+      throw new ApiError('server', response.status, `unexpected non-object JSON payload from ${path}`);
+    }
+    return payload as T;
   }
 
   private async errorMessage(response: Response): Promise<string> {
@@ -347,7 +359,7 @@ export class ApiClient {
       ok: true,
       message: '',
       config_path: catalog.path ?? catalog.project_path ?? '',
-      providers: (catalog.servers ?? []).map((server) => ({
+      providers: (Array.isArray(catalog.servers) ? catalog.servers : []).map((server) => ({
         id: server.name,
         display_name: server.name,
         transport: server.transport,
@@ -522,7 +534,7 @@ export class ApiClient {
     const catalog = await this.listPluginAgents(directory);
     return {
       ok: Boolean(catalog.ok ?? true),
-      agents: (catalog.agents ?? []).map((agent) => ({
+      agents: (Array.isArray(catalog.agents) ? catalog.agents : []).map((agent) => ({
         id: agent.id,
         name: agent.name,
         description: agent.description,
@@ -541,7 +553,7 @@ export class ApiClient {
 
   async librarySkills(directory?: string): Promise<LibrarySkillsResponse> {
     const catalog = await this.discoveredSkills(directory);
-    const skills = (catalog.skills ?? []).map((skill) => ({
+    const skills = (Array.isArray(catalog.skills) ? catalog.skills : []).map((skill) => ({
       id: skill.key || skill.name,
       name: skill.name,
       domain: skill.source || skill.scope || 'workspace',

@@ -36,6 +36,7 @@ const peopleState = vi.hoisted(() => ({
     status: 'stopped',
     session: { id: 'ps_active', status: 'stopped' },
   })),
+  partialMode: false,
 }));
 
 vi.mock('../../data/backend', () => ({
@@ -44,6 +45,7 @@ vi.mock('../../data/backend', () => ({
     client: {
       people: async (workspace: string) => {
         peopleState.peopleCalls.push(workspace);
+        if (peopleState.partialMode) return {} as never;
         return {
           ok: true,
           people: [
@@ -69,51 +71,60 @@ vi.mock('../../data/backend', () => ({
           ],
         };
       },
-      personBindings: async () => ({
-        ok: true,
-        roles: [{ role: 'creative-director', person_id: 'director', preferred_people: ['director'] }],
-      }),
-      personSessions: async () => ({
-        ok: true,
-        sessions: [
-          {
-            id: 'ps_active',
-            workspace: '/ws',
-            person_id: 'director',
-            person: 'Creative Director',
-            role: 'creative-director',
-            project_id: 'demo-reel',
-            cwd: '/ws',
-            provider: 'claude',
-            model: 'sonnet',
-            status: 'running',
-            started_at: '2026-12-16T00:00:00Z',
-            ended_at: '',
-            exit_code: -1,
-          },
-        ],
-      }),
-      agents: async (directory?: string) => ({
-        ok: true,
-        agents: [
-          {
-            id: 'agent-toolkit-agents/architect',
-            name: 'architect',
-            plugin_name: 'agent-toolkit-agents',
-            description: 'System architect',
-          },
-          ...(directory === '/ws'
-            ? [
+      personBindings: async () =>
+        peopleState.partialMode
+          ? ({ ok: true, roles: [{ role: 'architect', person_id: '' }] } as never)
+          : {
+              ok: true,
+              roles: [{ role: 'creative-director', person_id: 'director', preferred_people: ['director'] }],
+            },
+      personSessions: async () =>
+        peopleState.partialMode
+          ? ({} as never)
+          : {
+              ok: true,
+              sessions: [
                 {
-                  id: 'nanlabs-agents/nanlabs-architect',
-                  name: 'nanlabs-architect',
-                  plugin_name: 'nanlabs-agents',
-                  description: 'Client engineering architect',
+                  id: 'ps_active',
+                  workspace: '/ws',
+                  person_id: 'director',
+                  person: 'Creative Director',
+                  role: 'creative-director',
+                  project_id: 'demo-reel',
+                  cwd: '/ws',
+                  provider: 'claude',
+                  model: 'sonnet',
+                  status: 'running',
+                  started_at: '2026-12-16T00:00:00Z',
+                  ended_at: '',
+                  exit_code: -1,
                 },
-              ]
-            : []),
-        ],
-      }),
+              ],
+            },
+      agents: async (directory?: string) =>
+        peopleState.partialMode
+          ? ({} as never)
+          : {
+              ok: true,
+              agents: [
+                {
+                  id: 'agent-toolkit-agents/architect',
+                  name: 'architect',
+                  plugin_name: 'agent-toolkit-agents',
+                  description: 'System architect',
+                },
+                ...(directory === '/ws'
+                  ? [
+                      {
+                        id: 'nanlabs-agents/nanlabs-architect',
+                        name: 'nanlabs-architect',
+                        plugin_name: 'nanlabs-agents',
+                        description: 'Client engineering architect',
+                      },
+                    ]
+                  : []),
+              ],
+            },
       pluginLibrary: async () => ({ name: 'veasel', entries: [] }),
       discoveredSkills: async () => ({ skills: [], diagnostics: [], roots: [] }),
       configuredMcpServers: async () => ({ scope: 'user', servers: [] }),
@@ -398,6 +409,21 @@ describe('PeopleView', () => {
     } finally {
       peopleState.sessionContext = prevContext;
       peopleState.projectsList = prevProjects;
+    }
+  });
+
+  it('renders cleanly when people, personBindings, personSessions, and agents omit arrays', async () => {
+    const user = userEvent.setup();
+    peopleState.partialMode = true;
+    try {
+      renderPeople();
+      expect(await screen.findByText('No People yet.')).toBeInTheDocument();
+      expect(await screen.findByText('architect')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Create Person' }));
+      expect(await screen.findByLabelText('Agent definition')).toBeInTheDocument();
+    } finally {
+      peopleState.partialMode = false;
     }
   });
 });

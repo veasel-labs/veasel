@@ -65,72 +65,82 @@ const mockState = vi.hoisted(() => ({
       readiness: 'disabled',
     },
   })),
+  listStudiosOverride: null as null | (() => Promise<unknown>),
+  studioDoctorOverride: null as null | (() => Promise<unknown>),
+  projectsOverride: null as null | { projects?: unknown },
+  packsOverride: null as null | { active_pack?: string; packs?: unknown },
 }));
 
 vi.mock('../../data/backend', () => ({
   requireClient: (c: unknown) => c,
   useBackend: () => ({
     client: {
-      listStudios: async () => ({
-        ok: true,
-        studios: [
-          {
-            id: 'engineering',
-            name: 'Engineering',
-            description: 'Default software development workspace',
-            builtin: true,
-            enabled: true,
-            surfaces: ['/focus', '/code', '/mission-control', '/world'],
-            plugin_refs: [],
-            mcp_refs: [],
-            skill_refs: [],
-            required_bins: ['git'],
-            optional_bins: [],
-            default_policy: 'ask',
-            creative_root: '',
-            readiness: 'ready-verified',
-          },
-          {
-            id: 'creative-studio',
-            name: 'Creative Studio',
-            description: 'FFmpeg, Kdenlive, Blender, and PXL sprite production',
-            builtin: true,
-            enabled: mockState.creativeEnabled,
-            surfaces: ['/creative'],
-            plugin_refs: ['veasel-creative-pack'],
-            mcp_refs: ['ffmpeg-mcp'],
-            skill_refs: ['pxl-pixel-art'],
-            required_bins: ['ffmpeg'],
-            optional_bins: ['kdenlive', 'blender'],
-            default_policy: 'ask',
-            creative_root: '~/Videos',
-            readiness: mockState.creativeEnabled ? 'ready-verified' : 'available',
-          },
-        ],
-      }),
-      studioDoctor: async () => ({
-        ok: true,
-        studio_id: 'creative-studio',
-        overall_state: 'available',
-        checked_at: '2026-12-16T00:00:00Z',
-        hornero: { available: false, ok: false, message: 'horneroctl absent; native checks running' },
-        checks: [
-          {
-            id: 'ffmpeg',
-            category: 'binary',
-            state: 'ready-verified',
-            detail: 'FFmpeg 7.1 ready',
-            requires_sudo: false,
-          },
-          {
-            id: 'design/pxl-pixel-art',
-            category: 'pxl',
-            state: 'available',
-            detail: 'Vendored PXL detected',
-            requires_sudo: false,
-          },
-        ],
-      }),
+      listStudios: async () =>
+        mockState.listStudiosOverride
+          ? mockState.listStudiosOverride()
+          : {
+              ok: true,
+              studios: [
+                {
+                  id: 'engineering',
+                  name: 'Engineering',
+                  description: 'Default software development workspace',
+                  builtin: true,
+                  enabled: true,
+                  surfaces: ['/focus', '/code', '/mission-control', '/world'],
+                  plugin_refs: [],
+                  mcp_refs: [],
+                  skill_refs: [],
+                  required_bins: ['git'],
+                  optional_bins: [],
+                  default_policy: 'ask',
+                  creative_root: '',
+                  readiness: 'ready-verified',
+                },
+                {
+                  id: 'creative-studio',
+                  name: 'Creative Studio',
+                  description: 'FFmpeg, Kdenlive, Blender, and PXL sprite production',
+                  builtin: true,
+                  enabled: mockState.creativeEnabled,
+                  surfaces: ['/creative'],
+                  plugin_refs: ['veasel-creative-pack'],
+                  mcp_refs: ['ffmpeg-mcp'],
+                  skill_refs: ['pxl-pixel-art'],
+                  required_bins: ['ffmpeg'],
+                  optional_bins: ['kdenlive', 'blender'],
+                  default_policy: 'ask',
+                  creative_root: '~/Videos',
+                  readiness: mockState.creativeEnabled ? 'ready-verified' : 'available',
+                },
+              ],
+            },
+      studioDoctor: async () =>
+        mockState.studioDoctorOverride
+          ? mockState.studioDoctorOverride()
+          : {
+              ok: true,
+              studio_id: 'creative-studio',
+              overall_state: 'available',
+              checked_at: '2026-12-16T00:00:00Z',
+              hornero: { available: false, ok: false, message: 'horneroctl absent; native checks running' },
+              checks: [
+                {
+                  id: 'ffmpeg',
+                  category: 'binary',
+                  state: 'ready-verified',
+                  detail: 'FFmpeg 7.1 ready',
+                  requires_sudo: false,
+                },
+                {
+                  id: 'design/pxl-pixel-art',
+                  category: 'pxl',
+                  state: 'available',
+                  detail: 'Vendored PXL detected',
+                  requires_sudo: false,
+                },
+              ],
+            },
       patchStudio: (id: string, patch: Record<string, unknown>) => {
         if (id === 'creative-studio' && typeof patch.enabled === 'boolean') {
           mockState.creativeEnabled = patch.enabled;
@@ -147,14 +157,17 @@ vi.mock('../../data/backend', () => ({
 
 vi.mock('../../data/projects', () => ({
   useProjects: () => ({
-    data: { projects: [{ name: 'veasel', target: '/ws/veasel', status: 'linked' }] },
+    data: mockState.projectsOverride ?? { projects: [{ name: 'veasel', target: '/ws/veasel', status: 'linked' }] },
     isPending: false,
   }),
   useLinkProject: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 vi.mock('../../data/workspacePacks', () => ({
-  useWorkspacePacks: () => ({ data: { active_pack: '', packs: [] }, isPending: false }),
+  useWorkspacePacks: () => ({
+    data: mockState.packsOverride ?? { active_pack: '', packs: [] },
+    isPending: false,
+  }),
   useActivateWorkspacePack: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
@@ -219,5 +232,60 @@ describe('StudiosView', () => {
     });
     expect(await screen.findByText(/Preserved user data:/i)).toBeInTheDocument();
     expect(screen.getByText(/~\/Videos\/demo-reel/i)).toBeInTheDocument();
+  });
+
+  it('renders cleanly when studios, packs, projects, doctor, setup, and uninstall omit arrays or trust_gate', async () => {
+    const user = userEvent.setup();
+    mockState.listStudiosOverride = async () => ({
+      ok: true,
+      studios: [
+        {
+          id: 'creative-studio',
+          name: 'Creative Studio',
+          description: 'Partial studio payload',
+          builtin: true,
+          enabled: true,
+          default_policy: 'ask',
+          creative_root: '',
+        },
+      ],
+    });
+    mockState.studioDoctorOverride = async () => ({
+      ok: true,
+      studio_id: 'creative-studio',
+      overall_state: 'available',
+      checked_at: '2026-12-21T00:00:00Z',
+    });
+    mockState.projectsOverride = {};
+    mockState.packsOverride = {};
+    mockState.setupStudio.mockResolvedValueOnce({
+      ok: true,
+      studio_id: 'creative-studio',
+      applied: false,
+    } as never);
+    mockState.uninstallStudio.mockResolvedValueOnce({
+      ok: true,
+      studio_id: 'creative-studio',
+      disabled: true,
+    } as never);
+
+    try {
+      renderStudios();
+      expect(await screen.findByText('Creative Studio')).toBeInTheDocument();
+      expect(screen.getByText('Linked repositories (0): None yet')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Guided Setup Wizard' }));
+      expect(await screen.findByRole('button', { name: 'Apply Guided Setup' })).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: 'Close' }));
+
+      await user.click(screen.getByRole('button', { name: 'Uninstall Studio' }));
+      await user.click(await screen.findByRole('button', { name: 'Disable & clean studio MCPs' }));
+      expect(await screen.findByText(/Removed MCPs: None/i)).toBeInTheDocument();
+    } finally {
+      mockState.listStudiosOverride = null;
+      mockState.studioDoctorOverride = null;
+      mockState.projectsOverride = null;
+      mockState.packsOverride = null;
+    }
   });
 });

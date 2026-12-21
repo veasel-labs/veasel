@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Veasel Code
-GenericName=AI Coding Agent
-Comment=Local AI coding agent (TUI + API on 127.0.0.1)
+Name=Veasel TUI
+GenericName=Agentic Terminal Client
+Comment=Veasel terminal client (TUI + local API on 127.0.0.1)
 Exec=veasel
+Icon=veasel-desktop
 Terminal=true
 Categories=Development;IDE;
-Keywords=ai;agent;coding;llm;
+Keywords=veasel;ai;agent;coding;llm;tui;
 StartupNotify=false

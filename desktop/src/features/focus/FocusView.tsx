@@ -914,7 +914,7 @@ export default function FocusView() {
         id: proj.id || proj.name,
         name: proj.name || proj.id,
         target,
-        status: proj.status || 'ok',
+        status: !proj.status || proj.status === 'active' ? 'ok' : proj.status,
         kind: proj.kind,
         repositories: repos,
       });

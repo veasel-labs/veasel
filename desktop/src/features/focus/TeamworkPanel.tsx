@@ -135,7 +135,10 @@ export function TeamworkModal({
   const focusStore = useOptionalFocusStore();
   const queryClient = useQueryClient();
 
-  const usableProjects = useMemo(() => projects.filter((entry) => entry.status === 'ok'), [projects]);
+  const usableProjects = useMemo(
+    () => projects.filter((entry) => entry.status === 'ok' || entry.status === 'active'),
+    [projects],
+  );
   const readyProviders = useMemo(() => providers.filter((entry) => providerBlocker(entry) === null), [providers]);
 
   const [goal, setGoal] = useState('');

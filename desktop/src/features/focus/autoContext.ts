@@ -9,6 +9,11 @@
 
 export const AUTO_CONTEXT_VALUE = '__auto__';
 
+/** Both legacy folder entries (`ok`) and Universal Projects (`active`) are launchable. */
+export function isStartProjectAvailable(status: string | undefined): boolean {
+  return status === 'ok' || status === 'active';
+}
+
 export interface StartProjectRepo {
   id?: string;
   name: string;
@@ -154,13 +159,13 @@ export function resolveAutoContext({
   scopedProject?: StartProject;
   workspaceFallback?: StartProject;
 }): AutoContextResolution {
-  const usable = projects.filter((entry) => entry.status === 'ok' && entry.target.trim().length > 0);
+  const usable = projects.filter((entry) => isStartProjectAvailable(entry.status) && entry.target.trim().length > 0);
   const taskLower = task.trim().toLowerCase();
   const tokens = taskLower.length > 0 ? extractTaskTokens(taskLower) : new Set<string>();
 
   // 1. Inside a specific Universal Project: match among its repos first,
   //    otherwise stay at the project root so the agent can work across repos.
-  if (scopedProject && scopedProject.status === 'ok') {
+  if (scopedProject && isStartProjectAvailable(scopedProject.status)) {
     const repos = (scopedProject.repositories ?? []).filter((repo) => repo.path.trim().length > 0);
     if (tokens.size > 0 && repos.length > 0) {
       let bestRepo: StartProjectRepo | undefined;
@@ -251,7 +256,9 @@ export function resolveAutoContext({
 
   // 3. Default workspace fallback (or first usable project) so the user is never blocked.
   const fallback =
-    (workspaceFallback && workspaceFallback.status === 'ok' && workspaceFallback.target.trim().length > 0
+    (workspaceFallback &&
+    isStartProjectAvailable(workspaceFallback.status) &&
+    workspaceFallback.target.trim().length > 0
       ? workspaceFallback
       : undefined) ??
     usable.find((entry) => entry.isWorkspaceFallback) ??

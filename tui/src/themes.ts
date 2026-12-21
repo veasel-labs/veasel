@@ -552,7 +552,7 @@ export const themes: Record<BuiltinThemeId, Theme> = {
     meta: "#4b5568",
     notice: "#1e293b",
     diffAdd: "#047857",
-    diffRemove: "#b91c1c",
+    diffRemove: "#991b1b",
     diffMeta: "#0d7377",
     userLabel: "#9a5a07",
     userText: "#151b26",

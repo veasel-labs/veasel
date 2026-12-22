@@ -4440,10 +4440,38 @@ pub fn (app &App) create_session(mut ctx Context) veb.Result {
 	if !valid_session_title(title) {
 		return json_request_error(mut ctx, 'Title must contain 1 to 200 printable characters without control bytes')
 	}
-	if input.directory.len == 0 || input.directory.len > 4096 || input.directory.contains('\0') {
+	mut raw_directory := input.directory.trim_space()
+	project_id := input.project_id.trim_space().to_lower()
+	if project_id.len > 0 {
+		ok, err_res := app.authorize_project_access(mut ctx, project_id, false)
+		if !ok {
+			return err_res
+		}
+		mut store := app.store
+		proj := store.get_universal_project(project_id) or {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'project not found'
+			})
+		}
+		if raw_directory.len == 0 {
+			if project_needs_workspace_root(proj) {
+				raw_directory = ensure_project_workspace_root(store_data_dir(store), proj) or {
+					return json_request_error(mut ctx, 'Unable to prepare project workspace root: ${err.msg()}')
+				}
+			} else {
+				raw_directory = proj.target.trim_space()
+			}
+		} else {
+			_ = store.verify_project_path_access(proj.id, raw_directory, false) or {
+				return json_forbidden(mut ctx, err.msg())
+			}
+		}
+	}
+	if raw_directory.len == 0 || raw_directory.len > 4096 || raw_directory.contains('\0') {
 		return json_request_error(mut ctx, 'Directory must contain 1 to 4096 characters')
 	}
-	directory := canonical_workspace_root(input.directory) or {
+	directory := canonical_workspace_root(raw_directory) or {
 		return json_request_error(mut ctx, 'Directory must resolve to an existing workspace directory')
 	}
 	resolved_prompt, resolved_skills := app.resolve_session_plugin_agent(directory, plugin_agent,

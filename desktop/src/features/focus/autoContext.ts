@@ -25,10 +25,21 @@ export interface StartProject {
   id?: string;
   name: string;
   target: string;
+  /** Managed multi-repo workspace directory containing symlinks to all project repositories. */
+  workspaceRoot?: string;
   status: 'ok' | string;
   kind?: string;
   repositories?: readonly StartProjectRepo[];
   isWorkspaceFallback?: boolean;
+}
+
+/** Return the directory a session should launch in for a StartProject. */
+export function effectiveStartProjectDirectory(project: StartProject): string {
+  const wsRoot = project.workspaceRoot?.trim();
+  if (wsRoot && (project.repositories?.length ?? 0) > 1) {
+    return wsRoot;
+  }
+  return project.target.trim();
 }
 
 export type AutoContextMode =
@@ -163,12 +174,18 @@ export function resolveAutoContext({
   const taskLower = task.trim().toLowerCase();
   const tokens = taskLower.length > 0 ? extractTaskTokens(taskLower) : new Set<string>();
 
-  // 1. Inside a specific Universal Project: match among its repos first,
-  //    otherwise stay at the project root so the agent can work across repos.
+  // 1. Inside a specific Universal Project: when a managed multi-repo workspace
+  //    root exists, always launch in workspaceRoot so all N repos sit side-by-side
+  //    in one trusted cwd without biasing toward a single Git repository.
   if (scopedProject && isStartProjectAvailable(scopedProject.status)) {
     const repos = (scopedProject.repositories ?? []).filter((repo) => repo.path.trim().length > 0);
+    const hasWorkspaceRoot = Boolean(scopedProject.workspaceRoot?.trim()) && repos.length > 1;
+    const projectDir = effectiveStartProjectDirectory(scopedProject);
+    const projectTarget: StartProject =
+      projectDir && projectDir !== scopedProject.target ? { ...scopedProject, target: projectDir } : scopedProject;
+
+    let bestRepo: StartProjectRepo | undefined;
     if (tokens.size > 0 && repos.length > 0) {
-      let bestRepo: StartProjectRepo | undefined;
       let bestScore = 0;
       for (const repo of repos) {
         const score = scoreTaskMatch(tokens, taskLower, candidateAliases(repo.name, repo.path, repo.id));
@@ -177,23 +194,38 @@ export function resolveAutoContext({
           bestRepo = repo;
         }
       }
-      if (bestRepo) {
-        return {
-          mode: 'auto-matched-repo',
-          targetProject: {
-            id: bestRepo.id ?? bestRepo.name,
-            name: bestRepo.name,
-            target: bestRepo.path,
-            status: 'ok',
-          },
-          label: `Matched ${bestRepo.name}`,
-          detail:
-            repos.length > 1
-              ? `Detected from your task inside ${scopedProject.name}. Starts in ${bestRepo.name} with full access to all ${repos.length} linked repositories.`
-              : `Detected from your task inside ${scopedProject.name}. Veasel will start in this repository.`,
-          matchedRepoName: bestRepo.name,
-        };
-      }
+    }
+
+    if (hasWorkspaceRoot) {
+      return {
+        mode: 'auto-project-scope',
+        targetProject: projectTarget,
+        label: bestRepo
+          ? `${scopedProject.name} (${repos.length} repos · ${bestRepo.name})`
+          : `All ${repos.length} repos · ${scopedProject.name}`,
+        detail: bestRepo
+          ? `Starts in the ${scopedProject.name} project workspace with all ${repos.length} repositories side-by-side (including ${bestRepo.name}).`
+          : `Starts in the ${scopedProject.name} project workspace with all ${repos.length} repositories side-by-side.`,
+        matchedRepoName: bestRepo?.name,
+      };
+    }
+
+    if (bestRepo) {
+      return {
+        mode: 'auto-matched-repo',
+        targetProject: {
+          id: bestRepo.id ?? bestRepo.name,
+          name: bestRepo.name,
+          target: bestRepo.path,
+          status: 'ok',
+        },
+        label: `Matched ${bestRepo.name}`,
+        detail:
+          repos.length > 1
+            ? `Detected from your task inside ${scopedProject.name}. Starts in ${bestRepo.name} with full access to all ${repos.length} linked repositories.`
+            : `Detected from your task inside ${scopedProject.name}. Veasel will start in this repository.`,
+        matchedRepoName: bestRepo.name,
+      };
     }
     const repoNote =
       repos.length > 1
@@ -203,7 +235,7 @@ export function resolveAutoContext({
           : '';
     return {
       mode: 'auto-project-scope',
-      targetProject: scopedProject,
+      targetProject: projectTarget,
       label: `Veasel decides · ${scopedProject.name}${repoNote}`,
       detail:
         repos.length > 1
@@ -218,41 +250,60 @@ export function resolveAutoContext({
       project: StartProject;
       mode: 'auto-matched-repo' | 'auto-matched-project';
       score: number;
+      matchedRepoName?: string;
     } | null = null;
     for (const entry of usable) {
       if (entry.isWorkspaceFallback) continue;
-      for (const repo of entry.repositories ?? []) {
-        if (!repo.path.trim()) continue;
+      const entryRepos = (entry.repositories ?? []).filter((repo) => repo.path.trim().length > 0);
+      const entryHasWorkspaceRoot = Boolean(entry.workspaceRoot?.trim()) && entryRepos.length > 1;
+      const entryDir = effectiveStartProjectDirectory(entry);
+      const entryTarget: StartProject = entryDir && entryDir !== entry.target ? { ...entry, target: entryDir } : entry;
+
+      for (const repo of entryRepos) {
         const score = scoreTaskMatch(tokens, taskLower, candidateAliases(repo.name, repo.path, repo.id));
         if (score > (bestCandidate?.score ?? 0)) {
-          bestCandidate = {
-            project: {
-              id: repo.id ?? repo.name,
-              name: repo.name,
-              target: repo.path,
-              status: 'ok',
-            },
-            mode: 'auto-matched-repo',
-            score,
-          };
+          bestCandidate = entryHasWorkspaceRoot
+            ? {
+                project: entryTarget,
+                mode: 'auto-matched-project',
+                score,
+                matchedRepoName: repo.name,
+              }
+            : {
+                project: {
+                  id: repo.id ?? repo.name,
+                  name: repo.name,
+                  target: repo.path,
+                  status: 'ok',
+                },
+                mode: 'auto-matched-repo',
+                score,
+                matchedRepoName: repo.name,
+              };
         }
       }
       const projectScore = scoreTaskMatch(tokens, taskLower, candidateAliases(entry.name, entry.target, entry.id));
       if (projectScore > (bestCandidate?.score ?? 0)) {
         bestCandidate = {
-          project: entry,
+          project: entryTarget,
           mode: 'auto-matched-project',
           score: projectScore,
         };
       }
     }
     if (bestCandidate) {
+      const repoCount = bestCandidate.project.repositories?.length ?? 0;
+      const usesWorkspaceRoot = Boolean(bestCandidate.project.workspaceRoot?.trim()) && repoCount > 1;
       return {
         mode: bestCandidate.mode,
         targetProject: bestCandidate.project,
-        label: `Matched ${bestCandidate.project.name}`,
-        detail: 'Detected from your task. Veasel will start here and can still reference other workspace projects.',
-        matchedRepoName: bestCandidate.mode === 'auto-matched-repo' ? bestCandidate.project.name : undefined,
+        label: usesWorkspaceRoot
+          ? `Matched ${bestCandidate.project.name} (${repoCount} repos)`
+          : `Matched ${bestCandidate.project.name}`,
+        detail: usesWorkspaceRoot
+          ? `Detected from your task. Starts in the ${bestCandidate.project.name} project workspace with all ${repoCount} repositories side-by-side.`
+          : 'Detected from your task. Veasel will start here and can still reference other workspace projects.',
+        matchedRepoName: bestCandidate.matchedRepoName,
       };
     }
   }

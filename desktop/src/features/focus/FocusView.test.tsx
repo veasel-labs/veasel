@@ -20,7 +20,20 @@ vi.mock('../../data/backend', () => ({
       projects: async () => ({
         ok: true,
         workspace: '/ws',
-        projects: [{ id: 'proj-alpha', name: 'alpha', target: '/ws/alpha', status: 'ok' }],
+        projects: [
+          { id: 'proj-alpha', name: 'alpha', target: '/ws/alpha', status: 'ok' },
+          {
+            id: 'veasel',
+            name: 'Veasel',
+            target: '/repos/veasel-labs/veasel',
+            workspace_root: '/data/workspaces/veasel',
+            status: 'active',
+            repositories: [
+              { id: 'veasel-core', name: 'veasel-labs/veasel', path: '/repos/veasel-labs/veasel' },
+              { id: 'veasel-website', name: 'veasel-labs/website', path: '/repos/veasel-labs/website' },
+            ],
+          },
+        ],
       }),
     },
     backend: { harness: { path: '/ws' } },
@@ -371,5 +384,40 @@ describe('FocusView M2 rail, search, hotkeys, and Subagents tab', () => {
 
     await user.click(within(cpDialog).getByRole('button', { name: 'Prune Old Checkpoints' }));
     await waitFor(() => expect(pruneCheckpoints).toHaveBeenCalledWith('th-1', 20));
+  });
+
+  it('matches a session in project workspace_root to its multi-repo Universal Project and defaults git inspection to the first repo', async () => {
+    const gitChanges = vi.fn(async () => ({
+      ok: true as const,
+      value: { branch: 'main', changes: [], truncated: false },
+    }));
+    const tWs = makeThread('th-ws', 'Cross-repo workspace task', {
+      projectName: 'Veasel',
+      cwd: '/data/workspaces/veasel',
+      updatedAt: '2026-12-17T03:00:00.000Z',
+    });
+    const bridge: FocusBridge = {
+      ...makeBridge([tWs]),
+      gitChanges,
+    };
+    const store = new FocusStore(bridge);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/focus?thread=th-ws']}>
+          <TerminalProvider>
+            <FocusProvider store={store}>
+              <Routes>
+                <Route path="/focus" element={<FocusView />} />
+              </Routes>
+            </FocusProvider>
+          </TerminalProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('button', { name: /2 repos/i })).toBeInTheDocument();
+    await waitFor(() => expect(gitChanges).toHaveBeenCalledWith('th-ws', '/repos/veasel-labs/veasel'));
   });
 });

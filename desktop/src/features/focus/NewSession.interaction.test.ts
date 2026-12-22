@@ -575,4 +575,66 @@ describe('NewSession', () => {
     expect(send).not.toHaveBeenCalled();
     expect(onStartTeamwork).not.toHaveBeenCalled();
   });
+
+  it('launches multi-repo projects in workspaceRoot by default and allows optional 1-click single-repo pinning', async () => {
+    const createThread = vi.fn(async () => ({ ok: true as const, value: created }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    window.atk = { focus: { createThread, send } as unknown as FocusBridge } as unknown as AtkBridge;
+    const user = userEvent.setup();
+
+    render(
+      createElement(NewSession, {
+        projects: [
+          {
+            id: 'veasel',
+            name: 'Veasel',
+            target: '/data/workspaces/veasel',
+            workspaceRoot: '/data/workspaces/veasel',
+            status: 'ok',
+            repositories: [
+              { id: 'veasel-core', name: 'veasel-labs/veasel', path: '/repos/veasel-labs/veasel' },
+              { id: 'veasel-website', name: 'veasel-labs/website', path: '/repos/veasel-labs/website' },
+            ],
+          },
+        ],
+        projectsLoading: false,
+        providers: [provider],
+        providersLoading: false,
+        defaults: { project: 'Veasel' },
+        onRefreshProviders: vi.fn(),
+        onStarted: vi.fn(),
+      }),
+    );
+
+    const allReposBtn = screen.getByRole('button', { name: 'All 2 repos' });
+    expect(allReposBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await user.type(screen.getByLabelText('Task'), 'Coordinate backend and website changes');
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+
+    expect(createThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: '/data/workspaces/veasel',
+        projectName: 'Veasel',
+      }),
+    );
+
+    // Clicking a single repo chip narrows scope to that repo.
+    const websiteBtn = screen.getByRole('button', { name: 'veasel-labs/website' });
+    await user.click(websiteBtn);
+    expect(websiteBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(allReposBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+    expect(createThread).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cwd: '/repos/veasel-labs/website',
+        projectName: 'veasel-labs/website',
+      }),
+    );
+
+    // Clicking All 2 repos returns to the project workspace root.
+    await user.click(allReposBtn);
+    expect(allReposBtn).toHaveAttribute('aria-pressed', 'true');
+  });
 });

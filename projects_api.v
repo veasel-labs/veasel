@@ -224,10 +224,14 @@ pub fn (app &App) list_projects_route(mut ctx Context) veb.Result {
 		}
 		projects = filtered.clone()
 	}
+	mut materialized := []UniversalProject{cap: projects.len}
+	for p in projects {
+		materialized << materialize_project_workspace_root(store, p)
+	}
 	return ctx.json(ProjectListResponse{
 		ok:        true
 		workspace: workspace
-		projects:  projects
+		projects:  materialized
 	})
 }
 
@@ -314,10 +318,14 @@ pub fn (app &App) sync_projects_route(mut ctx Context) veb.Result {
 		}
 		projects = filtered.clone()
 	}
+	mut materialized := []UniversalProject{cap: projects.len}
+	for p in projects {
+		materialized << materialize_project_workspace_root(store, p)
+	}
 	return ctx.json(ProjectListResponse{
 		ok:        true
 		workspace: ws
-		projects:  projects
+		projects:  materialized
 	})
 }
 
@@ -343,7 +351,7 @@ pub fn (app &App) get_project_route(mut ctx Context, id string) veb.Result {
 	}
 	return ctx.json(ProjectResponse{
 		ok:      true
-		project: proj
+		project: materialize_project_workspace_root(store, proj)
 	})
 }
 

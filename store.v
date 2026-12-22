@@ -319,8 +319,9 @@ pub:
 
 struct SessionInput {
 pub:
-	title     string
-	directory string
+	title      string
+	directory  string
+	project_id string @[json: 'project_id'; omitempty]
 	// Optional initial choices. The API validates them before they reach the
 	// store; bypass additionally requires confirm_bypass and is audited.
 	preferred_provider string

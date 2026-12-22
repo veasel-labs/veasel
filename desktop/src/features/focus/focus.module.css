@@ -2411,6 +2411,15 @@
   color: var(--text-secondary);
 }
 
+button.startRepoPill {
+  cursor: pointer;
+}
+
+button.startRepoPill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
 .startRepoPill[data-active='true'] {
   border-color: var(--border-strong);
   color: var(--text-primary);

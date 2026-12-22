@@ -889,8 +889,8 @@ fn (app &App) complete_agent_with_operation_and_model_override(mut turn_ctx vcon
 		base_decide := if is_assistant {
 			app.assistant_cli_approval_decider(config.permission_mode == 'plan', turn_facts)
 		} else {
-			app.cli_approval_decider(session_id, request_deadline, turn_facts,
-				config.cli_cancel)
+			app.cli_approval_decider_for_turn(session_id, config.permission_mode, request_deadline,
+				turn_facts, config.cli_cancel)
 		}
 		decide := fn [app, effective_op_id, base_decide] (request_id string, tool_name string, input_json string) bool {
 			app.begin_turn_approval_wait(effective_op_id)
@@ -900,7 +900,8 @@ fn (app &App) complete_agent_with_operation_and_model_override(mut turn_ctx vcon
 			return base_decide(request_id, tool_name, input_json)
 		}
 		assistant_ctx := if is_assistant {
-			has_mcp_bridge := config.provider in ['agy', 'opencode', 'muse', 'claude-code']
+			has_mcp_bridge := config.provider in ['agy', 'opencode', 'muse', 'claude-code',
+				'copilot-cli']
 			snapshot_prompt := if has_mcp_bridge {
 				''
 			} else {
@@ -913,7 +914,26 @@ fn (app &App) complete_agent_with_operation_and_model_override(mut turn_ctx vcon
 				snapshot_prompt: snapshot_prompt
 			}
 		} else {
-			CliAssistantContext{}
+			project_dirs := resolve_authorized_project_roots(app.store, session.directory).filter(it != os.real_path(session.directory))
+			mut sess_allow := []string{}
+			mut sess_deny := []string{}
+			if perms := session.permissions {
+				sess_allow = perms.allow_tools.clone()
+				sess_deny = perms.deny_tools.clone()
+			}
+			mut child_store := app.store
+			is_child_worker := child_store.subagent_run_id_for_child_session(session_id).len > 0
+			CliAssistantContext{
+				assistant_mode:           false
+				enable_control_plane_mcp: !is_child_worker && session.session_kind == session_kind_workspace
+					&& app.listen_port > 0
+					&& config.provider in ['agy', 'opencode', 'muse', 'claude-code', 'copilot-cli']
+				veasel_data_dir:          assistant_default_directory(app)
+				veasel_port:              app.effective_listen_port()
+				project_add_dirs:         project_dirs
+				allow_tools:              sess_allow
+				deny_tools:               sess_deny
+			}
 		}
 		mut resume_store := app.store
 		output := complete_cli_provider_turn_with_resume_and_context(mut resume_store, session_id,

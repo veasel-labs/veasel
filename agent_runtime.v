@@ -1103,6 +1103,13 @@ fn parse_hashline_edit_ops_argument(raw json2.Any) ![]HashlineEditOp {
 
 fn prepare_agent_workspace_edit_for_tool(root string, tool_name string,
 	arguments map[string]json2.Any) !WorkspaceEditDraft {
+	canonical_root := canonical_workspace_root(root)!
+	return prepare_agent_workspace_edit_for_tool_in_roots(canonical_root, tool_name, arguments,
+		[canonical_root])
+}
+
+fn prepare_agent_workspace_edit_for_tool_in_roots(root string, tool_name string,
+	arguments map[string]json2.Any, allowed_roots []string) !WorkspaceEditDraft {
 	match tool_name {
 		'workspace_propose_file_edit' {
 			has_edits := arguments.len == 2 && 'path' in arguments && 'edits' in arguments
@@ -1121,7 +1128,19 @@ fn prepare_agent_workspace_edit_for_tool(root string, tool_name string,
 			return error('unknown workspace edit proposal tool')
 		}
 	}
-	return prepare_agent_workspace_edit(root, arguments)
+	if allowed_roots.len <= 1 {
+		return prepare_agent_workspace_edit(root, arguments)
+	}
+	raw_path := string_tool_argument(arguments, 'path')!
+	eff_root, eff_rel, display_path := workspace_resolve_target_in_roots(root, raw_path,
+		allowed_roots, false)!
+	mut rewritten := arguments.clone()
+	rewritten['path'] = json2.Any(eff_rel)
+	draft := prepare_agent_workspace_edit(eff_root, rewritten)!
+	return WorkspaceEditDraft{
+		...draft
+		path: display_path
+	}
 }
 
 fn agent_tool_result_applied_workspace_effect(call ProviderToolCall, result string) bool {
@@ -1476,6 +1495,9 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	}
 	mut tools := if assistant_mode { veasel_assistant_tools() } else { workspace_agent_tools() }
 	if !policy.isolated && !assistant_mode {
+		if !skill_context.worker_attribution.active {
+			tools << workspace_control_plane_tool_definition()
+		}
 		tools << agent_skill_load_tools(app.available_skills_for_turn(project_directory_for_skills(root),
 			session_id))
 	}
@@ -2339,6 +2361,17 @@ fn execute_agent_tool_if_allowed_with_mcp_catalog(app &App, mut turn_ctx vcontex
 	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
 	mut mcp_connections []PluginMCPConnection, mut mcp_catalog MCPLazyCatalog,
 	policy ExecutionPolicyTurn) !string {
+	if call.function.name == 'workspace_control_plane' {
+		mut sess_store := app.store
+		sess := sess_store.get_session(session_id) or {
+			return encode_agent_tool_error('session not found')
+		}
+		if skill_context.worker_attribution.active {
+			return encode_agent_tool_error('workspace_control_plane is not available inside delegated worker turns.')
+		}
+		return execute_workspace_control_plane_tool(app, call.function.arguments, sess,
+			policy)
+	}
 	if is_veasel_assistant_tool(call.function.name) {
 		mut sess_store := app.store
 		sess := sess_store.get_session(session_id) or {
@@ -2506,7 +2539,8 @@ fn execute_agent_tool_if_allowed_with_status_and_mcp_catalog(app &App, mut turn_
 				result: encode_agent_tool_error('`workspace_read_file` is denied by execution policy rules.')
 			}
 		}
-		return execute_workspace_read_file_tool(root, call)
+		allowed_roots := resolve_authorized_project_roots(app.store, root)
+		return execute_workspace_read_file_tool_in_roots(root, call, allowed_roots)
 	}
 	return AgentToolExecutionResult{
 		result: execute_agent_tool_if_allowed_with_mcp_catalog(app, mut turn_ctx, root, session_id,
@@ -2517,11 +2551,13 @@ fn execute_agent_tool_if_allowed_with_status_and_mcp_catalog(app &App, mut turn_
 
 fn execute_autonomous_workspace_agent_tool(app &App, mut turn_ctx vcontext.Context,
 	root string, session_id string, call ProviderToolCall) string {
+	allowed_roots := resolve_authorized_project_roots(app.store, root)
 	if agent_tool_is_workspace_edit_proposal(call.function.name) {
 		tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
 			return encode_agent_tool_error('Tool arguments must be a JSON object.')
 		}
-		draft := prepare_agent_workspace_edit_for_tool(root, call.function.name, tool_arguments) or {
+		draft := prepare_agent_workspace_edit_for_tool_in_roots(root, call.function.name,
+			tool_arguments, allowed_roots) or {
 			return encode_agent_tool_error('The workspace edit is invalid or unavailable: ${err.msg()}')
 		}
 		mut store := app.store
@@ -2538,7 +2574,7 @@ fn execute_autonomous_workspace_agent_tool(app &App, mut turn_ctx vcontext.Conte
 		edit := store.begin_workspace_edit(session_id, proposal.id) or {
 			return encode_agent_tool_error('The workspace edit could not begin safely.')
 		}
-		apply_workspace_edit(root, edit) or {
+		apply_workspace_edit_in_roots(root, edit, allowed_roots) or {
 			message := err.msg()
 			status := if message.contains('changed after review') || message.contains('invalid segment')
 				|| message.contains('symbolic link') || message.contains('escapes') {
@@ -2961,6 +2997,7 @@ fn (app &App) llm_session_compaction_summary(mut turn_ctx vcontext.Context, sess
 
 fn execute_workspace_agent_tool(app &App, root string, session_id string,
 	call ProviderToolCall) string {
+	allowed_roots := resolve_authorized_project_roots(app.store, root)
 	result := match call.function.name {
 		'workspace_list_files' {
 			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
@@ -2976,16 +3013,17 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 					return encode_agent_tool_error('The workspace directory path must be a string.')
 				}
 			}
-			files := workspace_files_from(root, path, max_workspace_list_results) or {
+			files := workspace_files_from_in_roots(root, path, max_workspace_list_results,
+				allowed_roots) or {
 				return encode_agent_tool_error('Workspace files could not be listed.')
 			}
 			json2.encode[WorkspaceFileList](files)
 		}
 		'workspace_read_file' {
-			execute_workspace_read_file_tool(root, call).result
+			execute_workspace_read_file_tool_in_roots(root, call, allowed_roots).result
 		}
 		'workspace_read_batch' {
-			execute_workspace_read_batch_tool(root, call)
+			execute_workspace_read_batch_tool_in_roots(root, call, allowed_roots)
 		}
 		'workspace_search' {
 			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
@@ -2997,7 +3035,7 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 			if tool_arguments.len != 1 {
 				return encode_agent_tool_error('Unexpected tool argument.')
 			}
-			search := workspace_search(root, query) or {
+			search := workspace_search_in_roots(root, query, allowed_roots) or {
 				return encode_agent_tool_error('The workspace search query is invalid.')
 			}
 			json2.encode[WorkspaceSearchResult](search)
@@ -3038,7 +3076,8 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 			tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
 				return encode_agent_tool_error('Tool arguments must be a JSON object.')
 			}
-			draft := prepare_agent_workspace_edit_for_tool(root, call.function.name, tool_arguments) or {
+			draft := prepare_agent_workspace_edit_for_tool_in_roots(root, call.function.name,
+				tool_arguments, allowed_roots) or {
 				return encode_agent_tool_error('The workspace edit is invalid or unavailable: ${err.msg()}')
 			}
 			mut store := app.store
@@ -3078,6 +3117,11 @@ fn execute_workspace_agent_tool(app &App, root string, session_id string,
 }
 
 fn execute_workspace_read_file_tool(root string, call ProviderToolCall) AgentToolExecutionResult {
+	canonical_root := canonical_workspace_root(root) or { root }
+	return execute_workspace_read_file_tool_in_roots(root, call, [canonical_root])
+}
+
+fn execute_workspace_read_file_tool_in_roots(root string, call ProviderToolCall, allowed_roots []string) AgentToolExecutionResult {
 	tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
 		return AgentToolExecutionResult{
 			result: encode_agent_tool_error('Tool arguments must be a JSON object.')
@@ -3099,7 +3143,8 @@ fn execute_workspace_read_file_tool(root string, call ProviderToolCall) AgentToo
 		}
 	}
 	if start > 0 {
-		range := workspace_file_range_with_options(root, path, start, count, hash_anchors) or {
+		range := workspace_file_range_with_options_in_roots(root, path, start, count, hash_anchors,
+			allowed_roots) or {
 			return AgentToolExecutionResult{
 				result: encode_agent_tool_error('The workspace file range is invalid or unavailable.')
 			}
@@ -3109,7 +3154,7 @@ fn execute_workspace_read_file_tool(root string, call ProviderToolCall) AgentToo
 			workspace_read_succeeded: true
 		}
 	}
-	file := workspace_file_with_options(root, path, hash_anchors) or {
+	file := workspace_file_with_options_in_roots(root, path, hash_anchors, allowed_roots) or {
 		return AgentToolExecutionResult{
 			result: encode_agent_tool_error('The workspace file is invalid or unavailable.')
 		}
@@ -3121,6 +3166,11 @@ fn execute_workspace_read_file_tool(root string, call ProviderToolCall) AgentToo
 }
 
 fn execute_workspace_read_batch_tool(root string, call ProviderToolCall) string {
+	canonical_root := canonical_workspace_root(root) or { root }
+	return execute_workspace_read_batch_tool_in_roots(root, call, [canonical_root])
+}
+
+fn execute_workspace_read_batch_tool_in_roots(root string, call ProviderToolCall, allowed_roots []string) string {
 	tool_arguments := json2.decode[map[string]json2.Any](call.function.arguments) or {
 		return encode_agent_tool_error('Tool arguments must be a JSON object.')
 	}
@@ -3162,7 +3212,7 @@ fn execute_workspace_read_batch_tool(root string, call ProviderToolCall) string 
 			hash_anchors: hash_anchors
 		}
 	}
-	batch := workspace_read_batch(root, requests) or {
+	batch := workspace_read_batch_in_roots(root, requests, allowed_roots) or {
 		return encode_agent_tool_error(err.msg())
 	}
 	return json2.encode[WorkspaceBatchReadResult](batch)

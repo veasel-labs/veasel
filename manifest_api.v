@@ -60,14 +60,17 @@ pub:
 
 pub struct ManifestAutomation {
 pub:
-	id           string
-	project_id   string @[json: 'project_id'; omitempty]
-	name         string
-	schedule     string @[omitempty]
-	trigger_kind string @[json: 'trigger_kind']
-	prompt       string @[omitempty]
-	preset_id    string @[json: 'preset_id'; omitempty]
-	enabled      bool
+	id              string
+	project_id      string @[json: 'project_id'; omitempty]
+	name            string
+	schedule        string @[omitempty]
+	trigger_kind    string @[json: 'trigger_kind']
+	mode            string @[omitempty]
+	permission_mode string @[json: 'permission_mode'; omitempty]
+	timezone        string @[omitempty]
+	prompt          string @[omitempty]
+	preset_id       string @[json: 'preset_id'; omitempty]
+	enabled         bool
 }
 
 pub struct CleanSlateManifest {
@@ -193,14 +196,17 @@ fn (mut store Store) export_clean_slate_manifest() !CleanSlateManifest {
 	mut m_autos := []ManifestAutomation{cap: autos.len}
 	for a in autos {
 		m_autos << ManifestAutomation{
-			id:           a.id
-			project_id:   a.project_id
-			name:         a.name
-			schedule:     a.schedule
-			trigger_kind: a.trigger_kind
-			prompt:       a.prompt
-			preset_id:    a.preset_id
-			enabled:      a.enabled
+			id:              a.id
+			project_id:      a.project_id
+			name:            a.name
+			schedule:        a.schedule
+			trigger_kind:    a.trigger_kind
+			mode:            a.mode
+			permission_mode: a.permission_mode
+			timezone:        a.timezone
+			prompt:          a.prompt
+			preset_id:       a.preset_id
+			enabled:         a.enabled
 		}
 	}
 
@@ -337,6 +343,15 @@ fn encode_clean_slate_manifest_yaml(m CleanSlateManifest) string {
 				lines << '    schedule: ${yaml_quote_str(a.schedule)}'
 			}
 			lines << '    trigger_kind: ${yaml_quote_str(a.trigger_kind)}'
+			if a.mode.len > 0 {
+				lines << '    mode: ${yaml_quote_str(a.mode)}'
+			}
+			if a.permission_mode.len > 0 {
+				lines << '    permission_mode: ${yaml_quote_str(a.permission_mode)}'
+			}
+			if a.timezone.len > 0 {
+				lines << '    timezone: ${yaml_quote_str(a.timezone)}'
+			}
 			if a.prompt.len > 0 {
 				lines << '    prompt: ${yaml_quote_str(a.prompt)}'
 			}
@@ -409,14 +424,17 @@ fn (mut store Store) apply_clean_slate_manifest(manifest CleanSlateManifest) !Ma
 	mut a_count := 0
 	for a in manifest.automations {
 		_ = store.upsert_automation(AutomationInput{
-			id:           a.id
-			project_id:   a.project_id
-			name:         a.name
-			schedule:     a.schedule
-			trigger_kind: a.trigger_kind
-			prompt:       a.prompt
-			preset_id:    a.preset_id
-			enabled:      a.enabled
+			id:              a.id
+			project_id:      a.project_id
+			name:            a.name
+			schedule:        a.schedule
+			trigger_kind:    a.trigger_kind
+			mode:            a.mode
+			permission_mode: a.permission_mode
+			timezone:        a.timezone
+			prompt:          a.prompt
+			preset_id:       a.preset_id
+			enabled:         a.enabled
 		}, a.id)!
 		a_count++
 	}

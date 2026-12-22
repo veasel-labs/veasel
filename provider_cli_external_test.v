@@ -1,5 +1,8 @@
 module main
 
+import os
+import time
+
 fn test_external_harness_registry_descriptors_and_capabilities() {
 	expected := {
 		'pi':        ['pi']
@@ -49,7 +52,7 @@ fn test_external_harness_registry_descriptors_and_capabilities() {
 	assert copilot.acp_args == ['--acp']
 	assert copilot.supports_mcp
 	assert copilot.supports_approvals
-	assert copilot.permission_modes == ['ask', 'bypass']
+	assert copilot.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
 
 	cursor := provider_cli_by_id('cursor-agent') or { panic('missing cursor-agent') }
 	assert cursor.protocol == 'cursor-stream-json'
@@ -434,4 +437,86 @@ fn test_external_harness_output_parsing_copilot_and_aider() {
 	aider_fail := reduce_external_harness_output('aider', '', 'API key missing\n', 2)
 	assert aider_fail.outcome == 'failed'
 	assert aider_fail.text == 'API key missing'
+}
+
+fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
+	// copilot_cli_args_with_options emits --add-dir and scoped --allow-tool/--deny-tool without bypass.
+	args := copilot_cli_args_with_options('copilot', 'Triage project issues', 'accept-edits',
+		'claude-sonnet-5.6', ['/tmp/repo-a', '/tmp/repo-b'], ['shell(gh issue:*)', '*'],
+		['write(.secret*)']) or { panic(err) }
+	assert '--allow-all-tools' !in args
+	assert '--add-dir' in args
+	assert '/tmp/repo-a' in args
+	assert '/tmp/repo-b' in args
+	assert 'write(.env*)' in args
+	assert 'write(.git/**)' in args
+	assert 'shell(gh issue:*)' in args
+	assert '*' !in args // wildcard escalation is dropped
+
+	plan_args := copilot_cli_args_with_options('copilot', 'Inspect only', 'plan', '',
+		['/tmp/repo-a'], [], []) or { panic(err) }
+	assert '--deny-tool' in plan_args
+	assert 'write' in plan_args
+	assert 'shell' in plan_args
+
+	// cli_approval_decider_for_turn non-interactive approval behavior
+	tmp := os.join_path(os.temp_dir(), 'veasel-cli-decider-${time.now().unix_nano()}')
+	ws := os.join_path(tmp, 'ws')
+	repo := os.join_path(tmp, 'repo')
+	outside := os.join_path(tmp, 'outside')
+	os.mkdir_all(ws) or { panic(err) }
+	os.mkdir_all(repo) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.join_path(tmp, 'plugins'))
+	defer { app.close() }
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'cli-proj'
+		name:         'CLI Project'
+		target:       ws
+		directories:  [ws]
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo'
+				path: repo
+			},
+		]
+	}) or { panic(err) }
+
+	sess := store.create_session(SessionInput{
+		title:           'Accept edits CLI'
+		directory:       ws
+		permission_mode: 'accept-edits'
+		permissions:     PersonPermissions{
+			allow_tools: ['shell(git status:*)']
+			deny_tools:  ['shell(rm:*)']
+		}
+	}) or { panic(err) }
+
+	facts := new_turn_facts(true)
+	decide := app.cli_approval_decider_for_turn(sess.id, 'accept-edits', time.now().add(30 * time.second),
+		facts, unsafe { nil })
+	assert decide('1', 'Read', '{"file_path":"${os.join_path(repo, 'README.md')}"}')
+	assert decide('2', 'Edit', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
+	assert !decide('3', 'Edit', '{"file_path":"${os.join_path(ws, '.env')}"}')
+	assert !decide('4', 'Edit', '{"file_path":"${os.join_path(outside, 'evil.txt')}"}')
+	assert decide('5', 'Bash', '{"command":"gh issue list --repo veasel-labs/veasel"}')
+	assert decide('6', 'Bash', '{"command":"gh issue comment 1 --repo veasel-labs/veasel --body hi"}')
+	assert decide('7', 'Bash', '{"command":"git status -sb"}')
+	assert !decide('8', 'Bash', '{"command":"rm -rf /tmp/x"}')
+	assert !decide('9', 'Bash', '{"command":"gh issue list; rm -rf /"}')
+	assert decide('10', 'mcp__veasel-assistant__veasel_list_projects', '{}')
+
+	// Plan mode permits workspace reads and readonly veasel_* MCP, denies edits/shells/writes.
+	decide_plan := app.cli_approval_decider_for_turn(sess.id, 'plan', time.now().add(30 * time.second),
+		facts, unsafe { nil })
+	assert decide_plan('11', 'Read', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
+	assert !decide_plan('12', 'Edit', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
+	assert !decide_plan('13', 'Bash', '{"command":"gh issue list"}')
+	assert decide_plan('14', 'mcp__veasel-assistant__veasel_overview', '{}')
+	assert !decide_plan('15', 'mcp__veasel-assistant__veasel_manage_automation', '{}')
 }

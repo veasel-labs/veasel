@@ -979,3 +979,156 @@ fn test_autopilot_multirepo_project_context_and_repo_directory_resolution() {
 	single_res := app.execute_autopilot_trigger(single_def.id, 'manual', '', '') or { panic(err) }
 	assert !single_res.framed_prompt.contains('<veasel_project_context>')
 }
+
+fn test_cron_bounded_window_weekly_and_sparse_expressions() {
+	// Zero-allocation cron_field_matches covers singletons, ranges, steps, lists, and dow=7.
+	assert cron_field_matches('0', 0, false)
+	assert cron_field_matches('0,30', 30, false)
+	assert cron_field_matches('*/15', 45, false)
+	assert !cron_field_matches('*/15', 14, false)
+	assert cron_field_matches('1-5', 3, false)
+	assert cron_field_matches('1-5/2', 5, false)
+	assert !cron_field_matches('1-5/2', 4, false)
+	assert cron_field_matches('7', 0, true)
+	assert cron_field_matches('0-7', 4, true)
+	assert cron_field_matches('5-7', 0, true)
+
+	// 2026-12-21 is Monday (dow=1). Test weekly Monday 09:00 UTC (1797843600).
+	mon_0900 := time.new(year: 2026, month: 12, day: 21, hour: 9, minute: 0, second: 0).unix()
+	jitter := i64(autopilot_deterministic_jitter_seconds('weekly-ap-1'))
+	slot := latest_cron_match_in_window('0 9 * * 1', 'UTC', mon_0900 - 300, mon_0900 + 30,
+		'weekly-ap-1') or { panic('expected weekly cron match') }
+	assert slot == mon_0900 + jitter
+
+	// Off-window returns none immediately without scanning months ahead.
+	assert latest_cron_match_in_window('0 9 * * 1', 'UTC', mon_0900 + 60, mon_0900 + 360,
+		'weekly-ap-1') == none
+	// Sparse annual expression (14:30 Jan 15) returns none quickly outside window and matches inside.
+	jan15_1430 := time.new(year: 2026, month: 1, day: 15, hour: 14, minute: 30, second: 0).unix()
+	assert latest_cron_match_in_window('30 14 15 1 *', 'UTC', mon_0900 - 300, mon_0900 + 30,
+		'sparse-ap') == none
+	sparse_slot := latest_cron_match_in_window('30 14 15 1 *', 'UTC', jan15_1430 - 120,
+		jan15_1430 + 30, 'sparse-ap') or { panic('expected sparse cron match') }
+	assert sparse_slot == jan15_1430 + i64(autopilot_deterministic_jitter_seconds('sparse-ap'))
+
+	// End-to-end scheduler_tick_once with weekly cron autopilot.
+	tmp := os.join_path(os.temp_dir(), 'veasel-ap-weekly-${time.now().unix_nano()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+	os.mkdir_all(os.join_path(tmp, 'plugins')) or { panic(err) }
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.join_path(tmp, 'plugins'))
+	defer { app.close() }
+
+	weekly_def, _ := store.create_autopilot(AutopilotCreateInput{
+		name:            'Weekly Monday Triage'
+		trigger_kind:    'cron'
+		cron_expr:       '0 9 * * 1'
+		timezone:        'UTC'
+		mode:            'run_only'
+		permission_mode: 'accept-edits'
+		prompt:          'Run weekly triage'
+		enabled:         true
+	}) or { panic(err) }
+
+	tick_miss := scheduler_tick_once(mut app, mon_0900 - 60)
+	assert tick_miss.due_autopilots == 0
+	tick_hit := scheduler_tick_once(mut app, mon_0900 + 30)
+	assert tick_hit.due_autopilots == 1
+	runs := store.list_autopilot_runs(weekly_def.id, 10) or { panic(err) }
+	assert runs.len == 1
+}
+
+fn test_autopilot_spawn_session_hydrates_preset_and_honors_permission_mode() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-ap-preset-${time.now().unix_nano()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+	repo := os.join_path(tmp, 'repo')
+	os.mkdir_all(repo) or { panic(err) }
+	os.mkdir_all(os.join_path(tmp, 'plugins')) or { panic(err) }
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.join_path(tmp, 'plugins'))
+	defer { app.close() }
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'ap-proj'
+		name:         'Autopilot Project'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo'
+				path: repo
+			},
+		]
+	}) or { panic(err) }
+
+	_ = store.upsert_preset(PresetInput{
+		id:                 'triage-reviewer'
+		name:               'Triage Reviewer'
+		role:               'reviewer'
+		system_prompt:      'Inspect all repos and triage safely.'
+		harness:            'copilot-cli'
+		preferred_provider: 'copilot-cli'
+		preferred_model:    'claude-sonnet-5.6'
+		cli_flags:          ['--quiet']
+		skills:             ['deep-review']
+		mcp_servers:        ['github']
+		execution_policy:   'auto-edit'
+	}, 'triage-reviewer') or { panic(err) }
+
+	ap_edit, _ := store.create_autopilot(AutopilotCreateInput{
+		project_id:      'ap-proj'
+		name:            'Spawn Accept Edits'
+		trigger_kind:    'manual'
+		mode:            'spawn_session'
+		permission_mode: 'accept-edits'
+		preset_id:       'triage-reviewer'
+		prompt:          'Analyze issues'
+	}) or { panic(err) }
+	res_edit := app.execute_autopilot_trigger(ap_edit.id, 'manual', '', '') or { panic(err) }
+	assert res_edit.spawned_session_id.len > 0
+	assert res_edit.permission_mode == 'accept-edits'
+	sess_edit := store.get_session(res_edit.spawned_session_id) or { panic(err) }
+	assert sess_edit.permission_mode == 'accept-edits'
+	assert sess_edit.harness == 'copilot-cli'
+	assert sess_edit.preferred_provider == 'copilot-cli'
+	assert sess_edit.preferred_model == 'claude-sonnet-5.6'
+	assert sess_edit.cli_flags == ['--quiet']
+	assert sess_edit.system_prompt == 'Inspect all repos and triage safely.'
+	assert sess_edit.skills == ['deep-review']
+	assert sess_edit.mcp_servers == ['github']
+	if perms := sess_edit.permissions {
+		assert perms.allow_auto_edit or { false }
+		assert !(perms.allow_autonomous or { false })
+	} else {
+		assert false, 'expected accept-edits session permissions'
+	}
+
+	ap_plan, _ := store.create_autopilot(AutopilotCreateInput{
+		project_id:      'ap-proj'
+		name:            'Spawn Plan Mode'
+		trigger_kind:    'manual'
+		mode:            'spawn_session'
+		permission_mode: 'plan'
+		preset_id:       'triage-reviewer'
+		prompt:          'Plan triage'
+	}) or { panic(err) }
+	res_plan := app.execute_autopilot_trigger(ap_plan.id, 'manual', '', '') or { panic(err) }
+	sess_plan := store.get_session(res_plan.spawned_session_id) or { panic(err) }
+	assert sess_plan.permission_mode == 'plan'
+	assert res_plan.permission_mode == 'plan'
+
+	// Bypass must remain strictly rejected at creation time.
+	if _, _ := store.create_autopilot(AutopilotCreateInput{
+		project_id:      'ap-proj'
+		name:            'Reject Bypass'
+		trigger_kind:    'manual'
+		mode:            'spawn_session'
+		permission_mode: 'bypass'
+		prompt:          'Must fail'
+	}) {
+		assert false, 'expected bypass autopilot creation to fail'
+	}
+}

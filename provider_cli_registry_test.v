@@ -81,7 +81,7 @@ fn test_provider_cli_registry_is_truthful() {
 		if spec.id == 'copilot-cli' {
 			assert spec.protocol == 'acp'
 			assert spec.acp_args == ['--acp']
-			assert spec.permission_modes == ['ask', 'bypass']
+			assert spec.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
 			assert spec.status == 'verified'
 		}
 		if spec.id == 'opencode' {

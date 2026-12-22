@@ -1553,4 +1553,57 @@ fn test_assistant_manage_person_work_plugins_attention_and_dispatch() {
 	}
 	msgs2 := st.messages_for_session(dispatched_sid, 10) or { panic(err) }
 	assert msgs2.any(it.content.contains('Dispatched focus turn 2 completed'))
+
+	// 6. workspace_control_plane bridges prompt-first management from workspace sessions while keeping plan/isolation guards.
+	ws_ctrl_sess := st.create_session(SessionInput{
+		title:           'Prompt-first Workspace'
+		directory:       ws_dir
+		permission_mode: 'accept-edits'
+	}) or { panic(err) }
+	ctrl_ov := execute_workspace_control_plane_tool(env.app, '{"tool":"veasel_overview","arguments":{}}',
+		ws_ctrl_sess, ExecutionPolicyTurn{
+			mode: .auto_edit
+		})
+	assert ctrl_ov.contains('"ok":true'), ctrl_ov
+
+	ctrl_auto := execute_workspace_control_plane_tool(env.app, json2.encode({
+		'tool':      json2.Any('veasel_manage_automation')
+		'arguments': json2.Any({
+			'action':          json2.Any('upsert')
+			'id':              json2.Any('prompt-loop')
+			'project_id':      json2.Any('ctrl-proj')
+			'name':            json2.Any('Prompt Loop')
+			'schedule':        json2.Any('0 10 * * *')
+			'trigger_kind':    json2.Any('cron')
+			'mode':            json2.Any('spawn_session')
+			'permission_mode': json2.Any('accept-edits')
+			'timezone':        json2.Any('UTC')
+			'prompt':          json2.Any('Check project status')
+			'enabled':         json2.Any(true)
+		})
+	}), ws_ctrl_sess, ExecutionPolicyTurn{
+		mode: .auto_edit
+	})
+	assert ctrl_auto.contains('"mode":"spawn_session"'), ctrl_auto
+
+	// Triggering via veasel_manage_automation executes the autopilot and spawns a session.
+	trig_res, trig_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_automation',
+		'{"action":"trigger","id":"prompt-loop"}', sess)
+	assert trig_ok, trig_res
+	assert trig_res.contains('session='), trig_res
+
+	// Plan mode blocks write control-plane tools while permitting read-only ones.
+	plan_denied := execute_workspace_control_plane_tool(env.app, '{"tool":"veasel_manage_automation","arguments":{"action":"delete","id":"prompt-loop"}}',
+		ws_ctrl_sess, ExecutionPolicyTurn{
+			mode:      .ask
+			plan_mode: true
+		})
+	assert plan_denied.contains('plan mode'), plan_denied
+
+	// github_triage refuses private patterns.
+	priv_triage := execute_workspace_control_plane_tool(env.app, '{"tool":"github_triage","arguments":{"repo":"nanlabs/private-repo","issue_number":1,"comment":"test"}}',
+		ws_ctrl_sess, ExecutionPolicyTurn{
+			mode: .auto_edit
+		})
+	assert priv_triage.contains('blocked/private'), priv_triage
 }

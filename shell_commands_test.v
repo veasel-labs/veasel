@@ -859,3 +859,42 @@ fn test_approved_shell_bubblewrap_strips_host_secrets_in_child_process() {
 	assert !result.output.contains('sentinel-openai-key-67890'), result.output
 	assert result.output.contains('VMODULES=/tmp/test-vmodules'), result.output
 }
+
+fn test_bubblewrap_extra_bind_roots_resolves_managed_project_symlinks() {
+	$if !linux {
+		return
+	}
+	if !bubblewrap_available() {
+		return
+	}
+	base := os.join_path(os.temp_dir(), 'veasel-bwrap-multi-${uuid.new_v4().str()}')
+	ws_root := os.join_path(base, 'workspaces', 'proj')
+	repo_a := os.join_path(base, 'repos', 'repo-a')
+	outside := os.join_path(base, 'outside')
+	os.mkdir_all(ws_root) or { panic(err) }
+	os.mkdir_all(repo_a) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+	defer { os.rmdir_all(base) or {} }
+
+	os.write_file(os.join_path(repo_a, 'hello.txt'), 'from-repo-a\n') or { panic(err) }
+	os.write_file(os.join_path(outside, 'secret.txt'), 'blocked\n') or { panic(err) }
+	os.symlink(repo_a, os.join_path(ws_root, 'repo-a')) or { panic(err) }
+
+	mut bg := vcontext.background()
+	result := run_linux_sandboxed_shell_command(mut bg, os.real_path(ws_root), '.', ShellCommandSummary{
+		command:         'cat repo-a/hello.txt'
+		cwd:             '.'
+		timeout_seconds: 10
+	}, LinuxShellSandboxOptions{
+		purpose:            'Approved shell execution'
+		fail_closed:        true
+		filter_environment: false
+		allow_network:      false
+		extra_bind_roots:   [os.real_path(repo_a)]
+	})
+	if result.status == 'failed' && result.output.contains('bwrap:') {
+		return
+	}
+	assert result.status == 'succeeded', result.output
+	assert result.output.contains('from-repo-a'), result.output
+}

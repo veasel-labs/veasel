@@ -8,6 +8,7 @@ import db.sqlite
 import encoding.hex
 import json2
 import net.http
+import os
 import time
 import uuid
 
@@ -583,41 +584,93 @@ pub fn evaluate_autopilot_webhook_filter(filter AutopilotWebhookFilter, event_he
 	return true
 }
 
+fn cron_parse_uint_slice(s string, start int, end int) int {
+	if start >= end {
+		return -1
+	}
+	mut acc := 0
+	for i in start .. end {
+		ch := s[i]
+		if ch < `0` || ch > `9` {
+			return -1
+		}
+		acc = acc * 10 + int(ch - `0`)
+	}
+	return acc
+}
+
+fn cron_part_matches(field string, part_start int, part_end int, val int, is_dow bool) bool {
+	if part_start >= part_end {
+		return false
+	}
+	mut slash_idx := -1
+	for i in part_start .. part_end {
+		if field[i] == `/` {
+			slash_idx = i
+			break
+		}
+	}
+	base_end := if slash_idx >= 0 { slash_idx } else { part_end }
+	step := if slash_idx >= 0 {
+		cron_parse_uint_slice(field, slash_idx + 1, part_end)
+	} else {
+		1
+	}
+	if step <= 0 {
+		return false
+	}
+	if base_end - part_start == 1 && field[part_start] == `*` {
+		return val % step == 0
+	}
+	mut dash_idx := -1
+	for i in part_start .. base_end {
+		if field[i] == `-` {
+			dash_idx = i
+			break
+		}
+	}
+	if dash_idx < 0 {
+		mut target := cron_parse_uint_slice(field, part_start, base_end)
+		if target < 0 {
+			return false
+		}
+		if is_dow && target == 7 {
+			target = 0
+		}
+		return val == target
+	}
+	lo := cron_parse_uint_slice(field, part_start, dash_idx)
+	hi := cron_parse_uint_slice(field, dash_idx + 1, base_end)
+	if lo < 0 || hi < 0 || lo > hi {
+		return false
+	}
+	if is_dow && hi == 7 && lo == 0 {
+		// 0-7 covers every day
+		return true
+	}
+	eff_val := if is_dow && val == 0 && hi == 7 { 7 } else { val }
+	return eff_val >= lo && eff_val <= hi && (eff_val - lo) % step == 0
+}
+
 fn cron_field_matches(field string, val int, is_dow bool) bool {
-	trimmed := field.trim_space()
-	for part in trimmed.split(',') {
-		step_parts := part.split('/')
-		step := if step_parts.len == 2 { step_parts[1].int() } else { 1 }
-		if step <= 0 {
-			continue
-		}
-		base := step_parts[0]
-		if base == '*' {
-			if val % step == 0 {
+	mut start := 0
+	mut end := field.len
+	for start < end && field[start].is_space() {
+		start++
+	}
+	for end > start && field[end - 1].is_space() {
+		end--
+	}
+	if start >= end {
+		return false
+	}
+	mut part_start := start
+	for i in start .. end + 1 {
+		if i == end || field[i] == `,` {
+			if cron_part_matches(field, part_start, i, val, is_dow) {
 				return true
 			}
-			continue
-		}
-		range_parts := base.split('-')
-		if range_parts.len == 1 {
-			mut target := range_parts[0].int()
-			if is_dow && target == 7 {
-				target = 0
-			}
-			if val == target {
-				return true
-			}
-		} else if range_parts.len == 2 {
-			lo := range_parts[0].int()
-			mut hi := range_parts[1].int()
-			if is_dow && hi == 7 && lo == 0 {
-				// 0-7 covers every day
-				return true
-			}
-			eff_val := if is_dow && val == 0 && hi == 7 { 7 } else { val }
-			if eff_val >= lo && eff_val <= hi && (eff_val - lo) % step == 0 {
-				return true
-			}
+			part_start = i + 1
 		}
 	}
 	return false
@@ -676,6 +729,52 @@ pub fn compute_autopilot_next_runs_from(cron_expr string, timezone string, from_
 		checked++
 	}
 	return runs, jitter
+}
+
+// latest_cron_match_in_window finds the latest cron slot (including deterministic
+// jitter) strictly matching inside [start_unix, end_unix] without scanning future
+// months/years or allocating per-minute slices.
+pub fn latest_cron_match_in_window(cron_expr string, timezone string, start_unix i64, end_unix i64, autopilot_id string) ?i64 {
+	if end_unix <= 0 || end_unix <= start_unix {
+		return none
+	}
+	validate_autopilot_cron_expr(cron_expr) or { return none }
+	offset_sec := iana_timezone_offset_seconds(timezone) or { return none }
+	fields := cron_expr.trim_space().fields()
+	if fields.len != 5 {
+		return none
+	}
+	jitter := i64(autopilot_deterministic_jitter_seconds(autopilot_id))
+	if end_unix < jitter {
+		return none
+	}
+	// First whole minute boundary strictly after start_unix (matching
+	// compute_autopilot_next_runs_from semantics) and bounded to <= 6 minutes.
+	first_minute := start_unix - (start_unix % 60) + 60
+	max_candidate := end_unix - jitter
+	mut cursor_unix := max_candidate - (max_candidate % 60)
+	if cursor_unix < first_minute {
+		return none
+	}
+	mut checked := 0
+	for cursor_unix >= first_minute && checked < 16 {
+		local_t := time.unix(cursor_unix + offset_sec)
+		if cron_field_matches(fields[3], local_t.month, false)
+			&& cron_field_matches(fields[2], local_t.day, false) {
+			dow := local_t.day_of_week() % 7
+			if cron_field_matches(fields[4], dow, true)
+				&& cron_field_matches(fields[1], local_t.hour, false)
+				&& cron_field_matches(fields[0], local_t.minute, false) {
+				slot_ts := cursor_unix + jitter
+				if slot_ts <= end_unix {
+					return slot_ts
+				}
+			}
+		}
+		cursor_unix -= 60
+		checked++
+	}
+	return none
 }
 
 fn validate_autopilot_cron_expr(expr string) ! {
@@ -2064,6 +2163,35 @@ fn (mut store Store) finish_autopilot_run(run_id string, status string) !Autopil
 	return updated_run
 }
 
+fn (mut store Store) finish_running_autopilot_runs_for_session(session_id string, status string) {
+	clean_sid := session_id.trim_space()
+	if clean_sid.len == 0 || status !in ['succeeded', 'failed', 'needs_you'] {
+		return
+	}
+	mut run_ids := []string{}
+	{
+		store.mu.lock()
+		if sqlite_table_exists_unlocked(mut store.db, 'autopilot_runs') {
+			rows := store.db.exec_param("SELECT id FROM autopilot_runs WHERE session_id = ? AND status = 'running'",
+				clean_sid) or { []sqlite.Row{} }
+			for row in rows {
+				run_ids << row.val(0)
+			}
+		}
+		store.mu.unlock()
+	}
+	now_unix := time.utc().unix()
+	for run_id in run_ids {
+		_ = store.finish_autopilot_run(run_id, status) or { AutopilotRun{} }
+		store.mu.lock()
+		if sqlite_table_exists_unlocked(mut store.db, 'automation_runs') {
+			_ = store.db.exec_param_many('UPDATE automation_runs SET status = ?, finished_at = ? WHERE id = ?',
+				[status, now_unix.str(), run_id]) or { []sqlite.Row{} }
+		}
+		store.mu.unlock()
+	}
+}
+
 fn build_autopilot_issue_payload(def AutopilotDefinition, issue_id string, norm NormalizedWebhookEvent, payload_summary string) AutopilotIssuePayload {
 	title := if norm.title.trim_space().len > 0 {
 		truncate_utf8_bytes(norm.title.trim_space(), 200)
@@ -2212,23 +2340,90 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 
 	mut eff_session_id := clean_session
 	mut spawned_session_id := ''
-	// Enforce strict non-bypass posture: spawn_session defaults strictly to 'ask' and never 'bypass'.
-	mut eff_permission_mode := if updated_def.permission_mode.len > 0
-		&& updated_def.permission_mode != 'bypass' {
+	// Enforce strict non-bypass posture: spawn_session allows ask, plan, or accept-edits
+	// and never allows bypass.
+	eff_permission_mode := if updated_def.permission_mode in ['ask', 'plan', 'accept-edits'] {
 		updated_def.permission_mode
 	} else {
 		'ask'
 	}
 	if updated_def.mode == 'spawn_session' && eff_session_id.len == 0 {
-		eff_permission_mode = 'ask'
 		dir := store.resolve_autopilot_session_directory(updated_def.project_id)
 		sess_title := truncate_utf8_bytes('${updated_def.name}: ${norm_event.title}', 160)
+		mut sess_harness := ''
+		mut sess_provider := ''
+		mut sess_model := ''
+		mut sess_cli_flags := []string{}
+		mut sess_system_prompt := ''
+		mut sess_skills := []string{}
+		mut sess_mcp_servers := []string{}
+		mut sess_person_id := ''
+		mut sess_permissions := ?PersonPermissions(none)
+		mut sess_budget := ?PersonBudget(none)
+		if updated_def.preset_id.trim_space().len > 0 {
+			if preset := store.get_preset(updated_def.preset_id) {
+				sess_harness = preset.harness
+				sess_provider = preset.preferred_provider
+				sess_model = preset.preferred_model
+				sess_cli_flags = preset.cli_flags.clone()
+				sess_system_prompt = preset.system_prompt
+				sess_skills = preset.skills.clone()
+				sess_mcp_servers = preset.mcp_servers.clone()
+			} else {
+				mut candidate_workspaces := []string{}
+				if dir.len > 0 && dir != '.' {
+					candidate_workspaces << dir
+				}
+				default_ai_ws := os.join_path(os.home_dir(), '.ai-workspace')
+				if os.is_dir(default_ai_ws) && default_ai_ws !in candidate_workspaces {
+					candidate_workspaces << default_ai_ws
+				}
+				for ws in candidate_workspaces {
+					if person := get_workspace_person_with_store(mut store, ws, updated_def.preset_id) {
+						sess_person_id = person.id
+						sess_harness = person.harness
+						sess_provider = person.preferred_provider
+						sess_model = person.preferred_model
+						sess_cli_flags = person.cli_flags.clone()
+						sess_system_prompt = person.system_prompt
+						sess_skills = person.skills.clone()
+						sess_mcp_servers = person.mcp_servers.clone()
+						sess_permissions = person.permissions
+						sess_budget = person.budget
+						break
+					}
+				}
+			}
+		}
+		if eff_permission_mode == 'accept-edits' {
+			sess_permissions = if existing_perm := sess_permissions {
+				PersonPermissions{
+					...existing_perm
+					allow_auto_edit:  true
+					allow_autonomous: false
+				}
+			} else {
+				PersonPermissions{
+					allow_auto_edit:  true
+					allow_autonomous: false
+				}
+			}
+		}
 		created_sess := store.create_session(SessionInput{
-			title:           sess_title
-			directory:       dir
-			permission_mode: 'ask'
-			confirm_bypass:  false
-			person_id:       updated_def.preset_id
+			title:              sess_title
+			directory:          dir
+			preferred_provider: sess_provider
+			preferred_model:    sess_model
+			permission_mode:    eff_permission_mode
+			confirm_bypass:     false
+			person_id:          sess_person_id
+			harness:            sess_harness
+			cli_flags:          sess_cli_flags
+			system_prompt:      sess_system_prompt
+			permissions:        sess_permissions
+			skills:             sess_skills
+			mcp_servers:        sess_mcp_servers
+			budget:             sess_budget
 		})!
 		eff_session_id = created_sess.id
 		spawned_session_id = created_sess.id

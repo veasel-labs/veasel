@@ -596,11 +596,21 @@ fn (app &App) studio_setup(id string, input StudioSetupInput) !StudioSetupResult
 						detail: 'Trust tier ${entry.trust} verified'
 					}
 				} else {
+					if ref_id == 'agent-toolkit-creative-studio' {
+						trust_gate = 'community-opt-in'
+						if input.apply && !input.allow_community {
+							return error('community plugin ${ref_id} requires explicit allow_community approval')
+						}
+					}
 					steps << StudioSetupStep{
 						id:     'plugin:${ref_id}'
 						kind:   'plugin'
 						title:  'Plugin ${ref_id}'
-						status: 'pending'
+						status: if input.allow_community || trust_gate != 'community-opt-in' {
+							'pending'
+						} else {
+							'blocked'
+						}
 						detail: 'Registered from Agent Toolkit catalog (${ref_id})'
 					}
 				}

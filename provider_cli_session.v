@@ -479,10 +479,14 @@ pub fn complete_cli_provider_turn_with_approvals(messages []ChatMessage,
 // resume is only a continuation optimization.
 pub struct CliAssistantContext {
 pub:
-	assistant_mode  bool
-	veasel_data_dir string
-	veasel_port     int
-	snapshot_prompt string
+	assistant_mode           bool
+	enable_control_plane_mcp bool
+	veasel_data_dir          string
+	veasel_port              int
+	snapshot_prompt          string
+	project_add_dirs         []string
+	allow_tools              []string
+	deny_tools               []string
 }
 
 fn assistant_claude_mcp_config_json(veasel_exec string, data_dir string, port int) string {
@@ -720,7 +724,7 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		} else {
 			map[string]string{}
 		}
-		if assistant_ctx.assistant_mode {
+		if assistant_ctx.assistant_mode || assistant_ctx.enable_control_plane_mcp {
 			if assistant_ctx.veasel_data_dir.trim_space().len > 0 {
 				acp_env['VEASEL_DATA_DIR'] = assistant_ctx.veasel_data_dir.trim_space()
 			}
@@ -736,10 +740,16 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		if spec.id == 'muse' && effective_permission_mode == 'plan' {
 			acp_spawn_args << ['--disable-write', '--disable-shell']
 		}
+		if spec.id == 'copilot-cli' && !assistant_ctx.assistant_mode {
+			acp_spawn_args << copilot_scoped_permission_flags(effective_permission_mode,
+				assistant_ctx.project_add_dirs, assistant_ctx.allow_tools,
+				assistant_ctx.deny_tools)
+		}
 		if safe_flags.len > 0 {
 			acp_spawn_args << safe_flags
 		}
-		mcp_servers_json := if assistant_ctx.assistant_mode {
+		mcp_servers_json := if assistant_ctx.assistant_mode
+			|| assistant_ctx.enable_control_plane_mcp {
 			assistant_acp_mcp_servers_json(os.executable(), assistant_ctx.veasel_data_dir,
 				assistant_ctx.veasel_port)
 		} else {
@@ -779,10 +789,17 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 				}
 			}
 			headless_bin := if bin_name.len > 0 { bin_name } else { spec.exec }
+			mut copilot_fallback_flags := safe_flags.clone()
+			if !assistant_ctx.assistant_mode && headless_bin != 'gh'
+				&& effective_permission_mode != 'bypass' {
+				copilot_fallback_flags << copilot_scoped_permission_flags(effective_permission_mode,
+					assistant_ctx.project_add_dirs, assistant_ctx.allow_tools,
+					assistant_ctx.deny_tools)
+			}
 			return run_external_harness_turn_observed_with_env_and_hooks(spec, headless_bin,
 				exec_cmd, prompt, effective_permission_mode, cli_model, safe_resume_id,
-				safe_flags, cwd, timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel,
-				config.worker_token, base_hooks)
+				copilot_fallback_flags, cwd, timeout_ms, on_text_delta, config.turn_facts,
+				config.cli_cancel, config.worker_token, base_hooks)
 		}
 		_, resolved_acp_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
 			return os.find_abs_path_of_executable(candidate) or { return none }
@@ -826,7 +843,7 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	}
 	if spec.protocol == 'app-server' {
 		mut codex_base_env := map[string]string{}
-		if assistant_ctx.assistant_mode {
+		if assistant_ctx.assistant_mode || assistant_ctx.enable_control_plane_mcp {
 			if assistant_ctx.veasel_data_dir.trim_space().len > 0 {
 				codex_base_env['VEASEL_DATA_DIR'] = assistant_ctx.veasel_data_dir.trim_space()
 			}
@@ -857,7 +874,7 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	mut claude_base_env := map[string]string{}
 	mut claude_flags := safe_flags.clone()
 	mut claude_mcp_tmp := ''
-	if assistant_ctx.assistant_mode {
+	if assistant_ctx.assistant_mode || assistant_ctx.enable_control_plane_mcp {
 		if assistant_ctx.veasel_data_dir.trim_space().len > 0 {
 			claude_base_env['VEASEL_DATA_DIR'] = assistant_ctx.veasel_data_dir.trim_space()
 		}
@@ -866,8 +883,12 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		}
 		claude_mcp_tmp = write_assistant_claude_mcp_config_file(os.executable(),
 			assistant_ctx.veasel_data_dir, assistant_ctx.veasel_port)!
-		claude_flags << ['--mcp-config', claude_mcp_tmp, '--strict-mcp-config', '--disallowedTools',
-			'Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch']
+		if assistant_ctx.assistant_mode {
+			claude_flags << ['--mcp-config', claude_mcp_tmp, '--strict-mcp-config', '--disallowedTools',
+				'Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch']
+		} else {
+			claude_flags << ['--mcp-config', claude_mcp_tmp]
+		}
 	}
 	defer {
 		if claude_mcp_tmp.len > 0 {

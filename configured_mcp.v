@@ -429,7 +429,9 @@ fn parse_configured_mcp_input(input ConfiguredMCPServerInput) !ConfiguredMCPServ
 				if !os.is_abs_path(command) {
 					return error('configured stdio command path must be absolute')
 				}
-				if os.is_link(command) || !os.is_file(command) {
+				resolved_command := if os.exists(command) { os.real_path(command) } else { '' }
+				if resolved_command.len == 0 || !os.is_abs_path(resolved_command)
+					|| os.is_link(resolved_command) || !os.is_file(resolved_command) {
 					return error('configured stdio command must be an existing regular file')
 				}
 			}

@@ -146,6 +146,54 @@ pub fn cursor_cli_args(prompt string, permission_mode string, model string,
 // fail closed without granting tool bypass.
 pub fn copilot_cli_args(binary string, prompt string, permission_mode string,
 	model string) ![]string {
+	return copilot_cli_args_with_options(binary, prompt, permission_mode, model, []string{},
+		[]string{}, []string{})
+}
+
+fn copilot_is_safe_scoped_rule(raw string) bool {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed.len > 256 || trimmed.contains('\0') {
+		return false
+	}
+	lower := trimmed.to_lower()
+	// Never allow bare wildcard or broad unscoped shell/url/path bypasses via scoped rule forwarding.
+	if lower in ['*', 'shell', 'shell(*)', 'shell(*:*)', 'url', 'url(*)', 'write(*)'] {
+		return false
+	}
+	return true
+}
+
+fn copilot_scoped_permission_flags(permission_mode string, add_dirs []string, allow_tools []string, deny_tools []string) []string {
+	mut args := []string{}
+	for raw_dir in add_dirs {
+		dir := raw_dir.trim_space()
+		if dir.len > 0 && !dir.contains('\0') {
+			args << '--add-dir'
+			args << dir
+		}
+	}
+	if permission_mode == 'plan' {
+		args << ['--allow-tool', 'read', '--deny-tool', 'write', '--deny-tool', 'shell']
+	} else if permission_mode == 'accept-edits' {
+		args << ['--allow-tool', 'write', '--allow-tool', 'read', '--deny-tool', 'write(.env*)',
+			'--deny-tool', 'write(.git/**)']
+	}
+	for raw_allow in allow_tools {
+		if copilot_is_safe_scoped_rule(raw_allow) {
+			args << ['--allow-tool', raw_allow.trim_space()]
+		}
+	}
+	for raw_deny in deny_tools {
+		trimmed := raw_deny.trim_space()
+		if trimmed.len > 0 && trimmed.len <= 256 && !trimmed.contains('\0') {
+			args << ['--deny-tool', trimmed]
+		}
+	}
+	return args
+}
+
+pub fn copilot_cli_args_with_options(binary string, prompt string, permission_mode string,
+	model string, add_dirs []string, allow_tools []string, deny_tools []string) ![]string {
 	if !is_safe_cli_prompt(prompt) {
 		return error('copilot-cli requires a non-empty prompt without NUL bytes')
 	}
@@ -157,6 +205,9 @@ pub fn copilot_cli_args(binary string, prompt string, permission_mode string,
 	args << prompt
 	if permission_mode == 'bypass' {
 		args << '--allow-all-tools'
+	} else if binary != 'gh' {
+		args << copilot_scoped_permission_flags(permission_mode, add_dirs, allow_tools,
+			deny_tools)
 	}
 	if model.len > 0 && model != 'default' {
 		if !is_safe_cli_model_id(model) {

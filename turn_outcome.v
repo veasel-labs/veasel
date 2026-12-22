@@ -503,52 +503,313 @@ fn cli_approval_timeout() time.Duration {
 	return seconds * time.second
 }
 
-// cli_approval_decider builds the per-turn approval callback for an
-// installed-CLI session turn. Without VEASEL_CLI_INTERACTIVE_APPROVALS every
-// request is denied immediately; with it each request becomes a durable
-// pending approval that a client approves or denies. Nothing is auto-approved:
-// expiry and a failed read both mean deny, and every decision is recorded in
-// facts for the turn outcome.
-fn (app &App) cli_approval_decider(session_id string, request_deadline time.Time, facts &TurnFacts, cancel CliCancelFn) CliApprovalDecisionFn {
-	if os.getenv_opt('VEASEL_CLI_INTERACTIVE_APPROVALS') or { '' } != '1' {
-		return fn [facts] (request_id string, tool_name string, input_json string) bool {
-			mut observed := unsafe { facts }
-			observed.note_approval(tool_name, 'denied')
+fn cli_approval_path_is_sensitive(raw_path string) bool {
+	lower := raw_path.replace('\\', '/').trim_space().to_lower()
+	if lower.len == 0 {
+		return false
+	}
+	for seg in lower.split('/') {
+		if seg in ['.git', '.ssh', '.gnupg', '.audit-private'] {
+			return true
+		}
+		if seg == '.env' || seg.starts_with('.env.') {
+			return true
+		}
+		if seg in ['api-token', 'session-secret', 'master.key', 'credentials.json', 'auth.json',
+			'oauth_creds.json', 'secrets.json', 'id_rsa', 'id_ed25519'] {
+			return true
+		}
+	}
+	return false
+}
+
+fn cli_approval_path_within_roots(raw_path string, session_dir string, project_roots []string) bool {
+	trimmed := raw_path.trim_space()
+	if trimmed.len == 0 || trimmed.contains('\0') {
+		return false
+	}
+	if cli_approval_path_is_sensitive(trimmed) {
+		return false
+	}
+	candidate := if os.is_abs_path(trimmed) {
+		trimmed
+	} else if session_dir.trim_space().len > 0 {
+		os.join_path(session_dir, trimmed)
+	} else {
+		return false
+	}
+	resolved := if os.exists(candidate) {
+		os.real_path(candidate)
+	} else {
+		parent := os.dir(candidate)
+		if !os.exists(parent) {
+			return false
+		}
+		os.join_path(os.real_path(parent), os.file_name(candidate))
+	}
+	if cli_approval_path_is_sensitive(resolved) {
+		return false
+	}
+	mut roots := []string{}
+	if session_dir.trim_space().len > 0 && os.exists(session_dir) {
+		roots << os.real_path(session_dir)
+	}
+	for pr in project_roots {
+		if pr.len > 0 && !pr.contains('\0') && pr !in roots {
+			roots << pr
+		}
+	}
+	for root in roots {
+		clean_root := root.trim_right('/')
+		if resolved == clean_root || resolved.starts_with(clean_root + '/') {
+			return true
+		}
+	}
+	return false
+}
+
+fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
+	cmd := raw_cmd.trim_space()
+	if cmd.len == 0 || cmd.len > 2048 || cmd.contains('\0') || cmd.contains('\n')
+		|| cmd.contains('\r') {
+		return false
+	}
+	// Refuse shell chaining, command substitution, and redirections.
+	for bad in [';', '&&', '||', '|', '`', '$(', '>', '<'] {
+		if cmd.contains(bad) {
 			return false
 		}
 	}
+	fields := cmd.fields()
+	if fields.len < 2 {
+		return false
+	}
+	bin := os.file_name(fields[0])
+	if bin != 'gh' {
+		return false
+	}
+	sub := fields[1].to_lower()
+	action := if fields.len >= 3 { fields[2].to_lower() } else { '' }
+	if sub == 'issue' && action in ['list', 'view', 'status', 'comment', 'edit'] {
+		if action == 'edit' {
+			// Only allow label/milestone/title/body triage updates via edit, never closing or transferring.
+			for tok in fields[3..] {
+				low := tok.to_lower()
+				if low in ['--remove-assignee', '--state'] || low.starts_with('--state=') {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if sub == 'pr' && action in ['list', 'view', 'status', 'checks', 'diff'] {
+		return true
+	}
+	if sub == 'repo' && action in ['list', 'view'] {
+		return true
+	}
+	if sub == 'label' && action in ['list'] {
+		return true
+	}
+	return false
+}
+
+fn cli_tool_classify_for_policy(tool_name string, input_json string) (string, string, string) {
+	trimmed := tool_name.trim_space()
+	lower := trimmed.to_lower()
+	decoded := json2.decode[map[string]json2.Any](input_json.trim_space()) or {
+		map[string]json2.Any{}
+	}
+	path_target := assistant_cli_map_string(decoded, ['file_path', 'path', 'target_file',
+		'notebook_path', 'directory'])
+	cmd_target := assistant_cli_map_string(decoded, ['command', 'cmd', 'script'])
+	if lower in ['read', 'view', 'glob', 'grep', 'ls', 'list', 'find', 'search', 'read_file',
+		'list_files', 'list_dir', 'view_file', 'view_file_outline', 'grep_search', 'find_by_name'] {
+		return 'read', 'workspace_read_file', path_target
+	}
+	if lower in ['edit', 'write', 'multiedit', 'notebookedit', 'create', 'patch', 'write_file',
+		'edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_to_file',
+		'apply_patch'] {
+		return 'edit', 'workspace_propose_file_edit', path_target
+	}
+	if lower in ['bash', 'shell', 'run_command', 'exec', 'terminal', 'execute_command',
+		'command_execution'] {
+		return 'shell', 'workspace_propose_shell_command', cmd_target
+	}
+	return 'mcp', trimmed, if path_target.len > 0 { path_target } else { cmd_target }
+}
+
+// cli_approval_decider builds the per-turn approval callback for an
+// installed-CLI session turn.
+fn (app &App) cli_approval_decider(session_id string, request_deadline time.Time, facts &TurnFacts, cancel CliCancelFn) CliApprovalDecisionFn {
+	return app.cli_approval_decider_for_turn(session_id, '', request_deadline, facts, cancel)
+}
+
+fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_mode string, request_deadline time.Time, facts &TurnFacts, cancel CliCancelFn) CliApprovalDecisionFn {
+	mut st := app.store
+	sess := st.get_session(session_id) or { Session{} }
+	eff_perm := if turn_permission_mode.trim_space().len > 0 {
+		turn_permission_mode.trim_space()
+	} else if sess.permission_mode.trim_space().len > 0 {
+		sess.permission_mode.trim_space()
+	} else {
+		'ask'
+	}
+	mut allow_rules := []string{}
+	mut deny_rules := []string{}
+	if perms := sess.permissions {
+		allow_rules = perms.allow_tools.clone()
+		deny_rules = perms.deny_tools.clone()
+	}
+	session_dir := sess.directory
+	project_roots := if session_dir.len > 0 {
+		resolve_authorized_project_roots(app.store, session_dir)
+	} else {
+		[]string{}
+	}
+	interactive := os.getenv_opt('VEASEL_CLI_INTERACTIVE_APPROVALS') or { '' } == '1'
 	timeout_deadline := time.now().add(cli_approval_timeout())
 	wait_deadline := if timeout_deadline < request_deadline {
 		timeout_deadline
 	} else {
 		request_deadline
 	}
-	return fn [app, session_id, wait_deadline, facts, cancel] (request_id string, tool_name string, input_json string) bool {
+	return fn [app, session_id, eff_perm, allow_rules, deny_rules, session_dir, project_roots, interactive, wait_deadline, facts, cancel] (request_id string, tool_name string, input_json string) bool {
 		mut observed := unsafe { facts }
+		// 1. Auto-approve Veasel Assistant MCP bridge tools (respecting plan mode & deny_tools).
+		is_asst_mcp, asst_tool := assistant_cli_resolve_mcp_tool(tool_name, input_json)
+		if is_asst_mcp {
+			if eff_perm == 'plan' && is_veasel_assistant_write_tool(asst_tool) {
+				if facts != unsafe { nil } {
+					observed.note_approval(asst_tool, 'denied')
+				}
+				return false
+			}
+			if rule_deny := evaluate_execution_tool_rules([], deny_rules, asst_tool, '') {
+				if rule_deny == .deny {
+					if facts != unsafe { nil } {
+						observed.note_approval(asst_tool, 'denied')
+					}
+					return false
+				}
+			}
+			if facts != unsafe { nil } {
+				observed.note_approval(asst_tool, 'approved')
+			}
+			return true
+		}
+
+		// 2. Enforce deny_tools and secret-path protections first.
+		tool_class, mapped_tool, target := cli_tool_classify_for_policy(tool_name, input_json)
+		if target.len > 0 && tool_class in ['read', 'edit'] && cli_approval_path_is_sensitive(target) {
+			if facts != unsafe { nil } {
+				observed.note_approval(tool_name, 'denied')
+			}
+			return false
+		}
+		if rule_deny := evaluate_execution_tool_rules([], deny_rules, mapped_tool, target) {
+			if rule_deny == .deny {
+				if facts != unsafe { nil } {
+					observed.note_approval(tool_name, 'denied')
+				}
+				return false
+			}
+		}
+
+		// 3. Enforce plan mode: allow scoped workspace reads, deny edits and shells.
+		if eff_perm == 'plan' {
+			if tool_class == 'read'
+				&& (target.len == 0 || cli_approval_path_within_roots(target, session_dir, project_roots)) {
+				if facts != unsafe { nil } {
+					observed.note_approval(tool_name, 'approved')
+				}
+				return true
+			}
+			if facts != unsafe { nil } {
+				observed.note_approval(tool_name, 'denied')
+			}
+			return false
+		}
+
+		// 4. Honor explicit session/autopilot allow_tools rules (scoped for file tools).
+		if allow_rules.len > 0 {
+			if rule_dec := evaluate_execution_tool_rules(allow_rules, deny_rules, mapped_tool,
+				target)
+			{
+				if rule_dec == PermissionDecision.allow {
+					if tool_class in ['read', 'edit'] && target.len > 0
+						&& !cli_approval_path_within_roots(target, session_dir, project_roots) {
+						if facts != unsafe { nil } {
+							observed.note_approval(tool_name, 'denied')
+						}
+						return false
+					}
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'approved')
+					}
+					return true
+				}
+			}
+		}
+
+		// 5. In accept-edits mode, auto-approve workspace-confined read/edit requests
+		// and safe non-destructive gh triage commands without waiting for a UI click.
+		if eff_perm == 'accept-edits' {
+			if tool_class in ['read', 'edit']
+				&& (target.len == 0 || cli_approval_path_within_roots(target, session_dir, project_roots)) {
+				if facts != unsafe { nil } {
+					observed.note_approval(tool_name, 'approved')
+				}
+				return true
+			}
+			if tool_class == 'shell' && is_safe_accept_edits_gh_triage_command(target) {
+				if facts != unsafe { nil } {
+					observed.note_approval(tool_name, 'approved')
+				}
+				return true
+			}
+		}
+
+		// 6. Ask mode (or un-matched commands): fail closed unless interactive approvals are active.
+		if !interactive {
+			if facts != unsafe { nil } {
+				observed.note_approval(tool_name, 'denied')
+			}
+			return false
+		}
+
 		mut store := app.store
 		approval := store.create_cli_tool_approval(session_id, request_id, tool_name, input_json) or {
-			observed.note_approval(tool_name, 'denied')
+			if facts != unsafe { nil } {
+				observed.note_approval(tool_name, 'denied')
+			}
 			return false
 		}
 		for time.now() < wait_deadline {
-			// A cancelled or expired turn must not keep a person waiting on a
-			// request nothing will act on: expire it and deny in-band.
 			if _ := cli_cancel_reason(cancel) {
 				store.expire_cli_tool_approval(approval.id) or {}
-				observed.note_approval(tool_name, 'expired')
+				if facts != unsafe { nil } {
+					observed.note_approval(tool_name, 'expired')
+				}
 				return false
 			}
 			current := store.get_cli_tool_approval(approval.id) or {
-				observed.note_approval(tool_name, 'denied')
+				if facts != unsafe { nil } {
+					observed.note_approval(tool_name, 'denied')
+				}
 				return false
 			}
 			match current.status {
 				'approved' {
-					observed.note_approval(tool_name, 'approved')
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'approved')
+					}
 					return true
 				}
 				'denied', 'expired' {
-					observed.note_approval(tool_name, 'denied')
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'denied')
+					}
 					return false
 				}
 				else {}
@@ -556,7 +817,9 @@ fn (app &App) cli_approval_decider(session_id string, request_deadline time.Time
 			time.sleep(200 * time.millisecond)
 		}
 		store.expire_cli_tool_approval(approval.id) or {}
-		observed.note_approval(tool_name, 'expired')
+		if facts != unsafe { nil } {
+			observed.note_approval(tool_name, 'expired')
+		}
 		return false
 	}
 }

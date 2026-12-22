@@ -489,3 +489,92 @@ fn test_clean_slate_manifest_preserves_project_metadata_and_links_roundtrip() {
 	reexported_json := json2.encode(store2.export_clean_slate_manifest() or { panic(err) })
 	assert reexported_json == exported_json
 }
+
+fn test_automation_syncs_mode_permission_timezone_and_triggers_execution() {
+	root := clean_slate_test_dir('veasel-auto-exec')
+	defer { os.rmdir_all(root) or {} }
+	repo := os.join_path(root, 'repo')
+	plugins := os.join_path(root, 'plugins')
+	os.mkdir_all(repo) or { panic(err) }
+	os.mkdir_all(plugins) or { panic(err) }
+
+	mut store := open_store_at(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, plugins)
+	defer { app.close() }
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'loop-proj'
+		name:         'Loop Project'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo'
+				path: repo
+			},
+		]
+	}) or { panic(err) }
+	_ = store.upsert_preset(PresetInput{
+		id:                 'loop-reviewer'
+		name:               'Loop Reviewer'
+		harness:            'copilot-cli'
+		preferred_provider: 'copilot-cli'
+		preferred_model:    'claude-sonnet-5.6'
+	}, 'loop-reviewer') or { panic(err) }
+
+	// First save as run_only/ask/UTC, then update via ON CONFLICT to spawn_session/accept-edits/Buenos_Aires.
+	a1 := store.upsert_automation(AutomationInput{
+		id:              'daily-triage'
+		project_id:      'loop-proj'
+		name:            'Daily Triage'
+		schedule:        '0 9 * * *'
+		trigger_kind:    'cron'
+		mode:            'run_only'
+		permission_mode: 'ask'
+		timezone:        'UTC'
+		prompt:          'Triage issues'
+		preset_id:       'loop-reviewer'
+		enabled:         true
+	}, 'daily-triage') or { panic(err) }
+	assert a1.mode == 'run_only'
+
+	a2 := store.upsert_automation(AutomationInput{
+		id:              'daily-triage'
+		project_id:      'loop-proj'
+		name:            'Daily Triage'
+		schedule:        '0 9 * * *'
+		trigger_kind:    'cron'
+		mode:            'spawn_session'
+		permission_mode: 'accept-edits'
+		timezone:        'America/Argentina/Buenos_Aires'
+		prompt:          'Triage issues across repos'
+		preset_id:       'loop-reviewer'
+		enabled:         true
+	}, 'daily-triage') or { panic(err) }
+	assert a2.mode == 'spawn_session'
+	assert a2.permission_mode == 'accept-edits'
+	assert a2.timezone == 'America/Argentina/Buenos_Aires'
+
+	ap := store.get_autopilot('daily-triage') or { panic(err) }
+	assert ap.mode == 'spawn_session'
+	assert ap.permission_mode == 'accept-edits'
+	assert ap.timezone == 'America/Argentina/Buenos_Aires'
+
+	// App-level trigger executes execute_autopilot_trigger and spawns a hydrated session.
+	_, run := app.trigger_automation_run('daily-triage') or { panic(err) }
+	assert run.summary.contains('session=')
+	ap_runs := store.list_autopilot_runs('daily-triage', 10) or { panic(err) }
+	assert ap_runs.len == 1
+	assert ap_runs[0].session_id.len > 0
+	spawned := store.get_session(ap_runs[0].session_id) or { panic(err) }
+	assert spawned.permission_mode == 'accept-edits'
+	assert spawned.harness == 'copilot-cli'
+	assert spawned.preferred_model == 'claude-sonnet-5.6'
+
+	// Manifest export/apply roundtrips mode, permission_mode, and timezone.
+	manifest := store.export_clean_slate_manifest() or { panic(err) }
+	assert manifest.automations.len == 1
+	assert manifest.automations[0].mode == 'spawn_session'
+	assert manifest.automations[0].permission_mode == 'accept-edits'
+	assert manifest.automations[0].timezone == 'America/Argentina/Buenos_Aires'
+}

@@ -95,6 +95,14 @@ fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, ve
 		'${spec.name} is not authenticated; run `cursor-agent login` and confirm `cursor-agent status --format json` reports isAuthenticated: true'
 	} else if spec.auth_status_kind == 'cursor-json' && auth.error.len > 0 {
 		'${spec.name} authentication check failed (${auth.error})'
+	} else if spec.auth_status_kind == 'claude-json' && auth.state.len > 0
+		&& auth.state != 'verified' {
+		'${spec.name} is not authenticated; run `claude auth login` and confirm `claude auth status --json` reports loggedIn: true'
+	} else if spec.auth_status_kind == 'claude-json' && auth.error.len > 0 {
+		'${spec.name} authentication check failed (${auth.error})'
+	} else if spec.auth_status_kind == 'codex-text' && auth.state.len > 0
+		&& auth.state != 'verified' {
+		'${spec.name} is not authenticated; run `codex login`'
 	} else {
 		''
 	}
@@ -258,7 +266,73 @@ fn muse_native_auth_status() (bool, ProviderCliAuthResult) {
 	return true, muse_auth_result_from_probe(raw, true, meta_key_set)
 }
 
+// Inspects only the non-secret claudeAiOauth.expiresAt timestamp in
+// ~/.claude/.credentials.json to detect an expired OAuth session without
+// reading or returning any tokens.
+pub fn claude_credentials_oauth_expired(raw_json string, now_ms i64) bool {
+	trimmed := raw_json.trim_space()
+	if trimmed.len == 0 {
+		return false
+	}
+	root := json2.decode[map[string]json2.Any](trimmed) or { return false }
+	oauth_any := root['claudeAiOauth'] or { return false }
+	if oauth_any !is map[string]json2.Any {
+		return false
+	}
+	oauth := oauth_any as map[string]json2.Any
+	exp_any := oauth['expiresAt'] or { return false }
+	mut exp := match exp_any {
+		i64 { exp_any }
+		int { i64(exp_any) }
+		u64 { i64(exp_any) }
+		f64 { i64(exp_any) }
+		string { exp_any.trim_space().i64() }
+		else { i64(0) }
+	}
+	if exp <= 0 {
+		return false
+	}
+	if exp < 10_000_000_000 {
+		exp *= 1000
+	}
+	return exp <= now_ms
+}
+
+fn claude_credentials_file_oauth_expired() bool {
+	path := os.join_path(os.home_dir(), '.claude', '.credentials.json')
+	if !os.is_file(path) || os.is_link(path) || os.file_size(path) > 512 * 1024 {
+		return false
+	}
+	raw := os.read_file(path) or { return false }
+	return claude_credentials_oauth_expired(raw, time.utc().unix_milli())
+}
+
 fn provider_cli_auth_result(spec ProviderCliSpec, exit_code int, output string) ProviderCliAuthResult {
+	if spec.auth_status_kind == 'claude-json' {
+		// `claude auth status --json` exits 1 when loggedIn is false, so parse
+		// recognized JSON status responses before treating non-zero exit as an error.
+		if response := json2.decode[ClaudeAuthStatusResponse](output) {
+			if logged_in := response.logged_in {
+				if !logged_in {
+					return ProviderCliAuthResult{
+						state: 'signed-out'
+					}
+				}
+				if exit_code == 0 {
+					method := match response.auth_method.trim_space().to_lower() {
+						'claude.ai' { 'claude.ai' }
+						'console' { 'console' }
+						else { '' }
+					}
+					return ProviderCliAuthResult{
+						state:        'verified'
+						method:       method
+						account_mode: provider_cli_verified_account_mode(response.subscription_type)
+					}
+				}
+			}
+		}
+	}
 	if exit_code != 0 {
 		return ProviderCliAuthResult{
 			error: 'status-command-failed'
@@ -463,16 +537,32 @@ fn provider_cli_probe(spec ProviderCliSpec) ProviderCliStatus {
 		auth = muse_auth
 	} else if installed_path.len > 0 && spec.auth_status_args.len > 0 && spec.auth_status_kind.len > 0 {
 		result := run_provider_cli_status_command(installed_path, spec.auth_status_args) or {
-			auth = ProviderCliAuthResult{
-				error: if err.msg().contains('timed out') {
-					'status-command-timeout'
-				} else {
-					'status-command-failed'
+			if spec.id == 'claude-code' && auth_present && claude_credentials_file_oauth_expired() {
+				auth = ProviderCliAuthResult{
+					state: 'signed-out'
+					error: 'oauth-expired'
+				}
+				auth_present = false
+			} else {
+				auth = ProviderCliAuthResult{
+					error: if err.msg().contains('timed out') {
+						'status-command-timeout'
+					} else {
+						'status-command-failed'
+					}
 				}
 			}
 			return provider_cli_status_with_auth(spec, installed_path, version, auth_present, auth)
 		}
 		auth = provider_cli_auth_result(spec, result.code, provider_cli_auth_output(spec, result))
+		if spec.id == 'claude-code' && auth.state == '' && auth_present
+			&& claude_credentials_file_oauth_expired() {
+			auth = ProviderCliAuthResult{
+				state: 'signed-out'
+				error: 'oauth-expired'
+			}
+			auth_present = false
+		}
 	}
 	return provider_cli_status_with_auth(spec, installed_path, version, auth_present, auth)
 }

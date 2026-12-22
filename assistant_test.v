@@ -1601,7 +1601,7 @@ fn test_assistant_manage_person_work_plugins_attention_and_dispatch() {
 	assert plan_denied.contains('plan mode'), plan_denied
 
 	// github_triage refuses private patterns.
-	priv_triage := execute_workspace_control_plane_tool(env.app, '{"tool":"github_triage","arguments":{"repo":"nanlabs/private-repo","issue_number":1,"comment":"test"}}',
+	priv_triage := execute_workspace_control_plane_tool(env.app, '{"tool":"github_triage","arguments":{"repo":"private-org/.audit-private","issue_number":1,"comment":"test"}}',
 		ws_ctrl_sess, ExecutionPolicyTurn{
 			mode: .auto_edit
 		})

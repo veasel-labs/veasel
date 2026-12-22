@@ -881,12 +881,13 @@ fn is_safe_plan_gh_triage_command(raw_cmd string) bool {
 }
 
 struct SafeShellAtom {
-	kind          string // word|sep|pipe|and|or|redir
-	text          string
-	quoted        bool
-	single_quoted bool
-	vars          []string
-	substs        []string
+	kind                  string // word|sep|pipe|and|or|redir
+	text                  string
+	quoted                bool
+	single_quoted         bool
+	vars                  []string
+	substs                []string
+	has_unsafe_var_concat bool
 }
 
 fn is_shell_ident_start(ch u8) bool {
@@ -898,7 +899,8 @@ fn is_shell_ident_char(ch u8) bool {
 }
 
 fn consume_safe_shell_param_expansion(cmd string, dollar_pos int) !(string, int) {
-	// Expects `${ident}` or `${ident%pattern}` / `${ident%%pattern}` / `${ident#pattern}` / `${ident##pattern}`.
+	// Expects `${ident}` or trailing-slash trim `${ident%/}` / `${ident%%/}`.
+	// Rejects arbitrary prefix/suffix pattern slicing that could strip decoy suffixes/prefixes.
 	mut end := dollar_pos + 2
 	if end >= cmd.len || !is_shell_ident_start(cmd[end]) {
 		return error('unsafe parameter expansion')
@@ -914,25 +916,17 @@ fn consume_safe_shell_param_expansion(cmd string, dollar_pos int) !(string, int)
 	if cmd[end] == `}` {
 		return vname, end + 1
 	}
-	if cmd[end] !in [`%`, `#`] {
+	if cmd[end] != `%` {
 		return error('unsafe parameter expansion modifier')
 	}
-	backtick := u8(0x60)
 	end++
-	if end < cmd.len && cmd[end] == cmd[end - 1] {
+	if end < cmd.len && cmd[end] == `%` {
 		end++
 	}
-	for end < cmd.len && cmd[end] != `}` {
-		ch := cmd[end]
-		if ch in [`\0`, `\n`, `\r`, `$`, backtick, `(`, `)`, `;`, `&`, `|`, `>`, `<`] {
-			return error('unsafe character in parameter expansion pattern')
-		}
-		end++
+	if end + 1 >= cmd.len || cmd[end] != `/` || cmd[end + 1] != `}` {
+		return error('unsafe parameter expansion pattern')
 	}
-	if end >= cmd.len || cmd[end] != `}` {
-		return error('unclosed parameter expansion')
-	}
-	return vname, end + 1
+	return vname, end + 2
 }
 
 fn consume_safe_cmd_subst(cmd string, dollar_pos int) !(string, int) {
@@ -1017,6 +1011,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 	mut has_word := false
 	mut quoted := false
 	mut single_quoted := false
+	mut has_unsafe_var_concat := false
+	mut just_ended_var := false
 	mut quote := u8(0)
 	mut i := 0
 	for i < cmd.len {
@@ -1025,6 +1021,12 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			if ch == `'` {
 				quote = 0
 			} else {
+				if just_ended_var {
+					if ch !in [`/`, ` `, `\t`] {
+						has_unsafe_var_concat = true
+					}
+					just_ended_var = false
+				}
 				cur << ch
 			}
 			i++
@@ -1039,6 +1041,12 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			if ch == `\\` && i + 1 < cmd.len {
 				next := cmd[i + 1]
 				if next in [`"`, `\\`, `$`, backtick] {
+					if just_ended_var {
+						if next !in [`/`, ` `, `\t`] {
+							has_unsafe_var_concat = true
+						}
+						just_ended_var = false
+					}
 					cur << next
 					i += 2
 					continue
@@ -1047,7 +1055,14 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					i += 2
 					continue
 				}
+				if just_ended_var {
+					has_unsafe_var_concat = true
+					just_ended_var = false
+				}
 				cur << ch
+				if next !in [`/`, ` `, `\t`] {
+					// Escaped non-separator char cannot precede var cleanly anyway.
+				}
 				cur << next
 				i += 2
 				continue
@@ -1056,6 +1071,11 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				return error('backtick inside double quotes is disallowed')
 			}
 			if ch == `$` {
+				if just_ended_var {
+					has_unsafe_var_concat = true
+				} else if cur.len > 0 && cur[cur.len - 1] !in [`/`, ` `, `\t`] {
+					has_unsafe_var_concat = true
+				}
 				if i + 1 >= cmd.len {
 					return error('dangling $ inside double quotes')
 				}
@@ -1065,6 +1085,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 						vars << vname
 					}
 					cur << cmd[i..next_i].bytes()
+					just_ended_var = true
 					i = next_i
 					continue
 				}
@@ -1072,6 +1093,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					inner, next_i := consume_safe_cmd_subst(cmd, i)!
 					substs << inner
 					cur << cmd[i..next_i].bytes()
+					just_ended_var = true
 					i = next_i
 					continue
 				}
@@ -1087,8 +1109,15 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					vars << vname
 				}
 				cur << cmd[i..end].bytes()
+				just_ended_var = true
 				i = end
 				continue
+			}
+			if just_ended_var {
+				if ch !in [`/`, ` `, `\t`] {
+					has_unsafe_var_concat = true
+				}
+				just_ended_var = false
 			}
 			cur << ch
 			i++
@@ -1098,12 +1127,13 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 		if ch in [` `, `\t`] {
 			if has_word {
 				atoms << SafeShellAtom{
-					kind:          'word'
-					text:          cur.bytestr()
-					quoted:        quoted
-					single_quoted: single_quoted
-					vars:          vars.clone()
-					substs:        substs.clone()
+					kind:                  'word'
+					text:                  cur.bytestr()
+					quoted:                quoted
+					single_quoted:         single_quoted
+					vars:                  vars.clone()
+					substs:                substs.clone()
+					has_unsafe_var_concat: has_unsafe_var_concat
 				}
 				cur.clear()
 				vars.clear()
@@ -1111,6 +1141,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				has_word = false
 				quoted = false
 				single_quoted = false
+				has_unsafe_var_concat = false
+				just_ended_var = false
 			}
 			i++
 			continue
@@ -1118,12 +1150,13 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 		if ch in [`;`, `\n`, `\r`] {
 			if has_word {
 				atoms << SafeShellAtom{
-					kind:          'word'
-					text:          cur.bytestr()
-					quoted:        quoted
-					single_quoted: single_quoted
-					vars:          vars.clone()
-					substs:        substs.clone()
+					kind:                  'word'
+					text:                  cur.bytestr()
+					quoted:                quoted
+					single_quoted:         single_quoted
+					vars:                  vars.clone()
+					substs:                substs.clone()
+					has_unsafe_var_concat: has_unsafe_var_concat
 				}
 				cur.clear()
 				vars.clear()
@@ -1131,6 +1164,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				has_word = false
 				quoted = false
 				single_quoted = false
+				has_unsafe_var_concat = false
+				just_ended_var = false
 			}
 			atoms << SafeShellAtom{
 				kind: 'sep'
@@ -1142,12 +1177,13 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 		if ch == `|` {
 			if has_word {
 				atoms << SafeShellAtom{
-					kind:          'word'
-					text:          cur.bytestr()
-					quoted:        quoted
-					single_quoted: single_quoted
-					vars:          vars.clone()
-					substs:        substs.clone()
+					kind:                  'word'
+					text:                  cur.bytestr()
+					quoted:                quoted
+					single_quoted:         single_quoted
+					vars:                  vars.clone()
+					substs:                substs.clone()
+					has_unsafe_var_concat: has_unsafe_var_concat
 				}
 				cur.clear()
 				vars.clear()
@@ -1155,6 +1191,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				has_word = false
 				quoted = false
 				single_quoted = false
+				has_unsafe_var_concat = false
+				just_ended_var = false
 			}
 			if i + 1 < cmd.len && cmd[i + 1] == `|` {
 				atoms << SafeShellAtom{
@@ -1182,12 +1220,13 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			}
 			if has_word && i + 1 < cmd.len && cmd[i + 1] == `&` {
 				atoms << SafeShellAtom{
-					kind:          'word'
-					text:          cur.bytestr()
-					quoted:        quoted
-					single_quoted: single_quoted
-					vars:          vars.clone()
-					substs:        substs.clone()
+					kind:                  'word'
+					text:                  cur.bytestr()
+					quoted:                quoted
+					single_quoted:         single_quoted
+					vars:                  vars.clone()
+					substs:                substs.clone()
+					has_unsafe_var_concat: has_unsafe_var_concat
 				}
 				cur.clear()
 				vars.clear()
@@ -1195,6 +1234,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				has_word = false
 				quoted = false
 				single_quoted = false
+				has_unsafe_var_concat = false
+				just_ended_var = false
 				atoms << SafeShellAtom{
 					kind: 'and'
 					text: '&&'
@@ -1221,6 +1262,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				has_word = false
 				quoted = false
 				single_quoted = false
+				has_unsafe_var_concat = false
+				just_ended_var = false
 				atoms << SafeShellAtom{
 					kind: 'redir'
 					text: '${prefix}>/dev/null'
@@ -1235,6 +1278,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				has_word = false
 				quoted = false
 				single_quoted = false
+				has_unsafe_var_concat = false
+				just_ended_var = false
 				atoms << SafeShellAtom{
 					kind: 'redir'
 					text: '2>&1'
@@ -1249,6 +1294,8 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				has_word = false
 				quoted = false
 				single_quoted = false
+				has_unsafe_var_concat = false
+				just_ended_var = false
 				atoms << SafeShellAtom{
 					kind: 'redir'
 					text: '1>&2'
@@ -1262,6 +1309,11 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			return error('unsafe shell metacharacter outside quotes')
 		}
 		if ch == `$` {
+			if just_ended_var {
+				has_unsafe_var_concat = true
+			} else if cur.len > 0 && cur[cur.len - 1] !in [`/`, ` `, `\t`] {
+				has_unsafe_var_concat = true
+			}
 			if i + 1 >= cmd.len {
 				return error('dangling $')
 			}
@@ -1272,6 +1324,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				}
 				cur << cmd[i..next_i].bytes()
 				has_word = true
+				just_ended_var = true
 				i = next_i
 				continue
 			}
@@ -1280,6 +1333,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				substs << inner
 				cur << cmd[i..next_i].bytes()
 				has_word = true
+				just_ended_var = true
 				i = next_i
 				continue
 			}
@@ -1296,6 +1350,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			}
 			cur << cmd[i..end].bytes()
 			has_word = true
+			just_ended_var = true
 			i = end
 			continue
 		}
@@ -1318,10 +1373,22 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			if i + 1 >= cmd.len || cmd[i + 1] in [`\n`, `\r`] {
 				return error('invalid trailing backslash')
 			}
+			if just_ended_var {
+				if cmd[i + 1] !in [`/`, ` `, `\t`] {
+					has_unsafe_var_concat = true
+				}
+				just_ended_var = false
+			}
 			cur << cmd[i + 1]
 			has_word = true
 			i += 2
 			continue
+		}
+		if just_ended_var {
+			if ch !in [`/`, ` `, `\t`] {
+				has_unsafe_var_concat = true
+			}
+			just_ended_var = false
 		}
 		cur << ch
 		has_word = true
@@ -1332,12 +1399,13 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 	}
 	if has_word {
 		atoms << SafeShellAtom{
-			kind:          'word'
-			text:          cur.bytestr()
-			quoted:        quoted
-			single_quoted: single_quoted
-			vars:          vars.clone()
-			substs:        substs.clone()
+			kind:                  'word'
+			text:                  cur.bytestr()
+			quoted:                quoted
+			single_quoted:         single_quoted
+			vars:                  vars.clone()
+			substs:                substs.clone()
+			has_unsafe_var_concat: has_unsafe_var_concat
 		}
 	}
 	return atoms
@@ -1356,11 +1424,12 @@ fn is_safe_shell_loop_var_name(name string) bool {
 }
 
 fn is_safe_for_loop_item_word(atom SafeShellAtom, session_dir string, project_roots []string) bool {
-	if atom.vars.len > 0 || atom.substs.len > 0 {
+	if atom.vars.len > 0 || atom.substs.len > 0 || atom.has_unsafe_var_concat {
 		return false
 	}
 	w := atom.text.trim_space()
-	if w.len == 0 || w.contains('\0') || w.starts_with('~') {
+	if w.len == 0 || w.contains('\0') || w.starts_with('~') || w.starts_with('-')
+		|| w.contains('=') {
 		return false
 	}
 	for seg in w.replace('\\', '/').split('/') {
@@ -1492,6 +1561,9 @@ fn is_safe_readonly_git_command(tokens []SafeShellAtom, loop_vars map[string]boo
 	mut idx := 1
 	for idx < tokens.len {
 		tok := tokens[idx].text
+		if tokens[idx].vars.len > 0 && tok != '-C' {
+			return false
+		}
 		if tok == '--no-pager' || tok == '--literal-pathspecs' {
 			idx++
 			continue
@@ -1508,6 +1580,9 @@ fn is_safe_readonly_git_command(tokens []SafeShellAtom, loop_vars map[string]boo
 			continue
 		}
 		if tok.starts_with('-C') && tok.len > 2 {
+			if tokens[idx].vars.len > 0 {
+				return false
+			}
 			dir_atom := SafeShellAtom{
 				kind: 'word'
 				text: tok[2..]
@@ -1525,12 +1600,18 @@ fn is_safe_readonly_git_command(tokens []SafeShellAtom, loop_vars map[string]boo
 		}
 		break
 	}
-	if idx >= tokens.len {
+	if idx >= tokens.len || tokens[idx].vars.len > 0 {
 		return false
 	}
 	sub := tokens[idx].text.to_lower()
 	rest := tokens[idx + 1..]
 	for arg in rest {
+		if arg.vars.len > 0 && arg.text.starts_with('-') {
+			return false
+		}
+		if cli_approval_path_is_sensitive(arg.text) {
+			return false
+		}
 		low := arg.text.to_lower()
 		if low in ['--ext-diff', '--textconv', '--exec'] || low.starts_with('--output=')
 			|| low.starts_with('--upload-pack=') || low.starts_with('--receive-pack=') {
@@ -1582,11 +1663,15 @@ fn is_safe_readonly_git_command(tokens []SafeShellAtom, loop_vars map[string]boo
 			if rest.len == 0 {
 				return true
 			}
+			if rest[0].vars.len > 0 {
+				return false
+			}
 			first := rest[0].text.to_lower()
 			return first in ['-v', '--verbose', 'show', 'get-url']
 		}
 		'config' {
-			if rest.len == 2 && rest[0].text in ['--get', '--get-all'] {
+			if rest.len == 2 && rest[0].vars.len == 0 && rest[1].vars.len == 0
+				&& rest[0].text in ['--get', '--get-all'] {
 				key := rest[1].text.to_lower()
 				return key.starts_with('remote.') && key.ends_with('.url')
 			}
@@ -1636,7 +1721,70 @@ fn replace_safe_shell_loop_vars(raw string, loop_vars map[string]bool) ?string {
 	return out.bytestr()
 }
 
+fn is_safe_gh_api_var_endpoint(raw string) bool {
+	ep := raw.trim_space().trim_left('/')
+	if ep.len == 0 {
+		return false
+	}
+	segs := ep.split('/')
+	if segs.len < 2 || segs[0].contains('$') {
+		return false
+	}
+	prefix := segs[0].to_lower()
+	match prefix {
+		'repos' {
+			return segs.len >= 3 && segs[1].len > 0 && !segs[1].contains('$') && segs[2].len > 0
+		}
+		'orgs', 'users' {
+			return segs[1].len > 0 && (segs.len == 2 || !segs[1].contains('$'))
+		}
+		else {
+			return false
+		}
+	}
+}
+
 fn is_safe_shell_gh_clause(tokens []SafeShellAtom, loop_vars map[string]bool, allow_gh_mutations bool) bool {
+	if tokens.len < 2 || tokens[1].vars.len > 0 {
+		return false
+	}
+	sub := tokens[1].text.to_lower()
+	if sub != 'api' && tokens.len >= 3 && tokens[2].vars.len > 0 {
+		return false
+	}
+	mut expect_flag_val := false
+	mut expect_repo_val := false
+	for idx := 2; idx < tokens.len; idx++ {
+		tok := tokens[idx]
+		if expect_flag_val {
+			if tok.vars.len > 0 {
+				return false
+			}
+			expect_flag_val = false
+			continue
+		}
+		if expect_repo_val {
+			expect_repo_val = false
+			continue
+		}
+		low := tok.text.to_lower()
+		if tok.text.starts_with('-') {
+			if tok.vars.len > 0 {
+				return false
+			}
+			if low in ['-r', '--repo'] {
+				expect_repo_val = true
+			} else if low in ['-q', '--jq', '-t', '--template', '-h', '--header', '--cache',
+				'--hostname', '-x', '--method', '--state', '--limit', '-l', '--label', '--assignee',
+				'--author', '--search', '-s', '--body', '-b', '--title'] {
+				expect_flag_val = true
+			}
+			continue
+		}
+		if sub == 'api' && tok.vars.len > 0 && !is_safe_gh_api_var_endpoint(tok.text) {
+			return false
+		}
+	}
 	mut parts := []string{cap: tokens.len}
 	for tok in tokens {
 		mut text := tok.text
@@ -1664,6 +1812,9 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 		return true
 	}
 	for tok in tokens {
+		if tok.has_unsafe_var_concat {
+			return false
+		}
 		for v in tok.vars {
 			if v !in loop_vars {
 				return false
@@ -1765,7 +1916,7 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 		'[', 'test' {
 			mut end := tokens.len
 			if bin == '[' {
-				if tokens.len < 2 || tokens[tokens.len - 1].text != ']' {
+				if tokens.len < 2 || tokens[tokens.len - 1].text != ']' || tokens[tokens.len - 1].vars.len > 0 {
 					return false
 				}
 				end = tokens.len - 1
@@ -1774,7 +1925,13 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 				tok := tokens[idx]
 				if tok.text in ['-d', '-f', '-e', '-r', '-s', '-L', '-z', '-n', '!', '=', '!=',
 					'-eq', '-ne', '-lt', '-le', '-gt', '-ge'] {
+					if tok.vars.len > 0 {
+						return false
+					}
 					continue
+				}
+				if tok.vars.len > 0 && tok.text.starts_with('-') {
+					return false
 				}
 				prev := if idx > 1 { tokens[idx - 1].text } else { '' }
 				allow_git_probe := prev in ['-d', '-e', '-L']
@@ -1802,7 +1959,7 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 		'wc', 'tr', 'sort', 'uniq', 'cut' {
 			for tok in tokens[1..] {
 				if tok.text.starts_with('-') && tok.text != '-' {
-					if tok.text.to_lower().starts_with('--files0-from') {
+					if tok.vars.len > 0 || tok.text.to_lower().starts_with('--files0-from') {
 						return false
 					}
 					continue
@@ -1826,10 +1983,16 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 			mut skip_next := false
 			for tok in tokens[1..] {
 				if skip_next {
+					if tok.vars.len > 0 {
+						return false
+					}
 					skip_next = false
 					continue
 				}
 				if tok.text.starts_with('-') && tok.text != '-' {
+					if tok.vars.len > 0 {
+						return false
+					}
 					low := tok.text.to_lower()
 					if bin == 'tail' && (low == '-f' || low == '--follow') {
 						return false
@@ -1855,14 +2018,28 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 					return false
 				}
 				if !in_predicates && (tok.text.starts_with('-') || tok.text in ['!', '(']) {
-					in_predicates = true
-					continue
-				}
-				if !in_predicates {
-					if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
-						false, false) {
+					if tok.vars.len > 0 {
 						return false
 					}
+					in_predicates = true
+				}
+				if in_predicates {
+					if tok.vars.len > 0 {
+						return false
+					}
+					if tok.text.starts_with('-') && low !in ['-maxdepth', '-mindepth', '-name',
+						'-iname', '-path', '-ipath', '-type', '-size', '-empty', '-readable',
+						'-writable', '-executable', '-newer', '-mtime', '-mmin', '-ctime', '-atime',
+						'-links', '-samefile', '-l', '-h', '-p', '-xdev', '-mount', '-not', '-and',
+						'-or', '-a', '-o', '-print', '-print0', '-ls', '-prune', '-true', '-false',
+						'-quit', '-regex', '-iregex', '-regextype', '-follow'] {
+						return false
+					}
+					continue
+				}
+				if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+					false, false) {
+					return false
 				}
 			}
 			return true
@@ -1873,11 +2050,17 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 			mut skip_next := false
 			for tok in tokens[1..] {
 				if skip_next {
+					if tok.vars.len > 0 {
+						return false
+					}
 					skip_next = false
 					continue
 				}
 				low := tok.text.to_lower()
 				if tok.text.starts_with('-') && tok.text != '-' {
+					if tok.vars.len > 0 {
+						return false
+					}
 					if low in ['-f', '--file', '--pre', '--pre-glob', '--exclude-from', '--ignore-file'] || low.starts_with('--file=')
 						|| low.starts_with('--pre=') || low.starts_with('--exclude-from=') {
 						return false
@@ -1908,11 +2091,17 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 			mut skip_next := false
 			for tok in tokens[1..] {
 				if skip_next {
+					if tok.vars.len > 0 {
+						return false
+					}
 					skip_next = false
 					continue
 				}
 				low := tok.text.to_lower()
 				if tok.text.starts_with('-') && tok.text != '-' {
+					if tok.vars.len > 0 {
+						return false
+					}
 					if low in ['-f', '--from-file', '--rawfile', '--slurpfile', '-L']
 						|| low.starts_with('--from-file=') || low.starts_with('--rawfile=')
 						|| low.starts_with('--slurpfile=') {
@@ -1924,6 +2113,9 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 					continue
 				}
 				if !seen_filter {
+					if tok.vars.len > 0 {
+						return false
+					}
 					seen_filter = true
 					continue
 				}
@@ -1942,6 +2134,9 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 				tok := tokens[idx]
 				low := tok.text.to_lower()
 				if tok.text.starts_with('-') && tok.text != '-' {
+					if tok.vars.len > 0 {
+						return false
+					}
 					if low in ['-i', '--in-place', '-f', '--file']
 						|| low.starts_with('--in-place=') || low.starts_with('--file=') {
 						return false
@@ -1952,7 +2147,8 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 						continue
 					}
 					if low == '-e' {
-						if idx + 1 >= tokens.len || !is_safe_readonly_sed_script(tokens[idx + 1].text) {
+						if idx + 1 >= tokens.len || tokens[idx + 1].vars.len > 0
+							|| !is_safe_readonly_sed_script(tokens[idx + 1].text) {
 							return false
 						}
 						seen_script = true
@@ -1962,7 +2158,7 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 					return false
 				}
 				if !seen_script {
-					if !is_safe_readonly_sed_script(tok.text) {
+					if tok.vars.len > 0 || !is_safe_readonly_sed_script(tok.text) {
 						return false
 					}
 					seen_script = true
@@ -1982,11 +2178,17 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 			mut skip_next := false
 			for tok in tokens[1..] {
 				if skip_next {
+					if tok.vars.len > 0 {
+						return false
+					}
 					skip_next = false
 					continue
 				}
 				low := tok.text.to_lower()
 				if tok.text.starts_with('-') && tok.text != '-' {
+					if tok.vars.len > 0 {
+						return false
+					}
 					if low in ['-f', '--file', '-i', '--include', '-e', '--source'] {
 						return false
 					}
@@ -1996,7 +2198,7 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 					continue
 				}
 				if !seen_program {
-					if !is_safe_readonly_awk_program(tok.text) {
+					if tok.vars.len > 0 || !is_safe_readonly_awk_program(tok.text) {
 						return false
 					}
 					seen_program = true
@@ -2083,6 +2285,11 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 	if depth > 4 {
 		return false
 	}
+	mut effective_cwd := session_dir
+	mut all_roots := project_roots.clone()
+	if session_dir.trim_space().len > 0 && session_dir !in all_roots {
+		all_roots << session_dir
+	}
 	mut gh_only_mode := initial_gh_only
 	mut i := 0
 	for i < atoms.len {
@@ -2101,7 +2308,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			if copilot_tmp_only {
 				return false
 			}
-			fi_idx := validate_safe_if_clause(atoms, i, loop_vars, session_dir, project_roots,
+			fi_idx := validate_safe_if_clause(atoms, i, loop_vars, effective_cwd, all_roots,
 				allow_gh_mutations, in_loop, depth, gh_only_mode) or { return false }
 			i = fi_idx + 1
 			if i < atoms.len && atoms[i].kind !in ['sep', 'pipe', 'and', 'or'] {
@@ -2131,7 +2338,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			mut k := i + 3
 			mut item_count := 0
 			for k < atoms.len && atoms[k].kind == 'word' {
-				if !is_safe_for_loop_item_word(atoms[k], session_dir, project_roots) {
+				if !is_safe_for_loop_item_word(atoms[k], effective_cwd, all_roots) {
 					return false
 				}
 				item_count++
@@ -2171,8 +2378,8 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			}
 			mut inner_vars := loop_vars.clone()
 			inner_vars[var_atom.text] = true
-			if !validate_safe_shell_atoms(atoms[body_start..done_idx], inner_vars, session_dir,
-				project_roots, allow_gh_mutations, false, true, depth + 1, gh_only_mode) {
+			if !validate_safe_shell_atoms(atoms[body_start..done_idx], inner_vars, effective_cwd,
+				all_roots, allow_gh_mutations, false, true, depth + 1, gh_only_mode) {
 				return false
 			}
 			i = done_idx + 1
@@ -2201,13 +2408,37 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 				|| atoms[end].kind !in ['sep', 'and'] {
 				return false
 			}
-			target_dir := clause[1].text.trim_right('/')
+			raw_target := clause[1].text.trim_space()
+			if raw_target.len == 0 || raw_target.starts_with('~') {
+				return false
+			}
+			for seg in raw_target.replace('\\', '/').split('/') {
+				if seg == '..' {
+					return false
+				}
+			}
+			target_dir := raw_target.trim_right('/')
 			tmp_dir := os.temp_dir().trim_right('/')
 			if target_dir == '/tmp' || (tmp_dir.len > 0 && target_dir == tmp_dir) {
 				gh_only_mode = true
-			} else if !cli_approval_path_within_roots(clause[1].text, session_dir,
-				project_roots) {
-				return false
+			} else {
+				target_abs := if os.is_abs_path(raw_target) {
+					raw_target
+				} else if effective_cwd.trim_space().len > 0 {
+					os.join_path(effective_cwd, raw_target)
+				} else {
+					return false
+				}
+				if !cli_approval_path_within_roots(target_abs, effective_cwd, all_roots) {
+					return false
+				}
+				resolved_target := cli_approval_resolve_candidate_path(target_abs) or {
+					return false
+				}
+				if os.exists(resolved_target) && !os.is_dir(resolved_target) {
+					return false
+				}
+				effective_cwd = resolved_target
 			}
 			i = end + 1
 			if i >= atoms.len {
@@ -2215,7 +2446,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			}
 			continue
 		}
-		if !is_safe_shell_simple_command(clause, loop_vars, session_dir, project_roots,
+		if !is_safe_shell_simple_command(clause, loop_vars, effective_cwd, all_roots,
 			allow_gh_mutations, copilot_tmp_only, in_loop, depth, gh_only_mode) {
 			return false
 		}

@@ -633,4 +633,23 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert !decide('81', 'Bash', '{"command":"cd /tmp; cat foo"}')
 	assert !decide('82', 'Bash', '{"command":"gh api user/keys"}')
 	assert !decide('83', 'Bash', '{"command":"gh api user/emails"}')
+
+	// Hardening: reject for-loop flag/endpoint/predicate injection & split-path concatenation bypasses
+	assert !decide('84', 'Bash', '{"command":"for x in --method=POST -Fbody=pwn; do gh api \\"\$x\\" repos/owner/repo/issues/1/comments; done"}')
+	assert !decide('85', 'Bash', '{"command":"for x in user/keys; do gh api \\"\$x\\"; done"}')
+	assert !decide('86', 'Bash', '{"command":"for x in --upload-pack=id; do git ls-remote \\"\$x\\" .; done"}')
+	assert !decide('87', 'Bash', '{"command":"for x in -exec; do find . \\"\$x\\" sh -c id \\\\; ; done"}')
+	assert !decide('88', 'Bash', '{"command":"for r in .en; do cat \\"\${r}v\\"; done"}')
+	assert !decide('89', 'Bash', '{"command":"for r in env; do cat \\".\$r\\"; done"}')
+	assert !decide('90', 'Bash', '{"command":"for r in foo.env; do cat \\"\${r#foo}\\"; done"}')
+	assert !decide('91', 'Bash', '{"command":"for x in foo; do find . -name \\"\$x\\"; done"}')
+
+	// cd <project_root> updates effective cwd for relative path checks (allows valid repo file, denies escaping symlink)
+	os.write_file(os.join_path(repo, 'local.txt'), 'ok\n') or { panic(err) }
+	os.write_file(os.join_path(outside, 'secret.txt'), 'nope\n') or { panic(err) }
+	os.symlink(os.join_path(outside, 'secret.txt'), os.join_path(repo, 'escape_link')) or {
+		panic(err)
+	}
+	assert decide('92', 'Bash', '{"command":' + json2.encode('cd ${repo} && cat local.txt') + '}')
+	assert !decide('93', 'Bash', '{"command":' + json2.encode('cd ${repo} && cat escape_link') + '}')
 }

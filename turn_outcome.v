@@ -523,6 +523,34 @@ fn cli_approval_path_is_sensitive(raw_path string) bool {
 	return false
 }
 
+fn cli_approval_resolve_candidate_path(candidate string) !string {
+	if os.exists(candidate) {
+		return os.real_path(candidate)
+	}
+	mut tail := []string{}
+	mut probe := candidate
+	for {
+		name := os.file_name(probe)
+		parent := os.dir(probe)
+		if name.len == 0 || name == '.' || parent == probe {
+			return error('unable to resolve path ancestor')
+		}
+		if name == '..' {
+			return error('unsafe parent segment in non-existent path')
+		}
+		tail << name
+		if os.exists(parent) {
+			mut resolved := os.real_path(parent)
+			for i := tail.len - 1; i >= 0; i-- {
+				resolved = os.join_path(resolved, tail[i])
+			}
+			return resolved
+		}
+		probe = parent
+	}
+	return error('unable to resolve path')
+}
+
 fn cli_approval_path_within_roots(raw_path string, session_dir string, project_roots []string) bool {
 	trimmed := raw_path.trim_space()
 	if trimmed.len == 0 || trimmed.contains('\0') {
@@ -538,15 +566,7 @@ fn cli_approval_path_within_roots(raw_path string, session_dir string, project_r
 	} else {
 		return false
 	}
-	resolved := if os.exists(candidate) {
-		os.real_path(candidate)
-	} else {
-		parent := os.dir(candidate)
-		if !os.exists(parent) {
-			return false
-		}
-		os.join_path(os.real_path(parent), os.file_name(candidate))
-	}
+	resolved := cli_approval_resolve_candidate_path(candidate) or { return false }
 	if cli_approval_path_is_sensitive(resolved) {
 		return false
 	}
@@ -568,19 +588,159 @@ fn cli_approval_path_within_roots(raw_path string, session_dir string, project_r
 	return false
 }
 
-fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
+fn parse_safe_single_gh_argv(raw_cmd string) ![]string {
 	cmd := raw_cmd.trim_space()
-	if cmd.len == 0 || cmd.len > 2048 || cmd.contains('\0') || cmd.contains('\n')
-		|| cmd.contains('\r') {
+	if cmd.len == 0 || cmd.len > 8192 || cmd.contains('\0') {
+		return error('empty or oversized gh command')
+	}
+	mut tokens := []string{}
+	mut current := []u8{}
+	mut has_token := false
+	mut quote := u8(0) // 0=none, `'`=single, `"`=double
+	backtick := u8(0x60)
+	mut i := 0
+	for i < cmd.len {
+		ch := cmd[i]
+		if quote == `'` {
+			if ch == `'` {
+				quote = 0
+			} else {
+				current << ch
+			}
+			i++
+			continue
+		}
+		if quote == `"` {
+			if ch == `"` {
+				quote = 0
+				i++
+				continue
+			}
+			if ch == `\\` && i + 1 < cmd.len {
+				next := cmd[i + 1]
+				if next in [`"`, `\\`, `$`, backtick] {
+					current << next
+					i += 2
+					continue
+				}
+				if next in [`\n`, `\r`] {
+					i += 2
+					continue
+				}
+				current << ch
+				current << next
+				i += 2
+				continue
+			}
+			// Reject unescaped expansion/command substitution inside double quotes.
+			if ch == `$` || ch == backtick {
+				return error('unsafe expansion inside double quotes')
+			}
+			current << ch
+			i++
+			continue
+		}
+		// Unquoted mode.
+		if ch in [` `, `\t`] {
+			if has_token {
+				tokens << current.bytestr()
+				current.clear()
+				has_token = false
+			}
+			i++
+			continue
+		}
+		if ch in [`\n`, `\r`, `;`, `&`, `|`, backtick, `$`, `>`, `<`, `(`, `)`, `{`, `}`] {
+			return error('unsafe shell metacharacter outside quotes')
+		}
+		if ch == `'` || ch == `"` {
+			quote = ch
+			has_token = true
+			i++
+			continue
+		}
+		if ch == `\\` {
+			if i + 1 >= cmd.len || cmd[i + 1] in [`\n`, `\r`] {
+				return error('invalid trailing backslash')
+			}
+			current << cmd[i + 1]
+			has_token = true
+			i += 2
+			continue
+		}
+		current << ch
+		has_token = true
+		i++
+	}
+	if quote != 0 {
+		return error('unclosed quote in command')
+	}
+	if has_token {
+		tokens << current.bytestr()
+	}
+	return tokens
+}
+
+fn is_safe_accept_edits_gh_api_get(args []string) bool {
+	if args.len == 0 {
 		return false
 	}
-	// Refuse shell chaining, command substitution, and redirections.
-	for bad in [';', '&&', '||', '|', '`', '$(', '>', '<'] {
-		if cmd.contains(bad) {
+	mut has_endpoint := false
+	mut skip_next := false
+	for idx, tok in args {
+		if skip_next {
+			skip_next = false
+			continue
+		}
+		low := tok.to_lower()
+		// Reject mutation fields, raw stdin/body files, and non-GET HTTP methods.
+		if low in ['-f', '--field', '--raw-field', '--input'] || low.starts_with('-f=')
+			|| low.starts_with('--field=') || low.starts_with('--raw-field=')
+			|| low.starts_with('--input=') || low.starts_with('-f') && low.len > 2 {
 			return false
 		}
+		if low == '-x' || low == '--method' {
+			if idx + 1 >= args.len || args[idx + 1].to_lower() != 'get' {
+				return false
+			}
+			skip_next = true
+			continue
+		}
+		if low.starts_with('-x') && low.len > 2 {
+			if low[2..] != 'get' {
+				return false
+			}
+			continue
+		}
+		if low.starts_with('--method=') {
+			if low['--method='.len..] != 'get' {
+				return false
+			}
+			continue
+		}
+		if low in ['-q', '--jq', '-t', '--template', '-h', '--header', '--cache', '--hostname'] {
+			if idx + 1 >= args.len {
+				return false
+			}
+			skip_next = true
+			continue
+		}
+		if low.starts_with('-') {
+			if low in ['--paginate', '--slurp', '-i', '--include', '--silent', '-s', '--verbose']
+				|| low.starts_with('--jq=') || low.starts_with('--template=')
+				|| low.starts_with('--header=') || low.starts_with('--cache=')
+				|| low.starts_with('--hostname=') {
+				continue
+			}
+			return false
+		}
+		has_endpoint = true
 	}
-	fields := cmd.fields()
+	return has_endpoint
+}
+
+fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
+	fields := parse_safe_single_gh_argv(raw_cmd) or { return false }
 	if fields.len < 2 {
 		return false
 	}
@@ -591,6 +751,15 @@ fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
 	sub := fields[1].to_lower()
 	action := if fields.len >= 3 { fields[2].to_lower() } else { '' }
 	if sub == 'issue' && action in ['list', 'view', 'status', 'comment', 'edit'] {
+		if action in ['comment', 'edit'] {
+			for tok in fields[3..] {
+				low := tok.to_lower()
+				if low in ['--body-file', '-f', '--editor', '-e', '--web', '-w']
+					|| low.starts_with('--body-file=') {
+					return false
+				}
+			}
+		}
 		if action == 'edit' {
 			// Only allow label/milestone/title/body triage updates via edit, never closing or transferring.
 			for tok in fields[3..] {
@@ -611,7 +780,100 @@ fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
 	if sub == 'label' && action in ['list'] {
 		return true
 	}
+	if sub == 'api' {
+		return is_safe_accept_edits_gh_api_get(fields[2..])
+	}
 	return false
+}
+
+fn cli_approval_append_unique_path(mut out []string, raw string) {
+	trimmed := raw.trim_space()
+	if trimmed.len > 0 && trimmed !in out {
+		out << trimmed
+	}
+}
+
+fn cli_approval_extract_paths_from_map(decoded map[string]json2.Any) []string {
+	mut paths := []string{}
+	for key in ['file_path', 'path', 'target_file', 'notebook_path', 'directory'] {
+		if val := decoded[key] {
+			if val is string {
+				cli_approval_append_unique_path(mut paths, val as string)
+			}
+		}
+	}
+	for arr_key in ['paths', 'directories', 'files'] {
+		if arr := decoded[arr_key] {
+			if arr is []json2.Any {
+				for item in arr {
+					if item is string {
+						cli_approval_append_unique_path(mut paths, item as string)
+					}
+				}
+			}
+		}
+	}
+	if locs := decoded['_acp_locations'] {
+		if locs is []json2.Any {
+			for loc in locs {
+				if loc is map[string]json2.Any {
+					if p := loc['path'] {
+						if p is string {
+							cli_approval_append_unique_path(mut paths, p as string)
+						}
+					}
+				} else if loc is string {
+					cli_approval_append_unique_path(mut paths, loc as string)
+				}
+			}
+		}
+	}
+	return paths
+}
+
+fn cli_approval_extract_commands(input_json string) []string {
+	trimmed := input_json.trim_space()
+	if trimmed.len == 0 {
+		return []string{}
+	}
+	decoded := json2.decode[map[string]json2.Any](trimmed) or { return []string{} }
+	mut cmds := []string{}
+	if single := decoded['command'] {
+		if single is string {
+			t := (single as string).trim_space()
+			if t.len > 0 {
+				cmds << t
+			}
+		}
+	}
+	if multi := decoded['commands'] {
+		if multi is []json2.Any {
+			for item in multi {
+				if item is string {
+					t := (item as string).trim_space()
+					if t.len > 0 && t !in cmds {
+						cmds << t
+					}
+				}
+			}
+		}
+	}
+	if cmds.len == 0 {
+		fallback := assistant_cli_map_string(decoded, ['cmd', 'script'])
+		if fallback.len > 0 {
+			cmds << fallback
+		}
+	}
+	return cmds
+}
+
+fn is_acp_path_trust_request(tool_name string, decoded map[string]json2.Any) bool {
+	low_name := tool_name.trim_space().to_lower()
+	low_title := assistant_cli_map_string(decoded, ['_acp_title', 'title']).to_lower()
+	return low_name == 'access paths outside trusted directories'
+		|| low_name.contains('outside trusted directories')
+		|| low_title == 'access paths outside trusted directories'
+		|| low_title.contains('outside trusted directories')
 }
 
 fn cli_tool_classify_for_policy(tool_name string, input_json string) (string, string, string) {
@@ -620,9 +882,10 @@ fn cli_tool_classify_for_policy(tool_name string, input_json string) (string, st
 	decoded := json2.decode[map[string]json2.Any](input_json.trim_space()) or {
 		map[string]json2.Any{}
 	}
-	path_target := assistant_cli_map_string(decoded, ['file_path', 'path', 'target_file',
-		'notebook_path', 'directory'])
+	all_paths := cli_approval_extract_paths_from_map(decoded)
+	path_target := if all_paths.len > 0 { all_paths[0] } else { '' }
 	cmd_target := assistant_cli_map_string(decoded, ['command', 'cmd', 'script'])
+	acp_kind := assistant_cli_map_string(decoded, ['_acp_kind', 'kind']).to_lower()
 	if lower in ['read', 'view', 'glob', 'grep', 'ls', 'list', 'find', 'search', 'read_file',
 		'list_files', 'list_dir', 'view_file', 'view_file_outline', 'grep_search', 'find_by_name'] {
 		return 'read', 'workspace_read_file', path_target
@@ -635,6 +898,19 @@ fn cli_tool_classify_for_policy(tool_name string, input_json string) (string, st
 	if lower in ['bash', 'shell', 'run_command', 'exec', 'terminal', 'execute_command',
 		'command_execution'] {
 		return 'shell', 'workspace_propose_shell_command', cmd_target
+	}
+	if acp_kind in ['read', 'search', 'list'] {
+		return 'read', 'workspace_read_file', path_target
+	}
+	if acp_kind in ['edit', 'write', 'create', 'delete', 'move'] {
+		return 'edit', 'workspace_propose_file_edit', path_target
+	}
+	if acp_kind in ['execute', 'bash', 'shell', 'command'] {
+		return 'shell', 'workspace_propose_shell_command', cmd_target
+	}
+	if is_acp_path_trust_request(trimmed, decoded) {
+		// Without an explicit read kind, treat directory/path-trust requests as edit-level scope.
+		return 'edit', 'workspace_propose_file_edit', path_target
 	}
 	return 'mcp', trimmed, if path_target.len > 0 { path_target } else { cmd_target }
 }
@@ -700,12 +976,36 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 		}
 
 		// 2. Enforce deny_tools and secret-path protections first.
+		decoded_map := json2.decode[map[string]json2.Any](input_json.trim_space()) or {
+			map[string]json2.Any{}
+		}
+		path_trust := is_acp_path_trust_request(tool_name, decoded_map)
 		tool_class, mapped_tool, target := cli_tool_classify_for_policy(tool_name, input_json)
-		if target.len > 0 && tool_class in ['read', 'edit'] && cli_approval_path_is_sensitive(target) {
-			if facts != unsafe { nil } {
-				observed.note_approval(tool_name, 'denied')
+		all_paths := if tool_class in ['read', 'edit'] {
+			cli_approval_extract_paths_from_map(decoded_map)
+		} else {
+			[]string{}
+		}
+		all_cmds := if tool_class == 'shell' {
+			cli_approval_extract_commands(input_json)
+		} else {
+			[]string{}
+		}
+		if tool_class in ['read', 'edit'] {
+			if target.len > 0 && cli_approval_path_is_sensitive(target) {
+				if facts != unsafe { nil } {
+					observed.note_approval(tool_name, 'denied')
+				}
+				return false
 			}
-			return false
+			for p in all_paths {
+				if cli_approval_path_is_sensitive(p) {
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'denied')
+					}
+					return false
+				}
+			}
 		}
 		if rule_deny := evaluate_execution_tool_rules([], deny_rules, mapped_tool, target) {
 			if rule_deny == .deny {
@@ -715,11 +1015,44 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 				return false
 			}
 		}
+		for p in all_paths {
+			if rule_deny := evaluate_execution_tool_rules([], deny_rules, mapped_tool, p) {
+				if rule_deny == .deny {
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'denied')
+					}
+					return false
+				}
+			}
+		}
+		for c in all_cmds {
+			if rule_deny := evaluate_execution_tool_rules([], deny_rules, mapped_tool, c) {
+				if rule_deny == .deny {
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'denied')
+					}
+					return false
+				}
+			}
+		}
 
 		// 3. Enforce plan mode: allow scoped workspace reads, deny edits and shells.
 		if eff_perm == 'plan' {
-			if tool_class == 'read'
-				&& (target.len == 0 || cli_approval_path_within_roots(target, session_dir, project_roots)) {
+			if tool_class == 'read' {
+				if path_trust && all_paths.len == 0 {
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'denied')
+					}
+					return false
+				}
+				for p in all_paths {
+					if !cli_approval_path_within_roots(p, session_dir, project_roots) {
+						if facts != unsafe { nil } {
+							observed.note_approval(tool_name, 'denied')
+						}
+						return false
+					}
+				}
 				if facts != unsafe { nil } {
 					observed.note_approval(tool_name, 'approved')
 				}
@@ -737,12 +1070,33 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 				target)
 			{
 				if rule_dec == PermissionDecision.allow {
-					if tool_class in ['read', 'edit'] && target.len > 0
-						&& !cli_approval_path_within_roots(target, session_dir, project_roots) {
-						if facts != unsafe { nil } {
-							observed.note_approval(tool_name, 'denied')
+					if tool_class in ['read', 'edit'] {
+						if path_trust && all_paths.len == 0 {
+							if facts != unsafe { nil } {
+								observed.note_approval(tool_name, 'denied')
+							}
+							return false
 						}
-						return false
+						for p in all_paths {
+							if !cli_approval_path_within_roots(p, session_dir, project_roots) {
+								if facts != unsafe { nil } {
+									observed.note_approval(tool_name, 'denied')
+								}
+								return false
+							}
+						}
+					}
+					if tool_class == 'shell' {
+						for c in all_cmds {
+							c_dec := evaluate_execution_tool_rules(allow_rules, deny_rules,
+								mapped_tool, c) or { PermissionDecision.ask }
+							if c_dec != PermissionDecision.allow {
+								if facts != unsafe { nil } {
+									observed.note_approval(tool_name, 'denied')
+								}
+								return false
+							}
+						}
 					}
 					if facts != unsafe { nil } {
 						observed.note_approval(tool_name, 'approved')
@@ -755,18 +1109,40 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 		// 5. In accept-edits mode, auto-approve workspace-confined read/edit requests
 		// and safe non-destructive gh triage commands without waiting for a UI click.
 		if eff_perm == 'accept-edits' {
-			if tool_class in ['read', 'edit']
-				&& (target.len == 0 || cli_approval_path_within_roots(target, session_dir, project_roots)) {
+			if tool_class in ['read', 'edit'] {
+				if path_trust && all_paths.len == 0 {
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'denied')
+					}
+					return false
+				}
+				for p in all_paths {
+					if !cli_approval_path_within_roots(p, session_dir, project_roots) {
+						if facts != unsafe { nil } {
+							observed.note_approval(tool_name, 'denied')
+						}
+						return false
+					}
+				}
 				if facts != unsafe { nil } {
 					observed.note_approval(tool_name, 'approved')
 				}
 				return true
 			}
-			if tool_class == 'shell' && is_safe_accept_edits_gh_triage_command(target) {
-				if facts != unsafe { nil } {
-					observed.note_approval(tool_name, 'approved')
+			if tool_class == 'shell' && all_cmds.len > 0 {
+				mut all_safe_gh := true
+				for c in all_cmds {
+					if !is_safe_accept_edits_gh_triage_command(c) {
+						all_safe_gh = false
+						break
+					}
 				}
-				return true
+				if all_safe_gh {
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'approved')
+					}
+					return true
+				}
 			}
 		}
 

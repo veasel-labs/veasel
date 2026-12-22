@@ -2,6 +2,7 @@ module main
 
 import os
 import time
+import json2
 
 struct StreamedSink {
 pub mut:
@@ -390,4 +391,78 @@ process.exit(2);
 		harness:  'copilot-cli'
 	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
 	assert copilot_turn.content.contains('Copilot headless fallback ok')
+}
+
+fn test_acp_permission_preserves_tool_kind_and_locations() {
+	if !node_available() {
+		return
+	}
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-acp-perm-test-${os.getpid()}')
+	os.mkdir_all(tmp_dir, mode: 0o700) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+	fake_acp := os.join_path(tmp_dir, 'copilot')
+	os.write_file(fake_acp, '#!/usr/bin/env node
+const readline = require("readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "cop-sess-1" } }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "session/request_permission",
+      params: {
+        sessionId: "cop-sess-1",
+        toolCall: {
+          toolCallId: "tc-1",
+          title: "Access paths outside trusted directories",
+          kind: "read",
+          rawInput: { path: "repo-a/README.md" },
+          locations: [{ path: "repo-a/README.md" }]
+        },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Deny" }
+        ]
+      }
+    }));
+  } else if (msg.id === 99) {
+    const approved = msg.result && msg.result.outcome && msg.result.outcome.optionId === "allow_once";
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "cop-sess-1",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: approved ? "APPROVED_WITH_LOCATIONS" : "DENIED" } }
+      }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } }));
+  }
+});
+') or {
+		panic(err)
+	}
+	os.chmod(fake_acp, 0o755) or { panic(err) }
+
+	turn := run_acp_cli_turn(fake_acp, ['--acp'], tmp_dir, []AcpSessionConfig{}, '', 'read readme',
+		15_000, ignore_provider_text_delta, fn (_ string, tool_name string, input_json string) bool {
+			assert tool_name == 'Access paths outside trusted directories'
+			decoded := json2.decode[map[string]json2.Any](input_json) or { panic(err) }
+			assert (decoded['_acp_kind'] or { json2.Any('') }) as string == 'read'
+			assert (decoded['_acp_title'] or { json2.Any('') }) as string == 'Access paths outside trusted directories'
+			assert (decoded['path'] or { json2.Any('') }) as string == 'repo-a/README.md'
+			locs := decoded['_acp_locations'] or { json2.Any([]json2.Any{}) }
+			assert locs is []json2.Any && locs.len == 1
+			return true
+		}) or { panic(err) }
+	assert turn.outcome == 'completed'
+	assert turn.approvals_approved == 1
+	assert turn.text == 'APPROVED_WITH_LOCATIONS'
 }

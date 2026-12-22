@@ -519,4 +519,33 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert !decide_plan('13', 'Bash', '{"command":"gh issue list"}')
 	assert decide_plan('14', 'mcp__veasel-assistant__veasel_overview', '{}')
 	assert !decide_plan('15', 'mcp__veasel-assistant__veasel_manage_automation', '{}')
+
+	// Managed symlink inside workspace pointing to authorized project repo.
+	repo_link := os.join_path(ws, 'repo-link')
+	os.symlink(repo, repo_link) or { panic(err) }
+	os.write_file(os.join_path(repo, 'README.md'), 'hello\n') or { panic(err) }
+
+	// Copilot ACP path-trust requests ("Access paths outside trusted directories")
+	assert decide('16', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","_acp_locations":[{"path":"repo-link/README.md"}]}')
+	assert decide_plan('17', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md","_acp_locations":[{"path":"repo-link/README.md"}]}')
+	assert !decide_plan('18', 'Access paths outside trusted directories', '{"_acp_kind":"edit","_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md"}')
+	assert decide('19', 'Access paths outside trusted directories', '{"_acp_kind":"edit","_acp_title":"Access paths outside trusted directories","path":"repo-link/new-subdir/file.txt"}')
+	assert !decide('20', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","_acp_locations":[{"path":"repo-link/README.md"},{"path":"${os.join_path(outside, 'secret.txt')}"}]}')
+	assert !decide('21', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories"}')
+	assert !decide('22', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","path":"repo-link/.env"}')
+	assert !decide_plan('23', 'Access paths outside trusted directories', '{"_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md"}')
+	assert decide('24', 'Access paths outside trusted directories', '{"_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md"}')
+
+	// Copilot ACP execute requests + quoted gh triage comments + gh api GET vs mutations
+	assert decide('25', 'gh issue list --repo veasel-labs/veasel', '{"_acp_kind":"execute","command":"gh issue list --repo veasel-labs/veasel","commands":["gh issue list --repo veasel-labs/veasel"]}')
+	assert !decide_plan('26', 'gh issue list --repo veasel-labs/veasel', '{"_acp_kind":"execute","command":"gh issue list --repo veasel-labs/veasel"}')
+	assert decide('27', 'Bash', '{"command":"gh issue comment 42 --repo veasel-labs/veasel --body \\"Summary:\\n- Score > 0; details: see docs.\\""}')
+	assert decide('28', 'Bash', '{"command":"gh issue comment 42 --repo veasel-labs/veasel --body \'Checked `turn_outcome.v`; > 1 case\'" }')
+	assert decide('29', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues --jq \'.[].title\'" }')
+	assert !decide('30', 'Bash', '{"command":"gh issue comment 42 --body \\"$(id)\\""}')
+	assert !decide('31', 'Bash', '{"command":"gh issue comment 42 --body \\"`whoami`\\""}')
+	assert !decide('32', 'Bash', '{"command":"gh issue comment 42 --body-file /etc/passwd"}')
+	assert !decide('33', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues -X DELETE"}')
+	assert !decide('34', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues -f title=evil"}')
+	assert !decide('35', 'Bash', '{"command":"gh issue list > /tmp/out"}')
 }

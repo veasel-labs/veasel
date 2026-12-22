@@ -205,8 +205,14 @@ WORKSPACE_TOOL_INSTRUCTIONS = (
     "summarizing files. Proposals remain pending until the user approves "
     "them in the TUI; never claim they were applied before approval."
 )
+WORKSPACE_CONTROL_PLANE_HINT = (
+    " You may also use workspace_control_plane directly from the user prompt to inspect or manage "
+    "Veasel projects, scheduled loops/automations, presets, people, non-secret model/runtime config, "
+    "GitHub inventory/triage, or multi-repo session dispatch without asking the user to click UI controls."
+)
 SESSION_SYSTEM_WITH_WORKSPACE_GUIDANCE = tuple(
-    SYSTEM_PREFIX + WORKSPACE_TOOL_INSTRUCTIONS + " " + instructions + SYSTEM_SUFFIX
+    SYSTEM_PREFIX + WORKSPACE_TOOL_INSTRUCTIONS + hint + " " + instructions + SYSTEM_SUFFIX
+    for hint in (WORKSPACE_CONTROL_PLANE_HINT, "")
     for instructions in (
         ASK_INTERACTIVE_INSTRUCTIONS,
         ASK_NONINTERACTIVE_INSTRUCTIONS,
@@ -230,11 +236,13 @@ CODE_CHANGE_SYSTEM_INSTRUCTIONS = (
 SESSION_SYSTEM_WITH_CODE_CHANGE_GUIDANCE = tuple(
     SYSTEM_PREFIX
     + WORKSPACE_TOOL_INSTRUCTIONS
+    + hint
     + " "
     + instructions
     + " "
     + CODE_CHANGE_SYSTEM_INSTRUCTIONS
     + SYSTEM_SUFFIX
+    for hint in (WORKSPACE_CONTROL_PLANE_HINT, "")
     for instructions in (
         ASK_INTERACTIVE_INSTRUCTIONS,
         ASK_NONINTERACTIVE_INSTRUCTIONS,

@@ -781,3 +781,100 @@ fn test_session_git_directory_override_multirepo_project_boundary() {
 		assert false, 'expected outside directory to be rejected'
 	}
 }
+
+fn test_universal_project_context_helpers_and_person_session_fallback() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-proj-ctx-helpers-${time.now().unix_nano()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	repo_a := os.join_path(tmp, 'repo-a')
+	repo_b := os.join_path(tmp, 'repo-b')
+	ws_root := os.join_path(tmp, 'ws-root')
+	os.mkdir_all(repo_a) or { panic(err) }
+	os.mkdir_all(repo_b) or { panic(err) }
+	os.mkdir_all(ws_root) or { panic(err) }
+
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer {
+		store.close() or {}
+	}
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'suite-x'
+		name:         'Suite X'
+		kind:         'engineering'
+		workspace:    ws_root
+		target:       repo_a
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo-a'
+				path: repo_a
+			},
+			ProjectRepositorySpec{
+				name: 'repo-b'
+				path: repo_b
+			},
+		]
+	}) or { panic(err) }
+
+	// Direct project_id lookup works regardless of active_dir.
+	by_id := resolve_project_context_by_id_in_store(store, 'suite-x', ws_root)
+	assert by_id.contains('<veasel_project_context>')
+	assert by_id.contains('repo-a')
+	assert by_id.contains('repo-b')
+
+	// Person session running in ws_root (not directly inside repo_a) still resolves
+	// the bound Universal Project via person_sessions.project_id fallback.
+	sess := store.create_session(SessionInput{
+		title:     'Person session in workspace root'
+		directory: ws_root
+	}) or { panic(err) }
+	assert resolve_session_project_context_in_store(store, sess.directory) == ''
+	_ = store.insert_person_session(PersonSession{
+		id:         'ps-1'
+		workspace:  ws_root
+		person_id:  'lead-eng'
+		person:     'Lead'
+		role:       'engineer'
+		project_id: 'suite-x'
+		cwd:        ws_root
+		provider:   'openai'
+		model:      'gpt-5'
+		session_id: sess.id
+		status:     'running'
+		started_at: time.utc().format_rfc3339()
+		exit_code:  -1
+	}) or { panic(err) }
+
+	resolved := resolve_session_project_context_for_session_in_store(store, sess)
+	assert resolved.contains('<veasel_project_context>')
+	assert resolved.contains('Suite X')
+	assert resolved.contains('repo-b')
+
+	// Helper idempotency and message injection.
+	once := append_universal_project_context('Base system prompt', resolved)
+	assert once.contains('<veasel_project_context>')
+	twice := append_universal_project_context(once, resolved)
+	assert twice == once
+
+	mut msgs := [
+		ChatMessage{
+			role:    'system'
+			content: 'Base system prompt'
+		},
+		ChatMessage{
+			role:    'user'
+			content: 'Check both repos'
+		},
+	]
+	inject_universal_project_context_into_messages(mut msgs, resolved)
+	assert msgs[0].content.contains('<veasel_project_context>')
+	// Second injection is a no-op.
+	before := msgs[0].content
+	inject_universal_project_context_into_messages(mut msgs, resolved)
+	assert msgs[0].content == before
+	// Fresh installed-CLI transcript prompt includes system message project context.
+	cli_prompt := cli_transcript_prompt(msgs)
+	assert cli_prompt.contains('<veasel_project_context>')
+	assert cli_prompt.contains('repo-b')
+}

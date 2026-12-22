@@ -608,6 +608,39 @@ fn (app &App) run_subagent_session(mut turn_ctx vcontext.Context, session Sessio
 		WorkerAttributionContext{})
 }
 
+fn build_subagent_child_messages(profile SubagentProfile, cli_child bool, task string,
+	project_context string) []ChatMessage {
+	base_prompt := subagent_child_prompt(profile, cli_child)
+	system_prompt := if task.contains('<veasel_project_context>') {
+		base_prompt
+	} else {
+		append_universal_project_context(base_prompt, project_context)
+	}
+	return [
+		ChatMessage{
+			role:    'system'
+			content: system_prompt
+		},
+		ChatMessage{
+			role:    'user'
+			content: task
+		},
+	]
+}
+
+fn (app &App) resolve_subagent_project_context(session Session, parent_session_id string) string {
+	ctx := app.resolve_session_project_context_for_session(session)
+	if ctx.len > 0 {
+		return ctx
+	}
+	clean_parent_id := parent_session_id.trim_space()
+	if clean_parent_id.len == 0 {
+		return ''
+	}
+	parent_session := app.store.get_session(clean_parent_id) or { return '' }
+	return app.resolve_session_project_context_for_session(parent_session)
+}
+
 fn (app &App) run_subagent_session_with_attribution(mut turn_ctx vcontext.Context, session Session,
 	operation_id string, request_deadline time.Time, task string, profile SubagentProfile,
 	model_config ModelConfig, parent_policy ExecutionPolicyTurn,
@@ -618,14 +651,9 @@ fn (app &App) run_subagent_session_with_attribution(mut turn_ctx vcontext.Contex
 	// Veasel tools that do not exist in that session. Veasel still
 	// mediates approvals and the CLI sandbox maps the inherited policy.
 	cli_child := provider_cli_by_id(model_config.provider) != none
-	prompt := subagent_child_prompt(profile, cli_child)
-	mut messages := [ChatMessage{
-		role:    'system'
-		content: prompt
-	}, ChatMessage{
-		role:    'user'
-		content: task
-	}]
+	project_context := app.resolve_subagent_project_context(session,
+		worker_attribution.parent_session_id)
+	mut messages := build_subagent_child_messages(profile, cli_child, task, project_context)
 	mut skill_context := SessionSkillContext{
 		tool_policy:        child_tool_policy
 		worker_attribution: worker_attribution

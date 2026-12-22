@@ -909,3 +909,73 @@ fn test_provider_webhooks_create_issue_and_spawn_session_ask_mode() {
 	}) or { panic(err) }
 	assert fresh_resp.status_code == 200
 }
+
+fn test_autopilot_multirepo_project_context_and_repo_directory_resolution() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-ap-proj-ctx-${time.now().unix_nano()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+	repo_a := os.join_path(tmp, 'service-a')
+	repo_b := os.join_path(tmp, 'service-b')
+	solo := os.join_path(tmp, 'solo-repo')
+	os.mkdir_all(repo_a) or { panic(err) }
+	os.mkdir_all(repo_b) or { panic(err) }
+	os.mkdir_all(solo) or { panic(err) }
+	os.mkdir_all(os.join_path(tmp, 'plugins')) or { panic(err) }
+
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.join_path(tmp, 'plugins'))
+	defer { app.close() }
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'multi-ap'
+		name:         'Multi Autopilot Suite'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'service-a'
+				path: repo_a
+			},
+			ProjectRepositorySpec{
+				name: 'service-b'
+				path: repo_b
+			},
+		]
+	}) or { panic(err) }
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'single-ap'
+		name:         'Single Autopilot Repo'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'solo-repo'
+				path: solo
+			},
+		]
+	}) or { panic(err) }
+
+	// resolve_autopilot_session_directory picks repositories[0].path when directories is empty.
+	assert store.resolve_autopilot_session_directory('multi-ap') == repo_a
+
+	multi_def, _ := store.create_autopilot(AutopilotCreateInput{
+		project_id:   'multi-ap'
+		name:         'Multi Repo Audit'
+		trigger_kind: 'manual'
+		mode:         'run_only'
+		prompt:       'Audit cross-repo drift.'
+	}) or { panic(err) }
+	multi_res := app.execute_autopilot_trigger(multi_def.id, 'manual', '', '') or { panic(err) }
+	assert multi_res.framed_prompt.contains('<veasel_project_context>')
+	assert multi_res.framed_prompt.contains('service-a')
+	assert multi_res.framed_prompt.contains('service-b')
+
+	single_def, _ := store.create_autopilot(AutopilotCreateInput{
+		project_id:   'single-ap'
+		name:         'Single Repo Audit'
+		trigger_kind: 'manual'
+		mode:         'run_only'
+		prompt:       'Audit single repo.'
+	}) or { panic(err) }
+	single_res := app.execute_autopilot_trigger(single_def.id, 'manual', '', '') or { panic(err) }
+	assert !single_res.framed_prompt.contains('<veasel_project_context>')
+}

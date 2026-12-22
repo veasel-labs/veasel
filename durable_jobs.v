@@ -194,9 +194,10 @@ fn (app &App) schedule_durable_session_operation(operation_id string, cancel vco
 		// turn owns the session. Forward request cancellation through the channel
 		// captured before the Context interface crossed this worker boundary.
 		mut deadline_parent := vcontext.background()
-		request_deadline := time.now().add(max_agent_turn_duration)
+		request_deadline := time.now().add(configured_max_turn_duration())
 		mut bounded_turn_ctx, cancel_bounded := vcontext.with_deadline(mut deadline_parent,
 			request_deadline)
+		app.activate_turn_operation_idle_watchdog(operation_id)
 		cancel_watch := chan int{cap: 1}
 		watch_done := chan int{cap: 1}
 		spawn fn (turn_done chan int, stop chan int, watch_done chan int, cancel_bounded vcontext.CancelFn) {

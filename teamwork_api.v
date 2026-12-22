@@ -799,3 +799,210 @@ pub fn (app &App) create_session_diff_comment(mut ctx Context, id string) veb.Re
 		routed_to:         routed_to
 	})
 }
+
+fn format_teamwork_slash_status_summary(snap TeamworkRunSnapshot) string {
+	mut lines := [
+		'Teamwork ${snap.run.id}: status=${snap.run.status}, phase=${snap.run.phase_label}, members=${snap.members.len}, tasks=${snap.tasks.len}.',
+		'Goal: ${truncate_utf8_bytes(snap.run.goal, 240)}',
+	]
+	if snap.run.summary.trim_space().len > 0 {
+		lines << 'Summary: ${truncate_utf8_bytes(snap.run.summary.trim_space(), 1024)}'
+	}
+	if snap.run.error.trim_space().len > 0 {
+		lines << 'Error: ${truncate_utf8_bytes(snap.run.error.trim_space(), 512)}'
+	}
+	return lines.join('\n')
+}
+
+fn handle_session_teamwork_slash_command(app &App, mut ctx Context, id string, session Session,
+	raw_input ChatMessageInput, policy ExecutionPolicyTurn, cmd TeamworkSlashCommand) veb.Result {
+	if session.session_kind == session_kind_veasel_assistant {
+		ctx.res.set_status(.forbidden)
+		return ctx.json(APIError{
+			error: 'Teamwork is not supported in veasel_assistant sessions'
+		})
+	}
+	mut store := app.store
+	match cmd.kind {
+		'status' {
+			has_active, active_snap := store.get_active_teamwork_snapshot(id) or {
+				return json_server_error(mut ctx, 'Unable to read active teamwork run')
+			}
+			reply := if has_active {
+				format_teamwork_slash_status_summary(active_snap)
+			} else {
+				runs := store.list_teamwork_runs(id) or {
+					return json_server_error(mut ctx, 'Unable to list teamwork runs')
+				}
+				if runs.len > 0 {
+					latest_snap := store.get_teamwork_snapshot(id, runs[0].id) or {
+						return json_server_error(mut ctx, 'Unable to read teamwork snapshot')
+					}
+					format_teamwork_slash_status_summary(latest_snap)
+				} else {
+					'No teamwork runs in this session. Start one with /teamwork <goal> or /teamwork --skip-interview <goal>.'
+				}
+			}
+			persisted := store.append_exchange(id, '', raw_input.content, reply, 'veasel',
+				'teamwork', '', ProviderUsage{}) or {
+				return json_server_error(mut ctx, 'Unable to persist teamwork status exchange')
+			}
+			return ctx.json(ChatExchange{
+				messages: persisted
+				provider: 'veasel'
+				model:    'teamwork'
+			})
+		}
+		'cancel' {
+			has_active, active_snap := store.get_active_teamwork_snapshot(id) or {
+				return json_server_error(mut ctx, 'Unable to read active teamwork run')
+			}
+			if !has_active {
+				persisted := store.append_exchange(id, '', raw_input.content,
+					'No active teamwork run to cancel in this session.', 'veasel', 'teamwork',
+					'', ProviderUsage{}) or {
+					return json_server_error(mut ctx, 'Unable to persist teamwork cancel exchange')
+				}
+				return ctx.json(ChatExchange{
+					messages: persisted
+					provider: 'veasel'
+					model:    'teamwork'
+				})
+			}
+			cancelled_snap, was_terminal, subagent_ids := store.request_teamwork_cancellation(id,
+				active_snap.run.id) or {
+				return json_server_error(mut ctx, 'Unable to cancel teamwork run')
+			}
+			if !was_terminal {
+				app.cancel_teamwork_context(active_snap.run.id)
+				for sub_id in subagent_ids {
+					_ = app.cancel_subagent_run(id, sub_id) or { SubagentRun{} }
+				}
+			}
+			reply := 'Cancelled teamwork run ${cancelled_snap.run.id} (status: ${cancelled_snap.run.status}).'
+			persisted := store.append_exchange(id, '', raw_input.content, reply, 'veasel',
+				'teamwork', '', ProviderUsage{}) or {
+				return json_server_error(mut ctx, 'Unable to persist teamwork cancel exchange')
+			}
+			return ctx.json(ChatExchange{
+				messages: persisted
+				provider: 'veasel'
+				model:    'teamwork'
+			})
+		}
+		else {
+			goal := cmd.prompt.trim_space()
+			if goal.len == 0 {
+				reply := 'Usage: /teamwork [--skip-interview] <goal>, /teamwork status, or /teamwork cancel.'
+				persisted := store.append_exchange(id, '', raw_input.content, reply, 'veasel',
+					'teamwork', '', ProviderUsage{}) or {
+					return json_server_error(mut ctx, 'Unable to persist teamwork usage exchange')
+				}
+				return ctx.json(ChatExchange{
+					messages: persisted
+					provider: 'veasel'
+					model:    'teamwork'
+				})
+			}
+			if goal.len > max_teamwork_prompt_bytes || goal.contains('\0') {
+				return json_request_error(mut ctx, 'Teamwork prompt must contain 1 to 32768 bytes')
+			}
+			if policy.plan_mode {
+				ctx.res.set_status(.forbidden)
+				return ctx.json(APIError{
+					error: 'Teamwork launch is disabled in plan mode'
+				})
+			}
+			if decide_execution_permission_with_rules(policy, 'subagent_run', '', false) == .deny {
+				ctx.res.set_status(.forbidden)
+				return ctx.json(APIError{
+					error: 'Teamwork launch is denied by execution policy rules'
+				})
+			}
+			resolved := app.resolve_turn_preferences(session, raw_input) or {
+				return session_preference_error_response(mut ctx, err)
+			}
+			input := resolved.input
+			resolved_config := app.resolve_teamwork_model_config(session, input.provider,
+				input.model) or {
+				ctx.res.set_status(if input.provider.len > 0 || input.model.len > 0 {
+					.bad_request
+				} else {
+					.service_unavailable
+				})
+				return ctx.json(APIError{
+					error: if input.provider.len > 0 || input.model.len > 0 {
+						err.msg()
+					} else if err.msg().len > 0 {
+						err.msg()
+					} else {
+						no_model_configured_message
+					}
+				})
+			}
+			stored_provider := if input.provider.len > 0 || session.preferred_provider.len > 0
+				|| (session.harness.len > 0 && session.harness !in ['veasel', 'custom']) {
+				resolved_config.provider
+			} else {
+				''
+			}
+			stored_model := if stored_provider.len > 0 { resolved_config.model } else { '' }
+			effective_policy := execution_policy_mode_label(policy.mode)
+			raw_req_id := (ctx.req.header.get_custom('X-Veasel-Operation-ID', exact: false) or {
+				''
+			}).trim_space()
+			if raw_req_id.len > 0 && !validate_operation_id(raw_req_id) {
+				return json_request_error(mut ctx, 'X-Veasel-Operation-ID must be a non-nil UUID')
+			}
+			request_id := if raw_req_id.len > 0 { raw_req_id } else { uuid.new_v4().str() }
+			snapshot, created_new := store.create_teamwork_run_with_options(id, request_id, goal,
+				cmd.skip_interview, effective_policy, stored_provider, stored_model, '', 0,
+				'') or {
+				if err.msg() == 'teamwork_request_id_conflict' {
+					return json_conflict_error(mut ctx, 'Teamwork request_id was reused with different parameters')
+				}
+				if err.msg() == 'teamwork_active_run_conflict' {
+					return json_conflict_error(mut ctx, 'Another teamwork run is already active in this session')
+				}
+				if err.msg() == 'session not found' {
+					ctx.res.set_status(.not_found)
+					return ctx.json(APIError{
+						error: 'session not found'
+					})
+				}
+				return json_server_error(mut ctx, 'Unable to create teamwork run')
+			}
+			if created_new {
+				if cmd.skip_interview {
+					app.spawn_teamwork_orchestrator(session, snapshot.run) or {
+						store.finish_teamwork_run(snapshot.run.id, id, 'failed', 'Failed', '',
+							err.msg()) or {}
+						ctx.res.set_status(.service_unavailable)
+						return ctx.json(APIError{
+							error: 'Server is shutting down'
+						})
+					}
+				} else {
+					app.spawn_teamwork_interview(session, snapshot.run, 1) or {
+						store.finish_teamwork_run(snapshot.run.id, id, 'failed', 'Failed', '',
+							err.msg()) or {}
+						ctx.res.set_status(.service_unavailable)
+						return ctx.json(APIError{
+							error: 'Server is shutting down'
+						})
+					}
+				}
+			}
+			reply := 'Started teamwork run ${snapshot.run.id} (status: ${snapshot.run.status}, phase: ${snapshot.run.phase_label}). Goal: ${truncate_utf8_bytes(snapshot.run.goal, 240)}'
+			persisted := store.append_exchange(id, '', raw_input.content, reply, 'veasel',
+				'teamwork', '', ProviderUsage{}) or {
+				return json_server_error(mut ctx, 'Unable to persist teamwork launch exchange')
+			}
+			return ctx.json(ChatExchange{
+				messages: persisted
+				provider: 'veasel'
+				model:    'teamwork'
+			})
+		}
+	}
+}

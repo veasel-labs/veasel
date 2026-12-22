@@ -127,6 +127,7 @@ export function buildTimeline(
         turn.items.push({ kind: event.type, key: event.itemId, text: event.text, streaming: false });
         break;
       case 'tool.started': {
+        turn.open = true;
         const item: ToolItem = {
           kind: 'tool',
           key: event.itemId,
@@ -258,9 +259,13 @@ export function buildTimeline(
   const streaming = Object.entries(live).filter(([itemId, text]) => !committed.has(itemId) && text.text);
   if (streaming.length > 0) {
     let last = turns.at(-1);
-    if (!last?.open) {
+    const hasFinishedOrAnswered =
+      last?.items.some((item) => item.kind === 'turn-end' || item.kind === 'assistant') ?? true;
+    if (!last || (!last.open && hasFinishedOrAnswered)) {
       last = { turn: (last?.turn ?? 0) + 1, open: true, items: [] };
       turns.push(last);
+    } else {
+      last.open = true;
     }
     for (const [itemId, text] of streaming) {
       last.items.push({ kind: text.channel, key: itemId, text: text.text, streaming: true });

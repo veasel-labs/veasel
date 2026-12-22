@@ -38,11 +38,34 @@ export type TranscriptSegment = { text: string; tone: TranscriptTone }
 
 export type TranscriptMessage = { role: string; content: string }
 
+export type LiveToolRow = {
+  callId: string
+  toolName: string
+  title?: string
+  status: "running" | "done" | "error"
+  ok?: boolean
+  preview?: string
+}
+
+export type LiveSubagentBadge = {
+  runId: string
+  status: string
+  detail?: string
+}
+
+export type LiveTranscriptNotice = {
+  kind: "compaction" | "steering" | "teamwork" | "subagent" | "info"
+  text: string
+}
+
 export type TranscriptInput = {
   session?: { title: string; directory: string }
   notice?: string
   messages: TranscriptMessage[]
   pendingUserMessage?: string
+  liveTools?: LiveToolRow[]
+  liveSubagents?: LiveSubagentBadge[]
+  liveNotices?: LiveTranscriptNotice[]
   streamingText?: string
   streaming?: boolean
   // Override the in-flight cursor glyph (reduced-motion / blink frames).
@@ -97,6 +120,108 @@ function bodyTone(kind: TurnKind): TranscriptTone {
   return "userText"
 }
 
+function compactInlinePreview(raw: string | undefined, maxLen = 200): string {
+  const normalized = (raw ?? "").replace(/\s+/g, " ").trim()
+  if (!normalized) return ""
+  if (normalized.length <= maxLen) return normalized
+  return `${normalized.slice(0, maxLen - 1).trimEnd()}…`
+}
+
+function formatByteCount(bytes: number | undefined): string {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return ""
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${Math.round(bytes)} B`
+}
+
+export function liveToolStatusLabel(tool: Pick<LiveToolRow, "status" | "ok">): "running" | "ok" | "error" {
+  if (tool.status === "error" || tool.ok === false) return "error"
+  if (tool.status === "running") return "running"
+  return "ok"
+}
+
+export function formatLiveToolRowText(tool: LiveToolRow): string {
+  const title = tool.title?.trim()
+  const head = title && title !== tool.toolName ? `${tool.toolName} · ${title}` : tool.toolName
+  const preview = compactInlinePreview(tool.preview, 220)
+  return preview ? `${head}\n${preview}` : head
+}
+
+export function formatSubagentBadgeText(sub: LiveSubagentBadge): string {
+  const normalized = sub.status.trim().toLowerCase()
+  const glyph = normalized === "completed"
+    ? "●"
+    : normalized === "failed"
+      ? "✖"
+      : normalized === "cancelled" || normalized === "uncertain"
+        ? "▲"
+        : normalized === "running" || normalized === "working" || normalized === "queued"
+          ? "◌"
+          : "○"
+  const detail = compactInlinePreview(sub.detail, 160)
+  return `${glyph} subagent ${sub.runId} [${sub.status}]${detail ? ` · ${detail}` : ""}`
+}
+
+export function formatCompactionNotice(input: {
+  reason?: string
+  bytesBefore?: number
+  bytesAfter?: number
+  summarizedMessages?: number
+  keptMessages?: number
+  summaryPreview?: string
+}): string {
+  const parts: string[] = [
+    input.reason?.trim() ? `Context compacted (${input.reason.trim()})` : "Context compacted",
+  ]
+  if (typeof input.summarizedMessages === "number" || typeof input.keptMessages === "number") {
+    const segs: string[] = []
+    if (typeof input.summarizedMessages === "number") segs.push(`${input.summarizedMessages} summarized`)
+    if (typeof input.keptMessages === "number") segs.push(`${input.keptMessages} kept`)
+    parts.push(segs.join(", "))
+  }
+  const before = formatByteCount(input.bytesBefore)
+  const after = formatByteCount(input.bytesAfter)
+  if (before && after) parts.push(`${before} -> ${after}`)
+  const preview = compactInlinePreview(input.summaryPreview, 140)
+  if (preview) parts.push(preview)
+  return parts.join(" · ")
+}
+
+export function formatSteeringNotice(input: {
+  kind: "queued" | "applied"
+  status?: string
+  delta?: string
+  channel?: string
+}): string {
+  const label = input.kind === "queued"
+    ? "Steering queued"
+    : input.status === "injected_mid_turn"
+      ? "Steering applied mid-turn"
+      : input.status === "delivered_next_turn"
+        ? "Steering delivered"
+        : "Steering applied"
+  const preview = compactInlinePreview(input.delta, 160)
+  return preview ? `${label}: ${preview}` : label
+}
+
+export function formatTeamworkNotice(input: {
+  type: string
+  phase?: string
+  status?: string
+  member?: string
+  taskId?: string
+}): string {
+  const suffix = input.type.startsWith("teamwork.") ? input.type.slice("teamwork.".length) : input.type
+  const phase = input.phase?.trim()
+  const status = input.status?.trim()
+  const label = phase || status || suffix.replace(/_/g, " ") || "updated"
+  const parts = [`Teamwork · ${label}`]
+  if (status && phase && status.toLowerCase() !== phase.toLowerCase()) parts.push(status)
+  if (input.member?.trim()) parts.push(input.member.trim())
+  if (input.taskId?.trim()) parts.push(`task ${input.taskId.trim()}`)
+  return parts.join(" · ")
+}
+
 // Builds the session transcript as tone-tagged text. Roles stay in the text
 // itself, so the transcript remains readable without color, and each body uses
 // its role's tone so wrapped lines never look like the other speaker.
@@ -130,6 +255,25 @@ export function transcriptSegments(input: TranscriptInput): TranscriptSegment[] 
   }))
   if (input.pendingUserMessage) {
     turns.push({ kind: "user", content: input.pendingUserMessage, status: "sending" })
+  }
+  for (const liveNotice of input.liveNotices ?? []) {
+    if (!liveNotice.text.trim()) continue
+    turns.push({ kind: "system", content: liveNotice.text, status: liveNotice.kind })
+  }
+  for (const subagent of input.liveSubagents ?? []) {
+    turns.push({
+      kind: "system",
+      content: formatSubagentBadgeText(subagent),
+      status: `subagent · ${subagent.status}`,
+    })
+  }
+  for (const tool of input.liveTools ?? []) {
+    const statusLabel = liveToolStatusLabel(tool)
+    turns.push({
+      kind: "tool",
+      content: formatLiveToolRowText(tool),
+      status: statusLabel === "ok" ? "ok" : statusLabel === "error" ? "error" : "running",
+    })
   }
   if (input.streaming || input.streamingText) {
     const external = input.streamingBodyMode === "external"

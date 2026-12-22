@@ -9,7 +9,7 @@ import time
 import veb
 import veb.sse
 
-const max_provider_concurrency = 4
+const max_provider_concurrency = 8
 // Keep one global provider slot available for parent and ordinary turns.
 const max_subagent_provider_concurrency = max_provider_concurrency - 1
 const max_active_turn_operations = 32
@@ -17,6 +17,16 @@ const max_active_shell_commands = 2
 const session_turn_lock_stripes = 64
 const max_agent_turn_duration = 10 * time.minute
 const assistant_event_batch_bytes = 16
+
+fn configured_max_provider_concurrency() int {
+	return parse_positive_clamped_env_int('VEASEL_MAX_PROVIDER_CONCURRENCY', max_provider_concurrency,
+		4, 32)
+}
+
+fn configured_max_compaction_source_messages() int {
+	return parse_positive_clamped_env_int('VEASEL_MAX_COMPACTION_SOURCE_MESSAGES', 500,
+		64, 2000)
+}
 
 enum ProviderPool {
 	regular
@@ -576,7 +586,8 @@ fn new_app(store &Store, plugin_directory string) &App {
 	editor_mgr := new_editor_session_manager()
 	has_explicit_subagent_cap := (os.getenv_opt('VEASEL_MAX_SUBAGENTS_PER_PARENT') or { '' }).trim_space().len > 0
 	has_explicit_teamwork_cap := (os.getenv_opt('VEASEL_MAX_TEAMWORK_WORKERS') or { '' }).trim_space().len > 0
-	mut scaled_subagent_slots := max_subagent_provider_concurrency
+	base_provider_concurrency := configured_max_provider_concurrency()
+	mut scaled_subagent_slots := base_provider_concurrency - 1
 	if has_explicit_subagent_cap {
 		sub_cap := subagent_max_active_per_parent()
 		if sub_cap > scaled_subagent_slots {
@@ -589,11 +600,7 @@ fn new_app(store &Store, plugin_directory string) &App {
 			scaled_subagent_slots = tw_cap
 		}
 	}
-	scaled_provider_slots := if scaled_subagent_slots > max_subagent_provider_concurrency {
-		scaled_subagent_slots + 1
-	} else {
-		max_provider_concurrency
-	}
+	scaled_provider_slots := scaled_subagent_slots + 1
 	app := &App{
 		store:                       store
 		plugin_directory:            plugin_directory
@@ -716,8 +723,23 @@ fn session_can_trust_plugin_mcp_server(active []SessionPluginMCPServer, plugin_n
 
 fn (app &App) complete_with_provider_limit(mut turn_ctx vcontext.Context,
 	input CompletionInput, request_deadline time.Time, pool ProviderPool) !CompletionOutput {
+	return app.complete_with_provider_limit_for_operation(mut turn_ctx, input, request_deadline,
+		pool, '')
+}
+
+fn (app &App) complete_with_provider_limit_for_operation(mut turn_ctx vcontext.Context,
+	input CompletionInput, request_deadline time.Time, pool ProviderPool,
+	operation_id string) !CompletionOutput {
 	mut config := app.model_config()!
+	config.operation_id = operation_id
 	config.request_deadline = request_deadline
+	on_delta := if operation_id.len > 0 {
+		ProviderTextDeltaFn(fn [app, operation_id] (_ string) ! {
+			app.touch_turn_operation_activity(operation_id)
+		})
+	} else {
+		ProviderTextDeltaFn(ignore_provider_text_delta)
+	}
 	app.acquire_provider_slot(mut turn_ctx, pool)!
 	mut slots := app.provider_slots
 	mut subagent_slots := app.subagent_provider_slots
@@ -733,7 +755,7 @@ fn (app &App) complete_with_provider_limit(mut turn_ctx vcontext.Context,
 	// interface header with the waiting goroutine races method dispatch.
 	spawn fn (slots &sync.Semaphore, subagent_slots &sync.Semaphore, pool ProviderPool,
 		workers &sync.WaitGroup, turn_ctx vcontext.Context, input CompletionInput, config ModelConfig,
-		result_chan chan ProviderTurnResult) {
+		on_delta ProviderTextDeltaFn, result_chan chan ProviderTurnResult) {
 		defer {
 			mut provider_slots := slots
 			provider_slots.post()
@@ -745,9 +767,9 @@ fn (app &App) complete_with_provider_limit(mut turn_ctx vcontext.Context,
 			provider_workers.done()
 		}
 		mut worker_ctx := turn_ctx
-		result := complete_with_turn_context_retry(mut worker_ctx, input.messages, [], ignore_provider_text_delta, config)
+		result := complete_with_turn_context_retry(mut worker_ctx, input.messages, [], on_delta, config)
 		result_chan <- result
-	}(slots, subagent_slots, pool, workers, turn_ctx, input, config, result_chan)
+	}(slots, subagent_slots, pool, workers, turn_ctx, input, config, on_delta, result_chan)
 	return wait_for_provider_turn(mut turn_ctx, result_chan)
 }
 
@@ -777,9 +799,29 @@ fn (app &App) complete_agent_with_model_override(mut turn_ctx vcontext.Context,
 	session_id string, messages []ChatMessage,
 	tools []AgentToolDefinition, require_tool_choice bool, on_text_delta ProviderTextDeltaFn,
 	request_deadline time.Time, pool ProviderPool, model_config_override ?ModelConfig) !CompletionOutput {
+	operation_id := if override := model_config_override {
+		override.operation_id
+	} else {
+		''
+	}
+	return app.complete_agent_with_operation_and_model_override(mut turn_ctx, session_id,
+		operation_id, messages, tools, require_tool_choice, on_text_delta, request_deadline,
+		pool, model_config_override)
+}
+
+fn (app &App) complete_agent_with_operation_and_model_override(mut turn_ctx vcontext.Context,
+	session_id string, operation_id string, messages []ChatMessage,
+	tools []AgentToolDefinition, require_tool_choice bool, on_text_delta ProviderTextDeltaFn,
+	request_deadline time.Time, pool ProviderPool, model_config_override ?ModelConfig) !CompletionOutput {
 	mut config := app.turn_model_config(session_id, model_config_override)!
+	effective_op_id := if operation_id.len > 0 { operation_id } else { config.operation_id }
+	config.operation_id = effective_op_id
 	config.request_deadline = request_deadline
 	config.require_tool_choice = require_tool_choice
+	activity_delta_fn := fn [app, effective_op_id, on_text_delta] (delta string) ! {
+		app.touch_turn_operation_activity(effective_op_id)
+		on_text_delta(delta)!
+	}
 	// Installed-CLI providers (ADR-0001 dual plane) run their own agent
 	// loop inside the CLI: route the whole session turn there instead of
 	// the HTTP completion loop. The canonical Veasel history is flattened
@@ -806,18 +848,56 @@ fn (app &App) complete_agent_with_model_override(mut turn_ctx vcontext.Context,
 		mut registry := app.turn_facts
 		turn_facts := registry.get_or_begin(session_id)
 		config.turn_facts = turn_facts
-		config.cli_cancel = fn [mut turn_ctx] () ?string {
-			return turn_context_error(mut turn_ctx)
+		config.cli_cancel = fn [app, effective_op_id, mut turn_ctx] () ?string {
+			if err_msg := turn_context_error(mut turn_ctx) {
+				if err_msg == 'cancelled' && app.is_turn_operation_idle_expired(effective_op_id) {
+					return 'idle_timeout'
+				}
+				return err_msg
+			}
+			return none
+		}
+		config.cli_activity_fn = fn [app, effective_op_id] () {
+			app.touch_turn_operation_activity(effective_op_id)
+		}
+		config.cli_tool_event_fn = fn [app, session_id, effective_op_id] (event CliToolEvent) {
+			app.touch_turn_operation_activity(effective_op_id)
+			mut st := app.store
+			if event.kind == 'started' {
+				st.record_tool_started(session_id, effective_op_id, event.call_id, event.tool_name,
+					'', event.title, '') or {}
+			} else if event.kind == 'finished' {
+				st.record_tool_finished(session_id, effective_op_id, event.call_id,
+					event.tool_name, event.ok, event.output_preview, '') or {}
+			}
+		}
+		config.cli_steer_drain_fn = fn [app, session_id, effective_op_id] () string {
+			mut st := app.store
+			drained := st.drain_pending_session_steering(session_id, effective_op_id, true) or {
+				return ''
+			}
+			if drained.len == 0 {
+				return ''
+			}
+			app.touch_turn_operation_activity(effective_op_id)
+			return format_operator_steering_message(drained)
 		}
 		is_assistant := session.session_kind == session_kind_veasel_assistant
 		if is_assistant {
 			turn_facts.set_assistant_mode(true)
 		}
-		decide := if is_assistant {
+		base_decide := if is_assistant {
 			app.assistant_cli_approval_decider(config.permission_mode == 'plan', turn_facts)
 		} else {
 			app.cli_approval_decider(session_id, request_deadline, turn_facts,
 				config.cli_cancel)
+		}
+		decide := fn [app, effective_op_id, base_decide] (request_id string, tool_name string, input_json string) bool {
+			app.begin_turn_approval_wait(effective_op_id)
+			defer {
+				app.end_turn_approval_wait(effective_op_id)
+			}
+			return base_decide(request_id, tool_name, input_json)
 		}
 		assistant_ctx := if is_assistant {
 			has_mcp_bridge := config.provider in ['agy', 'opencode', 'muse', 'claude-code']
@@ -837,9 +917,12 @@ fn (app &App) complete_agent_with_model_override(mut turn_ctx vcontext.Context,
 		}
 		mut resume_store := app.store
 		output := complete_cli_provider_turn_with_resume_and_context(mut resume_store, session_id,
-			messages, config, session.directory, on_text_delta, decide, assistant_ctx) or {
+			messages, config, session.directory, activity_delta_fn, decide, assistant_ctx) or {
 			// No approval may outlive the CLI process it belonged to.
 			resume_store.expire_pending_cli_tool_approvals(session_id) or {}
+			if err.msg() == 'cancelled' && app.is_turn_operation_idle_expired(effective_op_id) {
+				return error('idle_timeout')
+			}
 			return err
 		}
 		resume_store.expire_pending_cli_tool_approvals(session_id) or {}
@@ -894,10 +977,13 @@ fn (app &App) complete_agent_with_model_override(mut turn_ctx vcontext.Context,
 		mut worker_ctx := turn_ctx
 		result := complete_with_turn_context_retry(mut worker_ctx, messages, tools, on_text_delta, config)
 		result_chan <- result
-	}(slots, subagent_slots, pool, workers, turn_ctx, messages.clone(), tools.clone(), on_text_delta,
-		config, result_chan)
+	}(slots, subagent_slots, pool, workers, turn_ctx, messages.clone(), tools.clone(),
+		activity_delta_fn, config, result_chan)
 	output := wait_for_provider_turn(mut turn_ctx, result_chan) or {
 		store.abandon_agent_provider_call(reservation)
+		if err.msg() == 'cancelled' && app.is_turn_operation_idle_expired(effective_op_id) {
+			return error('idle_timeout')
+		}
 		return err
 	}
 	store.settle_agent_provider_call(reservation, output.provider, output.usage,
@@ -2609,14 +2695,27 @@ pub fn (app &App) complete_chat(mut ctx Context) veb.Result {
 		app.finish_turn_operation(operation_id)
 		cancel()
 	}
-	output := app.complete_with_provider_limit(mut turn_ctx, input, request_deadline, .regular) or {
-		if err.msg() in ['cancelled', 'deadline_exceeded'] {
-			if err.msg() == 'cancelled' {
-				return json_conflict_error(mut ctx, err.msg())
+	app.activate_turn_operation_idle_watchdog(operation_id)
+	output := app.complete_with_provider_limit_for_operation(mut turn_ctx, input, request_deadline,
+		.regular, operation_id) or {
+		effective_err := if err.msg() == 'cancelled'
+			&& app.is_turn_operation_idle_expired(operation_id) {
+			'idle_timeout'
+		} else {
+			err.msg()
+		}
+		if effective_err in ['cancelled', 'deadline_exceeded', 'idle_timeout']
+			|| effective_err.contains('deadline exceeded') {
+			if effective_err == 'cancelled' {
+				return json_conflict_error(mut ctx, effective_err)
 			}
 			ctx.res.set_status(.gateway_timeout)
 			return ctx.json(APIError{
-				error: err.msg()
+				error: if effective_err.contains('deadline exceeded') {
+					'deadline_exceeded'
+				} else {
+					effective_err
+				}
 			})
 		}
 		if err.msg() in ['provider_busy', 'app_shutting_down'] {
@@ -3381,6 +3480,10 @@ pub fn (app &App) send_session_message(mut ctx Context, id string) veb.Result {
 			model:    'handoff'
 		})
 	}
+	if teamwork_cmd := parse_teamwork_slash_command(raw_input.content) {
+		return handle_session_teamwork_slash_command(app, mut ctx, id, session, raw_input,
+			policy, teamwork_cmd)
+	}
 	resolved := app.resolve_turn_preferences(session, raw_input) or {
 		return session_preference_error_response(mut ctx, err)
 	}
@@ -3472,13 +3575,18 @@ pub fn (app &App) send_session_message(mut ctx Context, id string) veb.Result {
 				error: err.msg()
 			})
 		}
-		if err.msg() in ['cancelled', 'deadline_exceeded'] {
+		if err.msg() in ['cancelled', 'deadline_exceeded', 'idle_timeout']
+			|| err.msg().contains('deadline exceeded') {
 			if err.msg() == 'cancelled' {
 				return json_conflict_error(mut ctx, err.msg())
 			}
 			ctx.res.set_status(.gateway_timeout)
 			return ctx.json(APIError{
-				error: err.msg()
+				error: if err.msg().contains('deadline exceeded') {
+					'deadline_exceeded'
+				} else {
+					err.msg()
+				}
 			})
 		}
 		if err.msg() in ['provider_busy', 'plugin_mcp_busy', 'app_shutting_down'] {
@@ -3543,8 +3651,13 @@ fn (app &App) persist_partial_trace(id string, operation_id string, steps []ATIF
 }
 
 fn (app &App) record_session_turn_failure(id string, operation_id string, message string, user_content string) {
-	eprintln('veasel: assistant turn failed (${message})')
-	status, generic_error := session_turn_failure(message)
+	effective_message := if message == 'cancelled' && app.is_turn_operation_idle_expired(operation_id) {
+		'idle_timeout'
+	} else {
+		message
+	}
+	eprintln('veasel: assistant turn failed (${effective_message})')
+	status, generic_error := session_turn_failure(effective_message)
 	// The recorded facts decide what the turn is called: a turn that applied
 	// edits is partial (or cancelled/uncertain with the edits listed), never a
 	// generic failure that hides them.
@@ -3591,8 +3704,11 @@ fn session_turn_failure(message string) (string, string) {
 	if message == 'empty_response' {
 		return 'failed', 'The model returned an empty response. Retry; if this repeats, check provider and model compatibility.'
 	}
-	if message == 'deadline_exceeded' {
+	if message == 'deadline_exceeded' || message.contains('deadline exceeded') {
 		return 'failed', 'The assistant turn exceeded its time limit.'
+	}
+	if message == 'idle_timeout' {
+		return 'failed', 'The assistant turn timed out due to inactivity.'
 	}
 	if message == 'provider_busy' {
 		return 'failed', 'Model provider is at capacity; retry shortly.'
@@ -3696,6 +3812,7 @@ fn (app &App) run_session_message(mut turn_ctx vcontext.Context, id string, sess
 
 fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id string, session Session,
 	input ChatMessageInput, operation_id string, request_deadline time.Time) !ChatExchange {
+	app.activate_turn_operation_idle_watchdog(operation_id)
 	mut turn_facts_registry := app.turn_facts
 	turn_facts_registry.begin(id)
 	effective_deadline := clamp_turn_deadline_with_budget(request_deadline, session.budget,
@@ -3828,7 +3945,7 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 			}
 		}
 	}
-	history := app.store.messages_for_session(id, max_chat_messages - 2) or {
+	history := app.store.messages_for_session_paginated(id, configured_max_compaction_source_messages()) or {
 		return error('Unable to read session messages')
 	}
 	for turn in history {
@@ -3881,6 +3998,9 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		if input.collect_trace && partial_trace_steps.len > 0 {
 			app.persist_partial_trace(id, operation_id, partial_trace_steps, err.msg())
 		}
+		if err.msg() == 'cancelled' && app.is_turn_operation_idle_expired(operation_id) {
+			return error('idle_timeout')
+		}
 		return err
 	}
 	delta_buffer.close_and_flush() or {
@@ -3888,6 +4008,9 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		return error('unable to persist streamed assistant response')
 	}
 	if context_error := turn_context_error(mut turn_ctx) {
+		if context_error == 'cancelled' && app.is_turn_operation_idle_expired(operation_id) {
+			return error('idle_timeout')
+		}
 		return error(context_error)
 	}
 	output := result.output

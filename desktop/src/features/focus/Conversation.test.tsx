@@ -3,7 +3,14 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FocusProvider, FocusStore } from '../../data/focus';
 import type { AtkBridge } from '../../types/desktop-bridge';
-import type { FocusBridge, FocusEvent, FocusEventBody, FocusProviderStatus, FocusThread } from '../../types/focus';
+import type {
+  FocusBridge,
+  FocusEvent,
+  FocusEventBody,
+  FocusLiveUpdate,
+  FocusProviderStatus,
+  FocusThread,
+} from '../../types/focus';
 import { Conversation } from './Conversation';
 import { resetPromptStashForTest } from './promptStashStore';
 
@@ -878,5 +885,174 @@ describe('Conversation', () => {
 
     await user.selectOptions(screen.getByLabelText('Composer provider'), 'codex');
     expect(await screen.findByText('Handoff: Codex CLI')).toBeInTheDocument();
+  });
+
+  it('renders both Steer now and Queue while running, queues follow-ups via bridge.send, and clears on completion', async () => {
+    let listener: ((update: FocusLiveUpdate) => void) | undefined;
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    const steer = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true, session_id: 'th_q', supports_mid_run_steer: true, pending_count: 0 },
+    }));
+    const listSteer = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true, session_id: 'th_q', supports_mid_run_steer: true, directives: [], pending_count: 0 },
+    }));
+    const listOperations = vi.fn(async () => []);
+    const api = {
+      listThreads: vi.fn(async () => [thread({ id: 'th_q', status: 'running' })]),
+      listOperations,
+      readThread: vi.fn(async () => ({
+        thread: thread({ id: 'th_q', status: 'running' }),
+        events: [
+          { seq: 1, at: '', turn: 1, type: 'user' as const, text: 'Initial prompt' },
+          { seq: 2, at: '', turn: 1, type: 'turn.started' as const, model: null },
+        ],
+      })),
+      send,
+      steer,
+      listSteer,
+      respondApproval: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondUserInput: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      interrupt: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      onUpdate: vi.fn((cb: (update: FocusLiveUpdate) => void) => {
+        listener = cb;
+        return () => undefined;
+      }),
+    };
+    const store = new FocusStore(api as unknown as FocusBridge);
+    store.connect();
+    const user = userEvent.setup();
+    const runningProvider: FocusProviderStatus = {
+      ...provider,
+      capabilities: { ...provider.capabilities, sendWhileRunning: true },
+    };
+
+    const { rerender } = render(
+      <FocusProvider store={store}>
+        <Conversation thread={thread({ id: 'th_q', status: 'running' })} provider={runningProvider} onError={vi.fn()} />
+      </FocusProvider>,
+    );
+
+    const steerBtn = await screen.findByRole('button', { name: 'Steer now' });
+    const queueBtn = screen.getByRole('button', { name: 'Queue' });
+    expect(steerBtn).toBeInTheDocument();
+    expect(queueBtn).toBeInTheDocument();
+
+    const box = screen.getByLabelText('Message');
+    await user.type(box, 'follow-up check');
+    await user.click(queueBtn);
+
+    await waitFor(() => expect(send).toHaveBeenCalledWith('th_q', 'follow-up check'));
+    const queuedRegion = await screen.findByLabelText('Queued follow-ups');
+    expect(queuedRegion).toHaveTextContent('Queued');
+    expect(queuedRegion).toHaveTextContent('follow-up check');
+
+    // Simulate turn completion and idle state; listOperations confirms no pending work so queued row clears.
+    listener?.({
+      kind: 'event',
+      threadId: 'th_q',
+      event: {
+        seq: 3,
+        at: '',
+        turn: 1,
+        type: 'turn.finished',
+        outcome: 'completed',
+        detail: null,
+        durationMs: null,
+        usage: null,
+      },
+    });
+    rerender(
+      <FocusProvider store={store}>
+        <Conversation thread={thread({ id: 'th_q', status: 'idle' })} provider={runningProvider} onError={vi.fn()} />
+      </FocusProvider>,
+    );
+
+    await waitFor(() => expect(screen.queryByLabelText('Queued follow-ups')).toBeNull());
+  });
+
+  it('keeps a queued Turn 2 follow-up with the exact same prompt text as running Turn 1 until Turn 2 user event lands', async () => {
+    let listener: ((update: FocusLiveUpdate) => void) | undefined;
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    const api = {
+      listThreads: vi.fn(async () => [thread({ id: 'th_dup', status: 'running' })]),
+      listOperations: vi.fn(async () => [
+        {
+          id: 'op-2',
+          sessionId: 'th_dup',
+          status: 'queued',
+          provider: 'claude',
+          model: null,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ]),
+      readThread: vi.fn(async () => ({
+        thread: thread({ id: 'th_dup', status: 'running' }),
+        events: [
+          { seq: 1, at: '', turn: 1, type: 'user' as const, text: 'Retry checks' },
+          { seq: 2, at: '', turn: 1, type: 'turn.started' as const, model: null },
+        ],
+      })),
+      send,
+      respondApproval: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      respondUserInput: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      interrupt: vi.fn(async () => ({ ok: true as const, value: true as const })),
+      onUpdate: vi.fn((cb: (update: FocusLiveUpdate) => void) => {
+        listener = cb;
+        return () => undefined;
+      }),
+    };
+    const store = new FocusStore(api as unknown as FocusBridge);
+    store.connect();
+    const user = userEvent.setup();
+    const runningProvider: FocusProviderStatus = {
+      ...provider,
+      capabilities: { ...provider.capabilities, sendWhileRunning: true },
+    };
+
+    render(
+      <FocusProvider store={store}>
+        <Conversation
+          thread={thread({ id: 'th_dup', status: 'running' })}
+          provider={runningProvider}
+          onError={vi.fn()}
+        />
+      </FocusProvider>,
+    );
+
+    await screen.findByText('Retry checks');
+    const box = screen.getByLabelText('Message');
+    await user.type(box, 'Retry checks');
+    await user.click(screen.getByRole('button', { name: 'Queue' }));
+
+    await waitFor(() => expect(send).toHaveBeenCalledWith('th_dup', 'Retry checks'));
+    expect(await screen.findByLabelText('Queued follow-ups')).toHaveTextContent('Retry checks');
+
+    // Turn 1 finishes without Turn 2's user event landing yet: queued follow-up must stay visible.
+    listener?.({
+      kind: 'event',
+      threadId: 'th_dup',
+      event: {
+        seq: 3,
+        at: '',
+        turn: 1,
+        type: 'turn.finished',
+        outcome: 'completed',
+        detail: null,
+        durationMs: null,
+        usage: null,
+      },
+    });
+    expect(screen.getByLabelText('Queued follow-ups')).toHaveTextContent('Retry checks');
+
+    // Now Turn 2's duplicate user event lands: queued follow-up reconciles and clears.
+    listener?.({
+      kind: 'event',
+      threadId: 'th_dup',
+      event: { seq: 4, at: '', turn: 2, type: 'user', text: 'Retry checks' },
+    });
+    await waitFor(() => expect(screen.queryByLabelText('Queued follow-ups')).toBeNull());
   });
 });

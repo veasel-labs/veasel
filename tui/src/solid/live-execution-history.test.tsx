@@ -105,3 +105,80 @@ test("LiveApp browses durable session executions and inspects a failed run", asy
     server.stop(true)
   }
 })
+
+test("LiveApp renders distinct teamwork notices for different teamwork_member values in the same phase and status", async () => {
+  const controller = new AbortController()
+  let sseController: ReadableStreamDefaultController<Uint8Array> | undefined
+  const encoder = new TextEncoder()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname
+      if (path === "/v1/events") {
+        return new Response(new ReadableStream<Uint8Array>({
+          start(stream) {
+            sseController = stream
+            stream.enqueue(encoder.encode(": connected\n\n"))
+          },
+        }), { headers: { "content-type": "text/event-stream" } })
+      }
+      if (path === "/v1/sessions") {
+        return Response.json([{ id: "s1", title: "Teamwork session", directory: "/project/alpha" }])
+      }
+      if (path === "/v1/sessions/s1/messages") return Response.json([])
+      if (path === "/v1/sessions/s1/operations") return Response.json([])
+      if (
+        path.endsWith("/workspace/edits")
+        || path.endsWith("/workspace/commands")
+        || path.endsWith("/mcp-tool-calls")
+        || path.endsWith("/cli-approvals")
+      ) {
+        return Response.json([])
+      }
+      return Response.json({})
+    },
+  })
+  const setup = await testRender(
+    () => <LiveApp api={new VeaselApiClient(server.url.origin, controller.signal)} directory="/launch" />,
+    { width: 100, height: 32, kittyKeyboard: true },
+  )
+  async function until(predicate: () => boolean) {
+    const deadline = Date.now() + 3_000
+    while (Date.now() < deadline) {
+      await setup.renderOnce()
+      if (predicate()) return
+      await Bun.sleep(5)
+    }
+    throw new Error(`Condition not met\n${setup.captureCharFrame()}`)
+  }
+  try {
+    await until(() => setup.captureCharFrame().includes("Teamwork session"))
+    setup.mockInput.pressEnter()
+    await until(() => Boolean(sseController))
+    for (const member of ["impl-a", "impl-b"]) {
+      sseController?.enqueue(encoder.encode(
+        `event: teamwork.member_updated\ndata: ${JSON.stringify({
+          session_id: "s1",
+          data: {
+            teamwork_id: "tw-1",
+            teamwork_phase: "Executing",
+            teamwork_status: "working",
+            teamwork_member: member,
+          },
+        })}\n\n`,
+      ))
+    }
+    await until(() => {
+      const frame = setup.captureCharFrame()
+      return frame.includes("impl-a") && frame.includes("impl-b")
+    })
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("impl-a")
+    expect(frame).toContain("impl-b")
+  } finally {
+    setup.renderer.destroy()
+    controller.abort()
+    server.stop(true)
+  }
+})

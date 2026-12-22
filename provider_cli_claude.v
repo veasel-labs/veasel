@@ -200,6 +200,22 @@ pub fn is_safe_claude_session_id(id string) bool {
 	return true
 }
 
+// is_safe_claude_model_name guards --model against argv injection: rejects
+// empty, 'default', leading '-', NUL bytes, whitespace, or length > 128,
+// permitting [A-Za-z0-9._:/@-].
+pub fn is_safe_claude_model_name(model string) bool {
+	if model.len == 0 || model == 'default' || model.len > 128 || model.starts_with('-') {
+		return false
+	}
+	for ch in model {
+		if !((ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
+			|| (ch >= `0` && ch <= `9`) || ch in [`-`, `_`, `.`, `/`, `:`, `@`]) {
+			return false
+		}
+	}
+	return true
+}
+
 // claude_cli_args builds argv (without the binary name) for a headless
 // stream-json session. Resume is only added for a safe provider session id.
 pub fn claude_cli_args(permission_mode string, resume_session_id string) []string {
@@ -219,6 +235,18 @@ pub fn claude_cli_args(permission_mode string, resume_session_id string) []strin
 	if is_safe_claude_session_id(resume_session_id) {
 		args << '--resume'
 		args << resume_session_id
+	}
+	return args
+}
+
+// claude_cli_args_with_model builds argv (without the binary name) for a
+// headless stream-json session and forwards --model when model is safe and
+// non-empty (excluding 'default').
+pub fn claude_cli_args_with_model(permission_mode string, resume_session_id string, model string) []string {
+	mut args := claude_cli_args(permission_mode, resume_session_id)
+	if is_safe_claude_model_name(model) {
+		args << '--model'
+		args << model
 	}
 	return args
 }

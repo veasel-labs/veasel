@@ -531,4 +531,48 @@ describe('NewSession', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(onStarted).toHaveBeenCalledWith('th-fan-1');
   });
+
+  it('rejects /teamwork when multiple fan-out targets are selected without launching duplicate runs', async () => {
+    const createThread = vi.fn();
+    const send = vi.fn();
+    const onStartTeamwork = vi.fn();
+    window.atk = {
+      focus: {
+        createThread,
+        send,
+      } as unknown as FocusBridge,
+    } as unknown as AtkBridge;
+
+    const user = userEvent.setup();
+    render(
+      createElement(NewSession, {
+        projects: [{ name: 'demo', target: '/repo', status: 'ok' }],
+        projectsLoading: false,
+        providers: [
+          provider,
+          {
+            ...provider,
+            id: 'codex',
+            label: 'Codex',
+            models: [{ id: 'o3', label: 'o3' }],
+          },
+        ],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted: vi.fn(),
+        onStartTeamwork,
+      }),
+    );
+
+    await user.type(screen.getByLabelText('Task'), '/teamwork --skip-interview Audit repo');
+    await user.click(screen.getByRole('button', { name: /Multi-model fan-out/i }));
+    await user.click(screen.getByLabelText('Claude Code: Default'));
+    await user.click(screen.getByLabelText('Codex: o3'));
+    await user.click(screen.getByRole('button', { name: 'Fan out (2 worktrees)' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Multi-model fan-out cannot be combined with /teamwork');
+    expect(createThread).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(onStartTeamwork).not.toHaveBeenCalled();
+  });
 });

@@ -1926,4 +1926,360 @@ describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
     expect(claude).toBeDefined();
     expect(claude?.capabilities.permissionModes).toEqual([]);
   });
+
+  it('maps live tool, subagent, compaction, steering, and teamwork events in veaselEventToLiveUpdate', () => {
+    const toolStart = veaselEventToLiveUpdate({
+      id: 10,
+      type: 'tool.started',
+      session_id: 's1',
+      created_at: '2026-12-22T00:00:00Z',
+      data: {
+        operation_id: 'op1',
+        tool_call_id: 'call-1',
+        tool_name: 'workspace_read_file',
+        tool_kind: 'read',
+        tool_title: 'workspace_read_file: README.md',
+        parent_item_id: 'sub-1',
+      },
+    });
+    expect(toolStart).toEqual({
+      kind: 'event',
+      threadId: 's1',
+      event: {
+        seq: 10,
+        at: '2026-12-22T00:00:00Z',
+        turn: 1,
+        type: 'tool.started',
+        itemId: 'call-1',
+        name: 'workspace_read_file',
+        kind: 'read',
+        title: 'workspace_read_file: README.md',
+        input: {},
+        parentItemId: 'sub-1',
+      },
+    });
+
+    const toolFinish = veaselEventToLiveUpdate({
+      id: 11,
+      type: 'tool.finished',
+      session_id: 's1',
+      created_at: '2026-12-22T00:00:01Z',
+      data: {
+        operation_id: 'op1',
+        tool_call_id: 'call-1',
+        tool_name: 'workspace_read_file',
+        tool_ok: true,
+        tool_output_preview: 'ok',
+      },
+    });
+    expect(toolFinish).toEqual({
+      kind: 'event',
+      threadId: 's1',
+      event: {
+        seq: 11,
+        at: '2026-12-22T00:00:01Z',
+        turn: 1,
+        type: 'tool.finished',
+        itemId: 'call-1',
+        ok: true,
+        output: 'ok',
+        truncated: false,
+      },
+    });
+
+    expect(
+      veaselEventToLiveUpdate({
+        id: 12,
+        type: 'subagent.updated',
+        session_id: 's1',
+        data: { subagent_run_id: 'sub-1', subagent_status: 'failed', error: 'exit 1' },
+      }),
+    ).toMatchObject({
+      kind: 'event',
+      event: { type: 'notice', level: 'error', text: 'Subagent sub-1 failed: exit 1.' },
+    });
+
+    expect(
+      veaselEventToLiveUpdate({
+        id: 13,
+        type: 'session.compaction',
+        session_id: 's1',
+        data: {
+          compaction_summarized_messages: 40,
+          compaction_kept_messages: 16,
+          compaction_reason: 'message_pressure',
+        },
+      }),
+    ).toMatchObject({
+      kind: 'event',
+      event: {
+        type: 'notice',
+        level: 'info',
+        text: 'Session compacted (40 summarized, 16 kept, message_pressure).',
+      },
+    });
+
+    expect(
+      veaselEventToLiveUpdate({
+        id: 14,
+        type: 'session.steering_queued',
+        session_id: 's1',
+        data: { delta: 'focus on tests' },
+      }),
+    ).toMatchObject({
+      kind: 'event',
+      event: { type: 'notice', level: 'info', text: 'Steering queued: focus on tests' },
+    });
+
+    expect(
+      veaselEventToLiveUpdate({
+        id: 15,
+        type: 'session.steering_applied',
+        session_id: 's1',
+        data: { status: 'injected_mid_turn', delta: 'focus on tests' },
+      }),
+    ).toMatchObject({
+      kind: 'event',
+      event: { type: 'notice', level: 'info', text: 'Steering applied (mid-turn): focus on tests' },
+    });
+
+    expect(
+      veaselEventToLiveUpdate({
+        id: 16,
+        type: 'teamwork.phase_changed',
+        session_id: 's1',
+        data: { teamwork_phase: 'Executing' },
+      }),
+    ).toMatchObject({
+      kind: 'event',
+      event: { type: 'notice', level: 'info', text: 'Teamwork phase: Executing.' },
+    });
+  });
+
+  it('replays tool, subagent, compaction, steering, and teamwork history events onto enclosing turns', () => {
+    const events = messagesAndHistoryEventsToEvents(
+      [
+        { id: 1, role: 'user', content: 'turn 1 prompt' },
+        { id: 2, role: 'assistant', content: 'turn 1 reply' },
+        { id: 3, role: 'user', content: 'turn 2 prompt' },
+        { id: 4, role: 'assistant', content: 'turn 2 reply' },
+      ],
+      [
+        { id: 100, type: 'message.created', session_id: 's1', data: {} },
+        { id: 101, type: 'message.created', session_id: 's1', data: {} },
+        { id: 102, type: 'session.turn_completed', session_id: 's1', data: { status: 'completed' } },
+        { id: 103, type: 'message.created', session_id: 's1', data: {} },
+        {
+          id: 104,
+          type: 'tool.started',
+          session_id: 's1',
+          data: { tool_call_id: 'c2', tool_name: 'Bash', tool_kind: 'command', tool_title: 'Bash: ls' },
+        },
+        {
+          id: 105,
+          type: 'tool.finished',
+          session_id: 's1',
+          data: { tool_call_id: 'c2', tool_name: 'Bash', tool_ok: true, tool_output_preview: 'ok' },
+        },
+        {
+          id: 106,
+          type: 'subagent.updated',
+          session_id: 's1',
+          data: { subagent_run_id: 'sub-2', subagent_status: 'completed' },
+        },
+        {
+          id: 107,
+          type: 'session.compaction',
+          session_id: 's1',
+          data: { compaction_summarized_messages: 10, compaction_kept_messages: 8, compaction_reason: 'byte_pressure' },
+        },
+        {
+          id: 108,
+          type: 'session.steering_queued',
+          session_id: 's1',
+          data: { delta: 'keep concise' },
+        },
+        {
+          id: 109,
+          type: 'session.steering_applied',
+          session_id: 's1',
+          data: { status: 'delivered_next_turn', delta: 'keep concise' },
+        },
+        {
+          id: 110,
+          type: 'teamwork.started',
+          session_id: 's1',
+          data: { teamwork_phase: 'Planning' },
+        },
+        { id: 111, type: 'message.created', session_id: 's1', data: {} },
+        { id: 112, type: 'session.turn_completed', session_id: 's1', data: { status: 'completed' } },
+      ],
+    );
+
+    const turn2Events = events.filter((e) => e.turn === 2);
+    expect(turn2Events.map((e) => e.type)).toEqual([
+      'user',
+      'tool.started',
+      'tool.finished',
+      'notice',
+      'notice',
+      'notice',
+      'notice',
+      'notice',
+      'assistant',
+      'turn.finished',
+    ]);
+  });
+
+  it('enables sendWhileRunning across fallback CLI, mapped CLI, and HTTP capabilities and enables CLI modelSwitch when models exist', async () => {
+    const mappedAndHttpBridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string) => {
+        const path = input.replace('http://veasel.test', '');
+        if (path === '/v1/providers/cli') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                id: 'claude-code',
+                name: 'Claude Code',
+                exec: 'claude',
+                protocol: 'stream-json',
+                installed: true,
+                auth_state: 'verified',
+                permission_modes: ['ask', 'accept-edits'],
+              },
+              {
+                id: 'codex',
+                name: 'Codex CLI',
+                exec: 'codex',
+                protocol: 'app-server',
+                installed: true,
+                auth_state: 'verified',
+                permission_modes: ['ask'],
+              },
+            ],
+          };
+        }
+        if (path === '/v1/config/models?provider=claude-code') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              models: [{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5' }],
+            }),
+          };
+        }
+        if (path === '/v1/config/models?provider=codex') {
+          return { ok: true, status: 200, json: async () => ({ models: [] }) };
+        }
+        if (path === '/v1/config/model') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              active_provider: 'anthropic',
+              configured_providers: ['anthropic'],
+              providers: [
+                {
+                  id: 'anthropic',
+                  name: 'Anthropic',
+                },
+              ],
+            }),
+          };
+        }
+        if (path === '/v1/config/models?provider=anthropic') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              models: [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      }) as FetchLike,
+    });
+
+    const providers = await mappedAndHttpBridge.providers();
+    const claude = providers.find((p) => p.id === 'claude');
+    const codex = providers.find((p) => p.id === 'codex');
+    const anthropic = providers.find((p) => p.id === 'anthropic');
+    expect(claude?.capabilities.sendWhileRunning).toBe(true);
+    expect(claude?.capabilities.modelSwitch).toBe(true);
+    expect(codex?.capabilities.sendWhileRunning).toBe(true);
+    expect(codex?.capabilities.modelSwitch).toBe(false);
+    expect(anthropic?.capabilities.sendWhileRunning).toBe(true);
+    expect(anthropic?.capabilities.modelSwitch).toBe(true);
+
+    // Fallback CLI capability block when /v1/providers/cli fails.
+    const fallbackBridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string) => {
+        const path = input.replace('http://veasel.test', '');
+        if (path === '/v1/providers/cli') {
+          return { ok: false, status: 503, json: async () => ({ error: 'down' }) };
+        }
+        if (path === '/v1/config/models') {
+          return { ok: true, status: 200, json: async () => ({ providers: [] }) };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      }) as FetchLike,
+    });
+    const fallbackProviders = await fallbackBridge.providers();
+    expect(fallbackProviders.length).toBeGreaterThan(0);
+    expect(fallbackProviders.every((p) => p.capabilities.sendWhileRunning === true)).toBe(true);
+  });
+
+  it('correlates tool.started and tool.finished when tool_call_id is omitted and projects mid-Turn-1 events when markers.length === 0', () => {
+    const started = veaselEventToLiveUpdate({
+      id: 21,
+      type: 'tool.started',
+      session_id: 's1',
+      data: { operation_id: 'op-nocallid', tool_name: 'Bash', tool_kind: 'command', tool_title: 'Bash: ls' },
+    });
+    const finished = veaselEventToLiveUpdate({
+      id: 22,
+      type: 'tool.finished',
+      session_id: 's1',
+      data: { operation_id: 'op-nocallid', tool_name: 'Bash', tool_ok: true, tool_output_preview: 'ok' },
+    });
+    expect(started).toMatchObject({
+      kind: 'event',
+      event: { type: 'tool.started', itemId: 'op-nocallid:Bash' },
+    });
+    expect(finished).toMatchObject({
+      kind: 'event',
+      event: { type: 'tool.finished', itemId: 'op-nocallid:Bash', ok: true },
+    });
+
+    const events = messagesAndHistoryEventsToEvents(
+      [
+        { id: 1, role: 'user', content: 'Turn 1 prompt' },
+        { id: 2, role: 'assistant', content: 'Turn 1 reply' },
+      ],
+      [
+        {
+          id: 50,
+          type: 'tool.started',
+          session_id: 's1',
+          data: { operation_id: 'op-1', tool_name: 'Bash', tool_kind: 'command', tool_title: 'Bash' },
+        },
+        {
+          id: 51,
+          type: 'session.compaction',
+          session_id: 's1',
+          data: { compaction_summarized_messages: 5, compaction_kept_messages: 4, compaction_reason: 'byte_pressure' },
+        },
+      ],
+    );
+    expect(events.map((e) => ({ type: e.type, turn: e.turn }))).toEqual([
+      { type: 'user', turn: 1 },
+      { type: 'tool.started', turn: 1 },
+      { type: 'notice', turn: 1 },
+      { type: 'assistant', turn: 1 },
+    ]);
+  });
 });

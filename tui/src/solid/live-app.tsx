@@ -5,9 +5,13 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import {
   appendStreamingDelta,
   type ApiSession,
+  type ApiSessionCompactionEvent,
   type ApiSessionOperation,
+  type ApiSessionSteeringEvent,
+  type ApiSubagentUpdatedEvent,
   type ApiTeamworkIntegrateResponse,
   type ApiTeamworkRunSnapshot,
+  type ApiToolEvent,
   type ModelSettingsView,
   type SessionKind,
   type SessionTurnCompletion,
@@ -40,6 +44,15 @@ import { openDialogHelp } from "./ui/dialog-help"
 import { openDialogAlert } from "./ui/dialog-alert"
 import { SolidComposer } from "./composer"
 import { SolidTranscript, transcriptMessagesFromChatTurns, type ToolAwareMessage } from "./transcript"
+import {
+  formatCompactionNotice,
+  formatSteeringNotice,
+  formatSubagentBadgeText,
+  formatTeamworkNotice,
+  type LiveSubagentBadge,
+  type LiveToolRow,
+  type LiveTranscriptNotice,
+} from "../transcript"
 import {
   cycleTranscriptVerbosity,
   transcriptVerbosityLabel,
@@ -230,6 +243,39 @@ type QueuedFollowUp = {
   message?: ToolAwareMessage
 }
 
+type LiveToolEntry = LiveToolRow & {
+  sessionId: string
+  operationId?: string
+  startedAtMs: number
+  durationMs?: number
+}
+
+type LiveSubagentEntry = LiveSubagentBadge & {
+  sessionId: string
+  operationId?: string
+  updatedAtMs: number
+}
+
+type LiveNoticeEntry = LiveTranscriptNotice & {
+  id: string
+  sessionId: string
+  operationId?: string
+}
+
+const MAX_LIVE_TOOL_ENTRIES = 48
+const MAX_LIVE_SUBAGENT_ENTRIES = 24
+const MAX_LIVE_NOTICE_ENTRIES = 16
+
+function isTerminalSubagentStatus(status: string): boolean {
+  const normalized = status.trim().toLowerCase()
+  return (
+    normalized === "completed"
+    || normalized === "failed"
+    || normalized === "cancelled"
+    || normalized === "uncertain"
+  )
+}
+
 export type LiveAppProps = {
   api: VeaselApiClient
   directory?: string
@@ -375,6 +421,88 @@ function LiveAppShell(props: LiveAppProps) {
   let historyRevision = 0
   let disposed = false
   const [messages, setMessages] = createSignal<ToolAwareMessage[]>([])
+  const [liveTools, setLiveTools] = createSignal<LiveToolEntry[]>([])
+  const [liveSubagents, setLiveSubagents] = createSignal<LiveSubagentEntry[]>([])
+  const [liveNotices, setLiveNotices] = createSignal<LiveNoticeEntry[]>([])
+  const clearLiveToolIndicators = (sessionId?: string) => {
+    if (!sessionId) {
+      setLiveTools([])
+      setLiveSubagents([])
+      return
+    }
+    setLiveTools((current) => current.filter((item) => item.sessionId !== sessionId))
+    setLiveSubagents((current) =>
+      current.filter((item) => item.sessionId !== sessionId || !isTerminalSubagentStatus(item.status)),
+    )
+  }
+  const clearLiveSessionIndicators = (sessionId?: string) => {
+    if (!sessionId) {
+      setLiveTools([])
+      setLiveSubagents([])
+      setLiveNotices([])
+      return
+    }
+    setLiveTools((current) => current.filter((item) => item.sessionId !== sessionId))
+    setLiveSubagents((current) => current.filter((item) => item.sessionId !== sessionId))
+    setLiveNotices((current) => current.filter((item) => item.sessionId !== sessionId))
+  }
+  const appendLiveNotice = (entry: LiveNoticeEntry) => {
+    setLiveNotices((current) => {
+      const filtered = current.filter((item) => !(item.sessionId === entry.sessionId && item.id === entry.id))
+      return [...filtered.slice(-(MAX_LIVE_NOTICE_ENTRIES - 1)), entry]
+    })
+  }
+  const transcriptMessages = createMemo<ToolAwareMessage[]>(() => {
+    const base = messages()
+    const sessionId = activeSessionId()
+    if (!sessionId) return base
+    const notices = liveNotices().filter((item) => item.sessionId === sessionId)
+    const subagents = liveSubagents().filter((item) => item.sessionId === sessionId)
+    const tools = liveTools().filter((item) => item.sessionId === sessionId)
+    if (notices.length === 0 && subagents.length === 0 && tools.length === 0) {
+      return base
+    }
+    const extras: ToolAwareMessage[] = []
+    for (const item of notices) {
+      extras.push({
+        role: "system",
+        content: item.text,
+      })
+    }
+    for (const sub of subagents) {
+      extras.push({
+        role: "system",
+        content: formatSubagentBadgeText(sub),
+      })
+    }
+    for (const tool of tools) {
+      const detailParts: string[] = []
+      if (tool.title && tool.title.trim() && tool.title.trim() !== tool.toolName) {
+        detailParts.push(tool.title.trim())
+      }
+      if (tool.preview && tool.preview.trim()) {
+        detailParts.push(tool.preview.trim().replace(/\s+/g, " ").slice(0, 160))
+      }
+      extras.push({
+        role: "tool",
+        toolId: tool.callId,
+        toolName: tool.toolName,
+        toolStatus: tool.status,
+        durationMs: tool.durationMs,
+        content: detailParts.length > 0
+          ? `${tool.toolName}: ${detailParts.join(" · ")}`
+          : tool.toolName,
+      })
+    }
+    return [...base, ...extras]
+  })
+  const activeSubagentCount = createMemo(() => {
+    const sessionId = activeSessionId()
+    if (!sessionId) return 0
+    return liveSubagents().filter((item) =>
+      item.sessionId === sessionId && !isTerminalSubagentStatus(item.status),
+    ).length
+  })
   const [lastError, setLastError] = createSignal<LiveLastError | undefined>()
   const [oldestTurnId, setOldestTurnId] = createSignal<number | undefined>()
   const [historyHasOlder, setHistoryHasOlder] = createSignal(false)
@@ -2533,6 +2661,7 @@ function LiveAppShell(props: LiveAppProps) {
   const openSession = async (session: SolidSessionEntry) => {
     rememberSessionDraft()
     streamDeltaBatch.clear()
+    clearLiveSessionIndicators()
     setSessionDirectory(session.directory)
     const viewRevision = ++sessionViewRevision
     const kind: SessionKind = sessionDetailsById()[session.id]?.session_kind === "veasel_assistant"
@@ -2599,6 +2728,7 @@ function LiveAppShell(props: LiveAppProps) {
     dismissHomeComposer()
     rememberSessionDraft()
     streamDeltaBatch.clear()
+    clearLiveSessionIndicators()
     const viewRevision = ++sessionViewRevision
     setStatus(formatBusyStatus("Opening Veasel Management Assistant…"))
     try {
@@ -2702,6 +2832,7 @@ function LiveAppShell(props: LiveAppProps) {
       setSending(false)
       setActiveTurnId(undefined)
       activeTurnSessionId = undefined
+      clearLiveSessionIndicators()
       applyHistoryPage([], "replace")
       setComposerFocused(true)
       setStatus("● connected  ·  Veasel Assistant reset")
@@ -2837,6 +2968,7 @@ function LiveAppShell(props: LiveAppProps) {
     const newReview = await refreshPendingReviews(sessionId, focused)
     turnPendingReviewBaselines.delete(sessionId)
     if (activeTurnId() === operationId) {
+      clearLiveToolIndicators(sessionId)
       setActiveTurnId(undefined)
       activeTurnSessionId = undefined
       setCancelling(false)
@@ -3508,6 +3640,7 @@ function LiveAppShell(props: LiveAppProps) {
       }
       const newReview = await refreshPendingReviews(sessionId, true)
       turnPendingReviewBaselines.delete(sessionId)
+      clearLiveToolIndicators(sessionId)
       setStreaming(false)
       setStreamingText("")
       setSending(false)
@@ -3535,6 +3668,7 @@ function LiveAppShell(props: LiveAppProps) {
       }
       setSending(false)
       setStreaming(false)
+      clearLiveToolIndicators(sessionId)
       setActiveTurnId(undefined)
       activeTurnSessionId = undefined
       setCancelling(false)
@@ -4205,6 +4339,7 @@ function LiveAppShell(props: LiveAppProps) {
             const pending = queuedFollowUps().find((item) => item.id === operationId)
             if (pending) forgetQueuedFollowUp(pending, false)
           }
+          clearLiveToolIndicators(sessionId)
           setActiveTurnId(operationId)
           activeTurnSessionId = sessionId
           setCancelling(false)
@@ -4229,9 +4364,156 @@ function LiveAppShell(props: LiveAppProps) {
           void finishTurn(sessionId, completion)
           void refreshSessions()
         },
+        onToolStarted: (event: ApiToolEvent) => {
+          if (event.session_id !== activeSessionId()) return
+          setLiveTools((current) => {
+            const idx = current.findIndex(
+              (item) => item.sessionId === event.session_id && item.callId === event.call_id,
+            )
+            const nextItem: LiveToolEntry = {
+              sessionId: event.session_id,
+              operationId: event.operation_id,
+              callId: event.call_id,
+              toolName: event.tool_name,
+              title: event.title,
+              status: "running",
+              startedAtMs: idx >= 0 ? current[idx]!.startedAtMs : Date.now(),
+            }
+            if (idx >= 0) {
+              const copy = [...current]
+              copy[idx] = nextItem
+              return copy
+            }
+            return [...current.slice(-(MAX_LIVE_TOOL_ENTRIES - 1)), nextItem]
+          })
+        },
+        onToolFinished: (event: ApiToolEvent) => {
+          if (event.session_id !== activeSessionId()) return
+          setLiveTools((current) => {
+            const idx = current.findIndex(
+              (item) => item.sessionId === event.session_id && item.callId === event.call_id,
+            )
+            const existing = idx >= 0 ? current[idx] : undefined
+            const isError = event.ok === false
+            const nextItem: LiveToolEntry = {
+              sessionId: event.session_id,
+              operationId: event.operation_id ?? existing?.operationId,
+              callId: event.call_id,
+              toolName: event.tool_name || existing?.toolName || "tool",
+              title: event.title ?? existing?.title,
+              status: isError ? "error" : "done",
+              ok: event.ok,
+              preview: event.output_preview ?? existing?.preview,
+              startedAtMs: existing?.startedAtMs ?? Date.now(),
+              durationMs: existing ? Math.max(0, Date.now() - existing.startedAtMs) : undefined,
+            }
+            if (idx >= 0) {
+              const copy = [...current]
+              copy[idx] = nextItem
+              return copy
+            }
+            return [...current.slice(-(MAX_LIVE_TOOL_ENTRIES - 1)), nextItem]
+          })
+        },
+        onSubagentUpdated: (event: ApiSubagentUpdatedEvent) => {
+          if (event.session_id !== activeSessionId()) return
+          setLiveSubagents((current) => {
+            const idx = current.findIndex(
+              (item) => item.sessionId === event.session_id && item.runId === event.subagent_run_id,
+            )
+            const nextItem: LiveSubagentEntry = {
+              sessionId: event.session_id,
+              operationId: event.operation_id,
+              runId: event.subagent_run_id,
+              status: event.subagent_status,
+              detail: event.error,
+              updatedAtMs: Date.now(),
+            }
+            if (idx >= 0) {
+              const copy = [...current]
+              copy[idx] = nextItem
+              return copy
+            }
+            return [...current.slice(-(MAX_LIVE_SUBAGENT_ENTRIES - 1)), nextItem]
+          })
+          if (isTerminalSubagentStatus(event.subagent_status)) {
+            appendLiveNotice({
+              id: `subagent-${event.subagent_run_id}-${event.subagent_status}`,
+              sessionId: event.session_id,
+              operationId: event.operation_id,
+              kind: "subagent",
+              text: formatSubagentBadgeText({
+                runId: event.subagent_run_id,
+                status: event.subagent_status,
+                detail: event.error,
+              }),
+            })
+          }
+        },
+        onSessionCompaction: (event: ApiSessionCompactionEvent) => {
+          if (event.session_id !== activeSessionId()) return
+          appendLiveNotice({
+            id: `compaction-${event.operation_id ?? Date.now()}`,
+            sessionId: event.session_id,
+            operationId: event.operation_id,
+            kind: "compaction",
+            text: formatCompactionNotice({
+              reason: event.reason,
+              bytesBefore: event.bytes_before,
+              bytesAfter: event.bytes_after,
+              summarizedMessages: event.summarized_messages,
+              keptMessages: event.kept_messages,
+              summaryPreview: event.summary_preview,
+            }),
+          })
+        },
+        onSteeringQueued: (event: ApiSessionSteeringEvent) => {
+          if (event.session_id !== activeSessionId()) return
+          appendLiveNotice({
+            id: `steer-q-${event.steering_id ?? Date.now()}`,
+            sessionId: event.session_id,
+            operationId: event.operation_id,
+            kind: "steering",
+            text: formatSteeringNotice({
+              kind: "queued",
+              status: event.status,
+              delta: event.delta,
+              channel: event.steering_channel,
+            }),
+          })
+        },
+        onSteeringApplied: (event: ApiSessionSteeringEvent) => {
+          if (event.session_id !== activeSessionId()) return
+          appendLiveNotice({
+            id: `steer-a-${event.steering_id ?? Date.now()}`,
+            sessionId: event.session_id,
+            operationId: event.operation_id,
+            kind: "steering",
+            text: formatSteeringNotice({
+              kind: "applied",
+              status: event.status,
+              delta: event.delta,
+              channel: event.steering_channel,
+            }),
+          })
+        },
         onTeamworkEvent: (event) => {
           const teamId = event.data?.teamwork_id
           const sessionId = event.session_id
+          if (sessionId && sessionId === activeSessionId()) {
+            appendLiveNotice({
+              id: `teamwork-${teamId ?? "run"}-${event.type}-${event.data?.teamwork_status ?? ""}-${event.data?.teamwork_phase ?? ""}-${event.data?.teamwork_member ?? ""}-${event.data?.teamwork_task_id ?? ""}-${event.data?.teamwork_stage ?? ""}`,
+              sessionId,
+              kind: "teamwork",
+              text: formatTeamworkNotice({
+                type: event.type,
+                phase: event.data?.teamwork_phase,
+                status: event.data?.teamwork_status,
+                member: event.data?.teamwork_member,
+                taskId: event.data?.teamwork_task_id,
+              }),
+            })
+          }
           if (sessionId && sessionId === activeSessionId() && teamId) {
             for (const listener of teamworkRefreshListeners) listener(teamId)
             if (event.type === "teamwork.completed" || event.type === "teamwork.failed" || event.type === "teamwork.cancelled") {
@@ -4250,7 +4532,8 @@ function LiveAppShell(props: LiveAppProps) {
             }
           }
         },
-        onEvent: () => {
+        onEvent: (eventType) => {
+          if (eventType === "tool.started" || eventType === "tool.finished") return
           void refreshSessions()
         },
       },
@@ -4627,12 +4910,15 @@ function LiveAppShell(props: LiveAppProps) {
   const rawHeaderStatus = createMemo(() => {
     const pendingCount = totalPendingReviews(countsFromReviews(currentPendingReviewItems()))
     const teamworkCue = activeTeamworkCue()
+    const subagents = activeSubagentCount()
+    const subagentCue = subagents > 0 ? `${subagents} subagent${subagents === 1 ? "" : "s"}` : undefined
+    const extraCue = [teamworkCue, subagentCue].filter(Boolean).join(" · ")
     if (statusNeedsPriority()) {
       const base = terminalColumns() < 44 ? (status().split("·")[0]?.trimEnd() ?? status()) : status()
-      return teamworkCue && terminalColumns() >= 44 ? `${base} · ${teamworkCue}` : base
+      return extraCue && terminalColumns() >= 44 ? `${base} · ${extraCue}` : base
     }
-    if (teamworkCue) {
-      return pendingCount > 0 ? `${teamworkCue} · ▲ ${pendingCount} pending` : teamworkCue
+    if (extraCue) {
+      return pendingCount > 0 ? `${extraCue} · ▲ ${pendingCount} pending` : extraCue
     }
     if (pendingCount > 0) {
       return `▲ ${pendingCount} pending${terminalColumns() >= 44 ? ` · ${reviewShortcut.label}` : ""}${pendingReviewInventoryError() ? " · refresh failed" : ""}`
@@ -4712,6 +4998,7 @@ function LiveAppShell(props: LiveAppProps) {
             setComposerDraft("")
             setRestoreToken({ id: `home-draft-${++draftRevision}`, text: "" })
             setMessages([])
+            clearLiveSessionIndicators()
             setOldestTurnId(undefined)
             setHistoryHasOlder(false)
             setAttachments([])
@@ -4755,7 +5042,7 @@ function LiveAppShell(props: LiveAppProps) {
           </box>
         </Show>
         <SolidTranscript
-          messages={messages}
+          messages={transcriptMessages}
           session={{ title: sessionTitle(), directory: directory() }}
           streaming={streaming()}
           streamingText={streamingText()}

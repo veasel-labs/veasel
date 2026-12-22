@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useBackend } from '../../data/backend';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
+import { createTeamworkRun, mapPermissionModeToExecutionPolicy, parseTeamworkCommand } from '../../data/teamwork';
 import type { PluginAgentCatalog, PluginAgentView, Preset, PresetListResponse } from '../../lib/api';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
 import { BrandMark, Button, PixelIcon } from '../../ui';
@@ -83,13 +84,14 @@ export function NewSession({
   onStarted: (threadId: string) => void;
   onStartTeamwork?: (defaults: {
     initialPrompt?: string;
+    skipInterview?: boolean;
     project?: string;
     providerId?: FocusProviderId | '';
     model?: string;
     mode?: FocusPermissionMode;
   }) => void;
 }) {
-  const { client } = useBackend();
+  const { client, backendUrl } = useBackend();
   const bridge = useFocusBridge();
   const focusStore = useOptionalFocusStore();
   const [linking, setLinking] = useState(false);
@@ -280,6 +282,12 @@ export function NewSession({
   };
 
   const launchFanout = async (targets: readonly { providerId: FocusProviderId; model: string }[]) => {
+    if (parseTeamworkCommand(task.trim())) {
+      setError(
+        'Multi-model fan-out cannot be combined with /teamwork. Deselect fan-out targets or use a single model.',
+      );
+      return;
+    }
     if (startingRef.current || !bridge || !activeProject || !task.trim() || targets.length === 0) return;
     startingRef.current = true;
     setError(null);
@@ -339,11 +347,40 @@ export function NewSession({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    const trimmedTask = task.trim();
+    const parsedTeamwork = parseTeamworkCommand(trimmedTask);
+    if (parsedTeamwork) {
+      if (parsedTeamwork.kind === 'status') {
+        setError('No active session yet. Start a session or launch /teamwork <goal> first.');
+        return;
+      }
+      if (parsedTeamwork.kind === 'cancel') {
+        setError('No active session or teamwork run to cancel.');
+        return;
+      }
+      if (fanoutTargets.length > 1) {
+        setError(
+          'Multi-model fan-out cannot be combined with /teamwork. Deselect fan-out targets or use a single model.',
+        );
+        return;
+      }
+      if (!parsedTeamwork.skipInterview || !parsedTeamwork.prompt) {
+        onStartTeamwork?.({
+          initialPrompt: parsedTeamwork.prompt || undefined,
+          skipInterview: parsedTeamwork.skipInterview,
+          project: isAutoMode ? AUTO_CONTEXT_VALUE : (pinnedProject?.name ?? activeProject?.name),
+          providerId: activeProvider?.id ?? '',
+          model,
+          mode,
+        });
+        return;
+      }
+    }
     if (fanoutTargets.length > 1) {
       await launchFanout(fanoutTargets);
       return;
     }
-    if (startingRef.current || !bridge || !activeProject || !activeProvider || !task.trim()) return;
+    if (startingRef.current || !bridge || !activeProject || !activeProvider || !trimmedTask) return;
     // State updates paint later. Keyboard and pointer submissions can land in
     // the same turn, so guard the async boundary synchronously as well.
     startingRef.current = true;
@@ -356,14 +393,35 @@ export function NewSession({
         provider: activeProvider.id,
         model: model || null,
         permissionMode: mode,
-        title: titleFromTask(task),
+        title: titleFromTask(parsedTeamwork ? parsedTeamwork.prompt : task),
         ...specialistCreateFields,
       });
       if (!created.ok) {
         setError(created.error);
         return;
       }
-      const sent = await bridge.send(created.value.id, task.trim());
+      if (parsedTeamwork && parsedTeamwork.kind === 'launch' && parsedTeamwork.skipInterview && parsedTeamwork.prompt) {
+        try {
+          await createTeamworkRun(
+            created.value.id,
+            {
+              prompt: parsedTeamwork.prompt,
+              skip_interview: true,
+              execution_policy: mapPermissionModeToExecutionPolicy(mode),
+            },
+            backendUrl ? { baseUrl: backendUrl } : undefined,
+          );
+        } catch (teamworkError) {
+          if (typeof bridge.deleteThread === 'function') {
+            await bridge.deleteThread(created.value.id).catch(() => undefined);
+          }
+          throw teamworkError;
+        }
+        focusStore?.apply({ kind: 'thread', thread: created.value });
+        onStarted(created.value.id);
+        return;
+      }
+      const sent = await bridge.send(created.value.id, trimmedTask);
       if (!sent.ok) {
         setError(sent.error);
         return;

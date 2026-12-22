@@ -222,7 +222,9 @@ export class FocusStore {
       case 'event': {
         this.flushDeltas(false);
         const current = this.timelines.get(update.threadId) ?? EMPTY_TIMELINE;
-        let event = update.event;
+        // Live server events carry no turn number: attach every live event to the active turn.
+        const turn = liveTurnNumber(current);
+        const event = { ...update.event, turn } as FocusEvent;
         let live = current.live;
         const committed: FocusEvent[] = [];
         if (event.type === 'assistant' || event.type === 'reasoning') {
@@ -230,9 +232,6 @@ export class FocusStore {
           delete rest[event.itemId];
           live = rest;
         } else if (event.type === 'turn.finished') {
-          // The server's turn event carries no turn number: it ends the turn the live text belongs to.
-          const turn = liveTurnNumber(current);
-          event = { ...event, turn };
           // Keep what streamed: the persisted transcript is only re-read when the session is reopened.
           Object.entries(live).forEach(([itemId, text], index) => {
             if (!text.text) return;

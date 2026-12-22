@@ -401,10 +401,16 @@ fn (mut store Store) begin_subagent_run(run_id string) !SubagentRun {
 		store.db.rollback() or {}
 		return error('child agent run is not queued')
 	}
+	store.record_subagent_status_unlocked(run_rows[0].val(0), run_rows[0].val(1), run_id,
+		'running', '') or {
+		store.db.rollback() or {}
+		return err
+	}
 	store.db.commit() or {
 		store.db.rollback() or {}
 		return error('unable to commit child agent start')
 	}
+	store.notify_events_published()
 	return store.get_subagent_run_unlocked(run_id)
 }
 
@@ -416,7 +422,11 @@ fn (mut store Store) cancel_queued_subagent_run(run_id string, reason string) !S
 	_ = store.db.exec_param_many("UPDATE subagent_runs SET status = 'cancelled', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' AND workspace_ready = 1 AND workspace_started = 0",
 		[reason.limit(max_subagent_error_bytes), run_id])!
 	if store.db.get_affected_rows_count() == 1 {
-		return store.get_subagent_run_unlocked(run_id)
+		cancelled := store.get_subagent_run_unlocked(run_id)!
+		store.record_subagent_status_unlocked(cancelled.parent_session_id,
+			cancelled.parent_operation_id, cancelled.id, cancelled.status, cancelled.error) or {}
+		store.notify_events_published()
+		return cancelled
 	}
 	run := store.get_subagent_run_unlocked(run_id)!
 	if run.status == 'cancelled' && !run.workspace_started {
@@ -444,7 +454,11 @@ fn (mut store Store) finish_subagent_run(run_id string, status string, result st
 	if store.db.get_affected_rows_count() == 0 {
 		return error('child agent run is not running')
 	}
-	return store.get_subagent_run_unlocked(run_id)
+	finished := store.get_subagent_run_unlocked(run_id)!
+	store.record_subagent_status_unlocked(finished.parent_session_id, finished.parent_operation_id,
+		finished.id, finished.status, finished.error) or {}
+	store.notify_events_published()
+	return finished
 }
 
 fn (mut store Store) fail_queued_subagent_run(run_id string, run_error string) !SubagentRun {
@@ -460,7 +474,11 @@ fn (mut store Store) fail_queued_subagent_run(run_id string, run_error string) !
 	if store.db.get_affected_rows_count() != 1 {
 		return error('child agent run is no longer queued')
 	}
-	return store.get_subagent_run_unlocked(run_id)
+	failed := store.get_subagent_run_unlocked(run_id)!
+	store.record_subagent_status_unlocked(failed.parent_session_id, failed.parent_operation_id,
+		failed.id, failed.status, failed.error) or {}
+	store.notify_events_published()
+	return failed
 }
 
 // claim_subagent_outcome records delivery in the parent event stream in the
@@ -655,12 +673,19 @@ fn (mut store Store) request_subagent_run_cancellation(run_id string, reason str
 		store.db.rollback() or {}
 		return err
 	}
+	mut notify_cancelled := false
 	if run.status == 'queued' {
 		_ = store.db.exec_param_many("UPDATE subagent_runs SET status = 'cancelled', cancel_requested = 1, error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued'",
 			[reason, run_id]) or {
 			store.db.rollback() or {}
 			return error('unable to cancel queued child run')
 		}
+		store.record_subagent_status_unlocked(run.parent_session_id, run.parent_operation_id,
+			run.id, 'cancelled', reason) or {
+			store.db.rollback() or {}
+			return error('unable to record child run cancellation')
+		}
+		notify_cancelled = true
 	} else if run.status == 'running' && !run.cancel_requested {
 		_ = store.db.exec_param_many("UPDATE subagent_runs SET cancel_requested = 1, error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running' AND cancel_requested = 0",
 			[reason, run_id]) or {
@@ -672,7 +697,21 @@ fn (mut store Store) request_subagent_run_cancellation(run_id string, reason str
 		store.db.rollback() or {}
 		return error('unable to commit child run cancellation')
 	}
+	if notify_cancelled {
+		store.notify_events_published()
+	}
 	return store.get_subagent_run_unlocked(run_id)
+}
+
+fn (mut store Store) subagent_run_id_for_child_session(child_session_id string) string {
+	if child_session_id.len == 0 {
+		return ''
+	}
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param_many('SELECT id FROM subagent_runs WHERE child_session_id = ? LIMIT 1',
+		[child_session_id]) or { return '' }
+	return if rows.len == 1 { rows[0].val(0) } else { '' }
 }
 
 // request_subagent_cancellations_unlocked is called inside the owning

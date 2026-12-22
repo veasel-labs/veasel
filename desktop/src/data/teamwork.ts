@@ -326,6 +326,8 @@ export const TEAMWORK_SSE_EVENT_TYPES = [
   'teamwork.completed',
   'teamwork.failed',
   'teamwork.cancelled',
+  'teamwork.ready_to_merge',
+  'teamwork.recovered',
 ] as const;
 
 export type TeamworkSseEventType = (typeof TEAMWORK_SSE_EVENT_TYPES)[number];
@@ -343,11 +345,12 @@ const SKIP_FLAGS = new Set(['--skip-interview', '--fast', '--no-interview']);
  */
 export function parseTeamworkCommand(input: string): TeamworkParsedCommand | null {
   const trimmed = input.trim();
-  if (trimmed !== '/teamwork' && !/^\/teamwork\s/.test(trimmed)) return null;
+  if (!/^\/teamwork(?:\s|$)/i.test(trimmed)) return null;
 
   const rest = trimmed.slice('/teamwork'.length).trim();
-  if (rest === 'status') return { kind: 'status' };
-  if (rest === 'cancel' || rest === 'stop') return { kind: 'cancel' };
+  const restLower = rest.toLowerCase();
+  if (restLower === 'status') return { kind: 'status' };
+  if (restLower === 'cancel' || restLower === 'stop') return { kind: 'cancel' };
 
   let skipInterview = false;
   let remaining = rest;
@@ -355,7 +358,7 @@ export function parseTeamworkCommand(input: string): TeamworkParsedCommand | nul
     const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(remaining);
     if (!match) break;
     const token = match[1];
-    if (!token || !SKIP_FLAGS.has(token)) break;
+    if (!token || !SKIP_FLAGS.has(token.toLowerCase())) break;
     skipInterview = true;
     remaining = (match[2] ?? '').trim();
   }
@@ -661,11 +664,10 @@ export function subscribeTeamworkEvents(
           parsed = null;
         }
       }
-      if (parsed && typeof parsed === 'object') {
-        const record = parsed as Record<string, unknown>;
-        if (typeof record.session_id === 'string' && record.session_id.length > 0 && record.session_id !== sessionId) {
-          return;
-        }
+      if (!parsed || typeof parsed !== 'object') return;
+      const record = parsed as Record<string, unknown>;
+      if (typeof record.session_id !== 'string' || record.session_id.length === 0 || record.session_id !== sessionId) {
+        return;
       }
       onEvent(type, parsed);
     };

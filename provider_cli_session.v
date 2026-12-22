@@ -1,8 +1,66 @@
 module main
 
 import os
+import strconv
 import time
 import x.json2
+
+const cli_turn_timeout_env = 'VEASEL_CLI_TURN_TIMEOUT_MS'
+const default_cli_turn_idle_timeout_ms = i64(300_000)
+const min_cli_turn_idle_timeout_ms = i64(1_000)
+const max_cli_turn_idle_timeout_ms = i64(3_600_000)
+
+struct CliTurnHooks {
+	model          string
+	hard_deadline  ?time.Time
+	on_tool_event  CliToolEventFn  = unsafe { nil }
+	on_steer_drain CliSteerDrainFn = unsafe { nil }
+	on_activity    CliActivityFn   = unsafe { nil }
+}
+
+fn configured_cli_turn_timeout_ms(explicit_timeout_ms int) i64 {
+	if explicit_timeout_ms > 0 {
+		return i64(explicit_timeout_ms)
+	}
+	raw := os.getenv_opt(cli_turn_timeout_env) or { return default_cli_turn_idle_timeout_ms }
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 {
+		return default_cli_turn_idle_timeout_ms
+	}
+	parsed := strconv.parse_int(trimmed, 10, 64) or { return default_cli_turn_idle_timeout_ms }
+	if parsed <= 0 {
+		return default_cli_turn_idle_timeout_ms
+	}
+	if parsed < min_cli_turn_idle_timeout_ms {
+		return min_cli_turn_idle_timeout_ms
+	}
+	if parsed > max_cli_turn_idle_timeout_ms {
+		return max_cli_turn_idle_timeout_ms
+	}
+	return parsed
+}
+
+fn cli_flags_specify_model(flags []string) bool {
+	for flag in flags {
+		if flag == '--model' || flag.starts_with('--model=') || flag == '-m'
+			|| flag.starts_with('-m=') {
+			return true
+		}
+	}
+	return false
+}
+
+fn emit_cli_activity(hooks CliTurnHooks) {
+	if hooks.on_activity != unsafe { nil } {
+		hooks.on_activity()
+	}
+}
+
+fn emit_cli_tool_event(hooks CliTurnHooks, event CliToolEvent) {
+	if hooks.on_tool_event != unsafe { nil } {
+		hooks.on_tool_event(event)
+	}
+}
 
 // Installed-CLI session runner (Claude Code), wiring slice for #691:
 // spawns the CLI with the argv from provider_cli_claude.v, speaks
@@ -144,11 +202,29 @@ pub fn run_claude_cli_turn_observed_with_env_and_flags(command string, cwd strin
 	resume_session_id string, user_text string, timeout_ms int,
 	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn, facts &TurnFacts, cancel CliCancelFn,
 	extra_env map[string]string, cli_flags []string) !ProviderCliTurnResult {
+	return run_claude_cli_turn_observed_with_env_and_flags_and_hooks(command, cwd,
+		permission_mode, resume_session_id, user_text, timeout_ms, on_text_delta, decide,
+		facts, cancel, extra_env, cli_flags, CliTurnHooks{})
+}
+
+fn run_claude_cli_turn_observed_with_env_and_flags_and_hooks(command string, cwd string, permission_mode string,
+	resume_session_id string, user_text string, timeout_ms int,
+	on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn, facts &TurnFacts, cancel CliCancelFn,
+	extra_env map[string]string, cli_flags []string, hooks CliTurnHooks) !ProviderCliTurnResult {
+	if hooks.model.len > 0 && hooks.model != 'default' && !is_safe_claude_model_name(hooks.model) {
+		return error('refusing unsafe claude model id: ${hooks.model}')
+	}
 	mut observed := unsafe { facts }
 	if facts != unsafe { nil } {
 		observed.set_effects_observed(true)
 	}
-	mut args := claude_cli_args(permission_mode, resume_session_id)
+	forwarded_model := if hooks.model.len > 0 && hooks.model != 'default'
+		&& !cli_flags_specify_model(cli_flags) {
+		hooks.model
+	} else {
+		''
+	}
+	mut args := claude_cli_args_with_model(permission_mode, resume_session_id, forwarded_model)
 	if cli_flags.len > 0 {
 		args << cli_flags
 	}
@@ -191,41 +267,102 @@ pub fn run_claude_cli_turn_observed_with_env_and_flags(command string, cwd strin
 	mut text := ''
 	mut fallback_text := ''
 	mut model := ''
+	mut active_session_id := resume_session_id
 	mut approvals_denied := 0
 	mut approvals_approved := 0
 	mut buffer := ''
-	started := time.now()
-	timeout := if timeout_ms > 0 { timeout_ms } else { 120_000 }
+	mut tool_names_by_id := map[string]string{}
+	idle_timeout_ms := configured_cli_turn_timeout_ms(timeout_ms)
+	mut last_activity := time.now()
+	mut last_steer_poll := time.now()
 	for {
 		if reason := cli_cancel_reason(cancel) {
 			return error(reason)
 		}
-		if time.since(started).milliseconds() > timeout {
-			return error('installed CLI turn timed out after ${timeout}ms')
+		if deadline := hooks.hard_deadline {
+			if time.now() > deadline {
+				return error('deadline_exceeded')
+			}
 		}
-		discard_cli_stderr(mut process)
+		if time.since(last_activity).milliseconds() > idle_timeout_ms {
+			return error('installed CLI turn timed out after ${idle_timeout_ms}ms of inactivity')
+		}
+		if discard_cli_stderr(mut process) > 0 {
+			last_activity = time.now()
+			emit_cli_activity(hooks)
+		}
+		if hooks.on_steer_drain != unsafe { nil } && process.stdio_fd.len > 0
+			&& process.stdio_fd[0] != -1 && process.is_alive()
+			&& time.since(last_steer_poll).milliseconds() >= 250 {
+			last_steer_poll = time.now()
+			steer_text := hooks.on_steer_drain()
+			if steer_text.trim_space().len > 0 {
+				process.stdin_write(json2.encode(ClaudeCliUserMessage{
+					typ:        'user'
+					message:    ClaudeCliUserMessageBody{
+						role:    'user'
+						content: [ClaudeCliUserContent{
+							typ:  'text'
+							text: steer_text
+						}]
+					}
+					session_id: active_session_id
+				}) + '\n')
+				last_activity = time.now()
+				emit_cli_activity(hooks)
+			}
+		}
 		if process.is_pending(.stdout) {
-			buffer += process.stdout_read()
+			chunk := process.stdout_read()
+			if chunk.len > 0 {
+				last_activity = time.now()
+				emit_cli_activity(hooks)
+				buffer += chunk
+			}
 			for {
 				newline := buffer.index('\n') or { break }
 				line := buffer[..newline]
 				buffer = buffer[newline + 1..]
 				event := parse_claude_cli_line(line)
 				events << event
-				if facts != unsafe { nil } {
+				if facts != unsafe { nil } || hooks.on_tool_event != unsafe { nil } {
 					for tool in claude_cli_tool_uses(line) {
-						observed.note_tool_use(tool.id, tool.name, tool.input_json)
+						if facts != unsafe { nil } {
+							observed.note_tool_use(tool.id, tool.name, tool.input_json)
+						}
+						if tool.id.len > 0 && tool_names_by_id.len < 512 {
+							tool_names_by_id[tool.id] = tool.name
+						}
+						emit_cli_tool_event(hooks, CliToolEvent{
+							kind:      'started'
+							call_id:   tool.id
+							tool_name: tool.name
+							title:     tool.name
+						})
 					}
 					for tool_result in claude_cli_tool_results(line) {
-						observed.note_tool_result(tool_result.tool_id, tool_result.is_error)
+						if facts != unsafe { nil } {
+							observed.note_tool_result(tool_result.tool_id, tool_result.is_error)
+						}
+						resolved_tool_name := tool_names_by_id[tool_result.tool_id] or { '' }
+						tool_names_by_id.delete(tool_result.tool_id)
+						emit_cli_tool_event(hooks, CliToolEvent{
+							kind:      'finished'
+							call_id:   tool_result.tool_id
+							tool_name: resolved_tool_name
+							ok:        !tool_result.is_error
+						})
 					}
-					if event.kind == 'approval_request' {
+					if facts != unsafe { nil } && event.kind == 'approval_request' {
 						observed.note_gated(event.approval_tool_id)
 					}
 				}
 				match event.kind {
 					'init' {
 						model = event.model
+						if event.session_id.len > 0 {
+							active_session_id = event.session_id
+						}
 					}
 					'text_delta' {
 						text += event.text
@@ -237,7 +374,12 @@ pub fn run_claude_cli_turn_observed_with_env_and_flags(command string, cwd strin
 						fallback_text = event.text
 					}
 					'approval_request' {
-						if decide(event.request_id, event.tool_name, event.input_json) {
+						last_activity = time.now()
+						emit_cli_activity(hooks)
+						allowed := decide(event.request_id, event.tool_name, event.input_json)
+						last_activity = time.now()
+						emit_cli_activity(hooks)
+						if allowed {
 							// Explicit approval: allow with the CLI's own
 							// proposed input, verbatim. Never widen it.
 							process.stdin_write('{"type":"control_response","response":{"subtype":"success","request_id":"${event.request_id}","response":{"behavior":"allow","updatedInput":${event.input_json}}}}' + '\n')
@@ -281,7 +423,9 @@ pub fn run_claude_cli_turn_observed_with_env_and_flags(command string, cwd strin
 					else {}
 				}
 			}
-			continue
+			if chunk.len > 0 {
+				continue
+			}
 		}
 		if !process.is_alive() {
 			if resume_session_id.len > 0 {
@@ -458,14 +602,14 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		os.getenv_opt('VEASEL_CLI_PERMISSION_MODE') or { 'ask' }
 	}
 	if config.harness == 'custom' || config.provider == 'custom' {
-		mut timeout_ms := 120_000
+		mut idle_timeout_ms := configured_cli_turn_timeout_ms(0)
 		if deadline := config.request_deadline {
-			remaining := int((deadline - time.now()) / time.millisecond)
+			remaining := (deadline - time.now()).milliseconds()
 			if remaining < 1_000 {
 				return error('custom harness turn cancelled before launch (deadline exceeded)')
 			}
-			if remaining < timeout_ms {
-				timeout_ms = remaining
+			if remaining < idle_timeout_ms {
+				idle_timeout_ms = remaining
 			}
 		}
 		mut custom_prompt := cli_transcript_prompt(messages)
@@ -490,9 +634,13 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 			}
 		}
 		custom_env := worker_cli_child_env(custom_base_env, config.worker_token)
-		return run_custom_cli_turn_observed_with_env(config.custom_command, config.cli_flags,
-			cwd, custom_perm, custom_prompt, timeout_ms, on_text_delta, config.cli_cancel,
-			custom_env)
+		custom_hooks := CliTurnHooks{
+			hard_deadline: config.request_deadline
+			on_activity:   config.cli_activity_fn
+		}
+		return run_custom_cli_turn_observed_with_env_and_hooks(config.custom_command,
+			config.cli_flags, cwd, custom_perm, custom_prompt, int(idle_timeout_ms),
+			on_text_delta, config.cli_cancel, custom_env, custom_hooks)
 	}
 	effective_permission_mode := if assistant_ctx.assistant_mode && permission_mode == 'bypass' {
 		'ask'
@@ -524,23 +672,31 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	if prompt.trim_space().len == 0 {
 		return error('installed-CLI turn requires a non-empty conversation')
 	}
-	// Cancellation: the operation deadline bounds the CLI process. When
-	// it fires, the runner kills the process (term, then kill) and the
-	// turn errors instead of hanging a session worker forever.
-	mut timeout_ms := 120_000
+	// Cancellation and idle timeout: the operation deadline bounds the CLI
+	// process and idle_timeout_ms bounds inactivity. When either fires, the
+	// runner kills the process (term, then kill) and the turn errors instead
+	// of hanging a session worker forever.
+	mut idle_timeout_ms := configured_cli_turn_timeout_ms(0)
 	if deadline := config.request_deadline {
-		remaining := int((deadline - time.now()) / time.millisecond)
+		remaining := (deadline - time.now()).milliseconds()
 		if remaining < 1_000 {
 			return error('installed CLI turn cancelled before launch (deadline exceeded)')
 		}
-		if remaining < timeout_ms {
-			timeout_ms = remaining
+		if remaining < idle_timeout_ms {
+			idle_timeout_ms = remaining
 		}
 	}
+	timeout_ms := int(idle_timeout_ms)
 	// Veasel's placeholder model 'default' means "the CLI's own default";
 	// never forward it as a literal model id (Muse rejects it, Codex
 	// would too).
 	cli_model := if config.model == 'default' { '' } else { config.model }
+	base_hooks := CliTurnHooks{
+		model:         cli_model
+		hard_deadline: config.request_deadline
+		on_tool_event: config.cli_tool_event_fn
+		on_activity:   config.cli_activity_fn
+	}
 	if spec.id == 'cursor-agent' && spec.auth_status_args.len > 0 {
 		resolved_cursor := os.find_abs_path_of_executable(spec.exec) or {
 			return error('Cursor Agent CLI executable (${spec.exec}) not found on PATH')
@@ -600,9 +756,10 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 					acp_streamed.value = true
 					on_text_delta(delta)!
 				}
-				if acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp(exec_cmd, acp_spawn_args,
-					cwd, acp_session_configs(spec.id, cli_model), safe_resume_id, prompt,
-					timeout_ms, acp_delta, decide, config.cli_cancel, acp_env, mcp_servers_json) {
+				if acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(exec_cmd,
+					acp_spawn_args, cwd, acp_session_configs(spec.id, cli_model), safe_resume_id,
+					prompt, timeout_ms, acp_delta, decide, config.cli_cancel, acp_env,
+					mcp_servers_json, base_hooks) {
 					if acp_turn.outcome != 'completed' {
 						return error('installed CLI ${spec.name} turn ${acp_turn.outcome}')
 					}
@@ -622,17 +779,19 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 				}
 			}
 			headless_bin := if bin_name.len > 0 { bin_name } else { spec.exec }
-			return run_external_harness_turn_observed_with_env(spec, headless_bin, exec_cmd,
-				prompt, effective_permission_mode, cli_model, safe_resume_id, safe_flags, cwd,
-				timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
+			return run_external_harness_turn_observed_with_env_and_hooks(spec, headless_bin,
+				exec_cmd, prompt, effective_permission_mode, cli_model, safe_resume_id,
+				safe_flags, cwd, timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel,
+				config.worker_token, base_hooks)
 		}
 		_, resolved_acp_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
 			return os.find_abs_path_of_executable(candidate) or { return none }
 		})
 		acp_exec_cmd := if resolved_acp_path.len > 0 { resolved_acp_path } else { spec.exec }
-		acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp(acp_exec_cmd, acp_spawn_args, cwd,
-			acp_session_configs_for_mode(spec.id, cli_model, effective_permission_mode), safe_resume_id, prompt,
-			timeout_ms, on_text_delta, decide, config.cli_cancel, acp_env, mcp_servers_json)!
+		acp_turn := run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(acp_exec_cmd,
+			acp_spawn_args, cwd, acp_session_configs_for_mode(spec.id, cli_model,
+				effective_permission_mode), safe_resume_id, prompt, timeout_ms, on_text_delta,
+			decide, config.cli_cancel, acp_env, mcp_servers_json, base_hooks)!
 		if acp_turn.outcome != 'completed' {
 			return error('installed CLI ${spec.name} turn ${acp_turn.outcome}')
 		}
@@ -660,9 +819,10 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		})
 		headless_bin := if bin_name.len > 0 { bin_name } else { spec.exec }
 		exec_cmd := if bin_path.len > 0 { bin_path } else { spec.exec }
-		return run_external_harness_turn_observed_with_env(spec, headless_bin, exec_cmd,
-			prompt, effective_permission_mode, cli_model, safe_resume_id, safe_flags, cwd,
-			timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token)
+		return run_external_harness_turn_observed_with_env_and_hooks(spec, headless_bin,
+			exec_cmd, prompt, effective_permission_mode, cli_model, safe_resume_id, safe_flags,
+			cwd, timeout_ms, on_text_delta, config.turn_facts, config.cli_cancel, config.worker_token,
+			base_hooks)
 	}
 	if spec.protocol == 'app-server' {
 		mut codex_base_env := map[string]string{}
@@ -676,9 +836,9 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		}
 		codex_env := worker_cli_child_env(codex_base_env, config.worker_token)
 		codex_perm := if assistant_ctx.assistant_mode { 'plan' } else { effective_permission_mode }
-		codex_turn := run_codex_cli_turn_cancellable_observed_with_env_and_flags(spec.exec,
+		codex_turn := run_codex_cli_turn_cancellable_observed_with_env_and_flags_and_hooks(spec.exec,
 			cwd, codex_perm, cli_model, safe_resume_id, prompt, timeout_ms, on_text_delta,
-			decide, config.cli_cancel, config.turn_facts, codex_env, safe_flags)!
+			decide, config.cli_cancel, config.turn_facts, codex_env, safe_flags, base_hooks)!
 		if codex_turn.outcome != 'completed' {
 			return error(codex_cli_turn_error(spec.name, codex_turn.outcome))
 		}
@@ -714,10 +874,17 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 			os.rm(claude_mcp_tmp) or {}
 		}
 	}
+	if cli_model.len > 0 && !is_safe_claude_model_name(cli_model) {
+		return error('refusing unsafe claude model id: ${cli_model}')
+	}
 	claude_env := worker_cli_child_env(claude_base_env, config.worker_token)
-	turn := run_claude_cli_turn_observed_with_env_and_flags(spec.exec, cwd, effective_permission_mode,
-		safe_resume_id, prompt, timeout_ms, on_text_delta, decide, config.turn_facts,
-		config.cli_cancel, claude_env, claude_flags)!
+	claude_hooks := CliTurnHooks{
+		...base_hooks
+		on_steer_drain: config.cli_steer_drain_fn
+	}
+	turn := run_claude_cli_turn_observed_with_env_and_flags_and_hooks(spec.exec, cwd,
+		effective_permission_mode, safe_resume_id, prompt, timeout_ms, on_text_delta, decide,
+		config.turn_facts, config.cli_cancel, claude_env, claude_flags, claude_hooks)!
 	if turn.outcome != 'completed' {
 		return error('installed CLI ${spec.name} turn ${turn.outcome}')
 	}
@@ -736,6 +903,16 @@ pub fn run_external_harness_turn_observed_with_env(spec ProviderCliSpec, binary_
 	resume_session_id string, cli_flags []string, cwd string, timeout_ms int,
 	on_text_delta ProviderTextDeltaFn, facts &TurnFacts, cancel CliCancelFn,
 	worker_token string) !CompletionOutput {
+	return run_external_harness_turn_observed_with_env_and_hooks(spec, binary_name, executable,
+		prompt, permission_mode, model, resume_session_id, cli_flags, cwd, timeout_ms,
+		on_text_delta, facts, cancel, worker_token, CliTurnHooks{})
+}
+
+fn run_external_harness_turn_observed_with_env_and_hooks(spec ProviderCliSpec, binary_name string,
+	executable string, prompt string, permission_mode string, model string,
+	resume_session_id string, cli_flags []string, cwd string, timeout_ms int,
+	on_text_delta ProviderTextDeltaFn, facts &TurnFacts, cancel CliCancelFn,
+	worker_token string, hooks CliTurnHooks) !CompletionOutput {
 	mut observed := unsafe { facts }
 	if facts != unsafe { nil } {
 		observed.set_effects_observed(true)
@@ -783,33 +960,69 @@ pub fn run_external_harness_turn_observed_with_env(spec ProviderCliSpec, binary_
 	mut stderr_buf := ''
 	mut line_buf := ''
 	mut streamed_delta := false
-	started := time.now()
-	timeout := if timeout_ms > 0 { timeout_ms } else { 120_000 }
+	mut tool_names_by_id := map[string]string{}
+	idle_timeout_ms := configured_cli_turn_timeout_ms(timeout_ms)
+	mut last_activity := time.now()
 	for {
 		if reason := cli_cancel_reason(cancel) {
 			return error(reason)
 		}
-		if time.since(started).milliseconds() > timeout {
-			return error('installed CLI turn timed out after ${timeout}ms')
+		if deadline := hooks.hard_deadline {
+			if time.now() > deadline {
+				return error('deadline_exceeded')
+			}
+		}
+		if time.since(last_activity).milliseconds() > idle_timeout_ms {
+			return error('installed CLI turn timed out after ${idle_timeout_ms}ms of inactivity')
 		}
 		if process.is_pending(.stderr) {
-			stderr_buf += process.stderr_read()
+			err_chunk := process.stderr_read()
+			if err_chunk.len > 0 {
+				last_activity = time.now()
+				emit_cli_activity(hooks)
+				stderr_buf += err_chunk
+			}
 		}
 		if process.is_pending(.stdout) {
 			chunk := process.stdout_read()
-			stdout_buf += chunk
-			line_buf += chunk
+			if chunk.len > 0 {
+				last_activity = time.now()
+				emit_cli_activity(hooks)
+				stdout_buf += chunk
+				line_buf += chunk
+			}
 			for {
 				nl := line_buf.index('\n') or { break }
 				line := line_buf[..nl]
 				line_buf = line_buf[nl + 1..]
 				ev := parse_external_harness_line(spec.id, line)
-				if facts != unsafe { nil } {
+				if facts != unsafe { nil } || hooks.on_tool_event != unsafe { nil } {
 					if ev.kind == 'tool_use' {
-						observed.note_tool_use(ev.tool_id, ev.tool_name, '{}')
+						if facts != unsafe { nil } {
+							observed.note_tool_use(ev.tool_id, ev.tool_name, '{}')
+						}
+						if ev.tool_id.len > 0 && tool_names_by_id.len < 512 {
+							tool_names_by_id[ev.tool_id] = ev.tool_name
+						}
+						emit_cli_tool_event(hooks, CliToolEvent{
+							kind:      'started'
+							call_id:   ev.tool_id
+							tool_name: ev.tool_name
+							title:     ev.tool_name
+						})
 					} else if ev.kind == 'tool_result' {
-						observed.note_tool_result(ev.tool_id, ev.outcome == 'failed'
-							|| ev.outcome == 'error')
+						failed := ev.outcome == 'failed' || ev.outcome == 'error'
+						if facts != unsafe { nil } {
+							observed.note_tool_result(ev.tool_id, failed)
+						}
+						resolved_name := tool_names_by_id[ev.tool_id] or { ev.tool_name }
+						tool_names_by_id.delete(ev.tool_id)
+						emit_cli_tool_event(hooks, CliToolEvent{
+							kind:      'finished'
+							call_id:   ev.tool_id
+							tool_name: resolved_name
+							ok:        !failed
+						})
 					}
 				}
 				if ev.kind == 'text_delta' && ev.text.len > 0 {
@@ -817,7 +1030,9 @@ pub fn run_external_harness_turn_observed_with_env(spec ProviderCliSpec, binary_
 					on_text_delta(ev.text) or {}
 				}
 			}
-			continue
+			if chunk.len > 0 {
+				continue
+			}
 		}
 		if !process.is_alive() {
 			break
@@ -876,6 +1091,14 @@ pub fn run_custom_cli_turn_observed_with_env(custom_command string, cli_flags []
 	cwd string, permission_mode string, prompt string, timeout_ms int,
 	on_text_delta ProviderTextDeltaFn, cancel CliCancelFn,
 	extra_env map[string]string) !CompletionOutput {
+	return run_custom_cli_turn_observed_with_env_and_hooks(custom_command, cli_flags, cwd,
+		permission_mode, prompt, timeout_ms, on_text_delta, cancel, extra_env, CliTurnHooks{})
+}
+
+fn run_custom_cli_turn_observed_with_env_and_hooks(custom_command string, cli_flags []string,
+	cwd string, permission_mode string, prompt string, timeout_ms int,
+	on_text_delta ProviderTextDeltaFn, cancel CliCancelFn,
+	extra_env map[string]string, hooks CliTurnHooks) !CompletionOutput {
 	cmd := validate_custom_command(custom_command)!
 	flags := validate_cli_flags(cli_flags, permission_mode, permission_mode == 'bypass')!
 	exec_path := if os.is_abs_path(cmd) {
@@ -909,25 +1132,37 @@ pub fn run_custom_cli_turn_observed_with_env(custom_command string, cli_flags []
 	}
 	mut stdout_buf := ''
 	mut stderr_buf := ''
-	started := time.now()
-	timeout := if timeout_ms > 0 { timeout_ms } else { 120_000 }
+	idle_timeout_ms := configured_cli_turn_timeout_ms(timeout_ms)
+	mut last_activity := time.now()
 	for {
 		if reason := cli_cancel_reason(cancel) {
 			return error(reason)
 		}
-		if time.since(started).milliseconds() > timeout {
-			return error('custom harness turn timed out after ${timeout}ms')
+		if deadline := hooks.hard_deadline {
+			if time.now() > deadline {
+				return error('deadline_exceeded')
+			}
+		}
+		if time.since(last_activity).milliseconds() > idle_timeout_ms {
+			return error('custom harness turn timed out after ${idle_timeout_ms}ms of inactivity')
 		}
 		if process.is_pending(.stderr) {
-			stderr_buf += process.stderr_read()
+			err_chunk := process.stderr_read()
+			if err_chunk.len > 0 {
+				last_activity = time.now()
+				emit_cli_activity(hooks)
+				stderr_buf += err_chunk
+			}
 		}
 		if process.is_pending(.stdout) {
 			chunk := process.stdout_read()
 			if chunk.len > 0 {
+				last_activity = time.now()
+				emit_cli_activity(hooks)
 				stdout_buf += chunk
 				on_text_delta(chunk) or {}
+				continue
 			}
-			continue
 		}
 		if !process.is_alive() {
 			break

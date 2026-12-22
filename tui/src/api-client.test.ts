@@ -1139,3 +1139,223 @@ describe("VeaselApiClient multi-toolkit scoping, agents, presets, and sessions",
     ])
   })
 })
+
+describe("VeaselApiClient live tool, subagent, compaction, and steering SSE events", () => {
+  const originalFetch = globalThis.fetch
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  test("parses tool.*, subagent.updated, session.compaction, and session.steering_* scoped strictly to activeSessionId()", async () => {
+    const controller = new AbortController()
+    const encoder = new TextEncoder()
+    const frames = [
+      // Wrong session_id frames must be ignored strictly.
+      {
+        event: "tool.started",
+        data: {
+          session_id: "sess-other",
+          data: { tool_call_id: "wrong-1", tool_name: "Bash", tool_kind: "command" },
+        },
+      },
+      {
+        event: "subagent.updated",
+        data: {
+          session_id: "sess-other",
+          data: { subagent_run_id: "sub-wrong", subagent_status: "running" },
+        },
+      },
+      {
+        event: "session.compaction",
+        data: {
+          session_id: "sess-other",
+          data: { compaction_summarized_messages: 99 },
+        },
+      },
+      {
+        event: "session.steering_queued",
+        data: {
+          session_id: "sess-other",
+          data: { delta: "wrong session steer" },
+        },
+      },
+      // Active session frames must be dispatched.
+      {
+        event: "tool.started",
+        data: {
+          session_id: "sess-active",
+          data: {
+            operation_id: "op-1",
+            tool_call_id: "call-1",
+            tool_name: "workspace_read_file",
+            tool_kind: "read",
+            tool_title: "workspace_read_file: main.v",
+          },
+        },
+      },
+      {
+        event: "tool.finished",
+        data: {
+          session_id: "sess-active",
+          data: {
+            operation_id: "op-1",
+            tool_call_id: "call-1",
+            tool_name: "workspace_read_file",
+            tool_ok: true,
+            tool_output_preview: "module main",
+          },
+        },
+      },
+      {
+        event: "subagent.updated",
+        data: {
+          session_id: "sess-active",
+          data: {
+            operation_id: "op-1",
+            subagent_run_id: "sub-1",
+            subagent_status: "running",
+            error: "",
+          },
+        },
+      },
+      {
+        event: "session.compaction",
+        data: {
+          session_id: "sess-active",
+          data: {
+            operation_id: "op-1",
+            compaction_bytes_before: 100_000,
+            compaction_bytes_after: 12_000,
+            compaction_summarized_messages: 42,
+            compaction_kept_messages: 16,
+            compaction_reason: "message_pressure",
+          },
+        },
+      },
+      {
+        event: "session.steering_queued",
+        data: {
+          session_id: "sess-active",
+          data: {
+            operation_id: "op-1",
+            steering_id: "st-1",
+            status: "queued",
+            delta: "focus on tests",
+            steering_channel: "claude_stream_json",
+          },
+        },
+      },
+      {
+        event: "session.steering_applied",
+        data: {
+          session_id: "sess-active",
+          data: {
+            operation_id: "op-1",
+            steering_id: "st-1",
+            status: "injected_mid_turn",
+            delta: "focus on tests",
+            steering_channel: "claude_stream_json",
+          },
+        },
+      },
+    ]
+
+    globalThis.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
+      start(stream) {
+        for (const frame of frames) {
+          stream.enqueue(encoder.encode(`event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`))
+        }
+        stream.close()
+      },
+    }), { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch
+
+    const received: Record<string, unknown[]> = {
+      toolStarted: [],
+      toolFinished: [],
+      subagentUpdated: [],
+      compaction: [],
+      steeringQueued: [],
+      steeringApplied: [],
+    }
+    const client = new VeaselApiClient("http://127.0.0.1:4097", controller.signal)
+    await client.consumeEvents({
+      onToolStarted: (ev) => received.toolStarted.push(ev),
+      onToolFinished: (ev) => received.toolFinished.push(ev),
+      onSubagentUpdated: (ev) => received.subagentUpdated.push(ev),
+      onSessionCompaction: (ev) => received.compaction.push(ev),
+      onSteeringQueued: (ev) => received.steeringQueued.push(ev),
+      onSteeringApplied: (ev) => {
+        received.steeringApplied.push(ev)
+        controller.abort()
+      },
+    }, { activeSessionId: () => "sess-active", activeTurnId: () => undefined })
+
+    expect(received.toolStarted).toEqual([
+      {
+        type: "tool.started",
+        session_id: "sess-active",
+        operation_id: "op-1",
+        call_id: "call-1",
+        tool_name: "workspace_read_file",
+        tool_kind: "read",
+        title: "workspace_read_file: main.v",
+        ok: undefined,
+        output_preview: undefined,
+        parent_item_id: undefined,
+      },
+    ])
+    expect(received.toolFinished).toEqual([
+      {
+        type: "tool.finished",
+        session_id: "sess-active",
+        operation_id: "op-1",
+        call_id: "call-1",
+        tool_name: "workspace_read_file",
+        tool_kind: undefined,
+        title: undefined,
+        ok: true,
+        output_preview: "module main",
+        parent_item_id: undefined,
+      },
+    ])
+    expect(received.subagentUpdated).toEqual([
+      {
+        session_id: "sess-active",
+        operation_id: "op-1",
+        subagent_run_id: "sub-1",
+        subagent_status: "running",
+        error: "",
+        subagent_untrusted: undefined,
+      },
+    ])
+    expect(received.compaction).toEqual([
+      expect.objectContaining({
+        session_id: "sess-active",
+        bytes_before: 100_000,
+        bytes_after: 12_000,
+        summarized_messages: 42,
+        kept_messages: 16,
+        reason: "message_pressure",
+      }),
+    ])
+    expect(received.steeringQueued).toEqual([
+      expect.objectContaining({
+        type: "session.steering_queued",
+        session_id: "sess-active",
+        steering_id: "st-1",
+        status: "queued",
+        delta: "focus on tests",
+      }),
+    ])
+    expect(received.steeringApplied).toEqual([
+      expect.objectContaining({
+        type: "session.steering_applied",
+        session_id: "sess-active",
+        steering_id: "st-1",
+        status: "injected_mid_turn",
+        delta: "focus on tests",
+      }),
+    ])
+  })
+})

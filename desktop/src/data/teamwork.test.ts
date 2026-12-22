@@ -216,7 +216,18 @@ describe('subscribeTeamworkEvents', () => {
     };
 
     emit('teamwork.started', { session_id: 'sess-other', data: { teamwork_id: 't1' } });
+    emit('teamwork.started', { data: { teamwork_id: 't1' } });
+    emit('teamwork.started', { session_id: '', data: { teamwork_id: 't1' } });
     expect(onEvent).not.toHaveBeenCalled();
+
+    expect(TEAMWORK_SSE_EVENT_TYPES).toContain('teamwork.ready_to_merge');
+    expect(TEAMWORK_SSE_EVENT_TYPES).toContain('teamwork.recovered');
+    expect(parseTeamworkCommand('/Teamwork Status')).toEqual({ kind: 'status' });
+    expect(parseTeamworkCommand('/teamwork --Skip-Interview Fix Auth')).toEqual({
+      kind: 'launch',
+      skipInterview: true,
+      prompt: 'Fix Auth',
+    });
 
     for (const type of TEAMWORK_SSE_EVENT_TYPES) {
       emit(type, { session_id: 'sess-target', data: { teamwork_id: 't1' } });

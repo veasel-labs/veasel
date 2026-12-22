@@ -143,23 +143,21 @@ fn test_external_harness_discovery_and_status_capability_reporting() {
 }
 
 fn test_external_harness_argv_construction_and_fail_closed_modes() {
-	// Antigravity CLI (agy) — never emits --approval-mode default
+	// Antigravity CLI (agy) - never emits --approval-mode default, omits --input-format stream-json when -p is passed
 	a_ask := agy_cli_args('Fix the bug', 'ask', 'gemini-3-pro', 'sess_123') or { panic(err) }
-	assert a_ask == ['-p', 'Fix the bug', '--output-format', 'stream-json', '--input-format',
-		'stream-json', '--model', 'gemini-3-pro', '--resume', 'sess_123']
+	assert a_ask == ['-p', 'Fix the bug', '--output-format', 'stream-json', '--model', 'gemini-3-pro',
+		'--resume', 'sess_123']
 	assert '--approval-mode' !in a_ask
+	assert '--input-format' !in a_ask
 	a_edit := agy_cli_args('Fix', 'accept-edits', 'default', '') or { panic(err) }
-	assert a_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--input-format', 'stream-json',
-		'--mode', 'accept-edits']
+	assert a_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--mode', 'accept-edits']
 	a_plan := agy_cli_args('Plan it', 'plan', '', '') or { panic(err) }
-	assert a_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--input-format', 'stream-json',
-		'--mode', 'plan']
+	assert a_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--mode', 'plan']
 	a_yolo := agy_cli_args('Ship it', 'bypass', '', '') or { panic(err) }
-	assert a_yolo == ['-p', 'Ship it', '--output-format', 'stream-json', '--input-format', 'stream-json',
+	assert a_yolo == ['-p', 'Ship it', '--output-format', 'stream-json',
 		'--dangerously-skip-permissions']
 	a_unknown := agy_cli_args('Check', 'totally-unknown', '', '') or { panic(err) }
-	assert a_unknown == ['-p', 'Check', '--output-format', 'stream-json', '--input-format',
-		'stream-json']
+	assert a_unknown == ['-p', 'Check', '--output-format', 'stream-json']
 
 	// Cursor Agent
 	cur_ask := cursor_cli_args('Inspect', 'ask', 'sonnet-4', '') or { panic(err) }
@@ -225,8 +223,7 @@ fn test_external_harness_argv_construction_and_fail_closed_modes() {
 	dispatched := external_harness_args('agy', 'agy', 'Hello', 'plan', '', '') or {
 		panic(err)
 	}
-	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--input-format',
-		'stream-json', '--mode', 'plan']
+	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--mode', 'plan']
 	cur_dispatched := external_harness_args('cursor-agent', 'cursor-agent', 'Hello', 'ask', '', '') or {
 		panic(err)
 	}
@@ -252,7 +249,7 @@ fn test_external_harness_shell_injection_safety() {
 	g_args := agy_cli_args(hostile_prompt, 'ask', '', '') or { panic(err) }
 	assert g_args[0] == '-p'
 	assert g_args[1] == hostile_prompt
-	assert g_args.len == 6
+	assert g_args.len == 4
 
 	a_args := aider_cli_args(hostile_prompt, 'ask', '') or { panic(err) }
 	assert a_args[0] == '--message'
@@ -511,14 +508,17 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert !decide('9', 'Bash', '{"command":"gh issue list; rm -rf /"}')
 	assert decide('10', 'mcp__veasel-assistant__veasel_list_projects', '{}')
 
-	// Plan mode permits workspace reads and readonly veasel_* MCP, denies edits/shells/writes.
+	// Plan mode permits workspace reads, read-only shell/git/gh inspection, and readonly veasel_* MCP;
+	// denies edits, gh mutations, unsafe shells, and write MCP calls.
 	decide_plan := app.cli_approval_decider_for_turn(sess.id, 'plan', time.now().add(30 * time.second),
 		facts, unsafe { nil })
 	assert decide_plan('11', 'Read', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
 	assert !decide_plan('12', 'Edit', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
-	assert !decide_plan('13', 'Bash', '{"command":"gh issue list"}')
+	assert decide_plan('13', 'Bash', '{"command":"gh issue list"}')
+	assert !decide_plan('13b', 'Bash', '{"command":"gh issue comment 1 --repo veasel-labs/veasel --body hi"}')
 	assert decide_plan('14', 'mcp__veasel-assistant__veasel_overview', '{}')
 	assert !decide_plan('15', 'mcp__veasel-assistant__veasel_manage_automation', '{}')
+	assert decide_plan('15b', 'mcp__veasel-assistant__veasel_manage_automation', '{"action":"list"}')
 
 	// Managed symlink inside workspace pointing to authorized project repo.
 	repo_link := os.join_path(ws, 'repo-link')
@@ -538,7 +538,8 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 
 	// Copilot ACP execute requests + quoted gh triage comments + gh api GET vs mutations
 	assert decide('25', 'gh issue list --repo veasel-labs/veasel', '{"_acp_kind":"execute","command":"gh issue list --repo veasel-labs/veasel","commands":["gh issue list --repo veasel-labs/veasel"]}')
-	assert !decide_plan('26', 'gh issue list --repo veasel-labs/veasel', '{"_acp_kind":"execute","command":"gh issue list --repo veasel-labs/veasel"}')
+	assert decide_plan('26', 'gh issue list --repo veasel-labs/veasel', '{"_acp_kind":"execute","command":"gh issue list --repo veasel-labs/veasel"}')
+	assert !decide_plan('26b', 'gh issue comment 42 --repo veasel-labs/veasel --body hi', '{"_acp_kind":"execute","command":"gh issue comment 42 --repo veasel-labs/veasel --body hi"}')
 	assert decide('27', 'Bash', '{"command":"gh issue comment 42 --repo veasel-labs/veasel --body \\"Summary:\\n- Score > 0; details: see docs.\\""}')
 	assert decide('28', 'Bash', '{"command":"gh issue comment 42 --repo veasel-labs/veasel --body \'Checked `turn_outcome.v`; > 1 case\'" }')
 	assert decide('29', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues --jq \'.[].title\'" }')
@@ -548,4 +549,35 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert !decide('33', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues -X DELETE"}')
 	assert !decide('34', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues -f title=evil"}')
 	assert !decide('35', 'Bash', '{"command":"gh issue list > /tmp/out"}')
+
+	// Read-only multi-repo shell/git/gh inspection loops and /tmp/copilot-* spill reads
+	copilot_tmp := os.join_path('/tmp', 'copilot-test-${time.now().unix_nano()}.json')
+	os.write_file(copilot_tmp, '{"ok":true}\n') or { panic(err) }
+	defer { os.rm(copilot_tmp) or {} }
+
+	assert decide('36', 'Bash', '{"command":"ls -la repo-link && git -C repo-link status -sb 2>/dev/null"}')
+	assert decide('37', 'Bash', '{"command":"for d in */; do [ -d \\"$d/.git\\" ] && echo \\"=== $d ===\\" && git -C \\"$d\\" log -n 3 --oneline; done"}')
+	assert decide_plan('38', 'Bash', '{"command":"for d in */; do echo \\"$d\\"; git -C \\"$d\\" status -sb; done"}')
+	assert decide('39', 'Bash', '{"command":"for r in repo-a repo-b; do echo \\"=== $r ===\\"; gh issue list --repo \\"org/$r\\" --limit 10; done"}')
+	assert decide_plan('40', 'Bash', '{"command":"for r in repo-a repo-b; do gh issue list --repo \\"org/$r\\" --limit 5; done"}')
+	assert decide('41', 'Bash', '{"command":"cat ${copilot_tmp} | jq \'.ok\'"}')
+	assert decide_plan('42', 'Bash', '{"command":"head -n 5 ${copilot_tmp}"}')
+	assert !decide('43', 'Bash', '{"command":"for d in */; do rm -rf \\"$d\\"; done"}')
+	assert !decide('44', 'Bash', '{"command":"for d in */; do git -C \\"$d\\" push origin main; done"}')
+	assert !decide('45', 'Bash', '{"command":"for r in repo-a; do gh pr merge 1 --repo \\"org/$r\\"; done"}')
+	assert !decide('46', 'Bash', '{"command":"for d in */; do cat \\"$d/.env\\"; done"}')
+	assert !decide('47', 'Bash', '{"command":"cat /etc/passwd"}')
+	assert !decide('48', 'Bash', '{"command":"sed -n \'1e id\' repo-link/README.md"}')
+	assert !decide('49', 'Bash', '{"command":"awk \'BEGIN{system(\\"id\\")}\' repo-link/README.md"}')
+
+	// agy 1.6.x stream-json event lines parse cleanly.
+	agy_out := reduce_external_harness_output('agy', '{"event":"init","conversation_id":"conv-1"}\n{"event":"step_update","step_update":{"conversation_id":"conv-1","step_type":"agent_response","text_delta":"PONG"}}\n{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"PONG","usage":{"input_tokens":10,"output_tokens":2,"cache_read_tokens":4}}}\n',
+		'', 0)
+	assert agy_out.outcome == 'completed'
+	assert agy_out.session_id == 'conv-1'
+	assert agy_out.text == 'PONG'
+	assert agy_out.usage_reported
+	assert agy_out.usage.input_tokens == 10
+	assert agy_out.usage.output_tokens == 2
+	assert agy_out.usage.cache_read_tokens == 4
 }

@@ -509,14 +509,61 @@ fn cli_approval_path_is_sensitive(raw_path string) bool {
 		return false
 	}
 	for seg in lower.split('/') {
-		if seg in ['.git', '.ssh', '.gnupg', '.audit-private'] {
+		if seg in ['.git', '.ssh', '.gnupg', '.aws', '.audit-private'] {
 			return true
 		}
 		if seg == '.env' || seg.starts_with('.env.') {
 			return true
 		}
 		if seg in ['api-token', 'session-secret', 'master.key', 'credentials.json', 'auth.json',
-			'oauth_creds.json', 'secrets.json', 'id_rsa', 'id_ed25519'] {
+			'oauth_creds.json', 'secrets.json', '.netrc', '.npmrc', '.pypirc', 'id_rsa', 'id_ed25519',
+			'id_ecdsa'] {
+			return true
+		}
+	}
+	return false
+}
+
+fn cli_approval_is_copilot_tmp_file(raw_path string) bool {
+	trimmed := raw_path.trim_space()
+	if trimmed.len == 0 || trimmed.contains('\0') {
+		return false
+	}
+	for seg in trimmed.replace('\\', '/').split('/') {
+		if seg == '..' {
+			return false
+		}
+	}
+	if cli_approval_path_is_sensitive(trimmed) {
+		return false
+	}
+	tmp_base := os.temp_dir().trim_right('/')
+	mut prefixes := ['/tmp/copilot-']
+	if tmp_base.len > 0 && tmp_base != '/tmp' {
+		prefixes << tmp_base + '/copilot-'
+	}
+	mut matched_prefix := false
+	for p in prefixes {
+		if trimmed.starts_with(p) {
+			matched_prefix = true
+			break
+		}
+	}
+	if !matched_prefix {
+		return false
+	}
+	resolved := cli_approval_resolve_candidate_path(trimmed) or { return false }
+	if cli_approval_path_is_sensitive(resolved) {
+		return false
+	}
+	for p in prefixes {
+		if resolved.starts_with(p) {
+			return true
+		}
+	}
+	if tmp_base.len > 0 {
+		real_tmp := os.real_path(tmp_base)
+		if real_tmp.len > 0 && resolved.starts_with(real_tmp.trim_right('/') + '/copilot-') {
 			return true
 		}
 	}
@@ -786,6 +833,1137 @@ fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
 	return false
 }
 
+fn is_safe_plan_gh_triage_command(raw_cmd string) bool {
+	fields := parse_safe_single_gh_argv(raw_cmd) or { return false }
+	if fields.len < 2 {
+		return false
+	}
+	bin := os.file_name(fields[0])
+	if bin != 'gh' {
+		return false
+	}
+	sub := fields[1].to_lower()
+	action := if fields.len >= 3 { fields[2].to_lower() } else { '' }
+	if sub == 'issue' && action in ['list', 'view', 'status'] {
+		return true
+	}
+	if sub == 'pr' && action in ['list', 'view', 'status', 'checks', 'diff'] {
+		return true
+	}
+	if sub == 'repo' && action in ['list', 'view'] {
+		return true
+	}
+	if sub == 'label' && action in ['list'] {
+		return true
+	}
+	if sub == 'api' {
+		return is_safe_accept_edits_gh_api_get(fields[2..])
+	}
+	return false
+}
+
+struct SafeShellAtom {
+	kind          string // word|sep|pipe|and|or|redir
+	text          string
+	quoted        bool
+	single_quoted bool
+	vars          []string
+}
+
+fn is_shell_ident_start(ch u8) bool {
+	return (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) || ch == `_`
+}
+
+fn is_shell_ident_char(ch u8) bool {
+	return is_shell_ident_start(ch) || (ch >= `0` && ch <= `9`)
+}
+
+fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
+	cmd := raw_cmd.trim_space()
+	if cmd.len == 0 || cmd.len > 8192 || cmd.contains('\0') {
+		return error('empty or oversized shell command')
+	}
+	backtick := u8(0x60)
+	mut atoms := []SafeShellAtom{}
+	mut cur := []u8{}
+	mut vars := []string{}
+	mut has_word := false
+	mut quoted := false
+	mut single_quoted := false
+	mut quote := u8(0)
+	mut i := 0
+	for i < cmd.len {
+		ch := cmd[i]
+		if quote == `'` {
+			if ch == `'` {
+				quote = 0
+			} else {
+				cur << ch
+			}
+			i++
+			continue
+		}
+		if quote == `"` {
+			if ch == `"` {
+				quote = 0
+				i++
+				continue
+			}
+			if ch == `\\` && i + 1 < cmd.len {
+				next := cmd[i + 1]
+				if next in [`"`, `\\`, `$`, backtick] {
+					cur << next
+					i += 2
+					continue
+				}
+				if next in [`\n`, `\r`] {
+					i += 2
+					continue
+				}
+				cur << ch
+				cur << next
+				i += 2
+				continue
+			}
+			if ch == backtick {
+				return error('backtick inside double quotes is disallowed')
+			}
+			if ch == `$` {
+				if i + 1 >= cmd.len {
+					return error('dangling $ inside double quotes')
+				}
+				if cmd[i + 1] == `{` {
+					mut end := i + 2
+					if end >= cmd.len || !is_shell_ident_start(cmd[end]) {
+						return error('unsafe parameter expansion')
+					}
+					for end < cmd.len && is_shell_ident_char(cmd[end]) {
+						end++
+					}
+					if end >= cmd.len || cmd[end] != `}` {
+						return error('unsafe parameter expansion modifier')
+					}
+					vname := cmd[i + 2..end]
+					if vname !in vars {
+						vars << vname
+					}
+					cur << cmd[i..end + 1].bytes()
+					i = end + 1
+					continue
+				}
+				if !is_shell_ident_start(cmd[i + 1]) {
+					return error('command substitution or special variable is disallowed')
+				}
+				mut end := i + 2
+				for end < cmd.len && is_shell_ident_char(cmd[end]) {
+					end++
+				}
+				vname := cmd[i + 1..end]
+				if vname !in vars {
+					vars << vname
+				}
+				cur << cmd[i..end].bytes()
+				i = end
+				continue
+			}
+			cur << ch
+			i++
+			continue
+		}
+		// Unquoted mode.
+		if ch in [` `, `\t`] {
+			if has_word {
+				atoms << SafeShellAtom{
+					kind:          'word'
+					text:          cur.bytestr()
+					quoted:        quoted
+					single_quoted: single_quoted
+					vars:          vars.clone()
+				}
+				cur.clear()
+				vars.clear()
+				has_word = false
+				quoted = false
+				single_quoted = false
+			}
+			i++
+			continue
+		}
+		if ch in [`;`, `\n`, `\r`] {
+			if has_word {
+				atoms << SafeShellAtom{
+					kind:          'word'
+					text:          cur.bytestr()
+					quoted:        quoted
+					single_quoted: single_quoted
+					vars:          vars.clone()
+				}
+				cur.clear()
+				vars.clear()
+				has_word = false
+				quoted = false
+				single_quoted = false
+			}
+			atoms << SafeShellAtom{
+				kind: 'sep'
+				text: ';'
+			}
+			i++
+			continue
+		}
+		if ch == `|` {
+			if has_word {
+				atoms << SafeShellAtom{
+					kind:          'word'
+					text:          cur.bytestr()
+					quoted:        quoted
+					single_quoted: single_quoted
+					vars:          vars.clone()
+				}
+				cur.clear()
+				vars.clear()
+				has_word = false
+				quoted = false
+				single_quoted = false
+			}
+			if i + 1 < cmd.len && cmd[i + 1] == `|` {
+				atoms << SafeShellAtom{
+					kind: 'or'
+					text: '||'
+				}
+				i += 2
+			} else {
+				atoms << SafeShellAtom{
+					kind: 'pipe'
+					text: '|'
+				}
+				i++
+			}
+			continue
+		}
+		if ch == `&` {
+			if !has_word && i + 1 < cmd.len && cmd[i + 1] == `&` {
+				atoms << SafeShellAtom{
+					kind: 'and'
+					text: '&&'
+				}
+				i += 2
+				continue
+			}
+			if has_word && i + 1 < cmd.len && cmd[i + 1] == `&` {
+				atoms << SafeShellAtom{
+					kind:          'word'
+					text:          cur.bytestr()
+					quoted:        quoted
+					single_quoted: single_quoted
+					vars:          vars.clone()
+				}
+				cur.clear()
+				vars.clear()
+				has_word = false
+				quoted = false
+				single_quoted = false
+				atoms << SafeShellAtom{
+					kind: 'and'
+					text: '&&'
+				}
+				i += 2
+				continue
+			}
+			if !has_word && cmd[i..].starts_with('&>/dev/null') {
+				atoms << SafeShellAtom{
+					kind: 'redir'
+					text: '&>/dev/null'
+				}
+				i += '&>/dev/null'.len
+				continue
+			}
+			return error('background & is disallowed')
+		}
+		if ch == `>` {
+			prefix := if has_word { cur.bytestr() } else { '' }
+			if prefix in ['', '1', '2'] && cmd[i..].starts_with('>/dev/null') {
+				cur.clear()
+				vars.clear()
+				has_word = false
+				quoted = false
+				single_quoted = false
+				atoms << SafeShellAtom{
+					kind: 'redir'
+					text: '${prefix}>/dev/null'
+				}
+				i += '>/dev/null'.len
+				continue
+			}
+			if prefix == '2' && cmd[i..].starts_with('>&1') {
+				cur.clear()
+				vars.clear()
+				has_word = false
+				quoted = false
+				single_quoted = false
+				atoms << SafeShellAtom{
+					kind: 'redir'
+					text: '2>&1'
+				}
+				i += '>&1'.len
+				continue
+			}
+			if prefix == '1' && cmd[i..].starts_with('>&2') {
+				cur.clear()
+				vars.clear()
+				has_word = false
+				quoted = false
+				single_quoted = false
+				atoms << SafeShellAtom{
+					kind: 'redir'
+					text: '1>&2'
+				}
+				i += '>&2'.len
+				continue
+			}
+			return error('file output redirection is disallowed')
+		}
+		if ch in [backtick, `<`, `(`, `)`, `{`, `}`] {
+			return error('unsafe shell metacharacter outside quotes')
+		}
+		if ch == `$` {
+			if i + 1 >= cmd.len {
+				return error('dangling $')
+			}
+			if cmd[i + 1] == `{` {
+				mut end := i + 2
+				if end >= cmd.len || !is_shell_ident_start(cmd[end]) {
+					return error('unsafe parameter expansion')
+				}
+				for end < cmd.len && is_shell_ident_char(cmd[end]) {
+					end++
+				}
+				if end >= cmd.len || cmd[end] != `}` {
+					return error('unsafe parameter expansion modifier')
+				}
+				vname := cmd[i + 2..end]
+				if vname !in vars {
+					vars << vname
+				}
+				cur << cmd[i..end + 1].bytes()
+				has_word = true
+				i = end + 1
+				continue
+			}
+			if !is_shell_ident_start(cmd[i + 1]) {
+				return error('command substitution or special variable is disallowed')
+			}
+			mut end := i + 2
+			for end < cmd.len && is_shell_ident_char(cmd[end]) {
+				end++
+			}
+			vname := cmd[i + 1..end]
+			if vname !in vars {
+				vars << vname
+			}
+			cur << cmd[i..end].bytes()
+			has_word = true
+			i = end
+			continue
+		}
+		if ch == `'` {
+			quote = `'`
+			has_word = true
+			quoted = true
+			single_quoted = true
+			i++
+			continue
+		}
+		if ch == `"` {
+			quote = `"`
+			has_word = true
+			quoted = true
+			i++
+			continue
+		}
+		if ch == `\\` {
+			if i + 1 >= cmd.len || cmd[i + 1] in [`\n`, `\r`] {
+				return error('invalid trailing backslash')
+			}
+			cur << cmd[i + 1]
+			has_word = true
+			i += 2
+			continue
+		}
+		cur << ch
+		has_word = true
+		i++
+	}
+	if quote != 0 {
+		return error('unclosed quote in command')
+	}
+	if has_word {
+		atoms << SafeShellAtom{
+			kind:          'word'
+			text:          cur.bytestr()
+			quoted:        quoted
+			single_quoted: single_quoted
+			vars:          vars.clone()
+		}
+	}
+	return atoms
+}
+
+fn is_safe_shell_loop_var_name(name string) bool {
+	if name.len == 0 || !is_shell_ident_start(name[0]) {
+		return false
+	}
+	for ch in name {
+		if !is_shell_ident_char(ch) {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_safe_for_loop_item_word(atom SafeShellAtom, session_dir string, project_roots []string) bool {
+	if atom.vars.len > 0 {
+		return false
+	}
+	w := atom.text.trim_space()
+	if w.len == 0 || w.contains('\0') || w.starts_with('~') {
+		return false
+	}
+	for seg in w.replace('\\', '/').split('/') {
+		if seg == '..' {
+			return false
+		}
+	}
+	if cli_approval_path_is_sensitive(w) {
+		return false
+	}
+	if os.is_abs_path(w) {
+		clean_glob := w.trim_right('*').trim_right('/')
+		if clean_glob.len == 0 {
+			return false
+		}
+		return cli_approval_path_within_roots(clean_glob, session_dir, project_roots)
+	}
+	for ch in w {
+		if ch in [`;`, `&`, `|`, `>`, `<`, `(`, `)`, `{`, `}`, `$`] {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_safe_shell_path_arg(atom SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_copilot_tmp bool, allow_git_dir_probe bool) bool {
+	t := atom.text.trim_space()
+	if t.len == 0 || t.contains('\0') {
+		return false
+	}
+	for v in atom.vars {
+		if v !in loop_vars {
+			return false
+		}
+	}
+	if t in ['.', './', '*', '*/', './*', '-', '/dev/null'] {
+		return true
+	}
+	for seg in t.replace('\\', '/').split('/') {
+		if seg == '..' {
+			return false
+		}
+	}
+	if t.starts_with('~') {
+		return false
+	}
+	norm := t.replace('\\', '/').trim_right('/')
+	if allow_git_dir_probe && (norm == '.git' || norm.ends_with('/.git')) {
+		prefix := if norm == '.git' { '.' } else { norm[..norm.len - '/.git'.len] }
+		if prefix.len == 0 {
+			return false
+		}
+		if atom.vars.len > 0 {
+			return !cli_approval_path_is_sensitive(prefix)
+		}
+		return cli_approval_path_within_roots(prefix, session_dir, project_roots)
+	}
+	if cli_approval_path_is_sensitive(t) {
+		return false
+	}
+	if atom.vars.len > 0 {
+		// Relative or loop-bound prefix paths without traversal or sensitive segments are confined
+		// when loop variables are strictly bound to safe workspace items.
+		if os.is_abs_path(t) {
+			return false
+		}
+		return true
+	}
+	if allow_copilot_tmp && cli_approval_is_copilot_tmp_file(t) {
+		return true
+	}
+	// Strip simple trailing glob characters (e.g. vulpi/*.md) when checking root containment.
+	if t.contains('*') || t.contains('?') {
+		if os.is_abs_path(t) {
+			dir_part := os.dir(t)
+			return cli_approval_path_within_roots(dir_part, session_dir, project_roots)
+		}
+		dir_part := os.dir(t)
+		if dir_part == '.' || dir_part == '' {
+			return true
+		}
+		return cli_approval_path_within_roots(dir_part, session_dir, project_roots)
+	}
+	return cli_approval_path_within_roots(t, session_dir, project_roots)
+}
+
+fn is_safe_readonly_sed_script(expr string) bool {
+	trimmed := expr.trim_space()
+	if trimmed.len == 0 || trimmed.len > 256 {
+		return false
+	}
+	for part in trimmed.split(';') {
+		p := part.trim_space()
+		if p.len == 0 {
+			continue
+		}
+		// Allow line/range print/delete/quit such as "1,20p", "5p", "$p".
+		if p.ends_with('p') || p.ends_with('d') || p.ends_with('q') {
+			body := p[..p.len - 1]
+			mut simple_addr := true
+			for ch in body {
+				if !((ch >= `0` && ch <= `9`) || ch in [`,`, `$`, ` `]) {
+					simple_addr = false
+					break
+				}
+			}
+			if simple_addr {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+fn is_safe_readonly_awk_program(expr string) bool {
+	low := expr.to_lower()
+	if low.contains('system') || low.contains('getline') || low.contains('|')
+		|| low.contains('>') {
+		return false
+	}
+	return true
+}
+
+fn is_safe_readonly_git_command(tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string) bool {
+	if tokens.len < 2 {
+		return false
+	}
+	mut idx := 1
+	for idx < tokens.len {
+		tok := tokens[idx].text
+		if tok == '--no-pager' || tok == '--literal-pathspecs' {
+			idx++
+			continue
+		}
+		if tok == '-C' {
+			if idx + 1 >= tokens.len {
+				return false
+			}
+			if !is_safe_shell_path_arg(tokens[idx + 1], loop_vars, session_dir, project_roots,
+				false, false) {
+				return false
+			}
+			idx += 2
+			continue
+		}
+		if tok.starts_with('-C') && tok.len > 2 {
+			dir_atom := SafeShellAtom{
+				kind: 'word'
+				text: tok[2..]
+				vars: tokens[idx].vars
+			}
+			if !is_safe_shell_path_arg(dir_atom, loop_vars, session_dir, project_roots,
+				false, false) {
+				return false
+			}
+			idx++
+			continue
+		}
+		if tok.starts_with('-') {
+			return false
+		}
+		break
+	}
+	if idx >= tokens.len {
+		return false
+	}
+	sub := tokens[idx].text.to_lower()
+	rest := tokens[idx + 1..]
+	for arg in rest {
+		low := arg.text.to_lower()
+		if low in ['--ext-diff', '--textconv', '--exec'] || low.starts_with('--output=')
+			|| low.starts_with('--upload-pack=') || low.starts_with('--receive-pack=') {
+			return false
+		}
+	}
+	match sub {
+		'status', 'log', 'rev-parse', 'show', 'diff', 'ls-files', 'describe' {
+			return true
+		}
+		'branch' {
+			for arg in rest {
+				low := arg.text.to_lower()
+				if low in ['-d', '-m', '-c', '-f', '--delete', '--move', '--copy', '--force',
+					'--set-upstream-to', '--unset-upstream', '--edit-description']
+					|| arg.text in ['-D', '-M', '-C'] || low.starts_with('--set-upstream-to=') {
+					return false
+				}
+			}
+			return true
+		}
+		'tag' {
+			for arg in rest {
+				low := arg.text.to_lower()
+				if low in ['-d', '--delete', '-a', '-s', '-u', '-f', '--force', '--sign', '-m'] {
+					return false
+				}
+			}
+			return true
+		}
+		'remote' {
+			if rest.len == 0 {
+				return true
+			}
+			first := rest[0].text.to_lower()
+			return first in ['-v', '--verbose', 'show', 'get-url']
+		}
+		'config' {
+			if rest.len == 2 && rest[0].text in ['--get', '--get-all'] {
+				key := rest[1].text.to_lower()
+				return key.starts_with('remote.') && key.ends_with('.url')
+			}
+			return false
+		}
+		else {
+			return false
+		}
+	}
+}
+
+fn shell_quote_token_for_gh(tok string) string {
+	return "'" + tok.replace("'", "'\\''") + "'"
+}
+
+fn is_safe_shell_gh_clause(tokens []SafeShellAtom, loop_vars map[string]bool, allow_gh_mutations bool) bool {
+	mut parts := []string{cap: tokens.len}
+	for tok in tokens {
+		mut text := tok.text
+		for v in tok.vars {
+			if v !in loop_vars {
+				return false
+			}
+			text = text.replace('\${${v}}', 'repo_item').replace('\$${v}', 'repo_item')
+		}
+		parts << shell_quote_token_for_gh(text)
+	}
+	reconstructed := parts.join(' ')
+	if allow_gh_mutations {
+		return is_safe_accept_edits_gh_triage_command(reconstructed)
+	}
+	return is_safe_plan_gh_triage_command(reconstructed)
+}
+
+fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool) bool {
+	mut tokens := []SafeShellAtom{cap: raw_tokens.len}
+	for tok in raw_tokens {
+		if tok.kind == 'redir' {
+			continue
+		}
+		tokens << tok
+	}
+	if tokens.len == 0 {
+		return true
+	}
+	for tok in tokens {
+		for v in tok.vars {
+			if v !in loop_vars {
+				return false
+			}
+		}
+	}
+	cmd_raw := tokens[0].text
+	if cmd_raw.contains('=') || tokens[0].vars.len > 0 {
+		return false
+	}
+	if cmd_raw.contains('/') && !cmd_raw.starts_with('/bin/') && !cmd_raw.starts_with('/usr/bin/') {
+		return false
+	}
+	bin := os.file_name(cmd_raw)
+	if copilot_tmp_only {
+		if bin !in ['cat', 'head', 'tail', 'jq', 'grep', 'rg', 'wc'] {
+			return false
+		}
+		mut skip_next := false
+		mut skipped_expr := bin !in ['jq', 'grep', 'rg']
+		mut has_tmp_file := false
+		for idx := 1; idx < tokens.len; idx++ {
+			if skip_next {
+				skip_next = false
+				continue
+			}
+			t := tokens[idx].text
+			if t.starts_with('-') && t != '-' {
+				low := t.to_lower()
+				if low in ['-f', '--file', '--from-file', '--rawfile', '--slurpfile', '--pre',
+					'--pre-glob', '--exclude-from', '--ignore-file', '--follow'] {
+					return false
+				}
+				if bin in ['head', 'tail'] && low in ['-n', '-c'] {
+					skip_next = true
+				} else if bin in ['grep', 'rg'] && low in ['-e', '--regexp', '-m', '--max-count',
+					'-a', '-b', '-c'] {
+					if low in ['-e', '--regexp'] {
+						skipped_expr = true
+					}
+					skip_next = true
+				}
+				continue
+			}
+			if !skipped_expr {
+				skipped_expr = true
+				continue
+			}
+			if !cli_approval_is_copilot_tmp_file(t) {
+				return false
+			}
+			has_tmp_file = true
+		}
+		return has_tmp_file || bin == 'jq'
+	}
+	match bin {
+		'true', 'false', ':' {
+			return true
+		}
+		'[', 'test' {
+			mut end := tokens.len
+			if bin == '[' {
+				if tokens.len < 2 || tokens[tokens.len - 1].text != ']' {
+					return false
+				}
+				end = tokens.len - 1
+			}
+			for idx := 1; idx < end; idx++ {
+				tok := tokens[idx]
+				if tok.text in ['-d', '-f', '-e', '-r', '-s', '-L', '-z', '-n', '!', '=', '!=',
+					'-eq', '-ne', '-lt', '-le', '-gt', '-ge'] {
+					continue
+				}
+				prev := if idx > 1 { tokens[idx - 1].text } else { '' }
+				allow_git_probe := prev in ['-d', '-e', '-L']
+				if prev in ['-d', '-f', '-e', '-r', '-s', '-L'] {
+					if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+						true, allow_git_probe) {
+						return false
+					}
+				}
+			}
+			return true
+		}
+		'echo', 'printf', 'pwd', 'basename', 'dirname' {
+			for tok in tokens[1..] {
+				if tok.text.starts_with('/') && tok.text != '/dev/null'
+					&& !tok.text.starts_with('===') {
+					if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+						true, false) {
+						return false
+					}
+				}
+			}
+			return true
+		}
+		'wc', 'tr', 'sort', 'uniq', 'cut' {
+			for tok in tokens[1..] {
+				if tok.text.starts_with('-') && tok.text != '-' {
+					if tok.text.to_lower().starts_with('--files0-from') {
+						return false
+					}
+					continue
+				}
+				if bin == 'tr' || bin == 'cut' {
+					// Positional charset/delimiter args are non-paths unless path-like.
+					if tok.text.contains('/') && !is_safe_shell_path_arg(tok, loop_vars,
+						session_dir, project_roots, true, false) {
+						return false
+					}
+					continue
+				}
+				if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+					true, false) {
+					return false
+				}
+			}
+			return true
+		}
+		'ls', 'stat', 'readlink', 'realpath', 'cat', 'head', 'tail' {
+			mut skip_next := false
+			for tok in tokens[1..] {
+				if skip_next {
+					skip_next = false
+					continue
+				}
+				if tok.text.starts_with('-') && tok.text != '-' {
+					low := tok.text.to_lower()
+					if bin == 'tail' && (low == '-f' || low == '--follow') {
+						return false
+					}
+					if bin in ['head', 'tail'] && low in ['-n', '-c'] {
+						skip_next = true
+					}
+					continue
+				}
+				if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+					true, false) {
+					return false
+				}
+			}
+			return true
+		}
+		'find' {
+			mut in_predicates := false
+			for tok in tokens[1..] {
+				low := tok.text.to_lower()
+				if low in ['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fls', '-fprint',
+					'-fprint0', '-fprintf'] {
+					return false
+				}
+				if !in_predicates && (tok.text.starts_with('-') || tok.text in ['!', '(']) {
+					in_predicates = true
+					continue
+				}
+				if !in_predicates {
+					if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+						false, false) {
+						return false
+					}
+				}
+			}
+			return true
+		}
+		'grep', 'rg' {
+			mut has_explicit_pattern := false
+			mut seen_pattern := false
+			mut skip_next := false
+			for tok in tokens[1..] {
+				if skip_next {
+					skip_next = false
+					continue
+				}
+				low := tok.text.to_lower()
+				if tok.text.starts_with('-') && tok.text != '-' {
+					if low in ['-f', '--file', '--pre', '--pre-glob', '--exclude-from', '--ignore-file'] || low.starts_with('--file=')
+						|| low.starts_with('--pre=') || low.starts_with('--exclude-from=') {
+						return false
+					}
+					if low in ['-e', '--regexp'] {
+						has_explicit_pattern = true
+						seen_pattern = true
+						skip_next = true
+					} else if low in ['-m', '--max-count', '-g', '--glob', '-t', '--type', '-A',
+						'-B', '-C', '--after-context', '--before-context', '--context'] {
+						skip_next = true
+					}
+					continue
+				}
+				if !has_explicit_pattern && !seen_pattern {
+					seen_pattern = true
+					continue
+				}
+				if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+					true, false) {
+					return false
+				}
+			}
+			return true
+		}
+		'jq' {
+			mut seen_filter := false
+			mut skip_next := false
+			for tok in tokens[1..] {
+				if skip_next {
+					skip_next = false
+					continue
+				}
+				low := tok.text.to_lower()
+				if tok.text.starts_with('-') && tok.text != '-' {
+					if low in ['-f', '--from-file', '--rawfile', '--slurpfile', '-L']
+						|| low.starts_with('--from-file=') || low.starts_with('--rawfile=')
+						|| low.starts_with('--slurpfile=') {
+						return false
+					}
+					if low in ['--arg', '--argjson'] {
+						skip_next = true
+					}
+					continue
+				}
+				if !seen_filter {
+					seen_filter = true
+					continue
+				}
+				if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+					true, false) {
+					return false
+				}
+			}
+			return seen_filter
+		}
+		'sed' {
+			mut quiet := false
+			mut seen_script := false
+			mut idx := 1
+			for idx < tokens.len {
+				tok := tokens[idx]
+				low := tok.text.to_lower()
+				if tok.text.starts_with('-') && tok.text != '-' {
+					if low in ['-i', '--in-place', '-f', '--file']
+						|| low.starts_with('--in-place=') || low.starts_with('--file=') {
+						return false
+					}
+					if low in ['-n', '--quiet', '--silent'] {
+						quiet = true
+						idx++
+						continue
+					}
+					if low == '-e' {
+						if idx + 1 >= tokens.len || !is_safe_readonly_sed_script(tokens[idx + 1].text) {
+							return false
+						}
+						seen_script = true
+						idx += 2
+						continue
+					}
+					return false
+				}
+				if !seen_script {
+					if !is_safe_readonly_sed_script(tok.text) {
+						return false
+					}
+					seen_script = true
+					idx++
+					continue
+				}
+				if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+					true, false) {
+					return false
+				}
+				idx++
+			}
+			return quiet && seen_script
+		}
+		'awk' {
+			mut seen_program := false
+			mut skip_next := false
+			for tok in tokens[1..] {
+				if skip_next {
+					skip_next = false
+					continue
+				}
+				low := tok.text.to_lower()
+				if tok.text.starts_with('-') && tok.text != '-' {
+					if low in ['-f', '--file', '-i', '--include', '-e', '--source'] {
+						return false
+					}
+					if low in ['-F', '--field-separator'] || tok.text == '-F' {
+						skip_next = true
+					}
+					continue
+				}
+				if !seen_program {
+					if !is_safe_readonly_awk_program(tok.text) {
+						return false
+					}
+					seen_program = true
+					continue
+				}
+				if !is_safe_shell_path_arg(tok, loop_vars, session_dir, project_roots,
+					true, false) {
+					return false
+				}
+			}
+			return seen_program
+		}
+		'git' {
+			return is_safe_readonly_git_command(tokens, loop_vars, session_dir, project_roots)
+		}
+		'gh' {
+			return is_safe_shell_gh_clause(tokens, loop_vars, allow_gh_mutations)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, depth int) bool {
+	if depth > 2 {
+		return false
+	}
+	mut i := 0
+	for i < atoms.len {
+		// Skip empty separators.
+		for i < atoms.len && atoms[i].kind == 'sep' {
+			i++
+		}
+		if i >= atoms.len {
+			break
+		}
+		if atoms[i].kind in ['pipe', 'and', 'or'] {
+			return false
+		}
+		// Handle `for <var> in <items...>; do <body>; done`.
+		if atoms[i].kind == 'word' && !atoms[i].quoted && atoms[i].text == 'for' {
+			if copilot_tmp_only || depth >= 1 {
+				return false
+			}
+			if i + 4 >= atoms.len {
+				return false
+			}
+			var_atom := atoms[i + 1]
+			in_atom := atoms[i + 2]
+			if var_atom.quoted || !is_safe_shell_loop_var_name(var_atom.text) {
+				return false
+			}
+			if in_atom.quoted || in_atom.text != 'in' {
+				return false
+			}
+			mut k := i + 3
+			mut item_count := 0
+			for k < atoms.len && atoms[k].kind == 'word' {
+				if !is_safe_for_loop_item_word(atoms[k], session_dir, project_roots) {
+					return false
+				}
+				item_count++
+				k++
+			}
+			if item_count == 0 || k >= atoms.len || atoms[k].kind != 'sep' {
+				return false
+			}
+			k++
+			for k < atoms.len && atoms[k].kind == 'sep' {
+				k++
+			}
+			if k >= atoms.len || atoms[k].kind != 'word' || atoms[k].quoted
+				|| atoms[k].text != 'do' {
+				return false
+			}
+			k++
+			body_start := k
+			mut done_idx := -1
+			for k < atoms.len {
+				if atoms[k].kind == 'word' && !atoms[k].quoted {
+					if atoms[k].text == 'for' {
+						return false
+					}
+					if atoms[k].text == 'done' {
+						// Must be at command position (after sep or start of body).
+						if k == body_start || atoms[k - 1].kind == 'sep' {
+							done_idx = k
+							break
+						}
+					}
+				}
+				k++
+			}
+			if done_idx < 0 || done_idx <= body_start {
+				return false
+			}
+			mut inner_vars := loop_vars.clone()
+			inner_vars[var_atom.text] = true
+			if !validate_safe_shell_atoms(atoms[body_start..done_idx], inner_vars, session_dir,
+				project_roots, allow_gh_mutations, false, depth + 1) {
+				return false
+			}
+			i = done_idx + 1
+			if i < atoms.len && atoms[i].kind !in ['sep', 'pipe', 'and', 'or'] {
+				return false
+			}
+			if i < atoms.len {
+				i++
+			}
+			continue
+		}
+		// Simple command clause until sep/pipe/and/or.
+		mut end := i
+		for end < atoms.len && atoms[end].kind !in ['sep', 'pipe', 'and', 'or'] {
+			if atoms[end].kind != 'word' && atoms[end].kind != 'redir' {
+				return false
+			}
+			end++
+		}
+		if !is_safe_shell_simple_command(atoms[i..end], loop_vars, session_dir, project_roots,
+			allow_gh_mutations, copilot_tmp_only) {
+			return false
+		}
+		if end < atoms.len {
+			if atoms[end].kind in ['pipe', 'and', 'or'] && end + 1 >= atoms.len {
+				return false
+			}
+			i = end + 1
+		} else {
+			i = end
+		}
+	}
+	return true
+}
+
+fn is_safe_readonly_or_triage_shell_command(raw_cmd string, session_dir string, project_roots []string, allow_gh_mutations bool) bool {
+	if allow_gh_mutations && is_safe_accept_edits_gh_triage_command(raw_cmd) {
+		return true
+	}
+	if !allow_gh_mutations && is_safe_plan_gh_triage_command(raw_cmd) {
+		return true
+	}
+	atoms := tokenize_safe_shell_stream(raw_cmd) or { return false }
+	if atoms.len == 0 {
+		return false
+	}
+	return validate_safe_shell_atoms(atoms, map[string]bool{}, session_dir, project_roots,
+		allow_gh_mutations, false, 0)
+}
+
+fn is_safe_copilot_tmp_read_request(tool_name string, input_json string) bool {
+	tool_class, _, _ := cli_tool_classify_for_policy(tool_name, input_json)
+	if tool_class == 'read' {
+		decoded := json2.decode[map[string]json2.Any](input_json.trim_space()) or {
+			return false
+		}
+		paths := cli_approval_extract_paths_from_map(decoded)
+		if paths.len == 0 {
+			return false
+		}
+		for p in paths {
+			if !cli_approval_is_copilot_tmp_file(p) {
+				return false
+			}
+		}
+		return true
+	}
+	if tool_class == 'shell' {
+		cmds := cli_approval_extract_commands(input_json)
+		if cmds.len == 0 {
+			return false
+		}
+		for c in cmds {
+			atoms := tokenize_safe_shell_stream(c) or { return false }
+			if atoms.len == 0 {
+				return false
+			}
+			if !validate_safe_shell_atoms(atoms, map[string]bool{}, '', []string{}, false,
+				true, 0) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 fn cli_approval_append_unique_path(mut out []string, raw string) {
 	trimmed := raw.trim_space()
 	if trimmed.len > 0 && trimmed !in out {
@@ -955,7 +2133,7 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 		// 1. Auto-approve Veasel Assistant MCP bridge tools (respecting plan mode & deny_tools).
 		is_asst_mcp, asst_tool := assistant_cli_resolve_mcp_tool(tool_name, input_json)
 		if is_asst_mcp {
-			if eff_perm == 'plan' && is_veasel_assistant_write_tool(asst_tool) {
+			if eff_perm == 'plan' && is_veasel_assistant_write_call(asst_tool, input_json) {
 				if facts != unsafe { nil } {
 					observed.note_approval(asst_tool, 'denied')
 				}
@@ -1036,7 +2214,7 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 			}
 		}
 
-		// 3. Enforce plan mode: allow scoped workspace reads, deny edits and shells.
+		// 3. Enforce plan mode: allow scoped workspace reads and safe read-only shell/git/gh inspection, deny edits and mutations.
 		if eff_perm == 'plan' {
 			if tool_class == 'read' {
 				if path_trust && all_paths.len == 0 {
@@ -1046,7 +2224,8 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 					return false
 				}
 				for p in all_paths {
-					if !cli_approval_path_within_roots(p, session_dir, project_roots) {
+					if !cli_approval_path_within_roots(p, session_dir, project_roots)
+						&& !cli_approval_is_copilot_tmp_file(p) {
 						if facts != unsafe { nil } {
 							observed.note_approval(tool_name, 'denied')
 						}
@@ -1057,6 +2236,22 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 					observed.note_approval(tool_name, 'approved')
 				}
 				return true
+			}
+			if tool_class == 'shell' && all_cmds.len > 0 {
+				mut all_safe_ro := true
+				for c in all_cmds {
+					if !is_safe_readonly_or_triage_shell_command(c, session_dir, project_roots,
+						false) {
+						all_safe_ro = false
+						break
+					}
+				}
+				if all_safe_ro {
+					if facts != unsafe { nil } {
+						observed.note_approval(tool_name, 'approved')
+					}
+					return true
+				}
 			}
 			if facts != unsafe { nil } {
 				observed.note_approval(tool_name, 'denied')
@@ -1106,8 +2301,9 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 			}
 		}
 
-		// 5. In accept-edits mode, auto-approve workspace-confined read/edit requests
-		// and safe non-destructive gh triage commands without waiting for a UI click.
+		// 5. In accept-edits mode, auto-approve workspace-confined read/edit requests,
+		// safe read-only workspace/git inspection commands, and non-destructive gh triage commands
+		// without waiting for a UI click.
 		if eff_perm == 'accept-edits' {
 			if tool_class in ['read', 'edit'] {
 				if path_trust && all_paths.len == 0 {
@@ -1117,7 +2313,8 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 					return false
 				}
 				for p in all_paths {
-					if !cli_approval_path_within_roots(p, session_dir, project_roots) {
+					if !cli_approval_path_within_roots(p, session_dir, project_roots)
+						&& !(tool_class == 'read' && cli_approval_is_copilot_tmp_file(p)) {
 						if facts != unsafe { nil } {
 							observed.note_approval(tool_name, 'denied')
 						}
@@ -1130,14 +2327,15 @@ fn (app &App) cli_approval_decider_for_turn(session_id string, turn_permission_m
 				return true
 			}
 			if tool_class == 'shell' && all_cmds.len > 0 {
-				mut all_safe_gh := true
+				mut all_safe_shell := true
 				for c in all_cmds {
-					if !is_safe_accept_edits_gh_triage_command(c) {
-						all_safe_gh = false
+					if !is_safe_readonly_or_triage_shell_command(c, session_dir, project_roots,
+						true) {
+						all_safe_shell = false
 						break
 					}
 				}
-				if all_safe_gh {
+				if all_safe_shell {
 					if facts != unsafe { nil } {
 						observed.note_approval(tool_name, 'approved')
 					}
@@ -1289,14 +2487,14 @@ fn is_assistant_write_cli_tool_name(tool_name string) bool {
 }
 
 // assistant_cli_approval_decider auto-approves ONLY veasel_* / veasel-assistant
-// MCP tools (respecting plan_mode for write tools) and fail-closed denies all
-// native CLI file/bash/edit tools.
+// MCP tools (respecting plan_mode for write tools) and read-only /tmp/copilot-*
+// spill-file reads, while fail-closed denying all other native CLI file/bash/edit tools.
 fn (app &App) assistant_cli_approval_decider(plan_mode bool, facts &TurnFacts) CliApprovalDecisionFn {
 	return fn [plan_mode, facts] (request_id string, tool_name string, input_json string) bool {
 		mut observed := unsafe { facts }
 		allowed, resolved_name := assistant_cli_resolve_mcp_tool(tool_name, input_json)
 		if allowed {
-			if plan_mode && is_veasel_assistant_write_tool(resolved_name) {
+			if plan_mode && is_veasel_assistant_write_call(resolved_name, input_json) {
 				if facts != unsafe { nil } {
 					observed.note_approval(resolved_name, 'denied')
 				}
@@ -1304,6 +2502,12 @@ fn (app &App) assistant_cli_approval_decider(plan_mode bool, facts &TurnFacts) C
 			}
 			if facts != unsafe { nil } {
 				observed.note_approval(resolved_name, 'approved')
+			}
+			return true
+		}
+		if is_safe_copilot_tmp_read_request(tool_name, input_json) {
+			if facts != unsafe { nil } {
+				observed.note_approval(tool_name, 'approved')
 			}
 			return true
 		}

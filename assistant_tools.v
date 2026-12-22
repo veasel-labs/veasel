@@ -82,6 +82,37 @@ pub fn is_veasel_assistant_write_tool(name string) bool {
 	return name in veasel_assistant_write_tool_names()
 }
 
+pub fn is_veasel_assistant_write_call(name string, input_json string) bool {
+	if !is_veasel_assistant_write_tool(name) {
+		return false
+	}
+	if name == 'veasel_manage_automation' {
+		trimmed := input_json.trim_space()
+		if trimmed.len > 0 {
+			decoded := json2.decode[map[string]json2.Any](trimmed) or {
+				map[string]json2.Any{}
+			}
+			mut action := assistant_cli_map_string(decoded, ['action']).to_lower()
+			if action.len == 0 {
+				for wrapper_key in ['arguments', 'rawInput', 'raw_input', 'input'] {
+					if inner := decoded[wrapper_key] {
+						if inner is map[string]json2.Any {
+							action = assistant_cli_map_string(inner, ['action']).to_lower()
+							if action.len > 0 {
+								break
+							}
+						}
+					}
+				}
+			}
+			if action == 'list' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 pub fn is_veasel_assistant_tool(name string) bool {
 	return is_veasel_assistant_readonly_tool(name) || is_veasel_assistant_write_tool(name)
 }
@@ -99,24 +130,28 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'veasel_list_projects'
-			description: 'List Veasel projects from SQLite, optionally filtered by kind, visibility, group_id, or search query.'
+			description: 'List Veasel projects from SQLite (compact summary by default; pass include_repositories=true or use veasel_get_project for full repo details).'
 			parameters:  ToolParameters{
 				properties: {
-					'kind':       ToolParameter{
+					'kind':                 ToolParameter{
 						type:        'string'
 						description: 'Filter by kind: engineering, creative, research, product, or multidisciplinary.'
 					}
-					'visibility': ToolParameter{
+					'visibility':           ToolParameter{
 						type:        'string'
 						description: 'Filter by public_visibility: private, public, internal, or unlisted.'
 					}
-					'group_id':   ToolParameter{
+					'group_id':             ToolParameter{
 						type:        'string'
 						description: 'Filter by project group ID.'
 					}
-					'query':      ToolParameter{
+					'query':                ToolParameter{
 						type:        'string'
 						description: 'Case-insensitive substring filter over project ID, name, target, repositories, or directories.'
+					}
+					'include_repositories': ToolParameter{
+						type:        'boolean'
+						description: 'Include full repository objects instead of compact repository_names and repository_count.'
 					}
 				}
 				required:   []string{}
@@ -339,12 +374,12 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'veasel_manage_automation'
-			description: 'Create, update, delete, or trigger an automation in Veasel SQLite.'
+			description: 'List, create, update, delete, or trigger an automation in Veasel SQLite.'
 			parameters:  ToolParameters{
 				properties: {
 					'action':          ToolParameter{
 						type:        'string'
-						enum_values: ['upsert', 'delete', 'trigger']
+						enum_values: ['list', 'upsert', 'delete', 'trigger']
 					}
 					'id':              ToolParameter{ type: 'string' }
 					'project_id':      ToolParameter{ type: 'string' }
@@ -824,12 +859,51 @@ fn execute_veasel_list_projects(app &App, args map[string]json2.Any) (string, bo
 		}
 		filtered << p
 	}
+	include_repos := if val := assistant_arg_opt_bool(args, 'include_repositories') {
+		val
+	} else {
+		false
+	}
+	if include_repos {
+		payload := {
+			'ok':       json2.Any(true)
+			'count':    json2.Any(filtered.len)
+			'projects': json2.decode[json2.Any](json2.encode(filtered)) or {
+				json2.Any([]json2.Any{})
+			}
+		}
+		return json2.encode(payload), true
+	}
+	mut compact := []json2.Any{cap: filtered.len}
+	for p in filtered {
+		mut repo_names := []json2.Any{cap: p.repositories.len}
+		for r in p.repositories {
+			repo_names << json2.Any(if r.name.trim_space().len > 0 {
+				r.name.trim_space()
+			} else {
+				os.file_name(r.path.trim_right('/\\'))
+			})
+		}
+		compact << json2.Any({
+			'id':                json2.Any(p.id)
+			'name':              json2.Any(p.name)
+			'kind':              json2.Any(p.kind)
+			'status':            json2.Any(p.status)
+			'public_visibility': json2.Any(p.public_visibility)
+			'social_enabled':    json2.Any(p.social_enabled)
+			'group_id':          json2.Any(p.group_id)
+			'target':            json2.Any(p.target)
+			'workspace':         json2.Any(p.workspace)
+			'workspace_root':    json2.Any(p.workspace_root)
+			'repository_count':  json2.Any(p.repositories.len)
+			'repository_names':  json2.Any(repo_names)
+			'directory_count':   json2.Any(p.directories.len)
+		})
+	}
 	payload := {
 		'ok':       json2.Any(true)
 		'count':    json2.Any(filtered.len)
-		'projects': json2.decode[json2.Any](json2.encode(filtered)) or {
-			json2.Any([]json2.Any{})
-		}
+		'projects': json2.Any(compact)
 	}
 	return json2.encode(payload), true
 }
@@ -2038,6 +2112,19 @@ fn execute_veasel_manage_automation(app &App, args map[string]json2.Any) (string
 	action := assistant_arg_string(args, 'action').to_lower()
 	mut store := app.store
 	match action {
+		'list' {
+			project_filter := assistant_arg_string(args, 'project_id')
+			rows := store.list_automations(project_filter) or {
+				return encode_agent_tool_error('Unable to list automations: ${err.msg()}'), false
+			}
+			return json2.encode({
+				'ok':          json2.Any(true)
+				'count':       json2.Any(rows.len)
+				'automations': json2.decode[json2.Any](json2.encode(rows)) or {
+					json2.Any([]json2.Any{})
+				}
+			}), true
+		}
 		'upsert' {
 			raw_id := assistant_arg_string(args, 'id')
 			mut has_existing := false
@@ -2162,7 +2249,7 @@ fn execute_veasel_manage_automation(app &App, args map[string]json2.Any) (string
 			}), true
 		}
 		else {
-			return encode_agent_tool_error('action must be upsert, delete, or trigger'), false
+			return encode_agent_tool_error('action must be list, upsert, delete, or trigger'), false
 		}
 	}
 }
@@ -3773,7 +3860,7 @@ fn execute_workspace_control_plane_tool(app &App, args_json string, sess Session
 		res, _ := execute_workspace_github_triage(app, sub_args_map)
 		return res
 	}
-	if is_veasel_assistant_write_tool(tool) && policy.plan_mode {
+	if is_veasel_assistant_write_call(tool, sub_args_json) && policy.plan_mode {
 		return encode_agent_tool_error('Write tool `${tool}` is disabled while session is in plan mode.')
 	}
 	res, _ := execute_veasel_assistant_tool(app, tool, sub_args_json, sess)

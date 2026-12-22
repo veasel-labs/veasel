@@ -827,6 +827,9 @@ fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
 	if sub == 'label' && action in ['list'] {
 		return true
 	}
+	if sub == 'auth' && action == 'status' {
+		return true
+	}
 	if sub == 'api' {
 		return is_safe_accept_edits_gh_api_get(fields[2..])
 	}
@@ -856,6 +859,9 @@ fn is_safe_plan_gh_triage_command(raw_cmd string) bool {
 	if sub == 'label' && action in ['list'] {
 		return true
 	}
+	if sub == 'auth' && action == 'status' {
+		return true
+	}
 	if sub == 'api' {
 		return is_safe_accept_edits_gh_api_get(fields[2..])
 	}
@@ -876,6 +882,44 @@ fn is_shell_ident_start(ch u8) bool {
 
 fn is_shell_ident_char(ch u8) bool {
 	return is_shell_ident_start(ch) || (ch >= `0` && ch <= `9`)
+}
+
+fn consume_safe_shell_param_expansion(cmd string, dollar_pos int) !(string, int) {
+	// Expects `${ident}` or `${ident%pattern}` / `${ident%%pattern}` / `${ident#pattern}` / `${ident##pattern}`.
+	mut end := dollar_pos + 2
+	if end >= cmd.len || !is_shell_ident_start(cmd[end]) {
+		return error('unsafe parameter expansion')
+	}
+	ident_start := end
+	for end < cmd.len && is_shell_ident_char(cmd[end]) {
+		end++
+	}
+	vname := cmd[ident_start..end]
+	if end >= cmd.len {
+		return error('unclosed parameter expansion')
+	}
+	if cmd[end] == `}` {
+		return vname, end + 1
+	}
+	if cmd[end] !in [`%`, `#`] {
+		return error('unsafe parameter expansion modifier')
+	}
+	backtick := u8(0x60)
+	end++
+	if end < cmd.len && cmd[end] == cmd[end - 1] {
+		end++
+	}
+	for end < cmd.len && cmd[end] != `}` {
+		ch := cmd[end]
+		if ch in [`\0`, `\n`, `\r`, `$`, backtick, `(`, `)`, `;`, `&`, `|`, `>`, `<`] {
+			return error('unsafe character in parameter expansion pattern')
+		}
+		end++
+	}
+	if end >= cmd.len || cmd[end] != `}` {
+		return error('unclosed parameter expansion')
+	}
+	return vname, end + 1
 }
 
 fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
@@ -933,22 +977,12 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					return error('dangling $ inside double quotes')
 				}
 				if cmd[i + 1] == `{` {
-					mut end := i + 2
-					if end >= cmd.len || !is_shell_ident_start(cmd[end]) {
-						return error('unsafe parameter expansion')
-					}
-					for end < cmd.len && is_shell_ident_char(cmd[end]) {
-						end++
-					}
-					if end >= cmd.len || cmd[end] != `}` {
-						return error('unsafe parameter expansion modifier')
-					}
-					vname := cmd[i + 2..end]
+					vname, next_i := consume_safe_shell_param_expansion(cmd, i)!
 					if vname !in vars {
 						vars << vname
 					}
-					cur << cmd[i..end + 1].bytes()
-					i = end + 1
+					cur << cmd[i..next_i].bytes()
+					i = next_i
 					continue
 				}
 				if !is_shell_ident_start(cmd[i + 1]) {
@@ -1131,23 +1165,13 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				return error('dangling $')
 			}
 			if cmd[i + 1] == `{` {
-				mut end := i + 2
-				if end >= cmd.len || !is_shell_ident_start(cmd[end]) {
-					return error('unsafe parameter expansion')
-				}
-				for end < cmd.len && is_shell_ident_char(cmd[end]) {
-					end++
-				}
-				if end >= cmd.len || cmd[end] != `}` {
-					return error('unsafe parameter expansion modifier')
-				}
-				vname := cmd[i + 2..end]
+				vname, next_i := consume_safe_shell_param_expansion(cmd, i)!
 				if vname !in vars {
 					vars << vname
 				}
-				cur << cmd[i..end + 1].bytes()
+				cur << cmd[i..next_i].bytes()
 				has_word = true
-				i = end + 1
+				i = next_i
 				continue
 			}
 			if !is_shell_ident_start(cmd[i + 1]) {
@@ -1451,15 +1475,46 @@ fn shell_quote_token_for_gh(tok string) string {
 	return "'" + tok.replace("'", "'\\''") + "'"
 }
 
+fn replace_safe_shell_loop_vars(raw string, loop_vars map[string]bool) ?string {
+	mut out := []u8{cap: raw.len}
+	mut i := 0
+	for i < raw.len {
+		if raw[i] == `$` && i + 1 < raw.len {
+			if raw[i + 1] == `{` {
+				vname, next_i := consume_safe_shell_param_expansion(raw, i) or { return none }
+				if vname !in loop_vars {
+					return none
+				}
+				out << 'repo_item'.bytes()
+				i = next_i
+				continue
+			}
+			if is_shell_ident_start(raw[i + 1]) {
+				mut end := i + 2
+				for end < raw.len && is_shell_ident_char(raw[end]) {
+					end++
+				}
+				vname := raw[i + 1..end]
+				if vname !in loop_vars {
+					return none
+				}
+				out << 'repo_item'.bytes()
+				i = end
+				continue
+			}
+		}
+		out << raw[i]
+		i++
+	}
+	return out.bytestr()
+}
+
 fn is_safe_shell_gh_clause(tokens []SafeShellAtom, loop_vars map[string]bool, allow_gh_mutations bool) bool {
 	mut parts := []string{cap: tokens.len}
 	for tok in tokens {
 		mut text := tok.text
-		for v in tok.vars {
-			if v !in loop_vars {
-				return false
-			}
-			text = text.replace('\${${v}}', 'repo_item').replace('\$${v}', 'repo_item')
+		if tok.vars.len > 0 {
+			text = replace_safe_shell_loop_vars(text, loop_vars) or { return false }
 		}
 		parts << shell_quote_token_for_gh(text)
 	}
@@ -1470,7 +1525,7 @@ fn is_safe_shell_gh_clause(tokens []SafeShellAtom, loop_vars map[string]bool, al
 	return is_safe_plan_gh_triage_command(reconstructed)
 }
 
-fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool) bool {
+fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool) bool {
 	mut tokens := []SafeShellAtom{cap: raw_tokens.len}
 	for tok in raw_tokens {
 		if tok.kind == 'redir' {
@@ -1539,6 +1594,18 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 	}
 	match bin {
 		'true', 'false', ':' {
+			return true
+		}
+		'continue', 'break' {
+			if !in_loop || tokens.len > 2 {
+				return false
+			}
+			if tokens.len == 2 {
+				n := tokens[1].text.int()
+				if n <= 0 {
+					return false
+				}
+			}
 			return true
 		}
 		'[', 'test' {
@@ -1800,8 +1867,66 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 	}
 }
 
-fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, depth int) bool {
-	if depth > 2 {
+fn validate_safe_if_clause(atoms []SafeShellAtom, start_idx int, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, in_loop bool, depth int) ?int {
+	// Parses `if <cond>; then <body>; [elif <cond>; then <body>;]* [else <body>;] fi`
+	// returning the index of the matching `fi` token.
+	mut if_depth := 1
+	mut k := start_idx + 1
+	mut fi_idx := -1
+	mut branch_starts := []int{}
+	mut branch_kinds := []string{}
+	for k < atoms.len {
+		if atoms[k].kind == 'word' && !atoms[k].quoted {
+			at_cmd_pos := k == start_idx + 1 || atoms[k - 1].kind in ['sep', 'and', 'or', 'pipe']
+			if at_cmd_pos {
+				w := atoms[k].text
+				if w == 'if' {
+					if_depth++
+				} else if w == 'fi' {
+					if_depth--
+					if if_depth == 0 {
+						fi_idx = k
+						break
+					}
+				} else if if_depth == 1 && w in ['then', 'elif', 'else'] {
+					branch_starts << k
+					branch_kinds << w
+				}
+			}
+		}
+		k++
+	}
+	if fi_idx < 0 || branch_starts.len == 0 || branch_kinds[0] != 'then' {
+		return none
+	}
+	// Validate initial `if <cond>` up to first `then`.
+	cond_slice := atoms[start_idx + 1..branch_starts[0]]
+	if !validate_safe_shell_atoms(cond_slice, loop_vars, session_dir, project_roots,
+		allow_gh_mutations, false, in_loop, depth + 1) {
+		return none
+	}
+	mut bi := 0
+	for bi < branch_starts.len {
+		bkind := branch_kinds[bi]
+		bstart := branch_starts[bi] + 1
+		bend := if bi + 1 < branch_starts.len { branch_starts[bi + 1] } else { fi_idx }
+		if bkind == 'elif' {
+			if bi + 1 >= branch_starts.len || branch_kinds[bi + 1] != 'then' {
+				return none
+			}
+		}
+		body_slice := atoms[bstart..bend]
+		if !validate_safe_shell_atoms(body_slice, loop_vars, session_dir, project_roots,
+			allow_gh_mutations, false, in_loop, depth + 1) {
+			return none
+		}
+		bi++
+	}
+	return fi_idx
+}
+
+fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool, depth int) bool {
+	if depth > 4 {
 		return false
 	}
 	mut i := 0
@@ -1816,9 +1941,25 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 		if atoms[i].kind in ['pipe', 'and', 'or'] {
 			return false
 		}
+		// Handle `if <cond>; then <body>; [elif ...; then ...;] [else ...;] fi`.
+		if atoms[i].kind == 'word' && !atoms[i].quoted && atoms[i].text == 'if' {
+			if copilot_tmp_only {
+				return false
+			}
+			fi_idx := validate_safe_if_clause(atoms, i, loop_vars, session_dir, project_roots,
+				allow_gh_mutations, in_loop, depth) or { return false }
+			i = fi_idx + 1
+			if i < atoms.len && atoms[i].kind !in ['sep', 'pipe', 'and', 'or'] {
+				return false
+			}
+			if i < atoms.len {
+				i++
+			}
+			continue
+		}
 		// Handle `for <var> in <items...>; do <body>; done`.
 		if atoms[i].kind == 'word' && !atoms[i].quoted && atoms[i].text == 'for' {
-			if copilot_tmp_only || depth >= 1 {
+			if copilot_tmp_only || in_loop {
 				return false
 			}
 			if i + 4 >= atoms.len {
@@ -1876,7 +2017,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			mut inner_vars := loop_vars.clone()
 			inner_vars[var_atom.text] = true
 			if !validate_safe_shell_atoms(atoms[body_start..done_idx], inner_vars, session_dir,
-				project_roots, allow_gh_mutations, false, depth + 1) {
+				project_roots, allow_gh_mutations, false, true, depth + 1) {
 				return false
 			}
 			i = done_idx + 1
@@ -1897,7 +2038,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			end++
 		}
 		if !is_safe_shell_simple_command(atoms[i..end], loop_vars, session_dir, project_roots,
-			allow_gh_mutations, copilot_tmp_only) {
+			allow_gh_mutations, copilot_tmp_only, in_loop) {
 			return false
 		}
 		if end < atoms.len {
@@ -1924,7 +2065,7 @@ fn is_safe_readonly_or_triage_shell_command(raw_cmd string, session_dir string, 
 		return false
 	}
 	return validate_safe_shell_atoms(atoms, map[string]bool{}, session_dir, project_roots,
-		allow_gh_mutations, false, 0)
+		allow_gh_mutations, false, false, 0)
 }
 
 fn is_safe_copilot_tmp_read_request(tool_name string, input_json string) bool {
@@ -1955,7 +2096,7 @@ fn is_safe_copilot_tmp_read_request(tool_name string, input_json string) bool {
 				return false
 			}
 			if !validate_safe_shell_atoms(atoms, map[string]bool{}, '', []string{}, false,
-				true, 0) {
+				true, false, 0) {
 				return false
 			}
 		}
@@ -2009,28 +2150,126 @@ fn cli_approval_extract_paths_from_map(decoded map[string]json2.Any) []string {
 	return paths
 }
 
-fn cli_approval_extract_commands(input_json string) []string {
-	trimmed := input_json.trim_space()
-	if trimmed.len == 0 {
-		return []string{}
+fn cli_unwrap_shell_launcher_argv(parts []string) string {
+	if parts.len == 3 && os.file_name(parts[0]) in ['sh', 'bash', 'zsh', 'dash']
+		&& parts[1] in ['-c', '-lc', '-ec', '-ce', '-lec'] {
+		return parts[2].trim_space()
 	}
-	decoded := json2.decode[map[string]json2.Any](trimmed) or { return []string{} }
+	return ''
+}
+
+fn cli_unwrap_shell_launcher_string(raw string) string {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 {
+		return trimmed
+	}
+	// Check simple `<shell> -lc '<inner>'` / `<shell> -lc "<inner>"` wrappers used by Codex app-server.
+	mut toks := []string{}
+	mut cur := []u8{}
+	mut in_tok := false
+	mut quote := u8(0)
+	mut i := 0
+	for i < trimmed.len {
+		ch := trimmed[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			} else if quote == `"` && ch == `\\` && i + 1 < trimmed.len
+				&& trimmed[i + 1] in [`"`, `\\`, `$`, u8(0x60)] {
+				cur << trimmed[i + 1]
+				i += 2
+				continue
+			} else {
+				cur << ch
+			}
+			i++
+			continue
+		}
+		if ch in [` `, `\t`] {
+			if in_tok {
+				toks << cur.bytestr()
+				cur.clear()
+				in_tok = false
+			}
+			i++
+			continue
+		}
+		if ch == `'` || ch == `"` {
+			quote = ch
+			in_tok = true
+			i++
+			continue
+		}
+		cur << ch
+		in_tok = true
+		i++
+	}
+	if quote == 0 && in_tok {
+		toks << cur.bytestr()
+	}
+	unwrapped := cli_unwrap_shell_launcher_argv(toks)
+	if unwrapped.len > 0 {
+		return unwrapped
+	}
+	return trimmed
+}
+
+fn cli_approval_extract_commands_from_map(decoded map[string]json2.Any) []string {
 	mut cmds := []string{}
 	if single := decoded['command'] {
 		if single is string {
-			t := (single as string).trim_space()
+			t := cli_unwrap_shell_launcher_string(single as string)
 			if t.len > 0 {
 				cmds << t
 			}
+		} else if single is []json2.Any {
+			mut argv := []string{}
+			for item in single {
+				if item is string {
+					argv << (item as string)
+				}
+			}
+			unwrapped := cli_unwrap_shell_launcher_argv(argv)
+			if unwrapped.len > 0 {
+				cmds << unwrapped
+			} else if argv.len > 0 {
+				joined := argv.join(' ').trim_space()
+				if joined.len > 0 {
+					cmds << joined
+				}
+			}
 		}
 	}
-	if multi := decoded['commands'] {
-		if multi is []json2.Any {
-			for item in multi {
-				if item is string {
-					t := (item as string).trim_space()
-					if t.len > 0 && t !in cmds {
-						cmds << t
+	if cmds.len == 0 {
+		if multi := decoded['commands'] {
+			if multi is []json2.Any {
+				for item in multi {
+					if item is string {
+						t := cli_unwrap_shell_launcher_string(item as string)
+						if t.len > 0 && t !in cmds {
+							cmds << t
+						}
+					}
+				}
+			}
+		}
+	}
+	if cmds.len == 0 {
+		for action_key in ['commandActions', 'parsedCmd'] {
+			if arr := decoded[action_key] {
+				if arr is []json2.Any {
+					mut action_cmds := []string{}
+					for entry in arr {
+						if entry is map[string]json2.Any {
+							c := assistant_cli_map_string(entry, ['command', 'cmd'])
+							if c.len > 0 {
+								action_cmds << cli_unwrap_shell_launcher_string(c)
+							}
+						}
+					}
+					if action_cmds.len > 0 {
+						cmds << action_cmds.join(' && ')
+						break
 					}
 				}
 			}
@@ -2039,10 +2278,19 @@ fn cli_approval_extract_commands(input_json string) []string {
 	if cmds.len == 0 {
 		fallback := assistant_cli_map_string(decoded, ['cmd', 'script'])
 		if fallback.len > 0 {
-			cmds << fallback
+			cmds << cli_unwrap_shell_launcher_string(fallback)
 		}
 	}
 	return cmds
+}
+
+fn cli_approval_extract_commands(input_json string) []string {
+	trimmed := input_json.trim_space()
+	if trimmed.len == 0 {
+		return []string{}
+	}
+	decoded := json2.decode[map[string]json2.Any](trimmed) or { return []string{} }
+	return cli_approval_extract_commands_from_map(decoded)
 }
 
 fn is_acp_path_trust_request(tool_name string, decoded map[string]json2.Any) bool {
@@ -2062,7 +2310,8 @@ fn cli_tool_classify_for_policy(tool_name string, input_json string) (string, st
 	}
 	all_paths := cli_approval_extract_paths_from_map(decoded)
 	path_target := if all_paths.len > 0 { all_paths[0] } else { '' }
-	cmd_target := assistant_cli_map_string(decoded, ['command', 'cmd', 'script'])
+	all_cmds := cli_approval_extract_commands_from_map(decoded)
+	cmd_target := if all_cmds.len > 0 { all_cmds[0] } else { '' }
 	acp_kind := assistant_cli_map_string(decoded, ['_acp_kind', 'kind']).to_lower()
 	if lower in ['read', 'view', 'glob', 'grep', 'ls', 'list', 'find', 'search', 'read_file',
 		'list_files', 'list_dir', 'view_file', 'view_file_outline', 'grep_search', 'find_by_name'] {

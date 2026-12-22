@@ -108,6 +108,12 @@ pub fn acp_session_configs_for_mode(provider_id string, model string, permission
 			value:     muse_mode
 		}
 	}
+	if provider_id == 'agy' && permission_mode in ['accept-edits', 'plan'] {
+		configs << AcpSessionConfig{
+			config_id: 'mode'
+			value:     permission_mode
+		}
+	}
 	if model.len > 0 {
 		configs << AcpSessionConfig{
 			config_id: 'model'

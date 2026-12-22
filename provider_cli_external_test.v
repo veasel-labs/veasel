@@ -2,6 +2,7 @@ module main
 
 import os
 import time
+import x.json2
 
 fn test_external_harness_registry_descriptors_and_capabilities() {
 	expected := {
@@ -580,4 +581,21 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert agy_out.usage.input_tokens == 10
 	assert agy_out.usage.output_tokens == 2
 	assert agy_out.usage.cache_read_tokens == 4
+
+	// Exact Copilot multi-repo triage idioms (if/then/else/fi, continue, ${d%/}, gh repo list, gh auth status)
+	cmd1 := 'for r in action aur-package benchmarks conformance dez examples .github homebrew-tap js vulpi vulpi-apps.github.io website; do echo "== \$r"; gh issue list --repo vulpi-apps/\$r --state open --limit 500 --json number,title,labels,url 2>&1; done; echo; gh repo list vulpi-apps --limit 100 --json name,hasIssuesEnabled,visibility,isArchived'
+	cmd2 := 'ls -la; echo ---; for d in */ .github/; do [ -e "\$d" ] || continue; echo "== \${d%/}"; if [ -e "\$d/.git" ]; then git -C "\$d" --no-pager status -sb | head -5; git -C "\$d" remote get-url origin; git -C "\$d" --no-pager log -1 --format=\'%h %cs %s\'; else echo "not a git repo"; fi; done; echo; gh auth status 2>&1 | grep -v -i token'
+	assert decide('50', 'for r in ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd1) + ',"commands":["echo == \$r","gh issue list --repo vulpi-apps/\$r"]}')
+	assert decide_plan('51', 'for r in ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd1) + '}')
+	assert decide('52', 'ls -la ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd2) + '}')
+	assert decide_plan('53', 'ls -la ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd2) + '}')
+	assert !decide('54', 'Bash', '{"command":"gh auth token"}')
+	assert !decide('55', 'Bash', '{"command":"if true; then rm -rf /tmp/x; fi"}')
+
+	// Codex Bash approval payloads (command array, shell -lc wrapper, commandActions, parsedCmd)
+	assert decide('56', 'Bash', '{"command":["/bin/bash","-lc","gh issue list --repo vulpi-apps/vulpi --limit 10"],"reason":"network access"}')
+	assert decide('57', 'Bash', '{"command":"/usr/bin/zsh -lc \'gh issue list --repo vulpi-apps/vulpi\'"}')
+	assert decide('58', 'Bash', '{"commandActions":[{"command":"gh issue list --repo vulpi-apps/vulpi"}]}')
+	assert decide('59', 'Bash', '{"parsedCmd":[{"cmd":"gh repo list vulpi-apps"}]}')
+	assert !decide('60', 'Bash', '{"command":["/bin/bash","-lc","rm -rf /tmp/x"]}')
 }

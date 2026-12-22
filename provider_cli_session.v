@@ -484,6 +484,7 @@ pub:
 	veasel_data_dir          string
 	veasel_port              int
 	snapshot_prompt          string
+	project_context          string
 	project_add_dirs         []string
 	allow_tools              []string
 	deny_tools               []string
@@ -520,6 +521,19 @@ fn write_assistant_claude_mcp_config_file(veasel_exec string, data_dir string, p
 	path := os.join_path(os.temp_dir(), 'veasel-assistant-mcp-${os.getpid()}-${time.now().unix_nano()}.json')
 	create_private_file_exclusive(path, payload + '\n')!
 	return path
+}
+
+fn cli_extract_project_context_block(messages []ChatMessage) string {
+	start_tag := '<veasel_project_context>'
+	end_tag := '</veasel_project_context>'
+	for msg in messages {
+		if start := msg.content.index(start_tag) {
+			if end := msg.content.index_after(end_tag, start) {
+				return msg.content[start..end + end_tag.len].trim_space()
+			}
+		}
+	}
+	return ''
 }
 
 fn assistant_inject_snapshot_prompt(prompt string, snapshot_prompt string) string {
@@ -670,6 +684,14 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	} else {
 		cli_transcript_prompt(messages)
 	}
+	if !assistant_ctx.assistant_mode && !prompt.contains('<veasel_project_context>') {
+		resolved_proj_ctx := if assistant_ctx.project_context.trim_space().len > 0 {
+			assistant_ctx.project_context.trim_space()
+		} else {
+			cli_extract_project_context_block(messages)
+		}
+		prompt = append_universal_project_context(prompt, resolved_proj_ctx)
+	}
 	if assistant_ctx.assistant_mode && assistant_ctx.snapshot_prompt.trim_space().len > 0 {
 		prompt = assistant_inject_snapshot_prompt(prompt, assistant_ctx.snapshot_prompt)
 	}
@@ -713,9 +735,7 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 			return error('Cursor Agent is not authenticated; run `cursor-agent login` and confirm `cursor-agent status --format json` reports isAuthenticated: true')
 		}
 	}
-	if spec.protocol == 'acp'
-		&& (assistant_ctx.assistant_mode
-			|| !(spec.id == 'agy' && effective_permission_mode in ['plan', 'accept-edits'])) {
+	if spec.protocol == 'acp' {
 		// OpenCode decides for itself whether to ask: without enforced ask
 		// permissions in its own config it applies edits silently, so a
 		// Veasel 'ask' turn must inject them (fail closed on bad config).
@@ -736,6 +756,15 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		mut acp_spawn_args := provider_cli_acp_args(spec).clone()
 		if spec.id == 'agy' && effective_permission_mode == 'bypass' && !assistant_ctx.assistant_mode {
 			acp_spawn_args << '--dangerously-skip-permissions'
+		}
+		if spec.id == 'agy' && !assistant_ctx.assistant_mode {
+			for raw_dir in assistant_ctx.project_add_dirs {
+				dir := raw_dir.trim_space()
+				if dir.len > 0 && !dir.contains('\0') {
+					acp_spawn_args << '--add-dir'
+					acp_spawn_args << dir
+				}
+			}
 		}
 		if spec.id == 'muse' && effective_permission_mode == 'plan' {
 			acp_spawn_args << ['--disable-write', '--disable-shell']
@@ -827,10 +856,8 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 			provider_attempts: 1
 		}
 	}
-	if (!assistant_ctx.assistant_mode && spec.id == 'agy'
-		&& effective_permission_mode in ['plan', 'accept-edits'])
-		|| spec.protocol in ['cursor-stream-json', 'agy-stream-json', 'copilot-headless', 'pi-json',
-			'goose-headless', 'aider-headless', 'qwen-stream-json'] {
+	if spec.protocol in ['cursor-stream-json', 'agy-stream-json', 'copilot-headless', 'pi-json',
+		'goose-headless', 'aider-headless', 'qwen-stream-json'] {
 		bin_name, bin_path := provider_cli_resolve_binary(spec, fn (candidate string) ?string {
 			return os.find_abs_path_of_executable(candidate) or { return none }
 		})

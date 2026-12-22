@@ -1294,7 +1294,7 @@ fn (mut store Store) enforce_session_project_and_goal_boundary(root string, sess
 	}
 }
 
-const max_project_context_prompt_bytes = 4096
+const max_project_context_prompt_bytes = 16384
 
 fn project_path_matches_denied_pattern(path string, denied_patterns []string) bool {
 	if denied_patterns.len == 0 {

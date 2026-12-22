@@ -466,3 +466,113 @@ rl.on("line", (line) => {
 	assert turn.approvals_approved == 1
 	assert turn.text == 'APPROVED_WITH_LOCATIONS'
 }
+
+fn test_acp_agy_accept_edits_and_project_context_delivery() {
+	if !node_available() {
+		return
+	}
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-agy-acp-ctx-test-${os.getpid()}')
+	os.mkdir_all(tmp_dir, mode: 0o700) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+	args_log := os.join_path(tmp_dir, 'agy-args.json')
+	prompt_log := os.join_path(tmp_dir, 'agy-prompts.jsonl')
+	fake_agy := os.join_path(tmp_dir, 'agy')
+	os.write_file(fake_agy, '#!/usr/bin/env node
+const fs = require("fs");
+const readline = require("readline");
+fs.writeFileSync("${args_log}", JSON.stringify(process.argv.slice(2)));
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new" || msg.method === "session/load") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-ctx-1" } }));
+  } else if (msg.method === "session/set_config_option") {
+    fs.appendFileSync("${prompt_log}", JSON.stringify({ config: msg.params }) + "\\n");
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } }));
+  } else if (msg.method === "session/prompt") {
+    fs.appendFileSync("${prompt_log}", JSON.stringify({ prompt: msg.params.prompt[0].text }) + "\\n");
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "agy-ctx-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "AGY_ACP_MODE_OK" } } }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+  }
+});
+') or {
+		panic(err)
+	}
+	os.chmod(fake_agy, 0o755) or { panic(err) }
+
+	old_path := os.getenv('PATH')
+	os.setenv('PATH', '${tmp_dir}:${old_path}', true)
+	defer {
+		os.setenv('PATH', old_path, true)
+	}
+
+	mut store := open_store(os.join_path(tmp_dir, 'store.db')) or { panic(err) }
+	defer {
+		store.close() or {}
+	}
+	sess := store.create_session(SessionInput{
+		title:           'Agy ACP test'
+		directory:       tmp_dir
+		permission_mode: 'accept-edits'
+	}) or { panic(err) }
+
+	proj_ctx := '<veasel_project_context>\nProject: Demo\n</veasel_project_context>'
+	turn1 := complete_cli_provider_turn_with_resume_and_context(mut store, sess.id, [
+		ChatMessage{
+			role:    'system'
+			content: 'Base instructions\n\n' + proj_ctx
+		},
+		ChatMessage{
+			role:    'user'
+			content: 'Inspect repos'
+		},
+	], ModelConfig{
+		provider:        'agy'
+		harness:         'agy'
+		permission_mode: 'accept-edits'
+	}, tmp_dir, ignore_provider_text_delta, deny_all_cli_approvals, CliAssistantContext{
+		project_context:  proj_ctx
+		project_add_dirs: ['/tmp/repo-one']
+	}) or { panic(err) }
+	assert turn1.content.contains('AGY_ACP_MODE_OK')
+	args_recorded := os.read_file(args_log) or { panic(err) }
+	assert args_recorded.contains('"acp"'), args_recorded
+	assert args_recorded.contains('"--add-dir","/tmp/repo-one"'), args_recorded
+
+	// Resumed turn must still deliver <veasel_project_context> even though cli_resume_prompt selects only latest user text.
+	turn2 := complete_cli_provider_turn_with_resume_and_context(mut store, sess.id, [
+		ChatMessage{
+			role:    'system'
+			content: 'Base instructions\n\n' + proj_ctx
+		},
+		ChatMessage{
+			role:    'user'
+			content: 'Follow up'
+		},
+	], ModelConfig{
+		provider:        'agy'
+		harness:         'agy'
+		permission_mode: 'plan'
+	}, tmp_dir, ignore_provider_text_delta, deny_all_cli_approvals, CliAssistantContext{
+		project_context: proj_ctx
+	}) or { panic(err) }
+	assert turn2.content.contains('AGY_ACP_MODE_OK')
+
+	recorded_lines := (os.read_file(prompt_log) or { panic(err) }).split_into_lines().filter(it.trim_space().len > 0)
+	assert recorded_lines.any(it.contains('"configId":"mode","value":"accept-edits"'))
+	assert recorded_lines.any(it.contains('"configId":"mode","value":"plan"'))
+	prompt_lines := recorded_lines.filter(it.contains('"prompt":'))
+	assert prompt_lines.len == 2
+	assert prompt_lines[0].contains('<veasel_project_context>')
+	assert prompt_lines[1].contains('<veasel_project_context>')
+	assert prompt_lines[1].contains('Follow up')
+}

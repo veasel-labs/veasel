@@ -915,6 +915,7 @@ fn (app &App) complete_agent_with_operation_and_model_override(mut turn_ctx vcon
 			}
 		} else {
 			project_dirs := resolve_authorized_project_roots(app.store, session.directory).filter(it != os.real_path(session.directory))
+			project_ctx := app.resolve_session_project_context_for_session(session)
 			mut sess_allow := []string{}
 			mut sess_deny := []string{}
 			if perms := session.permissions {
@@ -930,6 +931,7 @@ fn (app &App) complete_agent_with_operation_and_model_override(mut turn_ctx vcon
 					&& config.provider in ['agy', 'opencode', 'muse', 'claude-code', 'copilot-cli']
 				veasel_data_dir:          assistant_default_directory(app)
 				veasel_port:              app.effective_listen_port()
+				project_context:          project_ctx
 				project_add_dirs:         project_dirs
 				allow_tools:              sess_allow
 				deny_tools:               sess_deny

@@ -378,8 +378,23 @@ fn run_codex_cli_turn_cancellable_observed_with_env_and_flags_and_hooks(command 
 						emit_cli_activity(hooks)
 						if allowed {
 							available := codex_available_decisions(params)
-							if available.len == 0 || 'accept' in available {
-								process.stdin_write('{"id":${codex_frame_id_json(frame)},"result":{"decision":"accept"}}' +
+							accept_decision := if method == 'execCommandApproval' {
+								if available.len == 0 || 'approved' in available {
+									'approved'
+								} else if 'accept' in available {
+									'accept'
+								} else {
+									''
+								}
+							} else if available.len == 0 || 'accept' in available {
+								'accept'
+							} else if 'approved' in available {
+								'approved'
+							} else {
+								''
+							}
+							if accept_decision.len > 0 {
+								process.stdin_write('{"id":${codex_frame_id_json(frame)},"result":{"decision":"${accept_decision}"}}' +
 									'\n')
 								if observed != unsafe { nil } {
 									// Approval can race or replace item/started. Preserve a
@@ -393,7 +408,14 @@ fn run_codex_cli_turn_cancellable_observed_with_env_and_flags_and_hooks(command 
 								approvals_denied += 1
 							}
 						} else {
-							process.stdin_write('{"id":${codex_frame_id_json(frame)},"result":{"decision":"${codex_deny_decision(codex_available_decisions(params))}"}}' +
+							available := codex_available_decisions(params)
+							deny_decision := if method == 'execCommandApproval'
+								&& 'denied' in available {
+								'denied'
+							} else {
+								codex_deny_decision(available)
+							}
+							process.stdin_write('{"id":${codex_frame_id_json(frame)},"result":{"decision":"${deny_decision}"}}' +
 								'\n')
 							approvals_denied += 1
 						}

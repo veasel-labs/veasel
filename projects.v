@@ -1018,3 +1018,162 @@ fn (mut store Store) enforce_session_project_and_goal_boundary(root string, sess
 		}
 	}
 }
+
+const max_project_context_prompt_bytes = 4096
+
+fn project_path_matches_denied_pattern(path string, denied_patterns []string) bool {
+	if denied_patterns.len == 0 {
+		return false
+	}
+	low := path.to_lower()
+	for pat in denied_patterns {
+		clean := pat.trim_space().to_lower()
+		if clean.len > 0 && low.contains(clean) {
+			return true
+		}
+	}
+	return false
+}
+
+// format_universal_project_context renders a concise, bounded system context
+// block listing sibling repositories, directories, and knowledge paths for a
+// multi-repo or multi-directory Universal Project so both HTTP models and
+// installed CLIs know all project roots without asking the user to paste paths.
+pub fn format_universal_project_context(proj UniversalProject, active_dir string) string {
+	norm_active := active_dir.trim_space().replace('\\', '/').trim_right('/')
+	mut repo_lines := []string{}
+	mut seen_paths := map[string]bool{}
+	for repo in proj.repositories {
+		rp := repo.path.trim_space()
+		if rp.len == 0 || project_path_matches_denied_pattern(rp, proj.denied_patterns) {
+			continue
+		}
+		norm_rp := rp.replace('\\', '/').trim_right('/')
+		if norm_rp in seen_paths {
+			continue
+		}
+		seen_paths[norm_rp] = true
+		label := if repo.name.trim_space().len > 0 {
+			repo.name.trim_space()
+		} else {
+			os.file_name(norm_rp)
+		}
+		mut meta := []string{}
+		if repo.default_branch.trim_space().len > 0 {
+			meta << 'branch: ${repo.default_branch.trim_space()}'
+		}
+		if norm_active.len > 0 && norm_rp == norm_active {
+			meta << 'active cwd'
+		}
+		suffix := if meta.len > 0 { ' (${meta.join(', ')})' } else { '' }
+		repo_lines << '- ${label}: ${rp}${suffix}'
+	}
+
+	mut dir_lines := []string{}
+	for raw_dir in proj.directories {
+		dp := raw_dir.trim_space()
+		if dp.len == 0 || project_path_matches_denied_pattern(dp, proj.denied_patterns) {
+			continue
+		}
+		norm_dp := dp.replace('\\', '/').trim_right('/')
+		if norm_dp in seen_paths || (norm_active.len > 0 && norm_dp == norm_active) {
+			continue
+		}
+		seen_paths[norm_dp] = true
+		dir_lines << '- ${dp}'
+	}
+
+	mut knowledge_lines := []string{}
+	for raw_kp in proj.knowledge_paths {
+		kp := raw_kp.trim_space()
+		if kp.len == 0 || project_path_matches_denied_pattern(kp, proj.denied_patterns) {
+			continue
+		}
+		norm_kp := kp.replace('\\', '/').trim_right('/')
+		if norm_kp in seen_paths {
+			continue
+		}
+		seen_paths[norm_kp] = true
+		knowledge_lines << '- ${kp}'
+	}
+
+	// Single-repo projects with no extra directories or knowledge paths need no extra prompt chrome.
+	if repo_lines.len <= 1 && dir_lines.len == 0 && knowledge_lines.len == 0 {
+		return ''
+	}
+
+	mut lines := []string{}
+	lines << '<veasel_project_context>'
+	proj_label := if proj.name.trim_space().len > 0 { proj.name.trim_space() } else { proj.id }
+	kind_part := if proj.kind.trim_space().len > 0 { ' [${proj.kind.trim_space()}]' } else { '' }
+	lines << 'Project: ${proj_label} (id: ${proj.id})${kind_part}'
+	if active_dir.trim_space().len > 0 {
+		lines << 'Active working directory: ${active_dir.trim_space()}'
+	}
+	if repo_lines.len > 0 {
+		lines << 'Project repositories (${repo_lines.len}):'
+		lines << repo_lines
+	}
+	if dir_lines.len > 0 {
+		lines << 'Additional project directories:'
+		lines << dir_lines
+	}
+	if knowledge_lines.len > 0 {
+		lines << 'Project knowledge paths:'
+		lines << knowledge_lines
+	}
+	lines << 'You may inspect and work across all listed repositories and directories belonging to this project directly.'
+	lines << '</veasel_project_context>'
+
+	joined := lines.join('\n')
+	if joined.len <= max_project_context_prompt_bytes {
+		return joined
+	}
+	closing := '\n...\n</veasel_project_context>'
+	budget := max_project_context_prompt_bytes - closing.len
+	if budget <= 0 {
+		return ''
+	}
+	return joined[..budget] + closing
+}
+
+fn resolve_session_project_context_in_store(store &Store, directory string) string {
+	scope := resolve_directory_scope(store, directory)
+	if !scope.matched || scope.project_id.len == 0 {
+		return ''
+	}
+	mut mutable_store := unsafe { store }
+	proj := mutable_store.get_universal_project(scope.project_id) or { return '' }
+	return format_universal_project_context(proj, directory)
+}
+
+fn (app &App) resolve_session_project_context(directory string) string {
+	return resolve_session_project_context_in_store(app.store, directory)
+}
+
+fn resolve_session_git_directory_in_store(store &Store, session Session, raw_requested string) !string {
+	trimmed := raw_requested.trim_space()
+	if trimmed.len == 0 {
+		return session.directory
+	}
+	if trimmed.len > 4096 || trimmed.contains('\0') {
+		return error('directory must contain 1 to 4096 characters')
+	}
+	requested := canonical_workspace_root(trimmed) or {
+		return error('directory must resolve to an existing directory')
+	}
+	session_dir := canonical_workspace_root(session.directory) or { session.directory }
+	if requested == session_dir {
+		return requested
+	}
+	scope := resolve_directory_scope(store, session.directory)
+	if !scope.matched || scope.project_id.len == 0 {
+		return error('access denied: directory is outside the session project scope')
+	}
+	mut mutable_store := unsafe { store }
+	return mutable_store.verify_project_path_access(scope.project_id, requested, false)!
+}
+
+fn (app &App) resolve_session_git_directory(session Session, raw_requested string) !string {
+	return resolve_session_git_directory_in_store(app.store, session, raw_requested)
+}

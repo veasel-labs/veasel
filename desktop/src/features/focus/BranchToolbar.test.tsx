@@ -254,4 +254,110 @@ describe('BranchToolbar', () => {
     );
     expect(onSelectThread).toHaveBeenCalledWith('th_wt_new');
   });
+
+  it('shows multi-repo switcher only when project has >1 repo and targets selected sibling repo', async () => {
+    const gitChanges = vi.fn(async (_id: string, directory?: string) => ({
+      ok: true as const,
+      value:
+        directory === '/ws/web'
+          ? {
+              branch: 'feat/ui',
+              changes: [
+                { index: 'M', worktree: ' ', path: 'src/App.tsx', untracked: false },
+                { index: 'M', worktree: ' ', path: 'src/nav.tsx', untracked: false },
+              ],
+              truncated: false,
+            }
+          : {
+              branch: 'main',
+              changes: [],
+              truncated: false,
+            },
+    }));
+    const gitPush = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true, remote: 'origin', branch: 'feat/ui' },
+    }));
+    const onSelectRepo = vi.fn();
+    const repos = [
+      { id: 'api', name: 'platform-api', path: '/ws/api' },
+      { id: 'web', name: 'platform-web', path: '/ws/web' },
+    ];
+    const bridge = makeBridge({ gitChanges, gitPush });
+    const qc = makeQueryClient();
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <BranchToolbar
+            thread={makeThread({ cwd: '/ws/api', projectName: 'Platform Suite' })}
+            projectName="Platform Suite"
+            projectRepos={[repos[0]!]}
+            activeRepoPath="/ws/api"
+            onSelectRepo={onSelectRepo}
+            onOpenChanges={vi.fn()}
+            onOpenFind={vi.fn()}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    // Single-repo project stays uncluttered with no extra repo switcher select.
+    expect(screen.queryByLabelText('Active repository')).not.toBeInTheDocument();
+
+    // Multi-repo project renders switcher and updates target repo on change.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <BranchToolbar
+            thread={makeThread({ cwd: '/ws/api', projectName: 'Platform Suite' })}
+            projectName="Platform Suite"
+            projectRepos={repos}
+            activeRepoPath="/ws/api"
+            onSelectRepo={onSelectRepo}
+            onOpenChanges={vi.fn()}
+            onOpenFind={vi.fn()}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    const select = screen.getByLabelText('Active repository');
+    expect(select).toHaveValue('/ws/api');
+    expect(screen.getByText('2 repos')).toBeInTheDocument();
+
+    await user.selectOptions(select, '/ws/web');
+    expect(onSelectRepo).toHaveBeenCalledWith('/ws/web');
+
+    // Re-render with the newly selected sibling repo active.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <BranchToolbar
+            thread={makeThread({ cwd: '/ws/api', projectName: 'Platform Suite' })}
+            projectName="Platform Suite"
+            projectRepos={repos}
+            activeRepoPath="/ws/web"
+            onSelectRepo={onSelectRepo}
+            onOpenChanges={vi.fn()}
+            onOpenFind={vi.fn()}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText('feat/ui');
+    expect(screen.getByText('2 changes')).toBeInTheDocument();
+    expect(gitChanges).toHaveBeenCalledWith('th_branch_1', '/ws/web');
+
+    await user.click(screen.getByRole('button', { name: 'Push' }));
+    await waitFor(() =>
+      expect(gitPush).toHaveBeenCalledWith('th_branch_1', {
+        directory: '/ws/web',
+        branch: 'feat/ui',
+        confirmDefaultBranch: false,
+      }),
+    );
+  });
 });

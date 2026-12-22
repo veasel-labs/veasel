@@ -1333,7 +1333,16 @@ pub fn (app &App) list_session_git_changes(mut ctx Context, id string) veb.Resul
 			error: 'session not found'
 		})
 	}
-	changes := workspace_git_changes(session.directory) or {
+	git_dir := app.resolve_session_git_directory(session, ctx.query['directory'] or { '' }) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	changes := workspace_git_changes(git_dir) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(changes)
@@ -1347,7 +1356,16 @@ pub fn (app &App) read_session_git_diff(mut ctx Context, id string) veb.Result {
 			error: 'session not found'
 		})
 	}
-	diff := workspace_git_diff_with_scope(session.directory, ctx.query['path'] or { '' },
+	git_dir := app.resolve_session_git_directory(session, ctx.query['directory'] or { '' }) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	diff := workspace_git_diff_with_scope(git_dir, ctx.query['path'] or { '' },
 		(ctx.query['staged'] or { '' }) == 'true', ctx.query['scope'] or { 'working' }) or {
 		return json_request_error(mut ctx, err.msg())
 	}
@@ -1451,10 +1469,19 @@ pub fn (app &App) compare_session_git_refs(mut ctx Context, id string) veb.Resul
 			error: 'session not found'
 		})
 	}
+	git_dir := app.resolve_session_git_directory(session, ctx.query['directory'] or { '' }) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
 	base := ctx.query['base'] or { '' }
 	head := ctx.query['head'] or { 'HEAD' }
 	mode := ctx.query['mode'] or { 'three' }
-	res := workspace_git_compare(session.directory, base, head, mode) or {
+	res := workspace_git_compare(git_dir, base, head, mode) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(res)
@@ -1468,8 +1495,17 @@ pub fn (app &App) read_session_git_graph(mut ctx Context, id string) veb.Result 
 			error: 'session not found'
 		})
 	}
+	git_dir := app.resolve_session_git_directory(session, ctx.query['directory'] or { '' }) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
 	raw_limit := (ctx.query['limit'] or { '100' }).int()
-	res := workspace_git_graph(session.directory, raw_limit) or {
+	res := workspace_git_graph(git_dir, raw_limit) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(res)
@@ -1493,7 +1529,21 @@ pub fn (app &App) push_session_git_branch(mut ctx Context, id string) veb.Result
 			return json_request_error(mut ctx, 'Expected a JSON object for git push')
 		}
 	}
-	res := workspace_git_push(session.directory, input) or {
+	requested_dir := if input.directory.trim_space().len > 0 {
+		input.directory
+	} else {
+		ctx.query['directory'] or { '' }
+	}
+	git_dir := app.resolve_session_git_directory(session, requested_dir) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	res := workspace_git_push(git_dir, input) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(res)
@@ -1513,7 +1563,21 @@ pub fn (app &App) create_session_git_pr(mut ctx Context, id string) veb.Result {
 	input := json2.decode[WorkspaceGitPrInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected a JSON object with title and optional body/base/draft')
 	}
-	res := workspace_git_create_pr(session.directory, input) or {
+	requested_dir := if input.directory.trim_space().len > 0 {
+		input.directory
+	} else {
+		ctx.query['directory'] or { '' }
+	}
+	git_dir := app.resolve_session_git_directory(session, requested_dir) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	res := workspace_git_create_pr(git_dir, input) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(res)
@@ -1527,7 +1591,16 @@ pub fn (app &App) list_session_git_worktrees(mut ctx Context, id string) veb.Res
 			error: 'session not found'
 		})
 	}
-	catalog := list_workspace_git_worktrees(session.directory) or {
+	git_dir := app.resolve_session_git_directory(session, ctx.query['directory'] or { '' }) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	catalog := list_workspace_git_worktrees(git_dir) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	return ctx.json(catalog)
@@ -1547,21 +1620,35 @@ pub fn (app &App) add_session_git_worktree(mut ctx Context, id string) veb.Resul
 	input := json2.decode[WorkspaceGitWorktreeAddInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected path and branch or new_branch, or prune')
 	}
+	requested_dir := if input.directory.trim_space().len > 0 {
+		input.directory
+	} else {
+		ctx.query['directory'] or { '' }
+	}
+	git_dir := app.resolve_session_git_directory(session, requested_dir) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
 	if input.prune {
 		if input.path.trim_space().len > 0 || input.branch.trim_space().len > 0
 			|| input.new_branch.trim_space().len > 0 {
 			return json_request_error(mut ctx, 'prune cannot be combined with path, branch, or new_branch')
 		}
-		catalog := prune_workspace_git_worktrees(session.directory) or {
+		catalog := prune_workspace_git_worktrees(git_dir) or {
 			return json_request_error(mut ctx, err.msg())
 		}
 		return ctx.json(catalog)
 	}
-	worktree := add_workspace_git_worktree(session.directory, input) or {
+	worktree := add_workspace_git_worktree(git_dir, input) or {
 		return json_request_error(mut ctx, err.msg())
 	}
 	mut store := app.store
-	_ = apply_project_config_on_worktree_create(mut store, session.directory, worktree.path) or {
+	_ = apply_project_config_on_worktree_create(mut store, git_dir, worktree.path) or {
 		ProjectWorktreeApplyResult{}
 	}
 	return ctx.json(worktree)
@@ -1581,13 +1668,27 @@ pub fn (app &App) remove_session_git_worktree(mut ctx Context, id string) veb.Re
 	input := json2.decode[WorkspaceGitWorktreeRemoveInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected path field')
 	}
+	requested_dir := if input.directory.trim_space().len > 0 {
+		input.directory
+	} else {
+		ctx.query['directory'] or { '' }
+	}
+	git_dir := app.resolve_session_git_directory(session, requested_dir) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
 	mut store := app.store
-	_ = execute_project_config_hooks(mut store, session.directory, input.path, 'settle') or {
+	_ = execute_project_config_hooks(mut store, git_dir, input.path, 'settle') or {
 		ProjectHookExecutionResult{}
 	}
 	sessions := store.list_sessions() or { []Session{} }
 	active_cwds := sessions.map(it.directory)
-	remove_workspace_git_worktree_with_active_cwds(session.directory, input, active_cwds) or {
+	remove_workspace_git_worktree_with_active_cwds(git_dir, input, active_cwds) or {
 		if err.msg() == 'linked worktree not found' {
 			ctx.res.set_status(.not_found)
 			return ctx.json(APIError{
@@ -1675,7 +1776,21 @@ pub fn (app &App) patch_session_git_worktree(mut ctx Context, id string) veb.Res
 	input := json2.decode[WorkspaceGitWorktreeLockInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected path and locked fields')
 	}
-	worktree := set_workspace_git_worktree_locked(session.directory, input) or {
+	requested_dir := if input.directory.trim_space().len > 0 {
+		input.directory
+	} else {
+		ctx.query['directory'] or { '' }
+	}
+	git_dir := app.resolve_session_git_directory(session, requested_dir) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	worktree := set_workspace_git_worktree_locked(git_dir, input) or {
 		if err.msg() == 'worktree not found' {
 			ctx.res.set_status(.not_found)
 			return ctx.json(APIError{
@@ -3927,6 +4042,15 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 			role:    'system'
 			content: messages[0].content + '\n\nConfigured session skills: ' +
 				symbolic_skills.join(', ')
+		}
+	}
+	if !is_assistant {
+		project_context := app.resolve_session_project_context(session.directory)
+		if project_context.len > 0 {
+			messages[0] = ChatMessage{
+				role:    'system'
+				content: messages[0].content + '\n\n' + project_context
+			}
 		}
 	}
 	// Sticky hint-free map on system keeps the prompt-cacheable prefix stable

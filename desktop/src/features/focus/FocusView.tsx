@@ -30,7 +30,7 @@ import {
 } from '../../data/teamwork';
 import { useTerminalSessions } from '../../data/terminal';
 import { OPEN_TERMINAL_DOCK_EVENT, SELECT_FOCUS_THREAD_INDEX_EVENT, TOGGLE_FOCUS_RAIL_EVENT } from '../../shell/events';
-import type { FocusPermissionMode, FocusProviderStatus, FocusThread } from '../../types/focus';
+import type { FocusPermissionMode, FocusProjectRepo, FocusProviderStatus, FocusThread } from '../../types/focus';
 import {
   AgentPortrait,
   Button,
@@ -453,6 +453,9 @@ function ThreadList({
 
 function Header({
   thread,
+  projectName,
+  projectRepos = [],
+  activeRepoPath,
   provider,
   providers = [],
   models,
@@ -470,6 +473,9 @@ function Header({
   onDeleted,
 }: {
   thread: FocusThread;
+  projectName?: string | null;
+  projectRepos?: readonly FocusProjectRepo[];
+  activeRepoPath?: string;
   provider: FocusProviderStatus | undefined;
   providers?: readonly FocusProviderStatus[];
   models: ReadonlyArray<{ id: string; label: string }>;
@@ -563,9 +569,34 @@ function Header({
               </button>
             </h1>
           )}
-          <p className={styles.headerPath} title={thread.cwd}>
-            {thread.projectName ?? thread.cwd}
-          </p>
+          {(() => {
+            const normActiveRepo = (activeRepoPath ?? thread.cwd).replaceAll('\\', '/').replace(/\/+$/, '');
+            const activeRepo =
+              projectRepos.length > 1
+                ? projectRepos.find((r) => r.path.replaceAll('\\', '/').replace(/\/+$/, '') === normActiveRepo)
+                : undefined;
+            const displayProject = projectName || thread.projectName || thread.cwd;
+            const showRepoSuffix =
+              Boolean(activeRepo?.name) && activeRepo!.name.toLowerCase() !== displayProject.toLowerCase();
+            return (
+              <div className={styles.headerContextRow}>
+                <p className={styles.headerPath} title={activeRepo?.path ?? thread.cwd}>
+                  {displayProject}
+                  {showRepoSuffix ? ` / ${activeRepo!.name}` : ''}
+                </p>
+                {projectRepos.length > 1 ? (
+                  <button
+                    type="button"
+                    className={styles.multiRepoBadge}
+                    onClick={onToggleInspector}
+                    title={`Universal Project with ${projectRepos.length} linked repositories. Click to inspect or switch repos.`}
+                  >
+                    {projectRepos.length} repos
+                  </button>
+                ) : null}
+              </div>
+            );
+          })()}
         </div>
       </div>
       <div className={styles.headerControls}>
@@ -710,6 +741,9 @@ function Header({
 function Inspector({
   thread,
   projectId,
+  projectRepos = [],
+  activeRepoPath,
+  onSelectRepo,
   tab,
   onTabChange,
   onDiffLayoutChange,
@@ -725,6 +759,9 @@ function Inspector({
 }: {
   thread: FocusThread;
   projectId?: string | null;
+  projectRepos?: readonly FocusProjectRepo[];
+  activeRepoPath?: string;
+  onSelectRepo?: (path: string) => void;
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   onDiffLayoutChange?: (layout: 'unified' | 'split') => void;
@@ -849,6 +886,9 @@ function Inspector({
             threadId={thread.id}
             threadCwd={thread.cwd}
             projectId={projectId}
+            projectRepos={projectRepos}
+            activeRepoPath={activeRepoPath}
+            onSelectRepo={onSelectRepo}
             onDiffLayoutChange={onDiffLayoutChange}
             onSendAnnotationsPrompt={onSendAnnotationsPrompt}
           />
@@ -944,6 +984,7 @@ export default function FocusView() {
   const [teamworkDefaults, setTeamworkDefaults] = useState<TeamworkModalDefaults | null>(null);
   const [findOpenRequestId, setFindOpenRequestId] = useState(0);
   const [ptyByThread, setPtyByThread] = useState<Record<string, boolean>>({});
+  const [selectedRepoByThread, setSelectedRepoByThread] = useState<Record<string, string>>({});
   const [previewOpen, setPreviewOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
 
@@ -1198,21 +1239,66 @@ export default function FocusView() {
   );
 
   const provider = providers.data?.find((entry) => entry.id === active?.provider);
-  const matchedProjectId = useMemo(() => {
+  const matchedProject = useMemo(() => {
     if (!active) return null;
     const normCwd = active.cwd.replaceAll('\\', '/').replace(/\/+$/, '');
     for (const proj of universalProjectsQuery.data?.projects ?? []) {
-      const id = proj.id || proj.name;
       const targets = [proj.target, ...(proj.directories ?? []), ...(proj.repositories ?? []).map((r) => r.path)];
-      if (targets.some((t) => t && t.replaceAll('\\', '/').replace(/\/+$/, '') === normCwd)) {
-        return id;
+      if (
+        targets.some((t) => {
+          if (!t) return false;
+          const normT = t.replaceAll('\\', '/').replace(/\/+$/, '');
+          return normCwd === normT || normCwd.startsWith(`${normT}/`);
+        })
+      ) {
+        return proj;
       }
       if (active.projectName && (proj.name === active.projectName || proj.id === active.projectName)) {
-        return id;
+        return proj;
       }
     }
     return null;
   }, [active, universalProjectsQuery.data?.projects]);
+  const matchedProjectId = matchedProject ? matchedProject.id || matchedProject.name : null;
+  const projectRepos = useMemo<FocusProjectRepo[]>(() => {
+    if (!matchedProject) return [];
+    const out: FocusProjectRepo[] = [];
+    const seen = new Set<string>();
+    for (const repo of matchedProject.repositories ?? []) {
+      const rawPath = repo?.path?.trim() ?? '';
+      if (!rawPath) continue;
+      const norm = rawPath.replaceAll('\\', '/').replace(/\/+$/, '');
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      out.push({
+        id: repo.id,
+        name: repo.name || repo.id || norm.split('/').filter(Boolean).pop() || rawPath,
+        path: rawPath,
+        defaultBranch: repo.default_branch,
+      });
+    }
+    return out;
+  }, [matchedProject]);
+  const inspectedRepoPath = useMemo(() => {
+    if (!active) return '';
+    if (projectRepos.length <= 1) return active.cwd;
+    const normCwd = active.cwd.replaceAll('\\', '/').replace(/\/+$/, '');
+    const saved = selectedRepoByThread[active.id];
+    if (saved) {
+      const normSaved = saved.replaceAll('\\', '/').replace(/\/+$/, '');
+      const match = projectRepos.find((r) => r.path.replaceAll('\\', '/').replace(/\/+$/, '') === normSaved);
+      if (match) return match.path;
+    }
+    const cwdMatch = projectRepos.find((r) => r.path.replaceAll('\\', '/').replace(/\/+$/, '') === normCwd);
+    return cwdMatch?.path ?? projectRepos[0]?.path ?? active.cwd;
+  }, [active, projectRepos, selectedRepoByThread]);
+  const handleSelectRepo = useCallback(
+    (repoPath: string) => {
+      if (!active) return;
+      setSelectedRepoByThread((prev) => ({ ...prev, [active.id]: repoPath }));
+    },
+    [active],
+  );
 
   return (
     <div
@@ -1253,6 +1339,9 @@ export default function FocusView() {
           <>
             <Header
               thread={active}
+              projectName={matchedProject?.name ?? null}
+              projectRepos={projectRepos}
+              activeRepoPath={inspectedRepoPath}
               provider={provider}
               providers={providers.data ?? []}
               models={provider?.models ?? []}
@@ -1289,6 +1378,10 @@ export default function FocusView() {
             />
             <BranchToolbar
               thread={active}
+              projectName={matchedProject?.name ?? null}
+              projectRepos={projectRepos}
+              activeRepoPath={inspectedRepoPath}
+              onSelectRepo={handleSelectRepo}
               onOpenChanges={() => {
                 setInspectorTab('changes');
                 setInspectorOpen(true);
@@ -1395,6 +1488,9 @@ export default function FocusView() {
         <Inspector
           thread={active}
           projectId={matchedProjectId}
+          projectRepos={projectRepos}
+          activeRepoPath={inspectedRepoPath}
+          onSelectRepo={handleSelectRepo}
           tab={inspectorTab}
           onTabChange={setInspectorTab}
           onDiffLayoutChange={setDiffLayout}

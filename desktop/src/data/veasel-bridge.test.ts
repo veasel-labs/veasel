@@ -2282,4 +2282,39 @@ describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
       { type: 'assistant', turn: 1 },
     ]);
   });
+
+  it('forwards optional sibling repository directory on git inspection and mutation calls', async () => {
+    const calls: Array<{ url: string; body?: string }> = [];
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        calls.push({ url: input.replace('http://veasel.test', ''), body: init?.body ? String(init.body) : undefined });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ branch: 'main', changes: [], truncated: false, worktrees: [], ok: true, files: [] }),
+        };
+      }) as FetchLike,
+    });
+
+    await bridge.gitChanges('s1');
+    await bridge.gitChanges('s1', '/ws/sibling');
+    await bridge.gitDiff('s1', 'README.md', false, 'working', '/ws/sibling');
+    await bridge.gitCompare?.('s1', 'main', 'HEAD', 'three', '/ws/sibling');
+    await bridge.gitWorktrees?.('s1', '/ws/sibling');
+    await bridge.gitPush?.('s1', { directory: '/ws/sibling', branch: 'feat/x' });
+    await bridge.gitCreatePr?.('s1', { directory: '/ws/sibling', title: 'Test PR', body: 'Body' });
+
+    expect(calls[0]?.url).toBe('/v1/sessions/s1/workspace/git/changes');
+    expect(calls[1]?.url).toBe('/v1/sessions/s1/workspace/git/changes?directory=%2Fws%2Fsibling');
+    expect(calls[2]?.url).toBe(
+      '/v1/sessions/s1/workspace/git/diff?path=README.md&staged=false&directory=%2Fws%2Fsibling',
+    );
+    expect(calls[3]?.url).toBe(
+      '/v1/sessions/s1/workspace/git/compare?base=main&head=HEAD&mode=three&directory=%2Fws%2Fsibling',
+    );
+    expect(calls[4]?.url).toBe('/v1/sessions/s1/workspace/git/worktrees?directory=%2Fws%2Fsibling');
+    expect(JSON.parse(calls[5]?.body ?? '{}')).toMatchObject({ directory: '/ws/sibling', branch: 'feat/x' });
+    expect(JSON.parse(calls[6]?.body ?? '{}')).toMatchObject({ directory: '/ws/sibling', title: 'Test PR' });
+  });
 });

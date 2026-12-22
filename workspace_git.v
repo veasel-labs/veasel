@@ -26,6 +26,7 @@ pub:
 
 pub struct WorkspaceGitWorktreeAddInput {
 pub:
+	directory  string @[omitempty]
 	path       string
 	branch     string @[omitempty]
 	new_branch string @[json: 'new_branch'; omitempty]
@@ -34,6 +35,7 @@ pub:
 
 pub struct WorkspaceGitWorktreeRemoveInput {
 pub:
+	directory          string @[omitempty]
 	path               string
 	force              bool
 	auto_preserve_temp bool @[json: 'auto_preserve_temp']
@@ -66,9 +68,10 @@ pub:
 
 pub struct WorkspaceGitWorktreeLockInput {
 pub:
-	path   string
-	locked bool
-	reason string @[omitempty]
+	directory string @[omitempty]
+	path      string
+	locked    bool
+	reason    string @[omitempty]
 }
 
 // workspace_git_common_directory returns the shared git directory that owns

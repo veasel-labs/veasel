@@ -1929,10 +1929,11 @@ export function createVeaselFocusBridge(options: {
       });
     },
 
-    gitChanges(id: string): Promise<FocusResult<FocusGitChanges>> {
+    gitChanges(id: string, directory?: string): Promise<FocusResult<FocusGitChanges>> {
+      const dirParam = directory?.trim() ? `?directory=${encodeURIComponent(directory.trim())}` : '';
       return result(async () => {
         const raw = await request<Partial<FocusGitChanges>>(
-          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/changes`,
+          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/changes${dirParam}`,
         );
         return { branch: raw.branch ?? '', changes: raw.changes ?? [], truncated: raw.truncated ?? false };
       });
@@ -1943,19 +1944,22 @@ export function createVeaselFocusBridge(options: {
       path: string,
       staged: boolean,
       scope: 'working' | 'merge-base' = 'working',
+      directory?: string,
     ): Promise<FocusResult<FocusGitDiff>> {
       const scopeParam = scope === 'merge-base' ? '&scope=merge-base' : '';
+      const dirParam = directory?.trim() ? `&directory=${encodeURIComponent(directory.trim())}` : '';
       return result(() =>
         request<FocusGitDiff>(
-          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/diff?path=${encodeURIComponent(path)}&staged=${staged}${scopeParam}`,
+          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/diff?path=${encodeURIComponent(path)}&staged=${staged}${scopeParam}${dirParam}`,
         ),
       );
     },
 
-    gitWorktrees(id: string): Promise<FocusResult<FocusGitWorktreeCatalog>> {
+    gitWorktrees(id: string, directory?: string): Promise<FocusResult<FocusGitWorktreeCatalog>> {
+      const dirParam = directory?.trim() ? `?directory=${encodeURIComponent(directory.trim())}` : '';
       return result(async () => {
         const raw = await request<Partial<FocusGitWorktreeCatalog>>(
-          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/worktrees`,
+          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/worktrees${dirParam}`,
         );
         return { worktrees: Array.isArray(raw.worktrees) ? raw.worktrees : [] };
       });
@@ -1966,6 +1970,7 @@ export function createVeaselFocusBridge(options: {
         request<FocusGitWorktree>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/worktrees`, {
           method: 'POST',
           body: JSON.stringify({
+            ...(input.directory?.trim() ? { directory: input.directory.trim() } : {}),
             path: input.path,
             ...(input.new_branch ? { new_branch: input.new_branch } : {}),
             ...(input.branch ? { branch: input.branch } : {}),
@@ -1974,7 +1979,8 @@ export function createVeaselFocusBridge(options: {
       );
     },
 
-    gitGraph(id: string, limit = 40) {
+    gitGraph(id: string, limit = 40, directory?: string) {
+      const dirParam = directory?.trim() ? `&directory=${encodeURIComponent(directory.trim())}` : '';
       return result(async () => {
         const raw = await request<{
           commits?: Array<{
@@ -1986,7 +1992,7 @@ export function createVeaselFocusBridge(options: {
             refs?: string[];
             worktree_paths?: string[];
           }>;
-        }>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/graph?limit=${limit}`);
+        }>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/graph?limit=${limit}${dirParam}`);
         const rows = Array.isArray(raw?.commits) ? raw.commits : [];
         return rows.map((c) => ({
           hash: c.hash,
@@ -2006,10 +2012,12 @@ export function createVeaselFocusBridge(options: {
       base: string,
       head: string,
       mode: 'two' | 'three' = 'three',
+      directory?: string,
     ): Promise<FocusResult<FocusGitCompareResult>> {
+      const dirParam = directory?.trim() ? `&directory=${encodeURIComponent(directory.trim())}` : '';
       return result(() =>
         request<FocusGitCompareResult>(
-          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/compare?base=${encodeURIComponent(base)}&head=${encodeURIComponent(head)}&mode=${encodeURIComponent(mode)}`,
+          `/v1/sessions/${encodeURIComponent(id)}/workspace/git/compare?base=${encodeURIComponent(base)}&head=${encodeURIComponent(head)}&mode=${encodeURIComponent(mode)}${dirParam}`,
         ),
       );
     },
@@ -2017,6 +2025,7 @@ export function createVeaselFocusBridge(options: {
     gitPush(
       id: string,
       options: {
+        directory?: string;
         remote?: string;
         branch?: string;
         confirmDefaultBranch?: boolean;
@@ -2028,6 +2037,7 @@ export function createVeaselFocusBridge(options: {
           return await request<FocusGitPushResult>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/push`, {
             method: 'POST',
             body: JSON.stringify({
+              ...(options.directory?.trim() ? { directory: options.directory.trim() } : {}),
               ...(options.remote ? { remote: options.remote } : {}),
               ...(options.branch ? { branch: options.branch } : {}),
               ...(options.confirmDefaultBranch ? { confirm_default_branch: true } : {}),
@@ -2056,7 +2066,7 @@ export function createVeaselFocusBridge(options: {
 
     gitCreatePr(
       id: string,
-      input: { title: string; body: string; base?: string; draft?: boolean },
+      input: { directory?: string; title: string; body: string; base?: string; draft?: boolean },
     ): Promise<FocusResult<FocusGitPrResult>> {
       return result(() =>
         request<FocusGitPrResult>(`/v1/sessions/${encodeURIComponent(id)}/workspace/git/pr`, {

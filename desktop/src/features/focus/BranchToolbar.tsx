@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
-import type { FocusGitChanges, FocusGitWorktree, FocusThread } from '../../types/focus';
+import type { FocusGitChanges, FocusGitWorktree, FocusProjectRepo, FocusThread } from '../../types/focus';
 import { Button, Dialog, PixelIcon } from '../../ui';
 import styles from './focus.module.css';
 
@@ -110,11 +110,19 @@ export function resolveBranchEnvironment(input: {
 
 export function BranchToolbar({
   thread,
+  projectName,
+  projectRepos = [],
+  activeRepoPath,
+  onSelectRepo,
   onOpenChanges,
   onOpenFind,
   onSelectThread,
 }: {
   thread: FocusThread;
+  projectName?: string | null;
+  projectRepos?: readonly FocusProjectRepo[];
+  activeRepoPath?: string;
+  onSelectRepo?: (path: string) => void;
   onOpenChanges: () => void;
   onOpenFind: () => void;
   onSelectThread?: (threadId: string) => void;
@@ -148,6 +156,13 @@ export function BranchToolbar({
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const worktreeWrapRef = useRef<HTMLDivElement | null>(null);
 
+  const isMultiRepo = projectRepos.length > 1;
+  const effectiveCwd = activeRepoPath?.trim() || thread.cwd;
+  const repoOverride = normalizePath(effectiveCwd) !== normalizePath(thread.cwd) ? effectiveCwd : undefined;
+  const activeRepoEntry = isMultiRepo
+    ? projectRepos.find((r) => normalizePath(r.path) === normalizePath(effectiveCwd))
+    : undefined;
+
   useEffect(() => {
     setWorktreesOpen(false);
     setCopiedValue(null);
@@ -156,7 +171,8 @@ export function BranchToolbar({
     setNewPath('');
     setPathEdited(false);
     setWtError(null);
-  }, [thread.id]);
+    setPushStatus(null);
+  }, [thread.id, effectiveCwd]);
 
   useEffect(() => {
     if (!worktreesOpen) return;
@@ -181,9 +197,11 @@ export function BranchToolbar({
   useEffect(() => () => void (copyTimer.current && clearTimeout(copyTimer.current)), []);
 
   const changesQuery = useQuery({
-    queryKey: ['focus', 'git', thread.id, 'changes'],
+    queryKey: ['focus', 'git', thread.id, 'changes', repoOverride ?? ''],
     queryFn: async () => {
-      const result = await bridge?.gitChanges(thread.id);
+      const result = repoOverride
+        ? await bridge?.gitChanges(thread.id, repoOverride)
+        : await bridge?.gitChanges(thread.id);
       if (!result) throw new Error('Unavailable');
       if (!result.ok) throw new Error(result.error);
       return result.value;
@@ -195,9 +213,11 @@ export function BranchToolbar({
 
   const hasWorktreeBridge = typeof bridge?.gitWorktrees === 'function';
   const worktreesQuery = useQuery({
-    queryKey: ['focus', 'git', thread.id, 'worktrees'],
+    queryKey: ['focus', 'git', thread.id, 'worktrees', repoOverride ?? ''],
     queryFn: async () => {
-      const result = await bridge?.gitWorktrees?.(thread.id);
+      const result = repoOverride
+        ? await bridge?.gitWorktrees?.(thread.id, repoOverride)
+        : await bridge?.gitWorktrees?.(thread.id);
       if (!result) return { worktrees: [] };
       if (!result.ok) throw new Error(result.error);
       return result.value;
@@ -208,7 +228,10 @@ export function BranchToolbar({
   });
 
   const env = resolveBranchEnvironment({
-    thread,
+    thread: {
+      cwd: effectiveCwd,
+      projectName: activeRepoEntry?.name ?? projectName ?? thread.projectName,
+    },
     gitChanges: changesQuery.data ?? null,
     gitError: changesQuery.error instanceof Error ? changesQuery.error.message : null,
     worktrees: worktreesQuery.data?.worktrees ?? null,
@@ -248,6 +271,7 @@ export function BranchToolbar({
     }
     try {
       const res = await bridge.gitPush(thread.id, {
+        ...(repoOverride ? { directory: repoOverride } : {}),
         branch: env.branch || undefined,
         confirmDefaultBranch: nextConfirmDefault,
         ...(nextConfirmHooks ? { confirmPushHooks: true } : {}),
@@ -291,6 +315,7 @@ export function BranchToolbar({
     setPrStatus(null);
     try {
       const res = await bridge.gitCreatePr(thread.id, {
+        ...(repoOverride ? { directory: repoOverride } : {}),
         title: prTitle.trim(),
         body: prBody.trim(),
         base: prBase.trim() || 'main',
@@ -340,7 +365,7 @@ export function BranchToolbar({
       setWtError(branchError);
       return;
     }
-    const targetPath = (newPath.trim() || defaultWorktreePath(thread.cwd, newBranch)).trim();
+    const targetPath = (newPath.trim() || defaultWorktreePath(effectiveCwd, newBranch)).trim();
     if (!targetPath.startsWith('/')) {
       setWtError('Worktree path must be an absolute path.');
       return;
@@ -349,6 +374,7 @@ export function BranchToolbar({
     setWtError(null);
     try {
       const res = await bridge.createWorktree(thread.id, {
+        ...(repoOverride ? { directory: repoOverride } : {}),
         path: targetPath,
         new_branch: newBranch.trim(),
       });
@@ -371,21 +397,47 @@ export function BranchToolbar({
   return (
     <div className={styles.branchToolbar} role="region" aria-label="Thread environment">
       <div className={styles.branchStripMain}>
-        <button
-          type="button"
-          className={styles.branchPillButton}
-          onClick={() => copyPath(thread.cwd, 'workspace')}
-          title={`${thread.cwd} - Copy workspace path`}
-        >
-          <PixelIcon name="projects" size={12} />
-          <span className={styles.branchRepo}>{env.repoLabel}</span>
-          {copiedValue === 'workspace' ? <span className={styles.branchCopied}>Copied</span> : null}
-        </button>
+        {isMultiRepo && onSelectRepo ? (
+          <label
+            className={styles.branchRepoSelectWrap}
+            title={`Switch active repository (${projectRepos.length} in ${projectName ?? 'project'})`}
+          >
+            <PixelIcon name="projects" size={12} />
+            <span className={styles.srOnly}>Active repository</span>
+            <select
+              aria-label="Active repository"
+              className={styles.branchRepoSelect}
+              value={activeRepoEntry?.path ?? effectiveCwd}
+              onChange={(event) => onSelectRepo(event.target.value)}
+            >
+              {!activeRepoEntry ? <option value={effectiveCwd}>{basename(effectiveCwd) || effectiveCwd}</option> : null}
+              {projectRepos.map((repo) => (
+                <option key={repo.path} value={repo.path}>
+                  {repo.name}
+                </option>
+              ))}
+            </select>
+            <span className={styles.branchRepoCount}>{projectRepos.length} repos</span>
+          </label>
+        ) : (
+          <button
+            type="button"
+            className={styles.branchPillButton}
+            onClick={() => copyPath(effectiveCwd, 'workspace')}
+            title={`${effectiveCwd} - Copy workspace path`}
+          >
+            <PixelIcon name="projects" size={12} />
+            <span className={styles.branchRepo}>{env.repoLabel}</span>
+            {copiedValue === 'workspace' ? <span className={styles.branchCopied}>Copied</span> : null}
+          </button>
+        )}
 
         <span
           className={styles.envModeBadge}
           data-mode={env.envMode}
-          title={env.envMode === 'worktree' ? `Linked worktree at ${thread.cwd}` : `Local checkout at ${thread.cwd}`}
+          title={
+            env.envMode === 'worktree' ? `Linked worktree at ${effectiveCwd}` : `Local checkout at ${effectiveCwd}`
+          }
         >
           {env.envMode === 'worktree' ? 'Worktree' : 'Local'}
         </span>
@@ -442,7 +494,7 @@ export function BranchToolbar({
                           const val = event.target.value;
                           setNewBranch(val);
                           if (!pathEdited) {
-                            setNewPath(val.trim() ? defaultWorktreePath(thread.cwd, val) : '');
+                            setNewPath(val.trim() ? defaultWorktreePath(effectiveCwd, val) : '');
                           }
                         }}
                       />
@@ -452,7 +504,7 @@ export function BranchToolbar({
                       <input
                         type="text"
                         value={newPath}
-                        placeholder={defaultWorktreePath(thread.cwd, newBranch || 'worktree')}
+                        placeholder={defaultWorktreePath(effectiveCwd, newBranch || 'worktree')}
                         onChange={(event) => {
                           setPathEdited(true);
                           setNewPath(event.target.value);
@@ -480,7 +532,7 @@ export function BranchToolbar({
 
                 <ul className={styles.worktreeList}>
                   {env.worktrees.map((wt) => {
-                    const isActive = normalizePath(wt.path) === normalizePath(thread.cwd);
+                    const isActive = normalizePath(wt.path) === normalizePath(effectiveCwd);
                     return (
                       <li key={wt.path} className={styles.worktreeItem} data-active={isActive || undefined}>
                         <div className={styles.worktreeItemInfo}>

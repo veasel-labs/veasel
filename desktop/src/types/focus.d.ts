@@ -286,6 +286,13 @@ export interface FocusThreadPatch {
 
 export type FocusResult<T> = { ok: true; value: T } | { ok: false; error: string; status?: number };
 
+export interface FocusProjectRepo {
+  id?: string;
+  name: string;
+  path: string;
+  defaultBranch?: string;
+}
+
 export interface FocusGitChange {
   path: string;
   /** Porcelain index (staged) column; ' ' when unchanged. */
@@ -322,6 +329,7 @@ export interface FocusGitWorktreeCatalog {
 }
 
 export interface FocusCreateWorktreeInput {
+  directory?: string;
   path: string;
   branch?: string;
   new_branch?: string;
@@ -461,33 +469,44 @@ export interface FocusBridge {
   revokeApprovalRule?: (id: string, ruleId: string) => Promise<FocusResult<true>>;
   respondUserInput: (id: string, requestId: string, answers: Record<string, string[]>) => Promise<FocusResult<true>>;
   interrupt: (id: string) => Promise<FocusResult<true>>;
-  /** Read-only git working-tree view of the session's own directory. */
-  gitChanges: (id: string) => Promise<FocusResult<FocusGitChanges>>;
+  /** Read-only git working-tree view of the session's directory (or a sibling repo in the same project). */
+  gitChanges: (id: string, directory?: string) => Promise<FocusResult<FocusGitChanges>>;
   gitDiff: (
     id: string,
     path: string,
     staged: boolean,
     scope?: 'working' | 'merge-base',
+    directory?: string,
   ) => Promise<FocusResult<FocusGitDiff>>;
-  gitGraph?: (id: string, limit?: number) => Promise<FocusResult<Array<{
-    hash: string;
-    short: string;
-    parents: string[];
-    author: string;
-    date: string;
-    subject: string;
-    refs: string[];
-    worktree_paths?: string[];
-  }>>>;
+  gitGraph?: (
+    id: string,
+    limit?: number,
+    directory?: string,
+  ) => Promise<
+    FocusResult<
+      Array<{
+        hash: string;
+        short: string;
+        parents: string[];
+        author: string;
+        date: string;
+        subject: string;
+        refs: string[];
+        worktree_paths?: string[];
+      }>
+    >
+  >;
   gitCompare?: (
     id: string,
     base: string,
     head: string,
     mode?: 'two' | 'three',
+    directory?: string,
   ) => Promise<FocusResult<FocusGitCompareResult>>;
   gitPush?: (
     id: string,
     options?: {
+      directory?: string;
       remote?: string;
       branch?: string;
       confirmDefaultBranch?: boolean;
@@ -496,9 +515,9 @@ export interface FocusBridge {
   ) => Promise<FocusResult<FocusGitPushResult>>;
   gitCreatePr?: (
     id: string,
-    input: { title: string; body: string; base?: string; draft?: boolean },
+    input: { directory?: string; title: string; body: string; base?: string; draft?: boolean },
   ) => Promise<FocusResult<FocusGitPrResult>>;
-  gitWorktrees?: (id: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
+  gitWorktrees?: (id: string, directory?: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
   createWorktree?: (id: string, input: FocusCreateWorktreeInput) => Promise<FocusResult<FocusGitWorktree>>;
   steer?: (
     id: string,

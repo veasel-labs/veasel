@@ -341,4 +341,99 @@ describe('SessionChanges quick actions', () => {
     await user.click(screen.getByRole('button', { name: 'Clear' }));
     expect(screen.queryByRole('region', { name: 'Diff review notes' })).not.toBeInTheDocument();
   });
+
+  it('renders multi-repo switcher only for >1 repo and switches gitChanges/gitDiff target', async () => {
+    const gitChanges = vi.fn(async (_id: string, directory?: string) => ({
+      ok: true as const,
+      value:
+        directory === '/ws/web'
+          ? {
+              branch: 'feat/web',
+              changes: [{ index: 'M', worktree: ' ', path: 'src/Header.tsx', untracked: false }],
+              truncated: false,
+            }
+          : {
+              branch: 'main',
+              changes: [{ index: 'M', worktree: ' ', path: 'src/math.ts', untracked: false }],
+              truncated: false,
+            },
+    }));
+    const gitDiff = vi.fn(
+      async (_id: string, path: string, staged: boolean, _scope?: 'working' | 'merge-base', directory?: string) => ({
+        ok: true as const,
+        value: {
+          path,
+          staged,
+          diff:
+            directory === '/ws/web'
+              ? '--- a/src/Header.tsx\n+++ b/src/Header.tsx\n@@ -1 +1 @@\n-old\n+new'
+              : SAMPLE_DIFF,
+          truncated: false,
+        },
+      }),
+    );
+    const repos = [
+      { id: 'api', name: 'platform-api', path: '/ws/api' },
+      { id: 'web', name: 'platform-web', path: '/ws/web' },
+    ];
+    const bridge = makeBridge({ gitChanges, gitDiff });
+    const qc = makeQueryClient();
+    const onSelectRepo = vi.fn();
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <SessionChanges
+            threadId="th_multi_1"
+            threadCwd="/ws/api"
+            projectRepos={[repos[0]!]}
+            activeRepoPath="/ws/api"
+            onSelectRepo={onSelectRepo}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText('src/math.ts');
+    expect(screen.queryByRole('tablist', { name: 'Project repositories' })).not.toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <SessionChanges
+            threadId="th_multi_1"
+            threadCwd="/ws/api"
+            projectRepos={repos}
+            activeRepoPath="/ws/api"
+            onSelectRepo={onSelectRepo}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    const webTab = await screen.findByRole('tab', { name: /platform-web/ });
+    expect(screen.getByRole('tab', { name: /platform-api/ })).toHaveAttribute('aria-selected', 'true');
+    await user.click(webTab);
+    expect(onSelectRepo).toHaveBeenCalledWith('/ws/web');
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <SessionChanges
+            threadId="th_multi_1"
+            threadCwd="/ws/api"
+            projectRepos={repos}
+            activeRepoPath="/ws/web"
+            onSelectRepo={onSelectRepo}
+          />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText('src/Header.tsx');
+    await waitFor(() =>
+      expect(gitDiff).toHaveBeenCalledWith('th_multi_1', 'src/Header.tsx', true, 'working', '/ws/web'),
+    );
+  });
 });

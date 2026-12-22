@@ -143,4 +143,104 @@ describe('M1 backend <-> M2 desktop contract alignment', () => {
     expect(gitChangesV).toContain("raw_mode.trim_space().to_lower() == 'two'");
     expect(bridgeTs).not.toContain("mode: 'two-dot' | 'three-dot'");
   });
+
+  it('ensures every new M1 & M3 parity route in client.ts, enterprise.ts, and workspace-capabilities.ts resolves to a real V backend route', () => {
+    const clientTs = readRepoFile('desktop/src/lib/api/client.ts');
+    const enterpriseTs = readRepoFile('desktop/src/data/enterprise.ts');
+    const capabilitiesTs = readRepoFile('desktop/src/data/workspace-capabilities.ts');
+
+    const m3Targets: Array<{ source: string; method: string; route: string }> = [
+      { source: 'client.ts', method: 'POST', route: '/v1/sessions/:param/compact' },
+      { source: 'client.ts', method: 'GET', route: '/v1/triage' },
+      { source: 'client.ts', method: 'GET', route: '/v1/sessions/:param/checkpoints' },
+      { source: 'client.ts', method: 'POST', route: '/v1/sessions/:param/checkpoints' },
+      { source: 'client.ts', method: 'POST', route: '/v1/sessions/:param/checkpoints/:param/restore' },
+      { source: 'client.ts', method: 'POST', route: '/v1/sessions/:param/checkpoints/prune' },
+      { source: 'client.ts', method: 'POST', route: '/v1/sessions/:param/workspace/git/review' },
+      { source: 'client.ts', method: 'POST', route: '/v1/evals/inspect' },
+      { source: 'client.ts', method: 'POST', route: '/v1/evals/grade' },
+      { source: 'client.ts', method: 'POST', route: '/v1/evals/score' },
+      { source: 'client.ts', method: 'POST', route: '/v1/evals/export' },
+      { source: 'client.ts', method: 'POST', route: '/v1/auth/rotate' },
+      { source: 'client.ts', method: 'POST', route: '/v1/mcp-servers' },
+      { source: 'client.ts', method: 'DELETE', route: '/v1/mcp-servers/:param' },
+      { source: 'client.ts', method: 'GET', route: '/v1/mcp-credentials' },
+      { source: 'client.ts', method: 'POST', route: '/v1/mcp-credentials' },
+      { source: 'client.ts', method: 'DELETE', route: '/v1/mcp-credentials/:param' },
+      { source: 'client.ts', method: 'POST', route: '/v1/mcp-oauth/authorize' },
+      { source: 'client.ts', method: 'POST', route: '/v1/mcp-oauth/complete' },
+      { source: 'client.ts', method: 'POST', route: '/v1/mcp-oauth/refresh' },
+      { source: 'client.ts', method: 'DELETE', route: '/v1/mcp-oauth/refresh' },
+      { source: 'client.ts', method: 'GET', route: '/v1/mcp/registry/validate' },
+      { source: 'client.ts', method: 'POST', route: '/v1/mcp/registry/parse' },
+      { source: 'client.ts', method: 'POST', route: '/v1/skills/import-url' },
+      { source: 'client.ts', method: 'POST', route: '/v1/skills/:param/refresh' },
+      { source: 'client.ts', method: 'GET', route: '/v1/plugins/components' },
+      { source: 'client.ts', method: 'PATCH', route: '/v1/plugins/components' },
+      { source: 'client.ts', method: 'GET', route: '/v1/extensions' },
+      { source: 'client.ts', method: 'GET', route: '/v1/extensions/host' },
+      { source: 'client.ts', method: 'POST', route: '/v1/extensions/activate' },
+      { source: 'client.ts', method: 'POST', route: '/v1/extensions/commands/execute' },
+      { source: 'client.ts', method: 'POST', route: '/v1/extensions/host/restart' },
+      { source: 'client.ts', method: 'POST', route: '/v1/extensions/host/stop' },
+      { source: 'client.ts', method: 'GET', route: '/v1/worktrees/admin' },
+      { source: 'client.ts', method: 'GET', route: '/v1/goals' },
+      { source: 'client.ts', method: 'POST', route: '/v1/goals' },
+      { source: 'client.ts', method: 'GET', route: '/v1/goals/:param/preflight' },
+      { source: 'client.ts', method: 'GET', route: '/v1/goals/:param/tasks' },
+      { source: 'client.ts', method: 'POST', route: '/v1/goals/:param/tasks/:param/start' },
+      { source: 'client.ts', method: 'POST', route: '/v1/goals/:param/tasks/:param/accept' },
+      { source: 'client.ts', method: 'POST', route: '/v1/goals/:param/tasks/:param/accept-artifact' },
+      { source: 'client.ts', method: 'GET', route: '/v1/goals/:param/tasks/:param/attempts/:param/receipts' },
+      { source: 'client.ts', method: 'GET', route: '/v1/tasks' },
+      { source: 'client.ts', method: 'POST', route: '/v1/tasks' },
+      { source: 'client.ts', method: 'GET', route: '/v1/tasks/ready' },
+      { source: 'client.ts', method: 'GET', route: '/v1/tasks/graph' },
+      { source: 'client.ts', method: 'POST', route: '/v1/tasks/:param/edges' },
+      { source: 'client.ts', method: 'POST', route: '/v1/tasks/:param/claim' },
+      { source: 'client.ts', method: 'POST', route: '/v1/tasks/:param/heartbeat' },
+      { source: 'client.ts', method: 'POST', route: '/v1/tasks/:param/block' },
+      { source: 'client.ts', method: 'POST', route: '/v1/tasks/:param/done' },
+      { source: 'client.ts', method: 'GET', route: '/api/v1/bots/gateways' },
+      { source: 'client.ts', method: 'POST', route: '/api/v1/bots/gateways' },
+      { source: 'client.ts', method: 'GET', route: '/api/v1/bots/gateways/:param' },
+      { source: 'client.ts', method: 'DELETE', route: '/api/v1/bots/gateways/:param' },
+      { source: 'client.ts', method: 'GET', route: '/api/v1/people/org-chart' },
+      { source: 'client.ts', method: 'GET', route: '/api/v1/company/blueprint/templates' },
+      { source: 'client.ts', method: 'GET', route: '/api/v1/company/blueprint/export' },
+      { source: 'client.ts', method: 'POST', route: '/api/v1/company/blueprint/import' },
+    ];
+
+    const missing = m3Targets.filter((ep) => !backendRoutes.has(`${ep.method} ${ep.route}`));
+    expect(missing).toEqual([]);
+
+    // Confirm client.ts, enterprise.ts, and workspace-capabilities.ts contain the expected routes.
+    expect(clientTs).toContain('/api/v1/triage');
+    expect(clientTs).toContain('/api/v1/evals/export');
+    expect(clientTs).toContain('/api/v1/bots/gateways');
+    expect(clientTs).toContain('/api/v1/company/blueprint/import');
+    expect(enterpriseTs).toContain('/v1/orgs/invites/');
+    expect(enterpriseTs).toContain('/v1/auth/rotate');
+    expect(capabilitiesTs).toContain('/v1/mcp/registry/validate');
+    expect(capabilitiesTs).toContain('/v1/skills/import-url');
+    expect(capabilitiesTs).toContain('/v1/triage');
+  });
+
+  it('aligns M1 compaction, shadow checkpoint, and deterministic review DTOs in contracts.ts with headless_review.v and openapi.yaml', () => {
+    const contractsTs = readRepoFile('desktop/src/lib/api/contracts.ts');
+    const headlessReviewV = readRepoFile('headless_review.v');
+    const openapiYaml = readRepoFile('docs/openapi.yaml');
+
+    expect(headlessReviewV).toContain('files_changed []string');
+    expect(contractsTs).toContain('files_changed: string[];');
+    expect(contractsTs).toContain('confidence: string;');
+    expect(contractsTs).toContain('title: string;');
+    expect(contractsTs).toContain('detail: string;');
+
+    expect(openapiYaml).toContain('required: [restored_id, safety_checkpoint, workspace]');
+    expect(contractsTs).toContain('safety_checkpoint: string;');
+    expect(contractsTs).not.toContain('safety_checkpoint_id');
+    expect(contractsTs).not.toContain('anchor_message_id');
+    expect(contractsTs).toContain('keep_recent?: number;');
+  });
 });

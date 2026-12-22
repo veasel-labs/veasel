@@ -117,4 +117,48 @@ describe('SubagentsPanel', () => {
     renderPanel(bridge);
     expect(await screen.findByText('No delegated subagents yet')).toBeInTheDocument();
   });
+
+  it('allows delegating a new subagent task with role and optional provider/model', async () => {
+    const delegateSubagent = vi.fn(async () => ({
+      ok: true as const,
+      value: makeSubagent({ id: 'run-new', agent_id: 'reviewer', task: 'Audit auth module', status: 'queued' }),
+    }));
+    const bridge = makeBridge({
+      providers: async () => [
+        {
+          id: 'claude',
+          label: 'Claude',
+          installed: true,
+          binary: 'claude',
+          version: '1.0',
+          auth: 'ready',
+          authDetail: 'ok',
+          signInHint: null,
+          models: [{ id: 'sonnet-4', label: 'Sonnet 4' }],
+          capabilities: { sessions: true, approvals: true, interrupt: true, resume: true, modelSwitch: true },
+          checkedAt: '2026-12-22T00:00:00Z',
+        },
+      ],
+      listSubagents: vi.fn(async () => ({ ok: true as const, value: [] })),
+      delegateSubagent,
+    });
+
+    const user = userEvent.setup();
+    renderPanel(bridge);
+
+    await user.click(await screen.findByRole('button', { name: 'Delegate Subagent' }));
+    await user.type(screen.getByLabelText('Subagent task'), 'Audit auth module');
+    await user.selectOptions(screen.getByLabelText('Subagent role'), 'reviewer');
+    await user.selectOptions(await screen.findByLabelText('Subagent provider'), 'claude');
+    await user.selectOptions(await screen.findByLabelText('Subagent model'), 'sonnet-4');
+    await user.click(screen.getByRole('button', { name: 'Launch Subagent' }));
+
+    await waitFor(() =>
+      expect(delegateSubagent).toHaveBeenCalledWith('sess-1', {
+        task: 'Audit auth module',
+        agent_id: 'reviewer',
+        target: { provider: 'claude', model: 'sonnet-4' },
+      }),
+    );
+  });
 });

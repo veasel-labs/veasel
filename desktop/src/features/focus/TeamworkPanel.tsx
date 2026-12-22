@@ -5,10 +5,12 @@ import { getExecutionPolicy, updateExecutionPolicy } from '../../data/workspace-
 import {
   cancelTeamworkRun,
   createTeamworkRun,
+  holdTeamworkTask,
   integrateTeamworkRun,
   isTeamworkActive,
   isTeamworkTerminal,
   mapPermissionModeToExecutionPolicy,
+  releaseTeamworkTask,
   submitTeamworkInterview,
   type TeamworkIntegrateResponse,
   type TeamworkInterviewAnswer,
@@ -894,6 +896,22 @@ export function TeamworkPanel({
     },
   });
 
+  const taskHoldMutation = useMutation({
+    mutationFn: ({ teamId, taskId, hold }: { teamId: string; taskId: string; hold: boolean }) =>
+      hold
+        ? holdTeamworkTask(threadId, teamId, taskId, undefined, { baseUrl })
+        : releaseTeamworkTask(threadId, teamId, taskId, { baseUrl }),
+    onSuccess: async (nextSnapshot, vars) => {
+      setActionError(null);
+      setIntegrateNotice(vars.hold ? 'Task subtree placed on hold.' : 'Task subtree released.');
+      queryClient.setQueryData(['teamwork', threadId], nextSnapshot);
+      await queryClient.invalidateQueries({ queryKey: ['teamwork', threadId] });
+    },
+    onError: (cause) => {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    },
+  });
+
   if (isLoading && !snapshot) {
     return (
       <p className={styles.quiet} role="status">
@@ -1059,29 +1077,64 @@ export function TeamworkPanel({
           <p className={styles.quiet}>No tasks planned yet.</p>
         ) : (
           <ul className={styles.teamworkList}>
-            {sortedTasks.map((task) => (
-              <li key={task.id} className={styles.teamworkCard} data-status={task.status}>
-                <div className={styles.teamworkCardHead}>
-                  <strong>
-                    #{task.seq} {task.title}
-                  </strong>
-                  <span className={styles.teamworkRoleBadge}>{task.role}</span>
-                  <span className={styles.teamworkStatusPill} data-status={task.status}>
-                    {statusLabel(task.status)}
-                  </span>
-                </div>
-                <p className={styles.teamworkMeta}>
-                  {task.assigned_member ? `Assignee: ${task.assigned_member}` : 'Unassigned'}
-                  {task.depends_on.length > 0
-                    ? ` · Depends on ${task.depends_on.map((dep) => taskTitleById.get(dep) ?? dep).join(', ')}`
-                    : ''}
-                </p>
-                {task.owned_paths.length > 0 ? (
-                  <p className={styles.teamworkPaths}>{task.owned_paths.join(', ')}</p>
-                ) : null}
-                {task.note ? <p className={styles.teamworkNote}>{task.note}</p> : null}
-              </li>
-            ))}
+            {sortedTasks.map((task) => {
+              const canToggleHold =
+                Boolean(task.held) ||
+                task.status === 'queued' ||
+                task.status === 'running' ||
+                task.status === 'verifying';
+              return (
+                <li key={task.id} className={styles.teamworkCard} data-status={task.status}>
+                  <div className={styles.teamworkCardHead}>
+                    <strong>
+                      #{task.seq} {task.title}
+                    </strong>
+                    <span className={styles.teamworkRoleBadge}>{task.role}</span>
+                    {task.held ? (
+                      <span
+                        className={styles.teamworkStatusPill}
+                        data-status="waiting"
+                        title={task.hold_reason || 'Held'}
+                      >
+                        Held
+                      </span>
+                    ) : null}
+                    <span className={styles.teamworkStatusPill} data-status={task.status}>
+                      {statusLabel(task.status)}
+                    </span>
+                  </div>
+                  <p className={styles.teamworkMeta}>
+                    {task.assigned_member ? `Assignee: ${task.assigned_member}` : 'Unassigned'}
+                    {task.depends_on.length > 0
+                      ? ` · Depends on ${task.depends_on.map((dep) => taskTitleById.get(dep) ?? dep).join(', ')}`
+                      : ''}
+                  </p>
+                  {task.owned_paths.length > 0 ? (
+                    <p className={styles.teamworkPaths}>{task.owned_paths.join(', ')}</p>
+                  ) : null}
+                  {task.hold_reason ? <p className={styles.teamworkNote}>Hold: {task.hold_reason}</p> : null}
+                  {task.note ? <p className={styles.teamworkNote}>{task.note}</p> : null}
+                  {canToggleHold ? (
+                    <div className={styles.teamworkActions}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={taskHoldMutation.isPending}
+                        onClick={() =>
+                          taskHoldMutation.mutate({
+                            teamId: run.id,
+                            taskId: task.id,
+                            hold: !task.held,
+                          })
+                        }
+                      >
+                        {task.held ? 'Release' : 'Hold'}
+                      </Button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

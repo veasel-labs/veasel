@@ -18,7 +18,24 @@ export type PaletteAction =
   | { type: 'world-project'; projectName: string }
   | {
       type: 'session';
-      intent: 'new-terminal' | 'start-teamwork' | 'find-in-thread' | 'restart-backend' | 'open-studio-wizard';
+      intent:
+        | 'new-terminal'
+        | 'start-teamwork'
+        | 'find-in-thread'
+        | 'restart-backend'
+        | 'open-studio-wizard'
+        | 'export-session'
+        | 'compact-session'
+        | 'session-status'
+        | 'session-usage'
+        | 'repo-map'
+        | 'durable-runs'
+        | 'shadow-checkpoints'
+        | 'deterministic-review'
+        | 'session-skills'
+        | 'session-mcp'
+        | 'rename-session'
+        | 'system-triage';
     }
   | { type: 'code-quick-open' }
   | { type: 'toggle-focus-rail' }
@@ -189,6 +206,103 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     action: { type: 'session', intent: 'open-studio-wizard' },
   },
   {
+    id: 'session:export',
+    group: 'Session',
+    title: 'Export Focus session (/export)',
+    hint: 'Download or copy active session as Markdown (.md) or JSON (.json)',
+    keys: ['Ctrl', 'E'],
+    keywords: ['export', 'markdown', 'json', 'download', 'transcript'],
+    action: { type: 'session', intent: 'export-session' },
+  },
+  {
+    id: 'session:compact',
+    group: 'Session',
+    title: 'Compact session context (/compact)',
+    hint: 'Summarize older conversation turns into a persistent compaction anchor',
+    keywords: ['compact', 'summarize', 'context', 'memory'],
+    action: { type: 'session', intent: 'compact-session' },
+  },
+  {
+    id: 'session:status',
+    group: 'Session',
+    title: 'Session Status & Context Handoffs (/status)',
+    hint: 'Inspect session runtime info and create portable context handoffs',
+    keywords: ['status', 'handoff', 'session', 'context'],
+    action: { type: 'session', intent: 'session-status' },
+  },
+  {
+    id: 'session:usage',
+    group: 'Session',
+    title: 'Session Usage, Cost & Limits (/usage, /limits)',
+    hint: 'Inspect token counts, budgets, and 7-day analytics summary',
+    keywords: ['usage', 'limits', 'tokens', 'cost', 'budget', 'analytics'],
+    action: { type: 'session', intent: 'session-usage' },
+  },
+  {
+    id: 'session:map',
+    group: 'Session',
+    title: 'Repository Map (/map)',
+    hint: 'Browse ranked workspace files and symbols for the active session',
+    keywords: ['map', 'repo', 'symbols', 'files', 'index'],
+    action: { type: 'session', intent: 'repo-map' },
+  },
+  {
+    id: 'session:runs',
+    group: 'Session',
+    title: 'Durable Runs & Operation Results (/runs)',
+    hint: 'Inspect durable turn operations, cancel active runs, and view results',
+    keywords: ['runs', 'operations', 'history', 'durable', 'result'],
+    action: { type: 'session', intent: 'durable-runs' },
+  },
+  {
+    id: 'session:checkpoints',
+    group: 'Session',
+    title: 'Shadow Checkpoints (/checkpoints)',
+    hint: 'Create, restore, and prune isolated workspace shadow checkpoints',
+    keywords: ['checkpoint', 'checkpoints', 'snapshot', 'restore', 'prune'],
+    action: { type: 'session', intent: 'shadow-checkpoints' },
+  },
+  {
+    id: 'session:review',
+    group: 'Session',
+    title: 'Run Deterministic Diff Review (/review)',
+    hint: 'Run deterministic static git diff review and inspect findings',
+    keywords: ['review', 'findings', 'lint', 'diff', 'git'],
+    action: { type: 'session', intent: 'deterministic-review' },
+  },
+  {
+    id: 'session:skills',
+    group: 'Session',
+    title: 'Session Skills (/skills, /skill)',
+    hint: 'Enable, disable, or one-shot invoke plugin skills for this session',
+    keywords: ['skills', 'skill', 'plugin'],
+    action: { type: 'session', intent: 'session-skills' },
+  },
+  {
+    id: 'session:mcp',
+    group: 'Session',
+    title: 'Session MCP Trust (/mcp trust|untrust)',
+    hint: 'Manage trusted MCP servers for the active Focus session',
+    keywords: ['mcp', 'trust', 'untrust', 'servers'],
+    action: { type: 'session', intent: 'session-mcp' },
+  },
+  {
+    id: 'session:rename',
+    group: 'Session',
+    title: 'Rename active session (/rename)',
+    hint: 'Edit the title of the active Focus thread',
+    keywords: ['rename', 'title', 'session'],
+    action: { type: 'session', intent: 'rename-session' },
+  },
+  {
+    id: 'session:triage',
+    group: 'Session',
+    title: 'System Triage & Diagnostics (/triage, /doctor)',
+    hint: 'Run system self-diagnostics and sandbox/provider health checks',
+    keywords: ['triage', 'doctor', 'diagnostics', 'health', 'sandbox'],
+    action: { type: 'session', intent: 'system-triage' },
+  },
+  {
     id: 'appearance:meadow',
     group: 'Appearance',
     title: 'Use Meadow (Daylight) theme',
@@ -309,10 +423,12 @@ export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string 
   { keys: ['Ctrl', 'S'], action: 'Save active file in Code Workbench' },
   { keys: ['Ctrl', '`'], action: 'Toggle Terminal / Diagnostics drawer in Code' },
   { keys: ['Ctrl', 'F'], action: 'Find inside active Focus thread' },
+  { keys: ['Ctrl', 'E'], action: 'Export active Focus session (Markdown / JSON)' },
+  { keys: ['Ctrl', 'R'], action: 'Jump to pending approval or Working tree review' },
   { keys: ['j', 'k'], action: 'Navigate hunks in Hunk Staging panel' },
   { keys: ['Space'], action: 'Stage or unstage active hunk' },
   { keys: ['r'], action: 'Discard active hunk (with confirmation)' },
-  { keys: ['Esc'], action: 'Close the innermost dialog' },
+  { keys: ['Esc'], action: 'Cancel running turn or close the innermost dialog' },
   { keys: ['?'], action: 'Show this shortcut map' },
 ];
 

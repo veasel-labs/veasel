@@ -1099,4 +1099,94 @@ describe('FocusView and CommandPalette teamwork entrypoints', () => {
 
     expect(await screen.findByRole('dialog', { name: 'New Teamwork Session' })).toBeInTheDocument();
   });
+
+  it('supports per-task Hold and Release actions in TeamworkPanel', async () => {
+    const queuedSnap = makeSnapshot({
+      tasks: [
+        {
+          id: 't-queued',
+          team_id: 'team-1',
+          seq: 1,
+          title: 'Write API tests',
+          description: 'Add integration tests',
+          role: 'implementer',
+          assigned_member: 'implementer-1',
+          owned_paths: ['api_test.v'],
+          depends_on: [],
+          status: 'queued',
+          held: false,
+          created_at: '2026-12-10T00:00:00.000Z',
+          updated_at: '2026-12-10T00:01:00.000Z',
+        },
+      ],
+    });
+    const heldSnap = makeSnapshot({
+      tasks: [
+        {
+          ...queuedSnap.tasks[0]!,
+          held: true,
+          hold_reason: 'Paused by operator',
+        },
+      ],
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(heldSnap), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(queuedSnap), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    const qc = makeQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <TeamworkPanel
+          threadId="th_team00001"
+          snapshot={queuedSnap}
+          isLoading={false}
+          error={null}
+          baseUrl="http://127.0.0.1:4097"
+          onStartNew={vi.fn()}
+          onResumeInterview={vi.fn()}
+          onIntegrated={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Hold' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:4097/v1/sessions/th_team00001/teamwork/team-1/tasks/t-queued/hold',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <TeamworkPanel
+          threadId="th_team00001"
+          snapshot={heldSnap}
+          isLoading={false}
+          error={null}
+          baseUrl="http://127.0.0.1:4097"
+          onStartNew={vi.fn()}
+          onResumeInterview={vi.fn()}
+          onIntegrated={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText('Held')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Release' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:4097/v1/sessions/th_team00001/teamwork/team-1/tasks/t-queued/release',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+  });
 });

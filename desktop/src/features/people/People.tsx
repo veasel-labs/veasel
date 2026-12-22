@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -16,6 +16,8 @@ import { requireClient, useBackend } from '../../data/backend';
 import { PERSON_HARNESS_CATALOG, isReadyLocalCli } from '../../data/workspace-capabilities';
 import {
   errorMessage,
+  type CompanyBlueprint,
+  type CompanyBlueprintImportResult,
   type Person,
   type PersonHarnessId,
   type PersonPermissionMode,
@@ -33,16 +35,24 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Mono,
   PageHeader,
   Panel,
   Select,
   Stack,
   StatusBadge,
+  TextArea,
   TextInput,
   useReceipts,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import styles from './people.module.css';
+import {
+  exportCompanyBlueprint,
+  fetchCompanyBlueprintTemplates,
+  fetchPeopleOrgChart,
+  importCompanyBlueprint,
+} from './peopleApi';
 import { reviewMunderHire, type MunderReview } from './importMunder';
 import { PersonStartDialog } from './PersonStartDialog';
 import {
@@ -880,6 +890,32 @@ export default function People() {
   const [sessionActionError, setSessionActionError] = useState<string | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
 
+  const rawView = (params.get('panel') ?? params.get('tab') ?? '').trim().toLowerCase();
+  const activeSubView: 'roster' | 'org-chart' = rawView === 'org-chart' ? 'org-chart' : 'roster';
+  const setActiveSubView = useCallback(
+    (next: 'roster' | 'org-chart') => {
+      const updated = new URLSearchParams(params);
+      updated.delete('tab');
+      if (next === 'roster') updated.delete('panel');
+      else updated.set('panel', next);
+      setParams(updated, { replace: true });
+    },
+    [params, setParams],
+  );
+
+  const [orgDeptFilter, setOrgDeptFilter] = useState('');
+  const [blueprintsOpen, setBlueprintsOpen] = useState(() => params.get('modal') === 'blueprints');
+  const [blueprintTab, setBlueprintTab] = useState<'templates' | 'export' | 'import'>('templates');
+  const [exportedBlueprintJson, setExportedBlueprintJson] = useState('');
+  const [importBlueprintJson, setImportBlueprintJson] = useState('');
+  const [blueprintImportResult, setBlueprintImportResult] = useState<CompanyBlueprintImportResult | null>(null);
+
+  useEffect(() => {
+    if (params.get('modal') === 'blueprints') {
+      setBlueprintsOpen(true);
+    }
+  }, [params]);
+
   const chooseImport = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -930,6 +966,72 @@ export default function People() {
     staleTime: 60_000,
     placeholderData: (previous) => previous,
     retry: false,
+  });
+  const orgChartQuery = useQuery({
+    queryKey: ['people', 'org-chart', workspace, orgDeptFilter, selectedId ?? ''],
+    queryFn: () =>
+      typeof client?.peopleOrgChart === 'function'
+        ? client.peopleOrgChart({
+            workspace,
+            ...(orgDeptFilter.trim() ? { department: orgDeptFilter.trim() } : {}),
+            ...(selectedId ? { person_id: selectedId } : {}),
+          })
+        : fetchPeopleOrgChart({
+            workspace,
+            ...(orgDeptFilter.trim() ? { department: orgDeptFilter.trim() } : {}),
+            ...(selectedId ? { person_id: selectedId } : {}),
+          }),
+    enabled: activeSubView === 'org-chart' && Boolean(workspace),
+    retry: false,
+  });
+  const blueprintTemplatesQuery = useQuery({
+    queryKey: ['company', 'blueprint', 'templates'],
+    queryFn: async () => {
+      const res =
+        typeof client?.listCompanyBlueprintTemplates === 'function'
+          ? await client.listCompanyBlueprintTemplates()
+          : await fetchCompanyBlueprintTemplates();
+      if ('templates' in res && Array.isArray(res.templates)) return res.templates;
+      if ('template' in res && res.template) return [res.template];
+      return [] as CompanyBlueprint[];
+    },
+    enabled: blueprintsOpen,
+    retry: false,
+  });
+  const exportBlueprintMutation = useMutation({
+    mutationFn: () =>
+      typeof client?.exportCompanyBlueprint === 'function'
+        ? client.exportCompanyBlueprint({ workspace })
+        : exportCompanyBlueprint({ workspace }),
+    onSuccess: (bp) => {
+      const json = JSON.stringify(bp, null, 2);
+      setExportedBlueprintJson(json);
+      pushReceipt({ tone: 'ok', title: 'Exported Company Blueprint JSON' });
+    },
+  });
+  const importBlueprintMutation = useMutation({
+    mutationFn: (opts: { templateId?: string; dryRun?: boolean }) => {
+      if (opts.templateId) {
+        return typeof client?.importCompanyBlueprint === 'function'
+          ? client.importCompanyBlueprint({ workspace, template_id: opts.templateId, dry_run: Boolean(opts.dryRun) })
+          : importCompanyBlueprint({ workspace, template_id: opts.templateId, dry_run: Boolean(opts.dryRun) });
+      }
+      const parsed = JSON.parse(importBlueprintJson) as CompanyBlueprint;
+      return typeof client?.importCompanyBlueprint === 'function'
+        ? client.importCompanyBlueprint({ workspace, blueprint: parsed, dry_run: Boolean(opts.dryRun) })
+        : importCompanyBlueprint({ workspace, blueprint: parsed, dry_run: Boolean(opts.dryRun) });
+    },
+    onSuccess: async (res) => {
+      setBlueprintImportResult(res);
+      if (!res.dry_run && res.applied) {
+        await queryClient.invalidateQueries({ queryKey: qk.people.list(workspace) });
+        await queryClient.invalidateQueries({ queryKey: ['people', 'org-chart', workspace] });
+        pushReceipt({
+          tone: 'ok',
+          title: `Imported Company Blueprint (${res.created_count} created, ${res.updated_count} updated)`,
+        });
+      }
+    },
   });
 
   const save = useMutation({
@@ -1141,6 +1243,15 @@ export default function People() {
               Promote Ephemeral Specialist
             </Button>
             <Button
+              disabled={!workspace}
+              onClick={() => {
+                setBlueprintImportResult(null);
+                setBlueprintsOpen(true);
+              }}
+            >
+              Company Blueprints
+            </Button>
+            <Button
               variant="primary"
               disabled={!workspace}
               onClick={() => {
@@ -1161,6 +1272,15 @@ export default function People() {
         footer={
           <ButtonRow>
             <Button onClick={() => setImportPromptOpen(false)}>Cancel</Button>
+            <Button
+              disabled={!workspace}
+              onClick={() => {
+                setBlueprintImportResult(null);
+                setBlueprintsOpen(true);
+              }}
+            >
+              Company Blueprints
+            </Button>
             <Button
               variant="primary"
               disabled={!workspace}
@@ -1185,390 +1305,494 @@ export default function People() {
         </EmptyState>
       ) : (
         <Stack>
+          <nav className={styles.subNav} aria-label="People views">
+            <button
+              type="button"
+              className={styles.subNavBtn}
+              aria-pressed={activeSubView === 'roster'}
+              onClick={() => setActiveSubView('roster')}
+            >
+              Roster
+            </button>
+            <button
+              type="button"
+              className={styles.subNavBtn}
+              aria-pressed={activeSubView === 'org-chart'}
+              onClick={() => setActiveSubView('org-chart')}
+            >
+              Org Chart
+            </button>
+          </nav>
           {importError ? <ErrorState title="Could not review import" error={new Error(importError)} /> : null}
           {addCreativeTeam.error ? (
             <ErrorState title="Could not add team template" error={addCreativeTeam.error} />
           ) : null}
-          <div className={styles.layout}>
+          {activeSubView === 'org-chart' ? (
             <Panel
-              title="Roster"
-              meta={list.isSuccess ? `${people.length} configured · ${activePersonIds.size} active` : undefined}
+              title="Organization Chart & Escalation Chain"
+              meta={
+                orgChartQuery.data
+                  ? `${orgChartQuery.data.total} position(s) · GET /api/v1/people/org-chart`
+                  : 'GET /api/v1/people/org-chart'
+              }
+              actions={
+                <TextInput
+                  aria-label="Filter org chart by department"
+                  value={orgDeptFilter}
+                  placeholder="Filter department..."
+                  onChange={(e) => setOrgDeptFilter(e.target.value)}
+                />
+              }
             >
-              {list.isPending ? (
-                <div className={styles.roster}>
-                  <Skeleton variant="row" label="Loading People…" />
-                  <Skeleton variant="row" />
-                  <Skeleton variant="row" />
-                </div>
-              ) : list.isError ? (
-                <ErrorState title="Could not load People" error={list.error} onRetry={() => void list.refetch()} />
-              ) : people.length === 0 ? (
-                <EmptyState icon="people" title="No People yet.">
-                  Create a reusable collaborator or add the Creative & Social Team template. Idle People do not appear
-                  as active workers in the World.
+              {orgChartQuery.isPending ? (
+                <Skeleton variant="row" label="Loading organization chart..." />
+              ) : orgChartQuery.isError ? (
+                <ErrorState
+                  title="Org Chart unavailable"
+                  error={orgChartQuery.error}
+                  onRetry={() => void orgChartQuery.refetch()}
+                />
+              ) : !orgChartQuery.data ||
+                !Array.isArray(orgChartQuery.data.nodes) ||
+                orgChartQuery.data.nodes.length === 0 ? (
+                <EmptyState icon="people" title="No positions in the organization chart yet.">
+                  Create People or import a Company Blueprint to populate reporting hierarchies.
                 </EmptyState>
               ) : (
-                <div className={styles.roster}>
-                  {people.map((person) => {
-                    const isActive = activePersonIds.has(person.id);
-                    return (
-                      <button
-                        key={person.id}
-                        type="button"
-                        className={styles.personCard}
-                        data-selected={person.id === selected?.id}
-                        onClick={() => setSelectedId(person.id)}
+                <Stack>
+                  <ul className={styles.orgChartList} aria-label="Organization hierarchy">
+                    {orgChartQuery.data.nodes.map((node) => (
+                      <li
+                        key={node.person.id}
+                        className={styles.orgChartNode}
+                        style={{ '--org-depth': Math.min(node.depth ?? 0, 6) } as React.CSSProperties}
                       >
-                        <span
-                          className={styles.avatar}
-                          style={
-                            {
-                              '--person-accent': person.avatar?.accent ?? '#56a6a0',
-                            } as React.CSSProperties
-                          }
-                          aria-hidden="true"
-                        >
-                          <img
-                            className={styles.avatarImg}
-                            src={personPortraitUrl(person)}
-                            alt=""
-                            width={42}
-                            height={42}
-                            loading="eager"
-                            decoding="async"
-                          />
-                        </span>
-                        <span className={styles.cardText}>
-                          <strong>{person.name}</strong>
-                          <small className={styles.cardMetaRow}>
-                            <span>{person.role}</span>
-                            {person.harness || person.preferred_provider || person.preferred_model ? (
-                              <span className={styles.harnessBadge}>
-                                <BrandMark brand={person.harness || person.preferred_provider} size={14} tinted />
-                                <span>
-                                  {person.preferred_model ||
-                                    (person.preferred_provider && person.preferred_provider !== person.harness
-                                      ? person.preferred_provider
-                                      : person.harness)}
-                                </span>
-                              </span>
-                            ) : null}
+                        <div className={styles.orgChartNodeMain}>
+                          <strong>
+                            {node.person.name} ({node.title || node.person.role})
+                          </strong>
+                          <small>
+                            <Mono>{node.person.id}</Mono>
+                            {node.department ? ` · ${node.department}` : ''}
+                            {node.reports_to ? ` · reports to ${node.reports_to}` : ' · root'}
+                            {` · ${node.direct_reports_count} direct report(s)`}
                           </small>
-                        </span>
-                        <StatusBadge
-                          tone={isActive ? 'ok' : person.archived ? 'idle' : 'idle'}
-                          label={
-                            isActive
-                              ? person.archived
-                                ? 'Archived · active'
-                                : 'Active session'
-                              : person.archived
-                                ? 'Archived'
-                                : 'Idle'
-                          }
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
+                        </div>
+                        <ButtonRow>
+                          {node.manager_missing ? <StatusBadge tone="warn" label="Manager missing" /> : null}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setSelectedId(node.person.id);
+                              setActiveSubView('roster');
+                            }}
+                          >
+                            Inspect
+                          </Button>
+                        </ButtonRow>
+                      </li>
+                    ))}
+                  </ul>
+                  {Array.isArray(orgChartQuery.data.escalation_chain) &&
+                  orgChartQuery.data.escalation_chain.length > 0 ? (
+                    <p className={styles.recoveryNote}>
+                      Escalation chain: {orgChartQuery.data.escalation_chain.map((p) => p.name).join(' -> ')}
+                    </p>
+                  ) : null}
+                </Stack>
               )}
             </Panel>
-            {selected ? (
+          ) : (
+            <div className={styles.layout}>
               <Panel
-                title={selected.name}
-                meta={selected.role}
-                actions={
-                  <StatusBadge
-                    tone={isSelectedActive ? 'ok' : selected.archived ? 'idle' : 'idle'}
-                    label={
-                      isSelectedActive
-                        ? selected.archived
-                          ? 'Archived · active'
-                          : 'Running'
-                        : selected.archived
-                          ? 'Archived'
-                          : 'Idle'
-                    }
-                  />
-                }
+                title="Roster"
+                meta={list.isSuccess ? `${people.length} configured · ${activePersonIds.size} active` : undefined}
               >
-                <div className={styles.profile}>
-                  <p>{selected.goal}</p>
-                  {selectedBackendActiveSession ? (
-                    <p role="status">
-                      Active runtime session{' '}
-                      <code data-testid="active-person-session-id">{selectedBackendActiveSession.id}</code> (
-                      {personSessionStatusLabel(selectedBackendActiveSession.status)})
-                      {selectedBackendActiveSession.project_id ? ` in ${selectedBackendActiveSession.project_id}` : ''}.
-                      Presence disappears immediately when stopped.
-                    </p>
-                  ) : selectedPtySession ? (
-                    <p role="status">
-                      A local PTY session is open in project {selectedPtySession.projectId || 'unassigned'} at{' '}
-                      {selectedPtySession.cwd}. It leaves the World after its process exits.
-                    </p>
-                  ) : selectedRecentSession ? (
-                    <p role="status">
-                      {selectedRecentSession.exitReason === 'time-budget'
-                        ? `Last local PTY stopped at its ${selectedRecentSession.maxSeconds}s runtime limit.`
-                        : `Last local PTY exited with code ${selectedRecentSession.exitCode ?? 'unknown'}.`}
-                    </p>
-                  ) : null}
-
-                  {selectedSessionHistory.length > 0 ? (
-                    <section aria-label={`${selected.name} session history`}>
-                      <h3>Sessions</h3>
-                      <ul className={styles.sessionHistory}>
-                        {selectedSessionHistory.map((session) => (
-                          <li key={session.id}>
-                            <span>{session.project_id || 'workspace'}</span>
-                            <StatusBadge
-                              tone={
-                                session.status === 'running'
-                                  ? 'ok'
-                                  : session.status === 'failed'
-                                    ? 'err'
-                                    : session.status === 'timed_out' || session.status === 'interrupted'
-                                      ? 'warn'
-                                      : 'idle'
-                              }
-                              label={personSessionStatusLabel(session.status)}
+                {list.isPending ? (
+                  <div className={styles.roster}>
+                    <Skeleton variant="row" label="Loading People…" />
+                    <Skeleton variant="row" />
+                    <Skeleton variant="row" />
+                  </div>
+                ) : list.isError ? (
+                  <ErrorState title="Could not load People" error={list.error} onRetry={() => void list.refetch()} />
+                ) : people.length === 0 ? (
+                  <EmptyState icon="people" title="No People yet.">
+                    Create a reusable collaborator or add the Creative & Social Team template. Idle People do not appear
+                    as active workers in the World.
+                  </EmptyState>
+                ) : (
+                  <div className={styles.roster}>
+                    {people.map((person) => {
+                      const isActive = activePersonIds.has(person.id);
+                      return (
+                        <button
+                          key={person.id}
+                          type="button"
+                          className={styles.personCard}
+                          data-selected={person.id === selected?.id}
+                          onClick={() => setSelectedId(person.id)}
+                        >
+                          <span
+                            className={styles.avatar}
+                            style={
+                              {
+                                '--person-accent': person.avatar?.accent ?? '#56a6a0',
+                              } as React.CSSProperties
+                            }
+                            aria-hidden="true"
+                          >
+                            <img
+                              className={styles.avatarImg}
+                              src={personPortraitUrl(person)}
+                              alt=""
+                              width={42}
+                              height={42}
+                              loading="eager"
+                              decoding="async"
                             />
-                            <small className={styles.inlineBrandRow}>
-                              <BrandMark brand={session.provider} size={14} tinted />
-                              <span>
-                                {session.provider || 'default'}
-                                {session.model ? ` · ${session.model}` : ''}
-                                {session.session_id ? ` · Focus ${session.session_id}` : ''}
-                              </span>
+                          </span>
+                          <span className={styles.cardText}>
+                            <strong>{person.name}</strong>
+                            <small className={styles.cardMetaRow}>
+                              <span>{person.role}</span>
+                              {person.harness || person.preferred_provider || person.preferred_model ? (
+                                <span className={styles.harnessBadge}>
+                                  <BrandMark brand={person.harness || person.preferred_provider} size={14} tinted />
+                                  <span>
+                                    {person.preferred_model ||
+                                      (person.preferred_provider && person.preferred_provider !== person.harness
+                                        ? person.preferred_provider
+                                        : person.harness)}
+                                  </span>
+                                </span>
+                              ) : null}
                             </small>
-                            {isLivePersonSessionStatus(session.status) ? (
-                              <ButtonRow>
-                                {session.session_id ? (
+                          </span>
+                          <StatusBadge
+                            tone={isActive ? 'ok' : person.archived ? 'idle' : 'idle'}
+                            label={
+                              isActive
+                                ? person.archived
+                                  ? 'Archived · active'
+                                  : 'Active session'
+                                : person.archived
+                                  ? 'Archived'
+                                  : 'Idle'
+                            }
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </Panel>
+              {selected ? (
+                <Panel
+                  title={selected.name}
+                  meta={selected.role}
+                  actions={
+                    <StatusBadge
+                      tone={isSelectedActive ? 'ok' : selected.archived ? 'idle' : 'idle'}
+                      label={
+                        isSelectedActive
+                          ? selected.archived
+                            ? 'Archived · active'
+                            : 'Running'
+                          : selected.archived
+                            ? 'Archived'
+                            : 'Idle'
+                      }
+                    />
+                  }
+                >
+                  <div className={styles.profile}>
+                    <p>{selected.goal}</p>
+                    {selectedBackendActiveSession ? (
+                      <p role="status">
+                        Active runtime session{' '}
+                        <code data-testid="active-person-session-id">{selectedBackendActiveSession.id}</code> (
+                        {personSessionStatusLabel(selectedBackendActiveSession.status)})
+                        {selectedBackendActiveSession.project_id
+                          ? ` in ${selectedBackendActiveSession.project_id}`
+                          : ''}
+                        . Presence disappears immediately when stopped.
+                      </p>
+                    ) : selectedPtySession ? (
+                      <p role="status">
+                        A local PTY session is open in project {selectedPtySession.projectId || 'unassigned'} at{' '}
+                        {selectedPtySession.cwd}. It leaves the World after its process exits.
+                      </p>
+                    ) : selectedRecentSession ? (
+                      <p role="status">
+                        {selectedRecentSession.exitReason === 'time-budget'
+                          ? `Last local PTY stopped at its ${selectedRecentSession.maxSeconds}s runtime limit.`
+                          : `Last local PTY exited with code ${selectedRecentSession.exitCode ?? 'unknown'}.`}
+                      </p>
+                    ) : null}
+
+                    {selectedSessionHistory.length > 0 ? (
+                      <section aria-label={`${selected.name} session history`}>
+                        <h3>Sessions</h3>
+                        <ul className={styles.sessionHistory}>
+                          {selectedSessionHistory.map((session) => (
+                            <li key={session.id}>
+                              <span>{session.project_id || 'workspace'}</span>
+                              <StatusBadge
+                                tone={
+                                  session.status === 'running'
+                                    ? 'ok'
+                                    : session.status === 'failed'
+                                      ? 'err'
+                                      : session.status === 'timed_out' || session.status === 'interrupted'
+                                        ? 'warn'
+                                        : 'idle'
+                                }
+                                label={personSessionStatusLabel(session.status)}
+                              />
+                              <small className={styles.inlineBrandRow}>
+                                <BrandMark brand={session.provider} size={14} tinted />
+                                <span>
+                                  {session.provider || 'default'}
+                                  {session.model ? ` · ${session.model}` : ''}
+                                  {session.session_id ? ` · Focus ${session.session_id}` : ''}
+                                </span>
+                              </small>
+                              {isLivePersonSessionStatus(session.status) ? (
+                                <ButtonRow>
+                                  {session.session_id ? (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() => navigate(href('/focus', { thread: session.session_id! }))}
+                                    >
+                                      Open Focus
+                                    </Button>
+                                  ) : null}
                                   <Button
                                     size="sm"
-                                    variant="secondary"
-                                    onClick={() => navigate(href('/focus', { thread: session.session_id! }))}
+                                    variant="danger"
+                                    busy={stoppingSessionId === session.id}
+                                    onClick={() => {
+                                      setSessionActionError(null);
+                                      setStoppingSessionId(session.id);
+                                      stopBackendSession.mutate(session);
+                                    }}
                                   >
-                                    Open Focus
+                                    Stop Session
                                   </Button>
-                                ) : null}
+                                </ButtonRow>
+                              ) : (
                                 <Button
-                                  size="sm"
-                                  variant="danger"
-                                  busy={stoppingSessionId === session.id}
+                                  variant="secondary"
+                                  disabled={isSelectedActive || selected.archived}
                                   onClick={() => {
-                                    setSessionActionError(null);
-                                    setStoppingSessionId(session.id);
-                                    stopBackendSession.mutate(session);
+                                    setStartingFrom(session);
+                                    setStarting(selected);
                                   }}
                                 >
-                                  Stop Session
+                                  Start again
                                 </Button>
-                              </ButtonRow>
-                            ) : (
-                              <Button
-                                variant="secondary"
-                                disabled={isSelectedActive || selected.archived}
-                                onClick={() => {
-                                  setStartingFrom(session);
-                                  setStarting(selected);
-                                }}
-                              >
-                                Start again
-                              </Button>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  ) : sessionHistory.isError ? (
-                    <ErrorState title="Session history is unavailable" error={sessionHistory.error} />
-                  ) : null}
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    ) : sessionHistory.isError ? (
+                      <ErrorState title="Session history is unavailable" error={sessionHistory.error} />
+                    ) : null}
 
-                  <dl>
-                    <dt>Definition</dt>
-                    <dd>{selected.definition_id || 'Choose when starting'}</dd>
-                    <dt>Harness</dt>
-                    <dd className={styles.inlineBrandRow}>
-                      <BrandMark brand={selected.harness || selected.preferred_provider || 'veasel'} size={14} tinted />
-                      <span>
-                        {selected.harness || 'veasel'}
-                        {selected.harness === 'custom' && selected.custom_command
-                          ? ` · ${selected.custom_command}`
-                          : ''}
-                      </span>
-                    </dd>
-                    {selected.cli_flags?.length ? (
-                      <>
-                        <dt>CLI flags</dt>
-                        <dd>{selected.cli_flags.join(' ')}</dd>
-                      </>
-                    ) : null}
-                    <dt>Runner</dt>
-                    <dd className={styles.inlineBrandRow}>
-                      <BrandMark
-                        brand={
-                          selectedBackendActiveSession?.provider || selected.preferred_provider || selected.harness
-                        }
-                        size={14}
-                        tinted
-                      />
-                      <span>
-                        {selectedBackendActiveSession?.provider || selected.preferred_provider || 'Default runner'}
-                      </span>
-                    </dd>
-                    <dt>Model</dt>
-                    <dd>{selectedBackendActiveSession?.model || selected.preferred_model || 'Runner default'}</dd>
-                    <dt>Permission mode</dt>
-                    <dd>{selected.permission_mode || 'ask'}</dd>
-                    {selected.system_prompt ? (
-                      <>
-                        <dt>System prompt</dt>
-                        <dd>
-                          {selected.system_prompt.slice(0, 160)}
-                          {selected.system_prompt.length > 160 ? '…' : ''}
-                        </dd>
-                      </>
-                    ) : null}
-                    {selected.notes ? (
-                      <>
-                        <dt>Notes</dt>
-                        <dd>{selected.notes}</dd>
-                      </>
-                    ) : null}
-                    <dt>Isolation</dt>
-                    <dd>{selected.isolation || 'Inherited'}</dd>
-                    <dt>Capabilities</dt>
-                    <dd>{selected.capabilities?.join(', ') || 'None configured'}</dd>
-                    <dt>Skills</dt>
-                    <dd>{selected.skills?.join(', ') || 'None configured'}</dd>
-                    <dt>MCP</dt>
-                    <dd>{selected.mcp_servers?.join(', ') || 'None configured'}</dd>
-                    <dt>Studio bindings</dt>
-                    <dd>{selected.studio_bindings?.join(', ') || 'None configured'}</dd>
-                    <dt>Project bindings</dt>
-                    <dd>{selected.project_bindings?.join(', ') || 'None configured'}</dd>
-                    <dt>NPC appearance</dt>
-                    <dd>
-                      {[
-                        selected.avatar?.sprite,
-                        selected.avatar?.outfit,
-                        selected.avatar?.hat && selected.avatar.hat !== 'none' ? selected.avatar.hat : null,
-                        selected.avatar?.accessory && selected.avatar.accessory !== 'none'
-                          ? selected.avatar.accessory
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') ||
-                        selected.avatar?.character ||
-                        'Default'}
-                    </dd>
-                    <dt>Budget</dt>
-                    <dd>
-                      {selected.budget
-                        ? [
-                            selected.budget.max_seconds ? `max ${selected.budget.max_seconds}s runtime` : null,
-                            selected.budget.max_tokens
-                              ? `max ${selected.budget.max_tokens.toLocaleString()} tokens`
-                              : null,
-                            selected.budget.max_cost_usd ? `max $${selected.budget.max_cost_usd.toFixed(2)}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ') || 'No limits configured'
-                        : 'No limits configured'}
-                    </dd>
-                  </dl>
-                  <ButtonRow>
-                    {selectedBackendActiveSession ? (
-                      <>
-                        {selectedBackendActiveSession.session_id ? (
+                    <dl>
+                      <dt>Definition</dt>
+                      <dd>{selected.definition_id || 'Choose when starting'}</dd>
+                      <dt>Harness</dt>
+                      <dd className={styles.inlineBrandRow}>
+                        <BrandMark
+                          brand={selected.harness || selected.preferred_provider || 'veasel'}
+                          size={14}
+                          tinted
+                        />
+                        <span>
+                          {selected.harness || 'veasel'}
+                          {selected.harness === 'custom' && selected.custom_command
+                            ? ` · ${selected.custom_command}`
+                            : ''}
+                        </span>
+                      </dd>
+                      {selected.cli_flags?.length ? (
+                        <>
+                          <dt>CLI flags</dt>
+                          <dd>{selected.cli_flags.join(' ')}</dd>
+                        </>
+                      ) : null}
+                      <dt>Runner</dt>
+                      <dd className={styles.inlineBrandRow}>
+                        <BrandMark
+                          brand={
+                            selectedBackendActiveSession?.provider || selected.preferred_provider || selected.harness
+                          }
+                          size={14}
+                          tinted
+                        />
+                        <span>
+                          {selectedBackendActiveSession?.provider || selected.preferred_provider || 'Default runner'}
+                        </span>
+                      </dd>
+                      <dt>Model</dt>
+                      <dd>{selectedBackendActiveSession?.model || selected.preferred_model || 'Runner default'}</dd>
+                      <dt>Permission mode</dt>
+                      <dd>{selected.permission_mode || 'ask'}</dd>
+                      {selected.system_prompt ? (
+                        <>
+                          <dt>System prompt</dt>
+                          <dd>
+                            {selected.system_prompt.slice(0, 160)}
+                            {selected.system_prompt.length > 160 ? '…' : ''}
+                          </dd>
+                        </>
+                      ) : null}
+                      {selected.notes ? (
+                        <>
+                          <dt>Notes</dt>
+                          <dd>{selected.notes}</dd>
+                        </>
+                      ) : null}
+                      <dt>Isolation</dt>
+                      <dd>{selected.isolation || 'Inherited'}</dd>
+                      <dt>Capabilities</dt>
+                      <dd>{selected.capabilities?.join(', ') || 'None configured'}</dd>
+                      <dt>Skills</dt>
+                      <dd>{selected.skills?.join(', ') || 'None configured'}</dd>
+                      <dt>MCP</dt>
+                      <dd>{selected.mcp_servers?.join(', ') || 'None configured'}</dd>
+                      <dt>Studio bindings</dt>
+                      <dd>{selected.studio_bindings?.join(', ') || 'None configured'}</dd>
+                      <dt>Project bindings</dt>
+                      <dd>{selected.project_bindings?.join(', ') || 'None configured'}</dd>
+                      <dt>NPC appearance</dt>
+                      <dd>
+                        {[
+                          selected.avatar?.sprite,
+                          selected.avatar?.outfit,
+                          selected.avatar?.hat && selected.avatar.hat !== 'none' ? selected.avatar.hat : null,
+                          selected.avatar?.accessory && selected.avatar.accessory !== 'none'
+                            ? selected.avatar.accessory
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') ||
+                          selected.avatar?.character ||
+                          'Default'}
+                      </dd>
+                      <dt>Budget</dt>
+                      <dd>
+                        {selected.budget
+                          ? [
+                              selected.budget.max_seconds ? `max ${selected.budget.max_seconds}s runtime` : null,
+                              selected.budget.max_tokens
+                                ? `max ${selected.budget.max_tokens.toLocaleString()} tokens`
+                                : null,
+                              selected.budget.max_cost_usd ? `max $${selected.budget.max_cost_usd.toFixed(2)}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || 'No limits configured'
+                          : 'No limits configured'}
+                      </dd>
+                    </dl>
+                    <ButtonRow>
+                      {selectedBackendActiveSession ? (
+                        <>
+                          {selectedBackendActiveSession.session_id ? (
+                            <Button
+                              variant="primary"
+                              onClick={() =>
+                                navigate(href('/focus', { thread: selectedBackendActiveSession.session_id! }))
+                              }
+                            >
+                              Open Focus Session
+                            </Button>
+                          ) : null}
+                          <ConfirmAction
+                            label="Stop session"
+                            title={`Stop ${selected.name}'s session?`}
+                            description="Marks the PersonSession stopped and signals any attached PTY so World presence clears immediately."
+                            confirmLabel="Stop session"
+                            busy={stoppingSessionId === selectedBackendActiveSession.id}
+                            onConfirm={() => {
+                              setSessionActionError(null);
+                              setStoppingSessionId(selectedBackendActiveSession.id);
+                              stopBackendSession.mutate(selectedBackendActiveSession);
+                            }}
+                          />
+                        </>
+                      ) : selectedPtySession ? (
+                        <>
                           <Button
                             variant="primary"
-                            onClick={() =>
-                              navigate(href('/focus', { thread: selectedBackendActiveSession.session_id! }))
-                            }
+                            onClick={() => navigate(href('/terminal', { pty: selectedPtySession.id }))}
                           >
-                            Open Focus Session
+                            Open session
                           </Button>
-                        ) : null}
-                        <ConfirmAction
-                          label="Stop session"
-                          title={`Stop ${selected.name}'s session?`}
-                          description="Marks the PersonSession stopped and signals any attached PTY so World presence clears immediately."
-                          confirmLabel="Stop session"
-                          busy={stoppingSessionId === selectedBackendActiveSession.id}
-                          onConfirm={() => {
-                            setSessionActionError(null);
-                            setStoppingSessionId(selectedBackendActiveSession.id);
-                            stopBackendSession.mutate(selectedBackendActiveSession);
-                          }}
-                        />
-                      </>
-                    ) : selectedPtySession ? (
-                      <>
+                          <ConfirmAction
+                            label="Stop session"
+                            title={`Stop ${selected.name}'s session?`}
+                            description="Desktop sends a termination signal and keeps the real session visible until the process exits."
+                            confirmLabel="Stop session"
+                            disabled={stoppingSessionId === selectedPtySession.id}
+                            onConfirm={() => {
+                              setSessionActionError(null);
+                              void terminals.stop(selectedPtySession.id).then((stopped) => {
+                                if (stopped) setStoppingSessionId(selectedPtySession.id);
+                                else
+                                  setSessionActionError(
+                                    'Desktop could not signal this session. It may have already exited.',
+                                  );
+                              });
+                            }}
+                          />
+                        </>
+                      ) : !selected.archived ? (
                         <Button
                           variant="primary"
-                          onClick={() => navigate(href('/terminal', { pty: selectedPtySession.id }))}
-                        >
-                          Open session
-                        </Button>
-                        <ConfirmAction
-                          label="Stop session"
-                          title={`Stop ${selected.name}'s session?`}
-                          description="Desktop sends a termination signal and keeps the real session visible until the process exits."
-                          confirmLabel="Stop session"
-                          disabled={stoppingSessionId === selectedPtySession.id}
-                          onConfirm={() => {
-                            setSessionActionError(null);
-                            void terminals.stop(selectedPtySession.id).then((stopped) => {
-                              if (stopped) setStoppingSessionId(selectedPtySession.id);
-                              else
-                                setSessionActionError(
-                                  'Desktop could not signal this session. It may have already exited.',
-                                );
-                            });
+                          onClick={() => {
+                            setStartingFrom(null);
+                            setStarting(selected);
                           }}
-                        />
-                      </>
-                    ) : !selected.archived ? (
+                        >
+                          Start {selected.name}
+                        </Button>
+                      ) : null}
                       <Button
-                        variant="primary"
                         onClick={() => {
-                          setStartingFrom(null);
-                          setStarting(selected);
+                          save.reset();
+                          setEditing(selected);
                         }}
                       >
-                        Start {selected.name}
+                        Edit Person
                       </Button>
+                      <ConfirmAction
+                        label={selected.archived ? 'Restore' : 'Archive'}
+                        title={selected.archived ? `Restore ${selected.name}?` : `Archive ${selected.name}?`}
+                        description={
+                          selected.archived
+                            ? 'Returns the Person to the active roster without starting a session.'
+                            : 'Archives this Person while preserving configuration on disk.'
+                        }
+                        confirmLabel={selected.archived ? 'Restore' : 'Archive'}
+                        onConfirm={() => archive.mutate(selected)}
+                        busy={archive.isPending}
+                      />
+                    </ButtonRow>
+                    {sessionActionError ? (
+                      <ErrorState title="Could not stop session" error={sessionActionError} />
                     ) : null}
-                    <Button
-                      onClick={() => {
-                        save.reset();
-                        setEditing(selected);
-                      }}
-                    >
-                      Edit Person
-                    </Button>
-                    <ConfirmAction
-                      label={selected.archived ? 'Restore' : 'Archive'}
-                      title={selected.archived ? `Restore ${selected.name}?` : `Archive ${selected.name}?`}
-                      description={
-                        selected.archived
-                          ? 'Returns the Person to the active roster without starting a session.'
-                          : 'Archives this Person while preserving configuration on disk.'
-                      }
-                      confirmLabel={selected.archived ? 'Restore' : 'Archive'}
-                      onConfirm={() => archive.mutate(selected)}
-                      busy={archive.isPending}
-                    />
-                  </ButtonRow>
-                  {sessionActionError ? <ErrorState title="Could not stop session" error={sessionActionError} /> : null}
-                  {archive.error ? <ErrorState title="Could not change archive state" error={archive.error} /> : null}
-                </div>
-              </Panel>
-            ) : null}
-          </div>
+                    {archive.error ? <ErrorState title="Could not change archive state" error={archive.error} /> : null}
+                  </div>
+                </Panel>
+              ) : null}
+            </div>
+          )}
 
           {Array.isArray(bindingsQuery.data?.roles) && bindingsQuery.data.roles.length > 0 ? (
             <Panel title="Role Bindings (`people/bindings.yaml`)" meta={`${bindingsQuery.data.roles.length} roles`}>
@@ -1685,6 +1909,15 @@ export default function People() {
           <ButtonRow>
             <Button onClick={() => setPromoteOpen(false)}>Cancel</Button>
             <Button
+              disabled={!workspace}
+              onClick={() => {
+                setBlueprintImportResult(null);
+                setBlueprintsOpen(true);
+              }}
+            >
+              Company Blueprints
+            </Button>
+            <Button
               variant="primary"
               disabled={!promoteName.trim() || !promoteRole.trim()}
               busy={promoteMutation.isPending}
@@ -1765,6 +1998,178 @@ export default function People() {
             <ErrorState title="Could not promote specialist" error={promoteMutation.error} />
           ) : null}
         </div>
+      </Dialog>
+      <Dialog
+        open={blueprintsOpen}
+        onClose={() => {
+          setBlueprintsOpen(false);
+          if (params.get('modal') === 'blueprints') {
+            const next = new URLSearchParams(params);
+            next.delete('modal');
+            setParams(next, { replace: true });
+          }
+        }}
+        title="Company Blueprints (Templates, Export & Import)"
+        description="Bootstrap or export portable veasel.company.json org, team, fleet, budget, and starter goal blueprints."
+        size="wide"
+      >
+        <Stack>
+          <div className={styles.subNav} role="tablist" aria-label="Blueprint actions">
+            <button
+              type="button"
+              role="tab"
+              className={styles.subNavBtn}
+              aria-selected={blueprintTab === 'templates'}
+              onClick={() => setBlueprintTab('templates')}
+            >
+              Templates
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className={styles.subNavBtn}
+              aria-selected={blueprintTab === 'export'}
+              onClick={() => setBlueprintTab('export')}
+            >
+              Export JSON
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className={styles.subNavBtn}
+              aria-selected={blueprintTab === 'import'}
+              onClick={() => setBlueprintTab('import')}
+            >
+              Import Blueprint
+            </button>
+          </div>
+
+          {blueprintTab === 'templates' ? (
+            blueprintTemplatesQuery.isPending ? (
+              <Skeleton variant="row" label="Loading starter templates..." />
+            ) : blueprintTemplatesQuery.isError ? (
+              <ErrorState title="Templates unavailable" error={blueprintTemplatesQuery.error} />
+            ) : (
+              <Stack>
+                {(blueprintTemplatesQuery.data ?? []).map((tpl, idx) => {
+                  const tplId = tpl.template_id || tpl.org?.slug || `template-${idx}`;
+                  return (
+                    <div key={tplId} className={styles.orgChartNode}>
+                      <div className={styles.orgChartNodeMain}>
+                        <strong>{tpl.org?.name || tplId}</strong>
+                        <small>
+                          {tpl.org?.description || tpl.org?.mission || 'Starter company blueprint'} ·{' '}
+                          {Array.isArray(tpl.people) ? tpl.people.length : 0} people ·{' '}
+                          {Array.isArray(tpl.teams) ? tpl.teams.length : 0} teams ·{' '}
+                          {Array.isArray(tpl.fleets) ? tpl.fleets.length : 0} fleets
+                        </small>
+                      </div>
+                      <ButtonRow>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          busy={importBlueprintMutation.isPending}
+                          onClick={() => importBlueprintMutation.mutate({ templateId: tplId, dryRun: true })}
+                        >
+                          Dry-Run Preview
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          busy={importBlueprintMutation.isPending}
+                          onClick={() => importBlueprintMutation.mutate({ templateId: tplId, dryRun: false })}
+                        >
+                          Apply Template
+                        </Button>
+                      </ButtonRow>
+                    </div>
+                  );
+                })}
+              </Stack>
+            )
+          ) : null}
+
+          {blueprintTab === 'export' ? (
+            <Stack>
+              <ButtonRow>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  busy={exportBlueprintMutation.isPending}
+                  onClick={() => exportBlueprintMutation.mutate()}
+                >
+                  Export Current Workspace Blueprint
+                </Button>
+                {exportedBlueprintJson ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                        void navigator.clipboard.writeText(exportedBlueprintJson);
+                      }
+                    }}
+                  >
+                    Copy JSON
+                  </Button>
+                ) : null}
+              </ButtonRow>
+              {exportBlueprintMutation.isError ? (
+                <ErrorState title="Blueprint export failed" error={exportBlueprintMutation.error} />
+              ) : null}
+              {exportedBlueprintJson ? <pre className={styles.blueprintPre}>{exportedBlueprintJson}</pre> : null}
+            </Stack>
+          ) : null}
+
+          {blueprintTab === 'import' ? (
+            <Stack>
+              <Field label="Company Blueprint JSON (veasel.company.json)">
+                {(control) => (
+                  <TextArea
+                    {...control}
+                    rows={8}
+                    value={importBlueprintJson}
+                    placeholder='{"schema_version":"1.0","kind":"veasel.company.json","org":{"name":"Acme","slug":"acme"},"people":[]}'
+                    onChange={(e) => setImportBlueprintJson(e.target.value)}
+                  />
+                )}
+              </Field>
+              <ButtonRow>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!importBlueprintJson.trim()}
+                  busy={importBlueprintMutation.isPending}
+                  onClick={() => importBlueprintMutation.mutate({ dryRun: true })}
+                >
+                  Dry-Run Validate
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!importBlueprintJson.trim()}
+                  busy={importBlueprintMutation.isPending}
+                  onClick={() => importBlueprintMutation.mutate({ dryRun: false })}
+                >
+                  Import Blueprint
+                </Button>
+              </ButtonRow>
+            </Stack>
+          ) : null}
+
+          {importBlueprintMutation.isError ? (
+            <ErrorState title="Blueprint import failed" error={importBlueprintMutation.error} />
+          ) : null}
+          {blueprintImportResult ? (
+            <div className={styles.importReview} role="status">
+              <p className={styles.recoveryNote}>
+                {blueprintImportResult.dry_run ? 'Dry-run preview' : 'Applied'} ({blueprintImportResult.org_slug}):{' '}
+                {blueprintImportResult.created_count} created, {blueprintImportResult.updated_count} updated,{' '}
+                {blueprintImportResult.unchanged_count} unchanged.
+              </p>
+            </div>
+          ) : null}
+        </Stack>
       </Dialog>
     </>
   );

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router';
 import {
   BrandMark,
   Button,
@@ -21,7 +22,12 @@ import {
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
-import type { ArtifactGCResult, ManifestApplyResult, ProviderCliQuota } from '../../lib/api/contracts';
+import type {
+  ArtifactGCResult,
+  ImportedUrlSkillRecord,
+  ManifestApplyResult,
+  ProviderCliQuota,
+} from '../../lib/api/contracts';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
   authStatusLabel,
@@ -29,21 +35,56 @@ import {
   fetchMcpCatalog,
   fetchSkillsCatalog,
   getExecutionPolicy,
+  importSkillFromUrl,
   providerAuthTone,
-  setMcpServerEnabled,
+  refreshImportedSkill,
+  rotateApiAuthToken,
   updateExecutionPolicy,
   veaselGet,
   type DefaultExecutionPolicy,
   type ExecutionPolicySettingsInput,
-  type McpCatalog,
 } from '../../data/workspace-capabilities';
 import styles from './providers.module.css';
+import McpManagerPanel from './McpManagerPanel';
 import ModelCatalogPanel from './ModelCatalogPanel';
+import PresetsManagerPanel from './PresetsManagerPanel';
 import RuntimeControlsPanel from './RuntimeControlsPanel';
+import SystemTriagePanel from './SystemTriagePanel';
+
+type ProvidersPanelFilter = 'all' | 'connect' | 'runtime' | 'triage' | 'mcp' | 'skills' | 'presets';
+
+function parseProvidersPanel(raw: string | null): ProvidersPanelFilter {
+  const val = (raw ?? '').trim().toLowerCase();
+  if (val === 'connect' || val === 'models') return 'connect';
+  if (val === 'settings' || val === 'runtime') return 'runtime';
+  if (val === 'triage' || val === 'doctor') return 'triage';
+  if (val === 'mcp') return 'mcp';
+  if (val === 'skills') return 'skills';
+  if (val === 'presets') return 'presets';
+  return 'all';
+}
 
 export default function ProvidersView() {
   const { context } = useSessionContext();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activePanel = parseProvidersPanel(searchParams.get('panel') ?? searchParams.get('tab'));
+  const setActivePanel = useCallback(
+    (next: ProvidersPanelFilter) => {
+      const updated = new URLSearchParams(searchParams);
+      updated.delete('tab');
+      if (next === 'all') {
+        updated.delete('panel');
+      } else {
+        updated.set('panel', next);
+      }
+      setSearchParams(updated, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+  const showAll = activePanel === 'all';
+  const showSection = (section: Exclude<ProvidersPanelFilter, 'all'>) => showAll || activePanel === section;
+
   const executionPolicy = useQuery({
     queryKey: ['veasel', 'execution-policy'],
     queryFn: () => getExecutionPolicy(),
@@ -56,11 +97,6 @@ export default function ProvidersView() {
       void queryClient.invalidateQueries({ queryKey: ['veasel', 'execution-policy'] });
       void queryClient.invalidateQueries({ queryKey: ['veasel', 'capabilities'] });
     },
-  });
-  const toggleMcp = useMutation({
-    mutationFn: ({ server, enabled }: { server: McpCatalog['servers'][number]; enabled: boolean }) =>
-      setMcpServerEnabled(server, context.workspace, enabled),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['veasel', 'mcp-servers', context.workspace] }),
   });
   const providers = useQuery({
     queryKey: ['veasel', 'providers-cli'],
@@ -99,8 +135,68 @@ export default function ProvidersView() {
   const skillRoots = Array.isArray(skills.data?.roots) ? skills.data.roots : [];
   const skillItems = Array.isArray(skills.data?.skills) ? skills.data.skills : [];
   const skillDiagnostics = Array.isArray(skills.data?.diagnostics) ? skills.data.diagnostics : [];
-  const mcpServers = Array.isArray(mcp.data?.servers) ? mcp.data.servers : [];
-  const mcpImportPaths = Array.isArray(mcp.data?.import_paths) ? mcp.data.import_paths : [];
+
+  // --- Skills URL Import & Refresh ---
+  const [skillImportUrl, setSkillImportUrl] = useState('');
+  const [skillGitRef, setSkillGitRef] = useState('main');
+  const [skillAcceptUnreviewed, setSkillAcceptUnreviewed] = useState(false);
+  const [importedSkills, setImportedSkills] = useState<ImportedUrlSkillRecord[]>([]);
+  const [skillNotice, setSkillNotice] = useState<string | null>(null);
+
+  const importSkillMutation = useMutation({
+    mutationFn: () =>
+      importSkillFromUrl({
+        url: skillImportUrl.trim(),
+        ...(skillGitRef.trim() ? { ref: skillGitRef.trim() } : {}),
+        accept_unreviewed: skillAcceptUnreviewed,
+      }),
+    onSuccess: async (res) => {
+      setImportedSkills((prev) => [res.skill, ...prev.filter((item) => item.id !== res.skill.id)]);
+      setSkillImportUrl('');
+      setSkillAcceptUnreviewed(false);
+      setSkillNotice(
+        `Imported "${res.skill.skill_name}" (SHA-256 ${res.skill.content_sha256.slice(0, 12)}, script_execution: ${res.skill.script_execution}).`,
+      );
+      await queryClient.invalidateQueries({ queryKey: ['veasel', 'skills', context.workspace] });
+    },
+    onError: (err) => {
+      setSkillNotice(err instanceof Error ? err.message : 'Unable to import skill from Git URL.');
+    },
+  });
+
+  const refreshSkillMutation = useMutation({
+    mutationFn: (id: string) => refreshImportedSkill(id),
+    onSuccess: async (res) => {
+      setImportedSkills((prev) => [res.skill, ...prev.filter((item) => item.id !== res.skill.id)]);
+      setSkillNotice(`Refreshed "${res.skill.skill_name}" (${res.skill.resolved_sha.slice(0, 10)}).`);
+      await queryClient.invalidateQueries({ queryKey: ['veasel', 'skills', context.workspace] });
+    },
+    onError: (err) => {
+      setSkillNotice(err instanceof Error ? err.message : 'Unable to refresh imported skill.');
+    },
+  });
+
+  const handleImportSkillSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!skillImportUrl.trim() || !skillAcceptUnreviewed) return;
+    importSkillMutation.mutate();
+  };
+
+  // --- Self-Hosted API Token Rotation ---
+  const [tokenRotateNotice, setTokenRotateNotice] = useState<string | null>(null);
+  const rotateTokenMutation = useMutation({
+    mutationFn: () => rotateApiAuthToken(),
+    onSuccess: (res) => {
+      if (res.rotated) {
+        setTokenRotateNotice(
+          'API token rotated in $VEASEL_DATA_DIR/api-token. Previous bearer tokens are invalidated; copy the new token from your server data directory or sign in again in remote browsers.',
+        );
+      }
+    },
+    onError: (err) => {
+      setTokenRotateNotice(err instanceof Error ? err.message : 'Token rotation failed.');
+    },
+  });
 
   // --- Workspace Manifest & Cache GC ---
   const [manifestYaml, setManifestYaml] = useState<string>('');
@@ -110,8 +206,8 @@ export default function ProvidersView() {
 
   const exportManifestMutation = useMutation({
     mutationFn: async () => {
-      const base = resolveVeaselBackendUrl();
-      const res = await fetch(`${base}/v1/manifest/export?format=yaml`);
+      const base = (await resolveVeaselBackendUrl()) ?? '';
+      const res = await fetch(`${base.replace(/\/$/, '')}/v1/manifest/export?format=yaml`);
       if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
       return res.text();
     },
@@ -139,7 +235,7 @@ export default function ProvidersView() {
 
   const applyManifestMutation = useMutation({
     mutationFn: async () => {
-      const base = resolveVeaselBackendUrl();
+      const base = ((await resolveVeaselBackendUrl()) ?? '').replace(/\/$/, '');
       let payloadText = manifestJsonInput.trim();
       if (!payloadText) {
         const exportRes = await fetch(`${base}/v1/manifest/export`);
@@ -166,7 +262,7 @@ export default function ProvidersView() {
 
   const runGcMutation = useMutation({
     mutationFn: async () => {
-      const base = resolveVeaselBackendUrl();
+      const base = ((await resolveVeaselBackendUrl()) ?? '').replace(/\/$/, '');
       const res = await fetch(`${base}/v1/gc`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -201,566 +297,622 @@ export default function ProvidersView() {
         }
       />
       <Stack>
-        <Panel
-          title="Execution Policy & Autonomy"
-          meta="Configured live without restarting Veasel or setting environment variables"
-        >
-          {executionPolicy.isPending ? (
-            <div className={styles.policyCards}>
-              <Skeleton variant="card" label="Loading execution policy settings…" />
-              <Skeleton variant="card" />
-            </div>
-          ) : null}
-          {executionPolicy.isError ? (
-            <div className={styles.connectionState}>
-              <ErrorState
-                title="Execution policy settings are unavailable"
-                error={executionPolicy.error}
-                guidance="The Veasel backend is not responding, so execution policy settings could not be loaded."
-                onRetry={() => void executionPolicy.refetch()}
-                retryLabel="Retry connection"
-              />
-            </div>
-          ) : null}
-          {executionPolicy.data ? (
-            <div className={styles.policyLayout}>
-              <div className={styles.policyDefaultRow}>
-                <Field
-                  label="Default execution policy"
-                  hint="Default mode used for new sessions unless overridden per turn."
-                >
-                  {(control) => (
-                    <Select
-                      {...control}
-                      value={executionPolicy.data.default_policy}
-                      disabled={updatePolicy.isPending}
-                      onChange={(event) =>
-                        updatePolicy.mutate({
-                          default_policy: event.target.value as DefaultExecutionPolicy,
-                        })
-                      }
-                    >
-                      <option value="ask">Ask before edits</option>
-                      <option value="auto-edit">Auto-Edit</option>
-                      <option value="sandbox-auto">Autonomous (OS sandbox)</option>
-                    </Select>
-                  )}
-                </Field>
-              </div>
+        <nav className={styles.panelNav} aria-label="Providers sections">
+          {(
+            [
+              ['all', 'All sections'],
+              ['connect', 'Connect & Models'],
+              ['runtime', 'Policy & Security'],
+              ['triage', 'System Triage'],
+              ['mcp', 'MCP Manager'],
+              ['skills', 'Skills'],
+              ['presets', 'Agent Presets'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={styles.panelNavBtn}
+              aria-pressed={activePanel === id}
+              onClick={() => setActivePanel(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
 
+        {activePanel === 'triage' ? <SystemTriagePanel focused /> : null}
+
+        {showSection('runtime') ? (
+          <Panel
+            title="Execution Policy & Autonomy"
+            meta="Configured live without restarting Veasel or setting environment variables"
+          >
+            {executionPolicy.isPending ? (
               <div className={styles.policyCards}>
-                <article
-                  className={styles.policyCard}
-                  data-enabled={executionPolicy.data.effective_allow_auto_edit ? 'true' : 'false'}
-                >
-                  <header className={styles.policyCardHeader}>
-                    <div>
-                      <h3>Allow Auto-Edit</h3>
-                      <span className={styles.description}>Teamwork &amp; workspace edits</span>
-                    </div>
-                    <StatusBadge
-                      tone={
-                        executionPolicy.data.env_allow_auto_edit
-                          ? 'info'
-                          : executionPolicy.data.effective_allow_auto_edit
-                            ? 'ok'
-                            : 'idle'
-                      }
-                      label={
-                        executionPolicy.data.env_allow_auto_edit
-                          ? 'Enabled by env'
-                          : executionPolicy.data.effective_allow_auto_edit
-                            ? 'Enabled'
-                            : 'Disabled'
-                      }
-                    />
-                  </header>
-                  <p className={styles.summary}>
-                    Allows Teamwork and Auto-Edit turns to apply file edits inside the workspace and isolated Git
-                    worktrees. Shell commands and MCP tool calls still require approval.
-                  </p>
-                  <div className={styles.policyCardActions}>
-                    <Button
-                      role="switch"
-                      aria-checked={Boolean(executionPolicy.data.effective_allow_auto_edit)}
-                      aria-label="Allow Auto-Edit (Teamwork & workspace edits)"
-                      variant={executionPolicy.data.allow_auto_edit ? 'secondary' : 'primary'}
-                      size="sm"
-                      disabled={updatePolicy.isPending || executionPolicy.data.env_allow_auto_edit}
-                      busy={updatePolicy.isPending}
-                      onClick={() =>
-                        updatePolicy.mutate({
-                          allow_auto_edit: !executionPolicy.data.allow_auto_edit,
-                        })
-                      }
-                    >
-                      {executionPolicy.data.env_allow_auto_edit
-                        ? 'Locked by VEASEL_ALLOW_AUTO_EDIT'
-                        : executionPolicy.data.allow_auto_edit
-                          ? 'Disable Auto-Edit'
-                          : 'Enable Auto-Edit'}
-                    </Button>
-                  </div>
-                </article>
-
-                <article
-                  className={styles.policyCard}
-                  data-enabled={executionPolicy.data.effective_allow_autonomous ? 'true' : 'false'}
-                >
-                  <header className={styles.policyCardHeader}>
-                    <div>
-                      <h3>Allow Autonomous Execution</h3>
-                      <span className={styles.description}>OS-sandboxed shell + edits</span>
-                    </div>
-                    <StatusBadge
-                      tone={
-                        executionPolicy.data.env_allow_autonomous
-                          ? 'info'
-                          : executionPolicy.data.effective_allow_autonomous
-                            ? 'ok'
-                            : 'idle'
-                      }
-                      label={
-                        executionPolicy.data.env_allow_autonomous
-                          ? 'Enabled by env'
-                          : executionPolicy.data.effective_allow_autonomous
-                            ? 'Enabled'
-                            : 'Disabled'
-                      }
-                    />
-                  </header>
-                  <p className={styles.summary}>
-                    Permits edits and shell commands to run without prompts under the fail-closed OS sandbox
-                    (Bubblewrap, Seatbelt, or AppContainer). Commands are denied if no sandbox backend is available;
-                    enable only in trusted or isolated workspaces.
-                  </p>
-                  <div className={styles.policyCardActions}>
-                    <Button
-                      role="switch"
-                      aria-checked={Boolean(executionPolicy.data.effective_allow_autonomous)}
-                      aria-label="Allow Autonomous Execution (OS-sandboxed shell + edits)"
-                      variant={executionPolicy.data.allow_autonomous ? 'danger' : 'secondary'}
-                      size="sm"
-                      disabled={updatePolicy.isPending || executionPolicy.data.env_allow_autonomous}
-                      busy={updatePolicy.isPending}
-                      onClick={() =>
-                        updatePolicy.mutate({
-                          allow_autonomous: !executionPolicy.data.allow_autonomous,
-                        })
-                      }
-                    >
-                      {executionPolicy.data.env_allow_autonomous
-                        ? 'Locked by VEASEL_ALLOW_AUTONOMOUS_EXECUTION'
-                        : executionPolicy.data.allow_autonomous
-                          ? 'Disable Autonomous'
-                          : 'Enable Autonomous'}
-                    </Button>
-                  </div>
-                </article>
+                <Skeleton variant="card" label="Loading execution policy settings…" />
+                <Skeleton variant="card" />
               </div>
+            ) : null}
+            {executionPolicy.isError ? (
+              <div className={styles.connectionState}>
+                <ErrorState
+                  title="Execution policy settings are unavailable"
+                  error={executionPolicy.error}
+                  guidance="The Veasel backend is not responding, so execution policy settings could not be loaded."
+                  onRetry={() => void executionPolicy.refetch()}
+                  retryLabel="Retry connection"
+                />
+              </div>
+            ) : null}
+            {executionPolicy.data ? (
+              <div className={styles.policyLayout}>
+                <div className={styles.policyDefaultRow}>
+                  <Field
+                    label="Default execution policy"
+                    hint="Default mode used for new sessions unless overridden per turn."
+                  >
+                    {(control) => (
+                      <Select
+                        {...control}
+                        value={executionPolicy.data.default_policy}
+                        disabled={updatePolicy.isPending}
+                        onChange={(event) =>
+                          updatePolicy.mutate({
+                            default_policy: event.target.value as DefaultExecutionPolicy,
+                          })
+                        }
+                      >
+                        <option value="ask">Ask before edits</option>
+                        <option value="auto-edit">Auto-Edit</option>
+                        <option value="sandbox-auto">Autonomous (OS sandbox)</option>
+                      </Select>
+                    )}
+                  </Field>
+                </div>
 
-              {updatePolicy.isError ? (
-                <p className={styles.notice} role="alert">
-                  {updatePolicy.error.message}
+                <div className={styles.policyCards}>
+                  <article
+                    className={styles.policyCard}
+                    data-enabled={executionPolicy.data.effective_allow_auto_edit ? 'true' : 'false'}
+                  >
+                    <header className={styles.policyCardHeader}>
+                      <div>
+                        <h3>Allow Auto-Edit</h3>
+                        <span className={styles.description}>Teamwork &amp; workspace edits</span>
+                      </div>
+                      <StatusBadge
+                        tone={
+                          executionPolicy.data.env_allow_auto_edit
+                            ? 'info'
+                            : executionPolicy.data.effective_allow_auto_edit
+                              ? 'ok'
+                              : 'idle'
+                        }
+                        label={
+                          executionPolicy.data.env_allow_auto_edit
+                            ? 'Enabled by env'
+                            : executionPolicy.data.effective_allow_auto_edit
+                              ? 'Enabled'
+                              : 'Disabled'
+                        }
+                      />
+                    </header>
+                    <p className={styles.summary}>
+                      Allows Teamwork and Auto-Edit turns to apply file edits inside the workspace and isolated Git
+                      worktrees. Shell commands and MCP tool calls still require approval.
+                    </p>
+                    <div className={styles.policyCardActions}>
+                      <Button
+                        role="switch"
+                        aria-checked={Boolean(executionPolicy.data.effective_allow_auto_edit)}
+                        aria-label="Allow Auto-Edit (Teamwork & workspace edits)"
+                        variant={executionPolicy.data.allow_auto_edit ? 'secondary' : 'primary'}
+                        size="sm"
+                        disabled={updatePolicy.isPending || executionPolicy.data.env_allow_auto_edit}
+                        busy={updatePolicy.isPending}
+                        onClick={() =>
+                          updatePolicy.mutate({
+                            allow_auto_edit: !executionPolicy.data.allow_auto_edit,
+                          })
+                        }
+                      >
+                        {executionPolicy.data.env_allow_auto_edit
+                          ? 'Locked by VEASEL_ALLOW_AUTO_EDIT'
+                          : executionPolicy.data.allow_auto_edit
+                            ? 'Disable Auto-Edit'
+                            : 'Enable Auto-Edit'}
+                      </Button>
+                    </div>
+                  </article>
+
+                  <article
+                    className={styles.policyCard}
+                    data-enabled={executionPolicy.data.effective_allow_autonomous ? 'true' : 'false'}
+                  >
+                    <header className={styles.policyCardHeader}>
+                      <div>
+                        <h3>Allow Autonomous Execution</h3>
+                        <span className={styles.description}>OS-sandboxed shell + edits</span>
+                      </div>
+                      <StatusBadge
+                        tone={
+                          executionPolicy.data.env_allow_autonomous
+                            ? 'info'
+                            : executionPolicy.data.effective_allow_autonomous
+                              ? 'ok'
+                              : 'idle'
+                        }
+                        label={
+                          executionPolicy.data.env_allow_autonomous
+                            ? 'Enabled by env'
+                            : executionPolicy.data.effective_allow_autonomous
+                              ? 'Enabled'
+                              : 'Disabled'
+                        }
+                      />
+                    </header>
+                    <p className={styles.summary}>
+                      Permits edits and shell commands to run without prompts under the fail-closed OS sandbox
+                      (Bubblewrap, Seatbelt, or AppContainer). Commands are denied if no sandbox backend is available;
+                      enable only in trusted or isolated workspaces.
+                    </p>
+                    <div className={styles.policyCardActions}>
+                      <Button
+                        role="switch"
+                        aria-checked={Boolean(executionPolicy.data.effective_allow_autonomous)}
+                        aria-label="Allow Autonomous Execution (OS-sandboxed shell + edits)"
+                        variant={executionPolicy.data.allow_autonomous ? 'danger' : 'secondary'}
+                        size="sm"
+                        disabled={updatePolicy.isPending || executionPolicy.data.env_allow_autonomous}
+                        busy={updatePolicy.isPending}
+                        onClick={() =>
+                          updatePolicy.mutate({
+                            allow_autonomous: !executionPolicy.data.allow_autonomous,
+                          })
+                        }
+                      >
+                        {executionPolicy.data.env_allow_autonomous
+                          ? 'Locked by VEASEL_ALLOW_AUTONOMOUS_EXECUTION'
+                          : executionPolicy.data.allow_autonomous
+                            ? 'Disable Autonomous'
+                            : 'Enable Autonomous'}
+                      </Button>
+                    </div>
+                  </article>
+                </div>
+
+                {updatePolicy.isError ? (
+                  <p className={styles.notice} role="alert">
+                    {updatePolicy.error.message}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </Panel>
+        ) : null}
+
+        {showSection('runtime') ? <RuntimeControlsPanel /> : null}
+
+        {showSection('runtime') ? (
+          <Panel
+            title="Runtime & Self-Hosted Token Security"
+            meta="Rotate API bearer token used by CLI remote callers and self-hosted sessions (POST /v1/auth/rotate)"
+          >
+            <div className={styles.policyLayout} data-testid="auth-token-rotation-card">
+              <p className={styles.summary}>
+                Rotating the API token replaces the active token stored in <Mono>$VEASEL_DATA_DIR/api-token</Mono>. All
+                CLI callers and remote browser sessions using the previous token must re-authenticate.
+              </p>
+              <ButtonRow>
+                <ConfirmAction
+                  label="Rotate API Token"
+                  variant="danger"
+                  size="sm"
+                  title="Rotate active Veasel API token?"
+                  description="Immediately invalidates the previous API bearer token and writes a fresh cryptographic token to $VEASEL_DATA_DIR/api-token."
+                  confirmLabel="Rotate API Token"
+                  busy={rotateTokenMutation.isPending}
+                  onConfirm={() => rotateTokenMutation.mutate()}
+                />
+              </ButtonRow>
+              {tokenRotateNotice ? (
+                <p className={styles.notice} role="status">
+                  {tokenRotateNotice}
                 </p>
               ) : null}
             </div>
-          ) : null}
-        </Panel>
-
-        <RuntimeControlsPanel />
-
-        <ModelCatalogPanel cliProviders={cliProviders} />
-
-        <Panel title="Coding providers" meta="Detected on this machine through their supported CLI status contracts">
-          {providers.isPending ? (
-            <div className={styles.providerGrid}>
-              <Skeleton variant="card" label="Checking installed provider CLIs…" />
-              <Skeleton variant="card" />
-              <Skeleton variant="card" />
-            </div>
-          ) : null}
-          {providers.isError ? (
-            <div className={styles.connectionState}>
-              <ErrorState
-                title="Provider status is unavailable"
-                error={providers.error}
-                guidance="The Veasel backend is not responding, so no login or provider state was changed. Retry when it is running."
-                onRetry={() => void providers.refetch()}
-                retryLabel="Retry connection"
-              />
-            </div>
-          ) : null}
-          {providers.data ? (
-            cliProviders.length === 0 ? (
-              <EmptyState icon="providers" title="No provider adapters are registered." />
-            ) : (
-              <div className={styles.providerGrid}>
-                {cliProviders.map((provider) => {
-                  const permModes = Array.isArray(provider.permission_modes) ? provider.permission_modes : [];
-                  return (
-                    <article
-                      className={styles.provider}
-                      key={provider.id}
-                      data-installed={provider.installed ? 'true' : 'false'}
-                      data-auth={provider.auth_state}
-                    >
-                      <header className={styles.providerHeader}>
-                        <div className={styles.providerTitleRow}>
-                          <BrandMark brand={provider.id} size={18} tinted />
-                          <h3>{provider.name}</h3>
-                        </div>
-                        <StatusBadge
-                          tone={provider.installed ? 'ok' : 'idle'}
-                          label={provider.installed ? 'Installed' : 'Missing'}
-                        />
-                      </header>
-                      <KeyValue
-                        items={[
-                          {
-                            label: 'Version',
-                            value:
-                              provider.installed && provider.version
-                                ? provider.version
-                                : provider.installed
-                                  ? 'Unknown'
-                                  : '—',
-                          },
-                          {
-                            label: 'Sign-in',
-                            value: (
-                              <StatusBadge
-                                tone={providerAuthTone(provider.auth_state)}
-                                label={provider.installed ? authStatusLabel(provider.auth_state) : 'Not applicable'}
-                              />
-                            ),
-                          },
-                          ...(provider.installed && provider.exec
-                            ? [{ label: 'Executable', value: <Mono>{provider.exec}</Mono> }]
-                            : []),
-                          ...(provider.installed && provider.protocol
-                            ? [{ label: 'Adapter', value: provider.protocol }]
-                            : []),
-                          ...(provider.installed && provider.launch_reason
-                            ? [{ label: 'Runner availability', value: provider.launch_reason }]
-                            : []),
-                          ...(provider.installed && provider.auth_method
-                            ? [{ label: 'Login method', value: provider.auth_method }]
-                            : []),
-                          ...(provider.installed && provider.account_mode
-                            ? [{ label: 'Account mode', value: provider.account_mode }]
-                            : []),
-                          ...(provider.installed && provider.auth_error
-                            ? [{ label: 'Status detail', value: provider.auth_error }]
-                            : []),
-                          ...(provider.installed
-                            ? [{ label: 'Last successful probe', value: 'Timestamp not reported by backend' }]
-                            : []),
-                          ...(provider.installed
-                            ? [{ label: 'Model selection', value: 'Not reported by status endpoint' }]
-                            : []),
-                          ...(provider.installed
-                            ? [
-                                {
-                                  label: 'Session resume',
-                                  value: provider.session_resume_verified ? 'Verified' : 'Not verified',
-                                },
-                              ]
-                            : []),
-                          ...(provider.installed
-                            ? [
-                                {
-                                  label: 'Permission modes',
-                                  value: permModes.length > 0 ? permModes.join(', ') : 'Not reported',
-                                },
-                              ]
-                            : []),
-                          ...(provider.installed
-                            ? [
-                                {
-                                  label: 'Quota',
-                                  value: (() => {
-                                    const q = quotaByProvider.get(provider.id);
-                                    if (!q) return 'Unknown; this status check does not query quota';
-                                    if (q.status === 'unavailable') return 'No live quota signal';
-                                    const parts: string[] = [];
-                                    if (typeof q.window_5h_pct === 'number')
-                                      parts.push(`5h: ${Math.round(q.window_5h_pct)}%`);
-                                    if (typeof q.window_weekly_pct === 'number')
-                                      parts.push(`Weekly: ${Math.round(q.window_weekly_pct)}%`);
-                                    return parts.length > 0 ? parts.join(', ') : 'No live quota signal';
-                                  })(),
-                                },
-                              ]
-                            : []),
-                          ...(provider.installed
-                            ? [{ label: 'Usage reporting', value: provider.usage_reporting || 'Not reported' }]
-                            : []),
-                        ]}
-                      />
-                    </article>
-                  );
-                })}
-              </div>
-            )
-          ) : null}
-        </Panel>
-
-        <Grid>
-          <Panel title="Workspace skills" meta={context.workspace || 'User-level skill roots'}>
-            {skills.isPending ? (
-              <Stack>
-                <Skeleton variant="row" label="Discovering skills…" />
-                <Skeleton variant="row" />
-                <Skeleton variant="row" />
-              </Stack>
-            ) : null}
-            {skills.isError ? (
-              <div className={styles.connectionState}>
-                <ErrorState
-                  title="Skills could not be discovered"
-                  error={skills.error}
-                  guidance="The backend could not inspect your skill roots. Nothing was imported or executed. Retry when it is available."
-                  onRetry={() => void skills.refetch()}
-                  retryLabel="Retry discovery"
-                />
-              </div>
-            ) : null}
-            {skills.data ? (
-              <>
-                {skillRoots.length > 0 ? (
-                  <details className={styles.summary}>
-                    <summary>Scanned {skillRoots.length} skill roots</summary>
-                    <ul>
-                      {skillRoots.map((root) => (
-                        <li key={`${root.source}:${root.path}`}>
-                          {root.label}: <Mono>{root.path}</Mono> ({root.scope}, {root.source})
-                        </li>
-                      ))}
-                    </ul>
-                    <p>Skills are discovered in place; this view does not copy or execute them.</p>
-                  </details>
-                ) : null}
-                {skillItems.length > 0 ? (
-                  <Table caption="Discovered skill metadata">
-                    <thead>
-                      <tr>
-                        <th scope="col">Skill</th>
-                        <th scope="col">Source</th>
-                        <th scope="col">Scope</th>
-                        <th scope="col">Tool declaration</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {skillItems.map((skill) => {
-                        const allowedTools = Array.isArray(skill.allowed_tools) ? skill.allowed_tools : [];
-                        return (
-                          <tr key={skill.key}>
-                            <th scope="row">
-                              <span>{skill.name}</span>
-                              <small className={styles.description}>{skill.description}</small>
-                            </th>
-                            <td>{skill.source}</td>
-                            <td>{skill.scope}</td>
-                            <td>
-                              {skill.allowed_tools_declared
-                                ? `Declared: ${allowedTools.join(', ') || 'empty list'}`
-                                : 'No allowlist declared'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </Table>
-                ) : (
-                  <EmptyState icon="library" title="No skills discovered for this workspace." />
-                )}
-                {skillDiagnostics.length > 0 ? (
-                  <p className={styles.notice} role="status">
-                    {skillDiagnostics.length} discovery diagnostics are available from the Veasel backend; some entries
-                    may be unreadable or invalid.
-                  </p>
-                ) : null}
-              </>
-            ) : null}
           </Panel>
-
-          <Panel title="MCP servers" meta="Configuration is shown without secret values or command arguments">
-            {mcp.isPending ? (
-              <Stack>
-                <Skeleton variant="row" label="Discovering MCP servers…" />
-                <Skeleton variant="row" />
-                <Skeleton variant="row" />
-              </Stack>
-            ) : null}
-            {mcp.isError ? (
-              <div className={styles.connectionState}>
-                <ErrorState
-                  title="MCP configuration could not be discovered"
-                  error={mcp.error}
-                  guidance="The backend could not inspect MCP settings. No server was enabled or trusted. Retry when it is available."
-                  onRetry={() => void mcp.refetch()}
-                  retryLabel="Retry discovery"
-                />
-              </div>
-            ) : null}
-            {mcp.data ? (
-              mcpServers.length > 0 ? (
-                <Table caption="Discovered MCP server configuration">
-                  <thead>
-                    <tr>
-                      <th scope="col">Server</th>
-                      <th scope="col">Scope</th>
-                      <th scope="col">Transport</th>
-                      <th scope="col">State</th>
-                      <th scope="col">Declared access</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {mcpServers.map((server) => {
-                      const envKeys = Array.isArray(server.env_keys) ? server.env_keys : [];
-                      const headerNames = Array.isArray(server.header_names) ? server.header_names : [];
-                      return (
-                        <tr key={`${server.scope}:${server.name}`}>
-                          <th scope="row">{server.name}</th>
-                          <td>{server.scope}</td>
-                          <td>{server.transport}</td>
-                          <td>
-                            <StatusBadge
-                              tone={server.enabled ? 'ok' : 'idle'}
-                              label={server.enabled ? 'Enabled in config' : 'Disabled'}
-                            />
-                            {server.scope !== 'project-import' ? (
-                              <div className={styles.serverAction}>
-                                <ConfirmAction
-                                  label={server.enabled ? 'Disable' : 'Enable'}
-                                  triggerVariant="ghost"
-                                  size="sm"
-                                  variant={server.enabled ? 'danger' : 'primary'}
-                                  title={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}?`}
-                                  description={
-                                    server.enabled
-                                      ? 'This keeps the configuration but prevents this server from being offered to future sessions. Existing session permissions are unchanged.'
-                                      : 'This makes the configured server available to future sessions. It does not approve or trust the server for any session.'
-                                  }
-                                  confirmLabel={server.enabled ? 'Disable server' : 'Enable server'}
-                                  busy={
-                                    toggleMcp.isPending &&
-                                    toggleMcp.variables?.server.name === server.name &&
-                                    toggleMcp.variables.server.scope === server.scope
-                                  }
-                                  onConfirm={() => toggleMcp.mutate({ server, enabled: !server.enabled })}
-                                />
-                              </div>
-                            ) : null}
-                          </td>
-                          <td>
-                            {server.transport === 'streamable-http'
-                              ? (server.url_origin ?? 'Origin not reported')
-                              : (server.command?.split(/[\\/]/).at(-1) ?? 'Command not reported')}
-                            {server.credential ? (
-                              <small className={styles.description}>Credential reference: {server.credential}</small>
-                            ) : null}
-                            {envKeys.length > 0 ? (
-                              <small className={styles.description}>Environment names: {envKeys.join(', ')}</small>
-                            ) : null}
-                            {headerNames.length > 0 ? (
-                              <small className={styles.description}>Header names: {headerNames.join(', ')}</small>
-                            ) : null}
-                            {server.scope === 'project-import' ? (
-                              <small className={styles.description}>
-                                Read-only import from {server.config_file ?? 'a supported project config'}
-                              </small>
-                            ) : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </Table>
-              ) : (
-                <EmptyState icon="settings" title="No MCP servers were discovered." />
-              )
-            ) : null}
-            {mcpImportPaths.length > 0 ? (
-              <p className={styles.summary}>Read-only project sources: {mcpImportPaths.join(', ')}</p>
-            ) : null}
-          </Panel>
-        </Grid>
-        {toggleMcp.isError ? (
-          <p className={styles.notice} role="alert">
-            {toggleMcp.error.message}
-          </p>
         ) : null}
 
-        <Panel
-          title="Workspace Manifest & Cache GC"
-          meta="Portable clean-slate SQLite state (veasel.manifest.yaml) & local artifact cache cleanup"
-        >
-          <div className={styles.policyLayout} data-testid="workspace-manifest-gc-card">
-            <ButtonRow>
-              <Button
-                size="sm"
-                variant="primary"
-                busy={exportManifestMutation.isPending}
-                onClick={() => exportManifestMutation.mutate()}
-              >
-                Export Manifest (veasel.manifest.yaml)
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                busy={applyManifestMutation.isPending}
-                onClick={() => applyManifestMutation.mutate()}
-              >
-                Apply Manifest
-              </Button>
-              <Button size="sm" variant="ghost" busy={runGcMutation.isPending} onClick={() => runGcMutation.mutate()}>
-                Run Artifact GC (veasel gc)
-              </Button>
-            </ButtonRow>
+        {showSection('connect') ? <ModelCatalogPanel cliProviders={cliProviders} /> : null}
 
-            <Field
-              label="Optional manifest JSON payload to apply"
-              hint="Leave blank to re-apply the current exported manifest JSON, or paste a CleanSlateManifest JSON object."
-            >
-              {(control) => (
-                <TextInput
-                  {...control}
-                  mono
-                  value={manifestJsonInput}
-                  placeholder='{"schema_version":1,"project_groups":[],"projects":[],"presets":[],"automations":[]}'
-                  onChange={(event) => setManifestJsonInput(event.target.value)}
+        {showSection('connect') ? (
+          <Panel title="Coding providers" meta="Detected on this machine through their supported CLI status contracts">
+            {providers.isPending ? (
+              <div className={styles.providerGrid}>
+                <Skeleton variant="card" label="Checking installed provider CLIs…" />
+                <Skeleton variant="card" />
+                <Skeleton variant="card" />
+              </div>
+            ) : null}
+            {providers.isError ? (
+              <div className={styles.connectionState}>
+                <ErrorState
+                  title="Provider status is unavailable"
+                  error={providers.error}
+                  guidance="The Veasel backend is not responding, so no login or provider state was changed. Retry when it is running."
+                  onRetry={() => void providers.refetch()}
+                  retryLabel="Retry connection"
                 />
-              )}
-            </Field>
+              </div>
+            ) : null}
+            {providers.data ? (
+              cliProviders.length === 0 ? (
+                <EmptyState icon="providers" title="No provider adapters are registered." />
+              ) : (
+                <div className={styles.providerGrid}>
+                  {cliProviders.map((provider) => {
+                    const permModes = Array.isArray(provider.permission_modes) ? provider.permission_modes : [];
+                    return (
+                      <article
+                        className={styles.provider}
+                        key={provider.id}
+                        data-installed={provider.installed ? 'true' : 'false'}
+                        data-auth={provider.auth_state}
+                      >
+                        <header className={styles.providerHeader}>
+                          <div className={styles.providerTitleRow}>
+                            <BrandMark brand={provider.id} size={18} tinted />
+                            <h3>{provider.name}</h3>
+                          </div>
+                          <StatusBadge
+                            tone={provider.installed ? 'ok' : 'idle'}
+                            label={provider.installed ? 'Installed' : 'Missing'}
+                          />
+                        </header>
+                        <KeyValue
+                          items={[
+                            {
+                              label: 'Version',
+                              value:
+                                provider.installed && provider.version
+                                  ? provider.version
+                                  : provider.installed
+                                    ? 'Unknown'
+                                    : '--',
+                            },
+                            {
+                              label: 'Sign-in',
+                              value: (
+                                <StatusBadge
+                                  tone={providerAuthTone(provider.auth_state)}
+                                  label={provider.installed ? authStatusLabel(provider.auth_state) : 'Not applicable'}
+                                />
+                              ),
+                            },
+                            ...(provider.installed && provider.exec
+                              ? [{ label: 'Executable', value: <Mono>{provider.exec}</Mono> }]
+                              : []),
+                            ...(provider.installed && provider.protocol
+                              ? [{ label: 'Adapter', value: provider.protocol }]
+                              : []),
+                            ...(provider.installed && provider.launch_reason
+                              ? [{ label: 'Runner availability', value: provider.launch_reason }]
+                              : []),
+                            ...(provider.installed && provider.auth_method
+                              ? [{ label: 'Login method', value: provider.auth_method }]
+                              : []),
+                            ...(provider.installed && provider.account_mode
+                              ? [{ label: 'Account mode', value: provider.account_mode }]
+                              : []),
+                            ...(provider.installed && provider.auth_error
+                              ? [{ label: 'Status detail', value: provider.auth_error }]
+                              : []),
+                            ...(provider.installed
+                              ? [{ label: 'Last successful probe', value: 'Timestamp not reported by backend' }]
+                              : []),
+                            ...(provider.installed
+                              ? [{ label: 'Model selection', value: 'Not reported by status endpoint' }]
+                              : []),
+                            ...(provider.installed
+                              ? [
+                                  {
+                                    label: 'Session resume',
+                                    value: provider.session_resume_verified ? 'Verified' : 'Not verified',
+                                  },
+                                ]
+                              : []),
+                            ...(provider.installed
+                              ? [
+                                  {
+                                    label: 'Permission modes',
+                                    value: permModes.length > 0 ? permModes.join(', ') : 'Not reported',
+                                  },
+                                ]
+                              : []),
+                            ...(provider.installed
+                              ? [
+                                  {
+                                    label: 'Quota',
+                                    value: (() => {
+                                      const q = quotaByProvider.get(provider.id);
+                                      if (!q) return 'Unknown; this status check does not query quota';
+                                      if (q.status === 'unavailable') return 'No live quota signal';
+                                      const parts: string[] = [];
+                                      if (typeof q.window_5h_pct === 'number')
+                                        parts.push(`5h: ${Math.round(q.window_5h_pct)}%`);
+                                      if (typeof q.window_weekly_pct === 'number')
+                                        parts.push(`Weekly: ${Math.round(q.window_weekly_pct)}%`);
+                                      return parts.length > 0 ? parts.join(', ') : 'No live quota signal';
+                                    })(),
+                                  },
+                                ]
+                              : []),
+                            ...(provider.installed
+                              ? [{ label: 'Usage reporting', value: provider.usage_reporting || 'Not reported' }]
+                              : []),
+                          ]}
+                        />
+                      </article>
+                    );
+                  })}
+                </div>
+              )
+            ) : null}
+          </Panel>
+        ) : null}
 
-            {manifestNotice ? (
-              <p className={styles.summary} role="status">
-                {manifestNotice}
-              </p>
+        {activePanel !== 'triage' && showAll ? <SystemTriagePanel /> : null}
+
+        {showSection('skills') || showSection('mcp') ? (
+          <Grid>
+            {showSection('skills') ? (
+              <Panel title="Workspace skills" meta={context.workspace || 'User-level skill roots'}>
+                {skills.isPending ? (
+                  <Stack>
+                    <Skeleton variant="row" label="Discovering skills…" />
+                    <Skeleton variant="row" />
+                    <Skeleton variant="row" />
+                  </Stack>
+                ) : null}
+                {skills.isError ? (
+                  <div className={styles.connectionState}>
+                    <ErrorState
+                      title="Skills could not be discovered"
+                      error={skills.error}
+                      guidance="The backend could not inspect your skill roots. Nothing was imported or executed. Retry when it is available."
+                      onRetry={() => void skills.refetch()}
+                      retryLabel="Retry discovery"
+                    />
+                  </div>
+                ) : null}
+                {skills.data ? (
+                  <>
+                    {skillRoots.length > 0 ? (
+                      <details className={styles.summary}>
+                        <summary>Scanned {skillRoots.length} skill roots</summary>
+                        <ul>
+                          {skillRoots.map((root) => (
+                            <li key={`${root.source}:${root.path}`}>
+                              {root.label}: <Mono>{root.path}</Mono> ({root.scope}, {root.source})
+                            </li>
+                          ))}
+                        </ul>
+                        <p>Skills are discovered in place; this view does not copy or execute them.</p>
+                      </details>
+                    ) : null}
+                    {skillItems.length > 0 ? (
+                      <Table caption="Discovered skill metadata">
+                        <thead>
+                          <tr>
+                            <th scope="col">Skill</th>
+                            <th scope="col">Source</th>
+                            <th scope="col">Scope</th>
+                            <th scope="col">Tool declaration</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {skillItems.map((skill) => {
+                            const allowedTools = Array.isArray(skill.allowed_tools) ? skill.allowed_tools : [];
+                            return (
+                              <tr key={skill.key}>
+                                <th scope="row">
+                                  <span>{skill.name}</span>
+                                  <small className={styles.description}>{skill.description}</small>
+                                </th>
+                                <td>{skill.source}</td>
+                                <td>{skill.scope}</td>
+                                <td>
+                                  {skill.allowed_tools_declared
+                                    ? `Declared: ${allowedTools.join(', ') || 'empty list'}`
+                                    : 'No allowlist declared'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </Table>
+                    ) : (
+                      <EmptyState icon="library" title="No skills discovered for this workspace." />
+                    )}
+                    {skillDiagnostics.length > 0 ? (
+                      <p className={styles.notice} role="status">
+                        {skillDiagnostics.length} discovery diagnostics are available from the Veasel backend; some
+                        entries may be unreadable or invalid.
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+
+                <form className={styles.policyLayout} onSubmit={handleImportSkillSubmit}>
+                  <h3>Import Skill from Git URL</h3>
+                  <div className={styles.runtimeBudgetGrid}>
+                    <Field label="Git source URL">
+                      {(control) => (
+                        <TextInput
+                          {...control}
+                          mono
+                          value={skillImportUrl}
+                          placeholder="https://github.com/org/skills/tree/main/my-skill"
+                          onChange={(event) => setSkillImportUrl(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <Field label="Git ref (branch / tag / SHA)">
+                      {(control) => (
+                        <TextInput
+                          {...control}
+                          mono
+                          value={skillGitRef}
+                          placeholder="main"
+                          onChange={(event) => setSkillGitRef(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                  </div>
+                  <label className={styles.catalogCheckbox}>
+                    <input
+                      type="checkbox"
+                      checked={skillAcceptUnreviewed}
+                      onChange={(event) => setSkillAcceptUnreviewed(event.target.checked)}
+                    />
+                    <span>
+                      Accept unreviewed remote skill (pinned by SHA-256 content hash; script_execution: denied).
+                    </span>
+                  </label>
+                  <ButtonRow>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="primary"
+                      disabled={!skillImportUrl.trim() || !skillAcceptUnreviewed}
+                      busy={importSkillMutation.isPending}
+                    >
+                      Import Skill
+                    </Button>
+                  </ButtonRow>
+                  {skillNotice ? (
+                    <p className={styles.summary} role="status">
+                      {skillNotice}
+                    </p>
+                  ) : null}
+                  {importedSkills.length > 0 ? (
+                    <div className={styles.policyCards}>
+                      {importedSkills.map((rec) => (
+                        <article key={rec.id} className={styles.policyCard}>
+                          <header className={styles.policyCardHeader}>
+                            <div>
+                              <h3>{rec.skill_name}</h3>
+                              <span className={styles.description}>
+                                <Mono>{rec.id}</Mono> · SHA-256 {rec.content_sha256.slice(0, 12)}
+                              </span>
+                            </div>
+                            <StatusBadge tone="info" label={`script_execution: ${rec.script_execution}`} />
+                          </header>
+                          <ButtonRow>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              busy={refreshSkillMutation.isPending && refreshSkillMutation.variables === rec.id}
+                              onClick={() => refreshSkillMutation.mutate(rec.id)}
+                            >
+                              Refresh Skill
+                            </Button>
+                          </ButtonRow>
+                        </article>
+                      ))}
+                    </div>
+                  ) : null}
+                </form>
+              </Panel>
             ) : null}
 
-            {manifestYaml ? <pre className={styles.manifestPre}>{manifestYaml}</pre> : null}
-
-            {runGcMutation.isError ? (
-              <p className={styles.notice} role="alert">
-                {runGcMutation.error instanceof Error ? runGcMutation.error.message : 'Artifact GC failed.'}
-              </p>
-            ) : null}
-
-            {gcResult ? (
-              <KeyValue
-                items={[
-                  { label: 'Deleted files', value: String(gcResult.deleted_files) },
-                  { label: 'Reclaimed bytes', value: `${gcResult.reclaimed_bytes} B` },
-                  { label: 'TTL window', value: `${gcResult.days} days` },
-                  { label: 'Cache dir', value: <Mono>{gcResult.cache_dir}</Mono> },
-                ]}
+            {showSection('mcp') ? (
+              <McpManagerPanel
+                workspace={context.workspace}
+                mcpData={mcp.data}
+                isPending={mcp.isPending}
+                isError={mcp.isError}
+                error={mcp.error}
+                onRetry={() => void mcp.refetch()}
               />
             ) : null}
-          </div>
-        </Panel>
+          </Grid>
+        ) : null}
+
+        {showSection('presets') ? <PresetsManagerPanel /> : null}
+
+        {showSection('runtime') ? (
+          <Panel
+            title="Workspace Manifest & Cache GC"
+            meta="Portable clean-slate SQLite state (veasel.manifest.yaml) & local artifact cache cleanup"
+          >
+            <div className={styles.policyLayout} data-testid="workspace-manifest-gc-card">
+              <ButtonRow>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  busy={exportManifestMutation.isPending}
+                  onClick={() => exportManifestMutation.mutate()}
+                >
+                  Export Manifest (veasel.manifest.yaml)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={applyManifestMutation.isPending}
+                  onClick={() => applyManifestMutation.mutate()}
+                >
+                  Apply Manifest
+                </Button>
+                <Button size="sm" variant="ghost" busy={runGcMutation.isPending} onClick={() => runGcMutation.mutate()}>
+                  Run Artifact GC (veasel gc)
+                </Button>
+              </ButtonRow>
+
+              <Field
+                label="Optional manifest JSON payload to apply"
+                hint="Leave blank to re-apply the current exported manifest JSON, or paste a CleanSlateManifest JSON object."
+              >
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    mono
+                    value={manifestJsonInput}
+                    placeholder='{"schema_version":1,"project_groups":[],"projects":[],"presets":[],"automations":[]}'
+                    onChange={(event) => setManifestJsonInput(event.target.value)}
+                  />
+                )}
+              </Field>
+
+              {manifestNotice ? (
+                <p className={styles.summary} role="status">
+                  {manifestNotice}
+                </p>
+              ) : null}
+
+              {manifestYaml ? <pre className={styles.manifestPre}>{manifestYaml}</pre> : null}
+
+              {runGcMutation.isError ? (
+                <p className={styles.notice} role="alert">
+                  {runGcMutation.error instanceof Error ? runGcMutation.error.message : 'Artifact GC failed.'}
+                </p>
+              ) : null}
+
+              {gcResult ? (
+                <KeyValue
+                  items={[
+                    { label: 'Deleted files', value: String(gcResult.deleted_files) },
+                    { label: 'Reclaimed bytes', value: `${gcResult.reclaimed_bytes} B` },
+                    { label: 'TTL window', value: `${gcResult.days} days` },
+                    { label: 'Cache dir', value: <Mono>{gcResult.cache_dir}</Mono> },
+                  ]}
+                />
+              ) : null}
+            </div>
+          </Panel>
+        ) : null}
         <p className={styles.footnote}>
           An enabled MCP configuration is available to new sessions; it does not mean the server is running or trusted
           by an active session. Imported project files remain read-only.

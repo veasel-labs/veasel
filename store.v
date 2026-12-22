@@ -58,7 +58,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 71
+const latest_schema_version = 72
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -1670,6 +1670,12 @@ fn open_store_at(path string) !&Store {
 		migrate_teamwork_scaling_and_holds(mut db) or {
 			db.close() or {}
 			return error('unable to migrate teamwork scaling and holds columns: ${err}')
+		}
+	}
+	if current < 72 {
+		migrate_session_compactions(mut db) or {
+			db.close() or {}
+			return error('unable to migrate session compactions table: ${err}')
 		}
 	}
 	recover_interrupted_person_sessions(mut db) or {
@@ -3829,6 +3835,80 @@ fn (mut store Store) prune_session_events_unlocked(session_id string) {
 		[session_id, excess.str()]) or { return }
 }
 
+pub struct SessionCompactionResponse {
+pub:
+	compacted           bool
+	bytes_before        int
+	bytes_after         int
+	summarized_messages int
+	kept_messages       int
+	summary             string
+}
+
+struct SessionCompactionAnchor {
+	id                int
+	session_id        string
+	anchor_message_id int
+	summary_text      string
+	created_at        string
+}
+
+fn migrate_session_compactions(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	db.exec("CREATE TABLE IF NOT EXISTS session_compactions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		operation_id TEXT NOT NULL DEFAULT '',
+		anchor_message_id INTEGER NOT NULL,
+		summary_text TEXT NOT NULL,
+		bytes_before INTEGER NOT NULL DEFAULT 0,
+		bytes_after INTEGER NOT NULL DEFAULT 0,
+		summarized_messages INTEGER NOT NULL DEFAULT 0,
+		kept_messages INTEGER NOT NULL DEFAULT 0,
+		reason TEXT NOT NULL DEFAULT 'manual',
+		summarizer_mode TEXT NOT NULL DEFAULT 'extractive',
+		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)")!
+	db.exec('CREATE INDEX IF NOT EXISTS session_compactions_session_idx ON session_compactions (session_id, id DESC)')!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (72)')!
+	db.commit()!
+}
+
+fn (mut store Store) latest_session_compaction_unlocked(session_id string) !(bool, SessionCompactionAnchor) {
+	rows := store.db.exec_param('SELECT id, session_id, anchor_message_id, summary_text, created_at FROM session_compactions WHERE session_id = ? ORDER BY id DESC LIMIT 1',
+		session_id)!
+	if rows.len != 1 {
+		return false, SessionCompactionAnchor{}
+	}
+	anchor_id := rows[0].val(2).int()
+	if anchor_id < 1 {
+		return false, SessionCompactionAnchor{}
+	}
+	// Verify the anchored message still exists (if rewound past anchor_message_id,
+	// the anchor is automatically invalidated without touching rewind logic).
+	present := store.db.exec_param_many('SELECT COUNT(*) FROM messages WHERE session_id = ? AND id = ?',
+		[session_id, anchor_id.str()])!
+	if present.len != 1 || present[0].val(0).int() < 1 {
+		return false, SessionCompactionAnchor{}
+	}
+	return true, SessionCompactionAnchor{
+		id:                rows[0].val(0).int()
+		session_id:        rows[0].val(1)
+		anchor_message_id: anchor_id
+		summary_text:      rows[0].val(3)
+		created_at:        rows[0].val(4)
+	}
+}
+
+fn (mut store Store) latest_session_compaction(session_id string) !(bool, SessionCompactionAnchor) {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	return store.latest_session_compaction_unlocked(session_id)
+}
+
 fn (mut store Store) messages_for_session(session_id string, limit int) ![]ChatTurn {
 	return store.messages_page_for_session(session_id, limit, 0)!
 }
@@ -3837,8 +3917,10 @@ pub fn (mut s Store) messages_for_session_paginated(session_id string, total_lim
 	if total_limit < 1 {
 		return error('chat history page bounds are invalid')
 	}
+	has_anchor, anchor := s.latest_session_compaction(session_id)!
+	after_id := if has_anchor { anchor.anchor_message_id } else { 0 }
+	mut remaining := if has_anchor { total_limit - 1 } else { total_limit }
 	mut chunks := [][]ChatTurn{}
-	mut remaining := total_limit
 	mut before_id := 0
 	for remaining > 0 {
 		page_limit := if remaining > max_session_history_page_size {
@@ -3846,7 +3928,7 @@ pub fn (mut s Store) messages_for_session_paginated(session_id string, total_lim
 		} else {
 			remaining
 		}
-		page := s.messages_page_for_session(session_id, page_limit, before_id)!
+		page := s.messages_page_for_session_filtered(session_id, page_limit, before_id, after_id)!
 		if page.len == 0 {
 			break
 		}
@@ -3857,14 +3939,23 @@ pub fn (mut s Store) messages_for_session_paginated(session_id string, total_lim
 		}
 		before_id = page[0].id
 	}
-	if chunks.len == 0 {
-		return []ChatTurn{}
-	}
-	mut total_len := 0
+	mut total_len := if has_anchor { 1 } else { 0 }
 	for chunk in chunks {
 		total_len += chunk.len
 	}
+	if total_len == 0 {
+		return []ChatTurn{}
+	}
 	mut out := []ChatTurn{cap: total_len}
+	if has_anchor {
+		out << ChatTurn{
+			id:         anchor.anchor_message_id
+			session_id: session_id
+			role:       'user'
+			content:    anchor.summary_text
+			created_at: anchor.created_at
+		}
+	}
 	for i := chunks.len - 1; i >= 0; i-- {
 		for turn in chunks[i] {
 			out << turn
@@ -3874,7 +3965,11 @@ pub fn (mut s Store) messages_for_session_paginated(session_id string, total_lim
 }
 
 fn (mut store Store) messages_page_for_session(session_id string, limit int, before_id int) ![]ChatTurn {
-	if limit < 1 || limit > max_session_history_page_size || before_id < 0 {
+	return store.messages_page_for_session_filtered(session_id, limit, before_id, 0)
+}
+
+fn (mut store Store) messages_page_for_session_filtered(session_id string, limit int, before_id int, after_id int) ![]ChatTurn {
+	if limit < 1 || limit > max_session_history_page_size || before_id < 0 || after_id < 0 {
 		return error('chat history page bounds are invalid')
 	}
 	store.mu.lock()
@@ -3884,8 +3979,12 @@ fn (mut store Store) messages_page_for_session(session_id string, limit int, bef
 	query := 'SELECT id, session_id, role, content, created_at FROM (SELECT id, session_id, role, content, created_at FROM messages WHERE session_id = ?'
 	mut params := [session_id]
 	mut cursor_filter := ''
+	if after_id > 0 {
+		cursor_filter += ' AND id > ?'
+		params << after_id.str()
+	}
 	if before_id > 0 {
-		cursor_filter = ' AND id < ?'
+		cursor_filter += ' AND id < ?'
 		params << before_id.str()
 	}
 	params << limit.str()
@@ -3902,6 +4001,183 @@ fn (mut store Store) messages_page_for_session(session_id string, limit int, bef
 		}
 	}
 	return messages
+}
+
+fn (mut store Store) compact_session(session_id string, keep_recent int, operation_id string) !SessionCompactionResponse {
+	if !validate_operation_id(operation_id) {
+		return error('invalid session operation identifier')
+	}
+	if keep_recent < 0 || keep_recent > 64 {
+		return error('keep_recent must be between 1 and 64')
+	}
+	max_source := configured_max_compaction_source_messages()
+	// Check active operations and load effective messages under lock
+	store.mu.lock()
+	exists := store.db.exec_param('SELECT id FROM sessions WHERE id = ?', session_id) or {
+		store.mu.unlock()
+		return err
+	}
+	if exists.len != 1 {
+		store.mu.unlock()
+		return error('session not found')
+	}
+	active_ops := store.db.exec_param("SELECT COUNT(*) FROM session_operations WHERE session_id = ? AND status IN ('running', 'cancelling', 'queued')",
+		session_id) or {
+		store.mu.unlock()
+		return err
+	}
+	if active_ops.len == 1 && active_ops[0].val(0).int() > 0 {
+		store.mu.unlock()
+		return error('cannot compact session while an operation is active')
+	}
+	has_anchor, _ := store.latest_session_compaction_unlocked(session_id) or {
+		store.mu.unlock()
+		return err
+	}
+	store.mu.unlock()
+
+	effective := store.messages_for_session_paginated(session_id, max_source)!
+	mut chat_msgs := []ChatMessage{cap: effective.len}
+	for t in effective {
+		chat_msgs << ChatMessage{
+			role:    t.role
+			content: t.content
+		}
+	}
+	bytes_before := agent_context_bytes(chat_msgs)
+	min_cut := if has_anchor { 2 } else { 1 }
+	effective_keep := if keep_recent > 0 {
+		keep_recent
+	} else if effective.len <= 6 {
+		2
+	} else {
+		4
+	}
+	if effective.len <= effective_keep || effective.len <= min_cut {
+		return SessionCompactionResponse{
+			compacted:           false
+			bytes_before:        bytes_before
+			bytes_after:         bytes_before
+			summarized_messages: 0
+			kept_messages:       effective.len
+			summary:             ''
+		}
+	}
+	target_cut := effective.len - effective_keep
+	mut cut := 0
+	for i := target_cut; i >= min_cut; i-- {
+		if effective[i].role == 'user' {
+			cut = i
+			break
+		}
+	}
+	if cut < min_cut {
+		for i := target_cut + 1; i < effective.len; i++ {
+			if effective[i].role == 'user' {
+				cut = i
+				break
+			}
+		}
+	}
+	if cut < min_cut && target_cut >= min_cut && target_cut < effective.len {
+		cut = target_cut
+	}
+	if cut < min_cut || cut >= effective.len {
+		return SessionCompactionResponse{
+			compacted:           false
+			bytes_before:        bytes_before
+			bytes_after:         bytes_before
+			summarized_messages: 0
+			kept_messages:       effective.len
+			summary:             ''
+		}
+	}
+	older_turns := effective[..cut]
+	kept_turns := effective[cut..]
+	older_msgs := chat_msgs[..cut]
+	kept_msgs := chat_msgs[cut..]
+	mode := if session_compaction_summarizer_mode() == 'native' { 'native' } else { 'extractive' }
+	summary := if mode == 'native' {
+		build_native_compaction_summary(older_msgs, bytes_before, 'manual')
+	} else {
+		build_extractive_compaction_summary_with_mode(older_msgs, bytes_before, 'manual',
+			mode, ProviderUsage{})
+	}
+	mut compacted_msgs := []ChatMessage{cap: 1 + kept_msgs.len}
+	compacted_msgs << ChatMessage{
+		role:    'user'
+		content: summary
+	}
+	for m in kept_msgs {
+		compacted_msgs << m
+	}
+	bytes_after := agent_context_bytes(compacted_msgs)
+	anchor_msg_id := older_turns[older_turns.len - 1].id
+	if anchor_msg_id < 1 {
+		return error('unable to determine compaction anchor message id')
+	}
+
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	// Re-check active operations right before committing
+	recheck_ops := store.db.exec_param("SELECT COUNT(*) FROM session_operations WHERE session_id = ? AND status IN ('running', 'cancelling', 'queued')",
+		session_id)!
+	if recheck_ops.len == 1 && recheck_ops[0].val(0).int() > 0 {
+		return error('cannot compact session while an operation is active')
+	}
+	store.db.begin() or { return error('unable to begin session compaction') }
+	_ = store.db.exec_param_many('INSERT INTO session_compactions (session_id, operation_id, anchor_message_id, summary_text, bytes_before, bytes_after, summarized_messages, kept_messages, reason, summarizer_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		[
+			session_id,
+			operation_id,
+			anchor_msg_id.str(),
+			summary,
+			bytes_before.str(),
+			bytes_after.str(),
+			older_turns.len.str(),
+			kept_turns.len.str(),
+			'manual',
+			mode,
+		]) or {
+		store.db.rollback() or {}
+		return error('unable to persist session compaction anchor')
+	}
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)',
+		[
+			'session.compaction',
+			session_id,
+			json2.encode[EventData](EventData{
+				operation_id:                   operation_id
+				compaction_bytes_before:        bytes_before
+				compaction_bytes_after:         bytes_after
+				compaction_token_bound_before:  estimate_token_bound_from_bytes(bytes_before)
+				compaction_token_bound_after:   estimate_token_bound_from_bytes(bytes_after)
+				compaction_summarized_messages: older_turns.len
+				compaction_kept_messages:       kept_turns.len
+				compaction_reason:              'manual'
+				compaction_untrusted:           true
+				compaction_summary_preview:     compaction_summary_preview(summary)
+				compaction_summarizer_mode:     mode
+			}),
+		]) or {
+		store.db.rollback() or {}
+		return error('unable to record session compaction event')
+	}
+	store.db.commit() or {
+		store.db.rollback() or {}
+		return error('unable to commit session compaction')
+	}
+	store.notify_events_published()
+	return SessionCompactionResponse{
+		compacted:           true
+		bytes_before:        bytes_before
+		bytes_after:         bytes_after
+		summarized_messages: older_turns.len
+		kept_messages:       kept_turns.len
+		summary:             summary
+	}
 }
 
 fn (mut store Store) append_exchange(session_id string, operation_id string, user_content string,

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useBackend } from '../../data/backend';
 import {
   useFocusBackendDown,
@@ -29,7 +29,15 @@ import {
   type TeamworkRunSnapshot,
 } from '../../data/teamwork';
 import { useTerminalSessions } from '../../data/terminal';
-import { OPEN_TERMINAL_DOCK_EVENT, SELECT_FOCUS_THREAD_INDEX_EVENT, TOGGLE_FOCUS_RAIL_EVENT } from '../../shell/events';
+import {
+  consumePendingFocusParityAction,
+  FOCUS_PARITY_ACTION_EVENT,
+  OPEN_TERMINAL_DOCK_EVENT,
+  SELECT_FOCUS_THREAD_INDEX_EVENT,
+  TOGGLE_FOCUS_RAIL_EVENT,
+  type FocusParityActionDetail,
+} from '../../shell/events';
+import { openCommandPalette } from '../../shell/CommandPalette';
 import type { FocusPermissionMode, FocusProjectRepo, FocusProviderStatus, FocusThread } from '../../types/focus';
 import {
   AgentPortrait,
@@ -49,7 +57,9 @@ import { Conversation } from './Conversation';
 import { MODE_OPTIONS, relativeTime, STATUS_LABEL, threadTitle } from './labels';
 import { NewSession, type StartProject } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
-import { SessionChanges } from './SessionChanges';
+import { SessionChanges, type DeterministicReviewTrigger } from './SessionChanges';
+import { SessionInsightsModals } from './SessionInsightsModals';
+import type { FocusModalId } from './slashCommands';
 import { SubagentsPanel } from './SubagentsPanel';
 import {
   ATTENTION_FILTERS,
@@ -100,6 +110,7 @@ function ThreadList({
   onSelect,
   onNew,
   onToggleRail,
+  onRenameThread,
 }: {
   threads: readonly FocusThread[];
   loaded: boolean;
@@ -109,10 +120,13 @@ function ThreadList({
   onSelect: (id: string) => void;
   onNew: () => void;
   onToggleRail: () => void;
+  onRenameThread?: (id: string, title: string) => Promise<void>;
 }) {
   const receipts = useOptionalReceipts();
   const [filter, setFilter] = useState<FocusRailFilter>('all');
   const [search, setSearch] = useState('');
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [settledIds, setSettledIds] = useState<string[]>(() => readSettledThreadIds());
   const [snoozedMap, setSnoozedMap] = useState<Record<string, number>>(() => readSnoozedThreads());
   const lastUndoRef = useRef<{ settled: string[]; snoozed: Record<string, number> } | null>(null);
@@ -354,40 +368,80 @@ function ThreadList({
               const archived = isArchived(thread.id);
               return (
                 <li key={thread.id} className={styles.threadRowWrap}>
-                  <button
-                    type="button"
-                    className={styles.thread}
-                    data-status={thread.status}
-                    data-attention={attention.state}
-                    aria-current={thread.id === activeId ? 'page' : undefined}
-                    onClick={() => onSelect(thread.id)}
-                    title={attention.state !== 'idle' ? `${attention.label}: ${attention.reason}` : undefined}
-                  >
-                    <AgentPortrait
-                      seed={`${thread.title} ${thread.provider} ${thread.id}`}
-                      size={24}
-                      status={threadPortraitStatus(thread.status, attention.state)}
-                    />
-                    <span className={styles.threadBody}>
-                      <span className={styles.threadTitle}>{threadTitle(thread)}</span>
-                      <span className={styles.threadSubRow}>
-                        {worktreeLabel ? <span className={styles.worktreeChip}>{worktreeLabel}</span> : null}
-                        {attention.state !== 'idle' ? (
-                          <span
-                            className={styles.threadAttentionBadge}
-                            data-state={attention.state}
-                            data-tone={attention.tone}
-                          >
-                            {attention.label}
+                  {renamingThreadId === thread.id ? (
+                    <div className={styles.thread}>
+                      <input
+                        className={styles.titleInput}
+                        aria-label={`Rename session ${threadTitle(thread)}`}
+                        value={renameDraft}
+                        ref={(el) => el?.focus()}
+                        onChange={(event) => setRenameDraft(event.target.value)}
+                        onBlur={() => {
+                          const nextTitle = renameDraft.trim();
+                          setRenamingThreadId(null);
+                          if (nextTitle && nextTitle !== thread.title) {
+                            void onRenameThread?.(thread.id, nextTitle);
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') event.currentTarget.blur();
+                          if (event.key === 'Escape') {
+                            setRenamingThreadId(null);
+                            setRenameDraft('');
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.thread}
+                      data-status={thread.status}
+                      data-attention={attention.state}
+                      aria-current={thread.id === activeId ? 'page' : undefined}
+                      onClick={() => onSelect(thread.id)}
+                      title={attention.state !== 'idle' ? `${attention.label}: ${attention.reason}` : undefined}
+                    >
+                      <AgentPortrait
+                        seed={`${thread.title} ${thread.provider} ${thread.id}`}
+                        size={24}
+                        status={threadPortraitStatus(thread.status, attention.state)}
+                      />
+                      <span className={styles.threadBody}>
+                        <span className={styles.threadTitle}>{threadTitle(thread)}</span>
+                        <span className={styles.threadSubRow}>
+                          {worktreeLabel ? <span className={styles.worktreeChip}>{worktreeLabel}</span> : null}
+                          {attention.state !== 'idle' ? (
+                            <span
+                              className={styles.threadAttentionBadge}
+                              data-state={attention.state}
+                              data-tone={attention.tone}
+                            >
+                              {attention.label}
+                            </span>
+                          ) : null}
+                          <span className={styles.threadMeta}>
+                            {thread.status === 'idle' ? relativeTime(thread.updatedAt) : STATUS_LABEL[thread.status]}
                           </span>
-                        ) : null}
-                        <span className={styles.threadMeta}>
-                          {thread.status === 'idle' ? relativeTime(thread.updatedAt) : STATUS_LABEL[thread.status]}
                         </span>
                       </span>
-                    </span>
-                  </button>
+                    </button>
+                  )}
                   <div className={styles.threadRowQuickActions}>
+                    {onRenameThread && renamingThreadId !== thread.id ? (
+                      <button
+                        type="button"
+                        className={styles.threadQuickActionBtn}
+                        aria-label={`Rename ${threadTitle(thread)}`}
+                        title="Rename session"
+                        onClick={() => {
+                          setRenamingThreadId(thread.id);
+                          setRenameDraft(thread.title);
+                        }}
+                      >
+                        Rename
+                      </button>
+                    ) : null}
                     {archived ? (
                       <button
                         type="button"
@@ -464,11 +518,14 @@ function Header({
   ptyMode,
   previewOpen,
   teamworkActive,
+  renameRequestId = 0,
   onToggleInspector,
   onTogglePty,
   onTogglePreview,
   onOpenTeamwork,
   onOpenTerminal,
+  onOpenModal,
+  onCompact,
   onError,
   onDeleted,
 }: {
@@ -484,15 +541,19 @@ function Header({
   ptyMode: boolean;
   previewOpen: boolean;
   teamworkActive: boolean;
+  renameRequestId?: number;
   onToggleInspector: () => void;
   onTogglePty: () => void;
   onTogglePreview: () => void;
   onOpenTeamwork: () => void;
   onOpenTerminal: () => void;
+  onOpenModal: (modal: FocusModalId) => void;
+  onCompact: () => void;
   onError: (message: string) => void;
   onDeleted: () => void;
 }) {
   const bridge = useFocusBridge();
+  const focusStore = useOptionalFocusStore();
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(thread.title);
   const [handoffNotice, setHandoffNotice] = useState<string | null>(null);
@@ -505,18 +566,35 @@ function Header({
     setHandoffNotice(null);
   }, [thread.id, thread.title]);
 
+  useEffect(() => {
+    if (renameRequestId > 0) {
+      setTitle(thread.title);
+      setRenaming(true);
+    }
+  }, [renameRequestId, thread.title]);
+
   const patch = async (change: {
     title?: string;
     provider?: string | null;
     model?: string | null;
     permissionMode?: FocusPermissionMode;
   }) => {
-    const result = await bridge?.updateThread(thread.id, change);
+    const result =
+      change.title !== undefined &&
+      change.provider === undefined &&
+      change.model === undefined &&
+      change.permissionMode === undefined &&
+      typeof bridge?.renameThread === 'function'
+        ? await bridge.renameThread(thread.id, change.title)
+        : await bridge?.updateThread(thread.id, change);
     if (result && !result.ok) {
       onError(result.error);
-    } else if (result?.ok && change.provider) {
-      const nextLabel = providers.find((p) => p.id === change.provider)?.label ?? change.provider;
-      setHandoffNotice(`Switched to ${nextLabel}`);
+    } else if (result?.ok) {
+      focusStore?.apply({ kind: 'thread', thread: result.value });
+      if (change.provider) {
+        const nextLabel = providers.find((p) => p.id === change.provider)?.label ?? change.provider;
+        setHandoffNotice(`Switched to ${nextLabel}`);
+      }
     }
   };
 
@@ -714,6 +792,44 @@ function Header({
           <PixelIcon name="branch" size={12} />
           Changes
         </Button>
+        <Button variant="ghost" size="sm" onClick={() => onOpenModal('export')} title="Export session (Ctrl+E)">
+          Export
+        </Button>
+        <label className={styles.inlineSelect}>
+          <span className={styles.srOnly}>Session tools</span>
+          <select
+            aria-label="Session tools"
+            value=""
+            onChange={(event) => {
+              const choice = event.target.value;
+              if (!choice) return;
+              if (choice === 'compact') {
+                onCompact();
+              } else {
+                onOpenModal(choice as FocusModalId);
+              }
+            }}
+          >
+            <option value="">Tools…</option>
+            <option value="status">Status &amp; Handoffs (/status)</option>
+            <option value="usage">Usage &amp; Limits (/usage)</option>
+            <option value="map">Repository Map (/map)</option>
+            <option value="runs">Durable Runs (/runs)</option>
+            <option value="checkpoints">Shadow Checkpoints (/checkpoints)</option>
+            <option value="skills">Session Skills (/skills)</option>
+            <option value="mcp">Session MCP Trust (/mcp)</option>
+            <option value="compact">Compact Context (/compact)</option>
+            <option value="help">Shortcuts &amp; Slash Help (?)</option>
+          </select>
+        </label>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => onOpenModal('help')}
+          title="Focus shortcuts and slash commands (?)"
+        >
+          ?
+        </Button>
         <Link className={styles.worldToggleLink} to="/world" title="Switch to Cozy Pixel World (Alt+W)">
           World
         </Link>
@@ -756,6 +872,8 @@ function Inspector({
   onStartNewTeamwork,
   onResumeInterview,
   onIntegrated,
+  delegateTaskPrefill,
+  reviewTrigger,
 }: {
   thread: FocusThread;
   projectId?: string | null;
@@ -774,6 +892,8 @@ function Inspector({
   onStartNewTeamwork: () => void;
   onResumeInterview: () => void;
   onIntegrated: (response: TeamworkIntegrateResponse) => void;
+  delegateTaskPrefill?: string | null;
+  reviewTrigger?: DeterministicReviewTrigger | null;
 }) {
   const queryClient = useQueryClient();
   const timeline = useFocusTimeline(thread.id);
@@ -891,6 +1011,7 @@ function Inspector({
             onSelectRepo={onSelectRepo}
             onDiffLayoutChange={onDiffLayoutChange}
             onSendAnnotationsPrompt={onSendAnnotationsPrompt}
+            reviewTrigger={reviewTrigger}
           />
         ) : tab === 'teamwork' ? (
           <TeamworkPanel
@@ -905,7 +1026,12 @@ function Inspector({
             onIntegrated={onIntegrated}
           />
         ) : (
-          <SubagentsPanel key={thread.id} threadId={thread.id} onIntegrated={() => onTabChange('changes')} />
+          <SubagentsPanel
+            key={thread.id}
+            threadId={thread.id}
+            initialDelegateTask={delegateTaskPrefill}
+            onIntegrated={() => onTabChange('changes')}
+          />
         )}
       </div>
     </aside>
@@ -920,6 +1046,7 @@ function Inspector({
  */
 export default function FocusView() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { backend, client } = useBackend();
   const { threads, loaded } = useFocusThreads();
@@ -987,6 +1114,10 @@ export default function FocusView() {
   const [selectedRepoByThread, setSelectedRepoByThread] = useState<Record<string, string>>({});
   const [previewOpen, setPreviewOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [activeModal, setActiveModal] = useState<{ modal: FocusModalId; initialArg?: string } | null>(null);
+  const [delegateTaskPrefill, setDelegateTaskPrefill] = useState<string | null>(null);
+  const [reviewTrigger, setReviewTrigger] = useState<DeterministicReviewTrigger | null>(null);
+  const [renameRequestId, setRenameRequestId] = useState(0);
 
   const peopleQuery = useQuery({
     queryKey: ['focus', 'people', workspaceScope],
@@ -1010,6 +1141,7 @@ export default function FocusView() {
 
   const requested = params.get('thread');
   const active = threads.find((thread) => thread.id === requested) ?? null;
+  const activeTimeline = useFocusTimeline(active?.id ?? null);
   const ptyMode = active ? Boolean(ptyByThread[active.id]) : false;
 
   const togglePtyMode = useCallback(() => {
@@ -1116,6 +1248,147 @@ export default function FocusView() {
     errorTimer.current = setTimeout(() => setError(null), 12_000);
   }, []);
   useEffect(() => () => void (errorTimer.current && clearTimeout(errorTimer.current)), []);
+
+  const openModal = useCallback((modal: FocusModalId, initialArg?: string) => {
+    setActiveModal({ modal, ...(initialArg !== undefined ? { initialArg } : {}) });
+  }, []);
+
+  const handleRenameThread = useCallback(
+    async (threadId: string, nextTitle: string) => {
+      const res =
+        typeof bridge?.renameThread === 'function'
+          ? await bridge.renameThread(threadId, nextTitle)
+          : await bridge?.updateThread(threadId, { title: nextTitle });
+      if (res && !res.ok) {
+        showError(res.error);
+        return;
+      }
+      if (res?.ok) {
+        focusStore?.apply({ kind: 'thread', thread: res.value });
+      }
+    },
+    [bridge, focusStore, showError],
+  );
+
+  const handleCompactActive = useCallback(async () => {
+    if (!active || !bridge?.compactThread) {
+      showError('Session compaction is unavailable on this bridge.');
+      return;
+    }
+    const res = await bridge.compactThread(active.id);
+    if (!res.ok) {
+      showError(res.error);
+      return;
+    }
+    focusStore?.refreshThread(active.id);
+  }, [active, bridge, focusStore, showError]);
+
+  const handleParityAction = useCallback(
+    (detail: FocusParityActionDetail) => {
+      switch (detail.action) {
+        case 'export':
+          if (active) openModal('export', detail.arg);
+          return;
+        case 'compact':
+          void handleCompactActive();
+          return;
+        case 'status':
+          if (active) openModal('status', detail.arg);
+          return;
+        case 'usage':
+          openModal('usage', detail.arg);
+          return;
+        case 'map':
+          if (active) openModal('map', detail.arg);
+          return;
+        case 'runs':
+          if (active) openModal('runs', detail.arg);
+          return;
+        case 'checkpoints':
+          if (active) openModal('checkpoints', detail.arg);
+          return;
+        case 'review':
+          if (active) {
+            setInspectorTab('changes');
+            setInspectorOpen(true);
+            setReviewTrigger({ id: Date.now(), scope: 'uncommitted' });
+          }
+          return;
+        case 'skills':
+          if (active) openModal('skills', detail.arg);
+          return;
+        case 'mcp':
+          if (active) openModal('mcp', detail.arg);
+          return;
+        case 'help':
+          openModal('help', detail.arg);
+          return;
+        case 'rename':
+          if (active) setRenameRequestId((n) => n + 1);
+          return;
+        case 'delegate':
+          if (active) {
+            setDelegateTaskPrefill(detail.arg ?? null);
+            setInspectorTab('subagents');
+            setInspectorOpen(true);
+          }
+          return;
+      }
+    },
+    [active, handleCompactActive, openModal],
+  );
+
+  useEffect(() => {
+    const pending = consumePendingFocusParityAction();
+    if (pending) handleParityAction(pending);
+    const onParity = (event: Event) => {
+      consumePendingFocusParityAction();
+      const detail = (event as CustomEvent<FocusParityActionDetail | undefined>).detail;
+      if (detail) handleParityAction(detail);
+    };
+    window.addEventListener(FOCUS_PARITY_ACTION_EVENT, onParity);
+    return () => window.removeEventListener(FOCUS_PARITY_ACTION_EVENT, onParity);
+  }, [handleParityAction]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'e') {
+        event.preventDefault();
+        openModal('export');
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'r') {
+        event.preventDefault();
+        const approvalEl = document.querySelector('[aria-label="Approval needed"], [aria-label*="asks a question"]');
+        if (approvalEl) {
+          approvalEl.scrollIntoView?.({ block: 'nearest' });
+        } else {
+          setInspectorTab('changes');
+          setInspectorOpen(true);
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        const target = event.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+          return;
+        }
+        if (
+          active.status === 'running' ||
+          active.status === 'awaiting-approval' ||
+          active.status === 'awaiting-input'
+        ) {
+          event.preventDefault();
+          void bridge?.interrupt(active.id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [active, bridge, openModal]);
 
   const openTeamworkLauncher = useCallback((defaults?: TeamworkModalDefaults | null, forceGoal = false) => {
     setTeamworkDefaults(defaults ?? null);
@@ -1317,6 +1590,7 @@ export default function FocusView() {
         onSelect={select}
         onNew={() => select(null)}
         onToggleRail={() => setRailCollapsed((c) => !c)}
+        onRenameThread={handleRenameThread}
       />
       <div className={styles.stage}>
         {backendDown ? (
@@ -1350,6 +1624,7 @@ export default function FocusView() {
               ptyMode={ptyMode}
               previewOpen={previewOpen}
               teamworkActive={teamworkActive}
+              renameRequestId={renameRequestId}
               onToggleInspector={() => {
                 if (inspectorOpen && inspectorTab === 'changes') {
                   setInspectorOpen(false);
@@ -1373,6 +1648,8 @@ export default function FocusView() {
                 }
               }}
               onOpenTerminal={() => void openTerminal(active)}
+              onOpenModal={(modal) => openModal(modal)}
+              onCompact={() => void handleCompactActive()}
               onError={showError}
               onDeleted={() => select(null)}
             />
@@ -1400,10 +1677,29 @@ export default function FocusView() {
                 onError={showError}
                 onTeamworkCommand={(cmd) => void handleTeamworkCommand(cmd)}
                 onSelectThread={select}
-                onOpenSubagents={() => {
+                onOpenSubagents={(task) => {
+                  if (task) setDelegateTaskPrefill(task);
                   setInspectorTab('subagents');
                   setInspectorOpen(true);
                 }}
+                onNavigate={(path, search) => {
+                  const sp = new URLSearchParams(search);
+                  const qs = sp.toString();
+                  navigate(`${path}${qs ? `?${qs}` : ''}`);
+                }}
+                onOpenModal={openModal}
+                onNewSession={() => select(null)}
+                onShowSessions={() => setRailCollapsed(false)}
+                onOpenChanges={() => {
+                  setInspectorTab('changes');
+                  setInspectorOpen(true);
+                }}
+                onRunReview={(scope, target) => {
+                  setInspectorTab('changes');
+                  setInspectorOpen(true);
+                  setReviewTrigger({ id: Date.now(), scope, target });
+                }}
+                onRequestRename={() => setRenameRequestId((n) => n + 1)}
                 findOpenRequestId={findOpenRequestId}
               />
             </div>
@@ -1518,6 +1814,8 @@ export default function FocusView() {
               );
             }
           }}
+          delegateTaskPrefill={delegateTaskPrefill}
+          reviewTrigger={reviewTrigger}
         />
       ) : null}
       {active && previewOpen ? (
@@ -1545,6 +1843,15 @@ export default function FocusView() {
           setInspectorTab('teamwork');
           setInspectorOpen(true);
         }}
+      />
+      <SessionInsightsModals
+        activeModal={activeModal?.modal ?? null}
+        initialArg={activeModal?.initialArg}
+        thread={active}
+        events={activeTimeline.events}
+        onClose={() => setActiveModal(null)}
+        onSelectThread={select}
+        onOpenCommandPalette={openCommandPalette}
       />
     </div>
   );

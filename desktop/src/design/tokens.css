@@ -302,7 +302,7 @@
   --action-danger-bg-hover: #9f1239;
   --action-danger-fg: #ffffff;
 
-  --status-ok-fg: #047857;
+  --status-ok-fg: #065f46;
   --status-ok-bg: rgba(4, 120, 87, 0.1);
   --status-warn-fg: #9a4306;
   --status-warn-bg: rgba(180, 83, 9, 0.1);
@@ -558,7 +558,7 @@
   --action-danger-bg-hover: #9f1239;
   --action-danger-fg: #ffffff;
 
-  --status-ok-fg: #047857;
+  --status-ok-fg: #065f46;
   --status-ok-bg: rgba(4, 120, 87, 0.1);
   --status-warn-fg: #9a4306;
   --status-warn-bg: rgba(180, 83, 9, 0.1);
@@ -746,7 +746,7 @@
   --action-danger-bg-hover: #991b1b;
   --action-danger-fg: #ffffff;
 
-  --status-ok-fg: #047857;
+  --status-ok-fg: #065f46;
   --status-ok-bg: rgba(4, 120, 87, 0.1);
   --status-warn-fg: #9a5a07;
   --status-warn-bg: rgba(154, 90, 7, 0.11);

@@ -7,7 +7,36 @@ import type {
   RefineryQueueResponse,
   TeamworkRunSnapshot,
 } from '../../data/teamwork';
-import type { AttentionItem, AttentionKind } from '../../lib/api/contracts';
+import type {
+  AttentionItem,
+  AttentionKind,
+  BotGatewayDeleteResponse,
+  BotGatewayInput,
+  BotGatewayListResponse,
+  BotGatewayResponse,
+  EvalExportInput,
+  EvalGradeInput,
+  EvalGradeReport,
+  EvalInspectInput,
+  EvalOtlpExportResponse,
+  EvalScoreInput,
+  EvalScoreReport,
+  EvalTraceSummary,
+  GoalAdmission,
+  GoalAdmittedSummary,
+  GoalNonGitAcceptanceRequest,
+  GoalPreflightReport,
+  GoalTaskAcceptanceRequest,
+  GoalTaskDispatchResponse,
+  GoalTaskReceiptProjection,
+  GoalTaskStartRequest,
+  GoalTasksProjection,
+  WorkTask,
+  WorkTaskClaimInput,
+  WorkTaskCreateInput,
+  WorkTaskGraph,
+  WorkspaceWorktreesAdminResponse,
+} from '../../lib/api/contracts';
 import type { FocusGitWorktree, FocusThread } from '../../types/focus';
 
 export type ApprovalKind = AttentionKind | 'command' | string;
@@ -408,4 +437,219 @@ export async function decideMissionApproval(
       );
       return;
   }
+}
+
+// --- M3 Mission Control Parity Helpers (Goals, Task Ledger, Bot Gateways, Worktrees Admin, ATIF Evals) ---
+
+export function listGoals(fetcher: typeof fetch = fetch): Promise<GoalAdmittedSummary[]> {
+  return veaselJson<GoalAdmittedSummary[]>('/v1/goals', {}, fetcher);
+}
+
+export function admitGoal(goal: GoalAdmission, fetcher: typeof fetch = fetch): Promise<GoalAdmission> {
+  return veaselJson<GoalAdmission>('/v1/goals', { method: 'POST', body: JSON.stringify(goal) }, fetcher);
+}
+
+export function getGoalPreflight(id: string, fetcher: typeof fetch = fetch): Promise<GoalPreflightReport> {
+  return veaselJson<GoalPreflightReport>(`/v1/goals/${encodeURIComponent(id)}/preflight`, {}, fetcher);
+}
+
+export function getGoalTasks(id: string, fetcher: typeof fetch = fetch): Promise<GoalTasksProjection> {
+  return veaselJson<GoalTasksProjection>(`/v1/goals/${encodeURIComponent(id)}/tasks`, {}, fetcher);
+}
+
+export function startGoalTask(
+  goalId: string,
+  taskId: string,
+  input: GoalTaskStartRequest,
+  fetcher: typeof fetch = fetch,
+): Promise<GoalTaskDispatchResponse> {
+  return veaselJson<GoalTaskDispatchResponse>(
+    `/v1/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(taskId)}/start`,
+    { method: 'POST', body: JSON.stringify(input) },
+    fetcher,
+  );
+}
+
+export function acceptGoalTask(
+  goalId: string,
+  taskId: string,
+  input: GoalTaskAcceptanceRequest,
+  fetcher: typeof fetch = fetch,
+): Promise<Record<string, unknown>> {
+  return veaselJson<Record<string, unknown>>(
+    `/v1/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(taskId)}/accept`,
+    { method: 'POST', body: JSON.stringify(input) },
+    fetcher,
+  );
+}
+
+export function acceptGoalTaskArtifact(
+  goalId: string,
+  taskId: string,
+  input: GoalNonGitAcceptanceRequest,
+  fetcher: typeof fetch = fetch,
+): Promise<Record<string, unknown>> {
+  return veaselJson<Record<string, unknown>>(
+    `/v1/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(taskId)}/accept-artifact`,
+    { method: 'POST', body: JSON.stringify(input) },
+    fetcher,
+  );
+}
+
+export function getGoalTaskReceipts(
+  goalId: string,
+  taskId: string,
+  attempt: number,
+  fetcher: typeof fetch = fetch,
+): Promise<GoalTaskReceiptProjection> {
+  return veaselJson<GoalTaskReceiptProjection>(
+    `/v1/goals/${encodeURIComponent(goalId)}/tasks/${encodeURIComponent(taskId)}/attempts/${attempt}/receipts`,
+    {},
+    fetcher,
+  );
+}
+
+export function listWorkTasks(
+  params: { status?: string; goal_id?: string; team_id?: string } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<WorkTask[]> {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.goal_id) query.set('goal_id', params.goal_id);
+  if (params.team_id) query.set('team_id', params.team_id);
+  const qs = query.toString();
+  return veaselJson<WorkTask[]>(`/v1/tasks${qs ? `?${qs}` : ''}`, {}, fetcher);
+}
+
+export function listReadyWorkTasks(
+  params: { goal_id?: string; team_id?: string } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<WorkTask[]> {
+  const query = new URLSearchParams();
+  if (params.goal_id) query.set('goal_id', params.goal_id);
+  if (params.team_id) query.set('team_id', params.team_id);
+  const qs = query.toString();
+  return veaselJson<WorkTask[]>(`/v1/tasks/ready${qs ? `?${qs}` : ''}`, {}, fetcher);
+}
+
+export function getWorkTaskGraph(
+  params: { goal_id?: string; team_id?: string } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<WorkTaskGraph> {
+  const query = new URLSearchParams();
+  if (params.goal_id) query.set('goal_id', params.goal_id);
+  if (params.team_id) query.set('team_id', params.team_id);
+  const qs = query.toString();
+  return veaselJson<WorkTaskGraph>(`/v1/tasks/graph${qs ? `?${qs}` : ''}`, {}, fetcher);
+}
+
+export function createWorkTask(input: WorkTaskCreateInput, fetcher: typeof fetch = fetch): Promise<WorkTask> {
+  return veaselJson<WorkTask>('/v1/tasks', { method: 'POST', body: JSON.stringify(input) }, fetcher);
+}
+
+export function addWorkTaskEdge(
+  taskId: string,
+  dependsOnTaskId: string,
+  fetcher: typeof fetch = fetch,
+): Promise<WorkTask> {
+  return veaselJson<WorkTask>(
+    `/v1/tasks/${encodeURIComponent(taskId)}/edges`,
+    { method: 'POST', body: JSON.stringify({ depends_on_task_id: dependsOnTaskId }) },
+    fetcher,
+  );
+}
+
+export function claimWorkTask(
+  taskId: string,
+  input: WorkTaskClaimInput,
+  fetcher: typeof fetch = fetch,
+): Promise<WorkTask> {
+  return veaselJson<WorkTask>(
+    `/v1/tasks/${encodeURIComponent(taskId)}/claim`,
+    { method: 'POST', body: JSON.stringify(input) },
+    fetcher,
+  );
+}
+
+export function heartbeatWorkTask(
+  taskId: string,
+  input: { worker_id?: string; lease_seconds?: number } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<WorkTask> {
+  return veaselJson<WorkTask>(
+    `/v1/tasks/${encodeURIComponent(taskId)}/heartbeat`,
+    { method: 'POST', body: JSON.stringify(input) },
+    fetcher,
+  );
+}
+
+export function blockWorkTask(taskId: string, reason?: string, fetcher: typeof fetch = fetch): Promise<WorkTask> {
+  return veaselJson<WorkTask>(
+    `/v1/tasks/${encodeURIComponent(taskId)}/block`,
+    { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
+    fetcher,
+  );
+}
+
+export function completeWorkTask(taskId: string, workerId?: string, fetcher: typeof fetch = fetch): Promise<WorkTask> {
+  return veaselJson<WorkTask>(
+    `/v1/tasks/${encodeURIComponent(taskId)}/done`,
+    { method: 'POST', body: JSON.stringify(workerId ? { worker_id: workerId } : {}) },
+    fetcher,
+  );
+}
+
+export function listBotGateways(fetcher: typeof fetch = fetch): Promise<BotGatewayListResponse> {
+  return veaselJson<BotGatewayListResponse>('/api/v1/bots/gateways', {}, fetcher);
+}
+
+export function createBotGateway(input: BotGatewayInput, fetcher: typeof fetch = fetch): Promise<BotGatewayResponse> {
+  return veaselJson<BotGatewayResponse>(
+    '/api/v1/bots/gateways',
+    { method: 'POST', body: JSON.stringify(input) },
+    fetcher,
+  );
+}
+
+export function getBotGateway(id: string, fetcher: typeof fetch = fetch): Promise<BotGatewayResponse> {
+  return veaselJson<BotGatewayResponse>(`/api/v1/bots/gateways/${encodeURIComponent(id)}`, {}, fetcher);
+}
+
+export function deleteBotGateway(id: string, fetcher: typeof fetch = fetch): Promise<BotGatewayDeleteResponse> {
+  return veaselJson<BotGatewayDeleteResponse>(
+    `/api/v1/bots/gateways/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    fetcher,
+  );
+}
+
+export function listAdminWorktrees(
+  params: { directory?: string; project_id?: string } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<WorkspaceWorktreesAdminResponse> {
+  const query = new URLSearchParams();
+  if (params.directory) query.set('directory', params.directory);
+  if (params.project_id) query.set('project_id', params.project_id);
+  const qs = query.toString();
+  return veaselJson<WorkspaceWorktreesAdminResponse>(`/v1/worktrees/admin${qs ? `?${qs}` : ''}`, {}, fetcher);
+}
+
+export function inspectEval(input: EvalInspectInput, fetcher: typeof fetch = fetch): Promise<EvalTraceSummary> {
+  return veaselJson<EvalTraceSummary>('/v1/evals/inspect', { method: 'POST', body: JSON.stringify(input) }, fetcher);
+}
+
+export function gradeEval(input: EvalGradeInput, fetcher: typeof fetch = fetch): Promise<EvalGradeReport> {
+  return veaselJson<EvalGradeReport>('/v1/evals/grade', { method: 'POST', body: JSON.stringify(input) }, fetcher);
+}
+
+export function scoreEval(input: EvalScoreInput, fetcher: typeof fetch = fetch): Promise<EvalScoreReport> {
+  return veaselJson<EvalScoreReport>('/v1/evals/score', { method: 'POST', body: JSON.stringify(input) }, fetcher);
+}
+
+export function exportEval(input: EvalExportInput, fetcher: typeof fetch = fetch): Promise<EvalOtlpExportResponse> {
+  return veaselJson<EvalOtlpExportResponse>(
+    '/v1/evals/export',
+    { method: 'POST', body: JSON.stringify(input) },
+    fetcher,
+  );
 }

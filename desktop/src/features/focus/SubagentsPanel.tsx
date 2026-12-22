@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { useFocusBridge } from '../../data/focus';
+import { useFocusBridge, useFocusProviders } from '../../data/focus';
 import type { FocusSubagentRun } from '../../types/focus';
 import { Button, EmptyState, PixelIcon, StatusBadge, type Tone } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import styles from './focus.module.css';
+import parityStyles from './focusParity.module.css';
 
 function subagentTone(status: string): Tone {
   switch (status) {
@@ -28,13 +29,37 @@ function isActiveSubagent(status: string): boolean {
   return status === 'queued' || status === 'running' || status === 'cancelling';
 }
 
-export function SubagentsPanel({ threadId, onIntegrated }: { threadId: string; onIntegrated?: () => void }) {
+export function SubagentsPanel({
+  threadId,
+  initialDelegateTask,
+  onIntegrated,
+}: {
+  threadId: string;
+  initialDelegateTask?: string | null;
+  onIntegrated?: () => void;
+}) {
   const bridge = useFocusBridge();
+  const providersQuery = useFocusProviders();
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [delegateOpen, setDelegateOpen] = useState(Boolean(initialDelegateTask));
+  const [delegateTask, setDelegateTask] = useState(initialDelegateTask ?? '');
+  const [delegateRole, setDelegateRole] = useState('implementer');
+  const [delegateProvider, setDelegateProvider] = useState('');
+  const [delegateModel, setDelegateModel] = useState('');
+
+  useEffect(() => {
+    if (initialDelegateTask && initialDelegateTask.trim()) {
+      setDelegateOpen(true);
+      setDelegateTask(initialDelegateTask);
+    }
+  }, [initialDelegateTask]);
 
   const hasSubagentBridge = typeof bridge?.listSubagents === 'function';
+  const hasDelegateBridge = typeof bridge?.delegateSubagent === 'function';
+  const availableProviders = (providersQuery.data ?? []).filter((p) => p.installed && p.capabilities.sessions);
+  const selectedProviderObj = availableProviders.find((p) => p.id === delegateProvider);
 
   const subagentsQuery = useQuery<FocusSubagentRun[]>({
     queryKey: ['focus', 'subagents', threadId],
@@ -93,6 +118,35 @@ export function SubagentsPanel({ threadId, onIntegrated }: { threadId: string; o
     },
   });
 
+  const delegateMutation = useMutation({
+    mutationFn: async () => {
+      if (!bridge?.delegateSubagent) throw new Error('Subagent delegation is unavailable.');
+      const trimmedTask = delegateTask.trim();
+      if (!trimmedTask) throw new Error('Enter a task for the subagent.');
+      const res = await bridge.delegateSubagent(threadId, {
+        task: trimmedTask,
+        agent_id: delegateRole.trim() || 'implementer',
+        ...(delegateProvider && delegateModel ? { target: { provider: delegateProvider, model: delegateModel } } : {}),
+      });
+      if (!res.ok) throw new Error(res.error);
+      return res.value;
+    },
+    onSuccess: async (run) => {
+      setActionError(null);
+      setActionSuccess(`Delegated task to ${run.agent_id} (${run.id.slice(0, 8)}).`);
+      setDelegateTask('');
+      await queryClient.invalidateQueries({ queryKey: ['focus', 'subagents', threadId] });
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : String(err));
+    },
+  });
+
+  const handleDelegateSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    delegateMutation.mutate();
+  };
+
   const runs = subagentsQuery.data ?? [];
 
   if (!hasSubagentBridge) {
@@ -116,16 +170,98 @@ export function SubagentsPanel({ threadId, onIntegrated }: { threadId: string; o
     <div className={styles.subagentsPanel}>
       <div className={styles.subagentsHeader}>
         <h2 className={styles.threadGroup}>Subagents ({runs.length})</h2>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => void subagentsQuery.refetch()}
-          disabled={subagentsQuery.isFetching}
-        >
-          <PixelIcon name="refresh" size={12} />
-          Refresh
-        </Button>
+        <div className={parityStyles.itemActions}>
+          {hasDelegateBridge ? (
+            <Button
+              variant={delegateOpen ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => setDelegateOpen((open) => !open)}
+            >
+              {delegateOpen ? 'Close Delegate' : 'Delegate Subagent'}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void subagentsQuery.refetch()}
+            disabled={subagentsQuery.isFetching}
+          >
+            <PixelIcon name="refresh" size={12} />
+            Refresh
+          </Button>
+        </div>
       </div>
+
+      {hasDelegateBridge && delegateOpen ? (
+        <form className={parityStyles.delegateForm} aria-label="Delegate Subagent" onSubmit={handleDelegateSubmit}>
+          <textarea
+            className={parityStyles.delegateTextarea}
+            aria-label="Subagent task"
+            placeholder="Describe the focused task to delegate in an isolated worktree..."
+            value={delegateTask}
+            onChange={(e) => setDelegateTask(e.target.value)}
+            required
+          />
+          <div className={parityStyles.delegateRow}>
+            <select
+              aria-label="Subagent role"
+              className={parityStyles.selectInput}
+              value={delegateRole}
+              onChange={(e) => setDelegateRole(e.target.value)}
+            >
+              <option value="implementer">implementer</option>
+              <option value="explorer">explorer</option>
+              <option value="reviewer">reviewer</option>
+              <option value="architect">architect</option>
+            </select>
+            {availableProviders.length > 0 ? (
+              <select
+                aria-label="Subagent provider"
+                className={parityStyles.selectInput}
+                value={delegateProvider}
+                onChange={(e) => {
+                  setDelegateProvider(e.target.value);
+                  setDelegateModel('');
+                }}
+              >
+                <option value="">Default provider</option>
+                {availableProviders.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            {selectedProviderObj && selectedProviderObj.models.length > 0 ? (
+              <select
+                aria-label="Subagent model"
+                className={parityStyles.selectInput}
+                value={delegateModel}
+                onChange={(e) => setDelegateModel(e.target.value)}
+              >
+                <option value="">Provider default</option>
+                {selectedProviderObj.models
+                  .filter((m) => m.id !== 'default')
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+              </select>
+            ) : null}
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={!delegateTask.trim() || delegateMutation.isPending}
+              busy={delegateMutation.isPending}
+              busyLabel="Delegating..."
+            >
+              Launch Subagent
+            </Button>
+          </div>
+        </form>
+      ) : null}
 
       {actionError ? (
         <p className={styles.proposalError} role="alert">

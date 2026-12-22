@@ -436,4 +436,70 @@ describe('SessionChanges quick actions', () => {
       expect(gitDiff).toHaveBeenCalledWith('th_multi_1', 'src/Header.tsx', true, 'working', '/ws/web'),
     );
   });
+
+  it('runs deterministic diff review and supports click-to-jump-file on findings', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('[]', { status: 200 })),
+    );
+    const runDeterministicReview = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        mode: 'uncommitted',
+        workspace: '/ws/demo',
+        files_changed: ['src/math.ts', 'src/app.ts'],
+        additions: 12,
+        deletions: 4,
+        truncated: false,
+        summary: '1 warning found',
+        findings: [
+          {
+            severity: 'warn',
+            confidence: 'high',
+            path: 'src/app.ts',
+            line: 14,
+            title: 'Unchecked error path',
+            detail: 'Handle missing token case',
+          },
+        ],
+      },
+    }));
+    const gitDiff = vi.fn(async (_id: string, filePath: string) => ({
+      ok: true as const,
+      value: { path: filePath, staged: false, diff: SAMPLE_DIFF, truncated: false },
+    }));
+    const bridge = makeBridge({
+      gitChanges: async () => ({
+        ok: true,
+        value: {
+          branch: 'main',
+          changes: [
+            { index: ' ', worktree: 'M', path: 'src/math.ts', untracked: false },
+            { index: ' ', worktree: 'M', path: 'src/app.ts', untracked: false },
+          ],
+          truncated: false,
+        },
+      }),
+      gitDiff,
+      runDeterministicReview,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <SessionChanges threadId="th_review_1" threadCwd="/ws/demo" />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Run Deterministic Review' }));
+    expect(runDeterministicReview).toHaveBeenCalledWith('th_review_1', { scope: 'uncommitted' });
+
+    const findingsSection = await screen.findByRole('region', { name: 'Deterministic review findings' });
+    expect(findingsSection).toHaveTextContent('Unchecked error path');
+
+    await user.click(screen.getByRole('button', { name: 'src/app.ts:14' }));
+    await waitFor(() => expect(gitDiff).toHaveBeenCalledWith('th_review_1', 'src/app.ts', false, 'working'));
+  });
 });

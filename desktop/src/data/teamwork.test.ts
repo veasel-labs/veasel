@@ -5,12 +5,14 @@ import {
   createTeamworkRun,
   getTeamworkRun,
   getWorkspaceEdit,
+  holdTeamworkTask,
   integrateTeamworkRun,
   listTeamworkRuns,
   listWorkspaceEdits,
   mapPermissionModeToExecutionPolicy,
   parseTeamworkCommand,
   rejectWorkspaceEdit,
+  releaseTeamworkTask,
   submitTeamworkInterview,
   subscribeTeamworkEvents,
   TEAMWORK_SSE_EVENT_TYPES,
@@ -135,6 +137,21 @@ describe('teamwork and workspace edits HTTP helpers', () => {
     await integrateTeamworkRun('sess-1', 'team-1', opts);
     expect(fetchMock).toHaveBeenLastCalledWith(
       'http://127.0.0.1:4097/v1/sessions/sess-1/teamwork/team-1/integrate',
+      expect.objectContaining({ method: 'POST' }),
+    );
+
+    await holdTeamworkTask('sess-1', 'team-1', 'task-7', 'Wait for schema review', opts);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:4097/v1/sessions/sess-1/teamwork/team-1/tasks/task-7/hold',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Wait for schema review' }),
+      }),
+    );
+
+    await releaseTeamworkTask('sess-1', 'team-1', 'task-7', opts);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:4097/v1/sessions/sess-1/teamwork/team-1/tasks/task-7/release',
       expect.objectContaining({ method: 'POST' }),
     );
   });

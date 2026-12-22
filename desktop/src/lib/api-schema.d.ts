@@ -4137,6 +4137,188 @@ export interface paths {
         patch: operations["updateProjectMemorySettings"];
         trace?: never;
     };
+    "/v1/sessions/{id}/compact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Persists a non-destructive manual compaction anchor and untrusted summary message for the session while keeping durable raw message rows and /rewind turn indices intact. Acquires the session turn lock and returns 409 Conflict when an operation is active. Emits a session.compaction event. */
+        post: operations["compactSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sessions/{id}/checkpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Lists shadow checkpoints for the session workspace newest-first without modifying the repository .git directory. */
+        get: operations["listSessionCheckpoints"];
+        put?: never;
+        /** @description Creates a manual shadow checkpoint for the session workspace. Acquires the session turn lock and per-workspace checkpoint lock. */
+        post: operations["createSessionCheckpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sessions/{id}/checkpoints/prune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Prunes older shadow checkpoints for the session workspace, keeping the newest N checkpoints. Acquires the session turn lock and per-workspace checkpoint lock. */
+        post: operations["pruneSessionCheckpoints"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sessions/{id}/checkpoints/{cp_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                cp_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Captures an automatic pre-restore safety checkpoint and restores tracked workspace files to the specified shadow checkpoint. */
+        post: operations["restoreSessionCheckpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sessions/{id}/workspace/git/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Runs deterministic headless git diff inspection on the session repository and returns structured ReviewFinding items. */
+        post: operations["reviewSessionGit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/triage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Runs non-destructive runtime, OS sandbox containment, CLI harness, SQLite WAL, and self-hosted readiness diagnostics with all secrets redacted. Requires owner or admin role (or instance admin). */
+        get: operations["getTriageReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/evals/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Inspects an ATIF-v1.8 trajectory from a confined workspace path or bounded inline JSON (max 16 MiB). */
+        post: operations["inspectEvalTrajectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/evals/grade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Deterministically grades an ATIF-v1.8 trajectory against an eval-suite@1 case or explicit trajectory policy (max 16 MiB). */
+        post: operations["gradeEvalTrajectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/evals/score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Computes unbiased pass@k, pass^k consistency, and promotion candidates across trial outcomes or confined workspace trace files (max 16 MiB). */
+        post: operations["scoreEvalTrials"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/evals/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Converts an ATIF-v1.8 trajectory to credential-redacted OTLP GenAI JSON returned locally in the response body (outbound endpoint push disabled). */
+        post: operations["exportEvalTrajectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/goals": {
         parameters: {
             query?: never;
@@ -8254,6 +8436,188 @@ export interface paths {
         patch: operations["updateProjectMemorySettings"];
         trace?: never;
     };
+    "/api/v1/sessions/{id}/compact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Persists a non-destructive manual compaction anchor and untrusted summary message for the session while keeping durable raw message rows and /rewind turn indices intact. Acquires the session turn lock and returns 409 Conflict when an operation is active. Emits a session.compaction event. */
+        post: operations["compactSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{id}/checkpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Lists shadow checkpoints for the session workspace newest-first without modifying the repository .git directory. */
+        get: operations["listSessionCheckpoints"];
+        put?: never;
+        /** @description Creates a manual shadow checkpoint for the session workspace. Acquires the session turn lock and per-workspace checkpoint lock. */
+        post: operations["createSessionCheckpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{id}/checkpoints/prune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Prunes older shadow checkpoints for the session workspace, keeping the newest N checkpoints. Acquires the session turn lock and per-workspace checkpoint lock. */
+        post: operations["pruneSessionCheckpoints"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{id}/checkpoints/{cp_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                cp_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Captures an automatic pre-restore safety checkpoint and restores tracked workspace files to the specified shadow checkpoint. */
+        post: operations["restoreSessionCheckpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{id}/workspace/git/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Runs deterministic headless git diff inspection on the session repository and returns structured ReviewFinding items. */
+        post: operations["reviewSessionGit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Runs non-destructive runtime, OS sandbox containment, CLI harness, SQLite WAL, and self-hosted readiness diagnostics with all secrets redacted. Requires owner or admin role (or instance admin). */
+        get: operations["getTriageReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Inspects an ATIF-v1.8 trajectory from a confined workspace path or bounded inline JSON (max 16 MiB). */
+        post: operations["inspectEvalTrajectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/grade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Deterministically grades an ATIF-v1.8 trajectory against an eval-suite@1 case or explicit trajectory policy (max 16 MiB). */
+        post: operations["gradeEvalTrajectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Computes unbiased pass@k, pass^k consistency, and promotion candidates across trial outcomes or confined workspace trace files (max 16 MiB). */
+        post: operations["scoreEvalTrials"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Converts an ATIF-v1.8 trajectory to credential-redacted OTLP GenAI JSON returned locally in the response body (outbound endpoint push disabled). */
+        post: operations["exportEvalTrajectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -10466,6 +10830,283 @@ export interface components {
             /** @enum {string} */
             action_on_trip?: "escalate_ask" | "pause" | "abort";
             enabled?: boolean;
+        };
+        SessionCompactInput: {
+            keep_recent?: number;
+        };
+        SessionCompactionResponse: {
+            compacted: boolean;
+            bytes_before: number;
+            bytes_after: number;
+            summarized_messages: number;
+            kept_messages: number;
+            summary: string;
+        };
+        ShadowCheckpointInfo: {
+            id: string;
+            label: string;
+            created_at: string;
+            workspace: string;
+        };
+        ShadowCheckpointListResponse: {
+            workspace: string;
+            checkpoints: components["schemas"]["ShadowCheckpointInfo"][];
+        };
+        ShadowCheckpointCreateInput: {
+            label?: string;
+        };
+        ShadowCheckpointRestoreResult: {
+            restored_id: string;
+            safety_checkpoint: string;
+            workspace: string;
+        };
+        ShadowCheckpointPruneInput: {
+            /** @default 20 */
+            keep: number;
+        };
+        ShadowCheckpointPruneResult: {
+            workspace: string;
+            kept: number;
+            pruned: number;
+        };
+        WorkspaceGitReviewInput: {
+            /**
+             * @default uncommitted
+             * @enum {string}
+             */
+            scope: "uncommitted" | "unstaged" | "staged" | "branch" | "base" | "commit";
+            base_ref?: string;
+            commit?: string;
+            directory?: string;
+        };
+        ReviewFinding: {
+            severity: string;
+            confidence: string;
+            path: string;
+            line: number;
+            title: string;
+            detail: string;
+        };
+        ReviewReport: {
+            mode: string;
+            target?: string;
+            workspace: string;
+            files_changed: string[];
+            additions: number;
+            deletions: number;
+            truncated: boolean;
+            findings: components["schemas"]["ReviewFinding"][];
+            summary: string;
+        };
+        TriageSandboxReport: {
+            platform: string;
+            default_provider: string;
+            selected_provider: string;
+            os_native_available: boolean;
+            os_native_provider: string;
+            os_native_executable?: string;
+            shell_sandbox_mode: string;
+            mcp_sandbox_mode: string;
+            shell_network_policy: string;
+            fail_closed: boolean;
+            container_providers: string[];
+            status: string;
+            detail: string;
+        };
+        TriageHarnessItem: {
+            id: string;
+            name: string;
+            exec: string;
+            protocol: string;
+            status: string;
+            installed: boolean;
+            version?: string;
+            auth_state: string;
+            launchable: boolean;
+            launch_reason?: string;
+        };
+        TriageHarnessesReport: {
+            total_registered: number;
+            verified_count: number;
+            experimental_count: number;
+            blocked_count: number;
+            installed_count: number;
+            ready_count: number;
+            probes_skipped: boolean;
+            api_keys_configured: {
+                [key: string]: boolean;
+            };
+            harnesses: components["schemas"]["TriageHarnessItem"][];
+        };
+        TriageSqliteReport: {
+            db_path: string;
+            exists: boolean;
+            db_bytes: number;
+            wal_bytes: number;
+            shm_bytes: number;
+            journal_mode: string;
+            integrity_ok: boolean;
+            schema_version: number;
+            expected_schema: number;
+            sessions_count: number;
+            status: string;
+            detail: string;
+        };
+        TriageSelfHostedReport: {
+            self_hosted_enabled: boolean;
+            data_dir: string;
+            data_dir_exists: boolean;
+            api_token_configured: boolean;
+            api_token_file_private: boolean;
+            master_key_configured: boolean;
+            public_url?: string;
+            allow_hosts_configured: boolean;
+            allow_origins_configured: boolean;
+            magic_code_enabled: boolean;
+            smtp_configured: boolean;
+            oidc_configured: boolean;
+            trusted_proxies_configured: boolean;
+            web_dir_ready: boolean;
+            issues: string[];
+        };
+        TriageAudienceStatus: {
+            id: string;
+            label: string;
+            ready: boolean;
+            status: string;
+            summary: string;
+            next_steps: string[];
+        };
+        TriageReport: {
+            ok: boolean;
+            version: string;
+            os: string;
+            checked_at: string;
+            sandbox: components["schemas"]["TriageSandboxReport"];
+            harnesses: components["schemas"]["TriageHarnessesReport"];
+            sqlite: components["schemas"]["TriageSqliteReport"];
+            self_hosted: components["schemas"]["TriageSelfHostedReport"];
+            audiences: components["schemas"]["TriageAudienceStatus"][];
+            redaction_guard: string;
+        };
+        EvalToolCallInfo: {
+            name: string;
+            signature: string;
+            errored: boolean;
+            has_exit: boolean;
+            exit_code: number;
+            command_text: string;
+        };
+        EvalTraceSummary: {
+            schema_version: string;
+            session_id: string;
+            agent_name: string;
+            agent_version: string;
+            model_name: string;
+            outcome: string;
+            step_count: number;
+            tool_call_count: number;
+            tool_sequence: string[];
+            tool_errors: number;
+            max_consecutive_repeat_calls: number;
+            tokens_reported: boolean;
+            prompt_tokens: number;
+            completion_tokens: number;
+            assistant_messages: string[];
+            tool_calls: components["schemas"]["EvalToolCallInfo"][];
+        };
+        EvalInspectInput: {
+            session_id?: string;
+            project_id?: string;
+            workspace?: string;
+            trace_path?: string;
+            trace_json?: string;
+        };
+        EvalGradeInput: {
+            session_id?: string;
+            project_id?: string;
+            workspace?: string;
+            trace_path?: string;
+            trace_json?: string;
+            suite_path?: string;
+            suite_json?: string;
+            case_id?: string;
+            require_completed?: boolean;
+            required_tools?: string[];
+            forbidden_tools?: string[];
+            ordered_tools?: string[];
+            max_steps?: number;
+            max_tool_errors?: number;
+            max_repeat_tool_calls?: number;
+            max_prompt_tokens?: number;
+            max_completion_tokens?: number;
+            require_verified_claims?: boolean;
+        };
+        EvalGradeReport: {
+            trace_path: string;
+            suite_id: string;
+            case_id: string;
+            passed: boolean;
+            failures: string[];
+            summary: components["schemas"]["EvalTraceSummary"];
+        };
+        EvalTrialOutcomeInput: {
+            case_id: string;
+            passed: boolean;
+        };
+        EvalScoreInput: {
+            session_id?: string;
+            project_id?: string;
+            workspace?: string;
+            paths?: string[];
+            outcomes?: components["schemas"]["EvalTrialOutcomeInput"][];
+            traces?: string[];
+            suite_path?: string;
+            suite_json?: string;
+            case_id?: string;
+            k?: number;
+            min_pass_at_k?: number;
+            min_pass_pow_k?: number;
+            promote_threshold?: number;
+        };
+        EvalCaseScore: {
+            case_id: string;
+            trials: number;
+            passes: number;
+            raw_pass_rate: number;
+            k: number;
+            pass_at_k: number;
+            pass_pow_k: number;
+            ready_for_regression_promotion: boolean;
+        };
+        EvalScoreReport: {
+            suite_id: string;
+            suite_type: string;
+            k: number;
+            cases_total: number;
+            mean_pass_at_k: number;
+            mean_pass_pow_k: number;
+            promotion_candidates: string[];
+            gate_passed: boolean;
+            gate_failures: string[];
+            cases: components["schemas"]["EvalCaseScore"][];
+        };
+        EvalExportInput: {
+            session_id?: string;
+            project_id?: string;
+            workspace?: string;
+            trace_path?: string;
+            trace_json?: string;
+        };
+        EvalOtlpExportResponse: {
+            trace_path: string;
+            trace_id: string;
+            span_count: number;
+            format: string;
+            exported_to: string;
+            otlp: {
+                [key: string]: unknown;
+            };
         };
     };
     responses: never;
@@ -19481,6 +20122,636 @@ export interface operations {
             };
         };
     };
+    compactSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SessionCompactInput"];
+            };
+        };
+        responses: {
+            /** @description Compaction measurement and summary result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionCompactionResponse"];
+                };
+            };
+            /** @description Invalid compaction parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session operation prevents compaction. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listSessionCheckpoints: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recorded shadow checkpoints for the workspace. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointListResponse"];
+                };
+            };
+            /** @description Invalid limit or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    createSessionCheckpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ShadowCheckpointCreateInput"];
+            };
+        };
+        responses: {
+            /** @description Shadow checkpoint created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointInfo"];
+                };
+            };
+            /** @description Invalid label or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session operation prevents checkpoint creation. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pruneSessionCheckpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ShadowCheckpointPruneInput"];
+            };
+        };
+        responses: {
+            /** @description Prune result summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointPruneResult"];
+                };
+            };
+            /** @description Invalid keep count or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session or workspace operation prevents pruning. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    restoreSessionCheckpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                cp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Checkpoint restored with reversible safety checkpoint ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointRestoreResult"];
+                };
+            };
+            /** @description Invalid checkpoint ID or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session or checkpoint not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session or workspace operation prevents restore. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    reviewSessionGit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceGitReviewInput"];
+            };
+        };
+        responses: {
+            /** @description Deterministic review findings report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewReport"];
+                };
+            };
+            /** @description Invalid scope/ref, git unavailable, or blocked repository git config. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Access denied for requested directory or role. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTriageReport: {
+        parameters: {
+            query?: {
+                audience?: "all" | "individual" | "team" | "homelab";
+                skip_cli_probes?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted diagnostic triage report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageReport"];
+                };
+            };
+            /** @description Invalid audience filter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Owner or admin role required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    inspectEvalTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalInspectInput"];
+            };
+        };
+        responses: {
+            /** @description Parsed ATIF trajectory summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalTraceSummary"];
+                };
+            };
+            /** @description Invalid ATIF payload or path parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, or trace file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    gradeEvalTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalGradeInput"];
+            };
+        };
+        responses: {
+            /** @description Deterministic grading report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalGradeReport"];
+                };
+            };
+            /** @description Invalid trajectory, suite, or policy input. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, trace, or suite file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    scoreEvalTrials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalScoreInput"];
+            };
+        };
+        responses: {
+            /** @description Eval score and gate report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalScoreReport"];
+                };
+            };
+            /** @description Invalid score input or suite. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, or input file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    exportEvalTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalExportInput"];
+            };
+        };
+        responses: {
+            /** @description Redacted OTLP GenAI JSON export payload. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalOtlpExportResponse"];
+                };
+            };
+            /** @description Invalid ATIF payload or disallowed endpoint/output arguments. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, or trace file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     listAdmittedGoals: {
         parameters: {
             query?: never;
@@ -28454,6 +29725,636 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    compactSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SessionCompactInput"];
+            };
+        };
+        responses: {
+            /** @description Compaction measurement and summary result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionCompactionResponse"];
+                };
+            };
+            /** @description Invalid compaction parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session operation prevents compaction. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listSessionCheckpoints: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recorded shadow checkpoints for the workspace. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointListResponse"];
+                };
+            };
+            /** @description Invalid limit or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    createSessionCheckpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ShadowCheckpointCreateInput"];
+            };
+        };
+        responses: {
+            /** @description Shadow checkpoint created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointInfo"];
+                };
+            };
+            /** @description Invalid label or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session operation prevents checkpoint creation. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pruneSessionCheckpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ShadowCheckpointPruneInput"];
+            };
+        };
+        responses: {
+            /** @description Prune result summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointPruneResult"];
+                };
+            };
+            /** @description Invalid keep count or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session or workspace operation prevents pruning. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    restoreSessionCheckpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                cp_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Checkpoint restored with reversible safety checkpoint ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowCheckpointRestoreResult"];
+                };
+            };
+            /** @description Invalid checkpoint ID or workspace unavailable. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden under self-hosted access policy. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session or checkpoint not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Active session or workspace operation prevents restore. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    reviewSessionGit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceGitReviewInput"];
+            };
+        };
+        responses: {
+            /** @description Deterministic review findings report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewReport"];
+                };
+            };
+            /** @description Invalid scope/ref, git unavailable, or blocked repository git config. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Access denied for requested directory or role. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTriageReport: {
+        parameters: {
+            query?: {
+                audience?: "all" | "individual" | "team" | "homelab";
+                skip_cli_probes?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted diagnostic triage report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageReport"];
+                };
+            };
+            /** @description Invalid audience filter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Owner or admin role required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    inspectEvalTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalInspectInput"];
+            };
+        };
+        responses: {
+            /** @description Parsed ATIF trajectory summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalTraceSummary"];
+                };
+            };
+            /** @description Invalid ATIF payload or path parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, or trace file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    gradeEvalTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalGradeInput"];
+            };
+        };
+        responses: {
+            /** @description Deterministic grading report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalGradeReport"];
+                };
+            };
+            /** @description Invalid trajectory, suite, or policy input. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, trace, or suite file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    scoreEvalTrials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalScoreInput"];
+            };
+        };
+        responses: {
+            /** @description Eval score and gate report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalScoreReport"];
+                };
+            };
+            /** @description Invalid score input or suite. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, or input file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    exportEvalTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalExportInput"];
+            };
+        };
+        responses: {
+            /** @description Redacted OTLP GenAI JSON export payload. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalOtlpExportResponse"];
+                };
+            };
+            /** @description Invalid ATIF payload or disallowed endpoint/output arguments. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Workspace access denied or symlink/traversal rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session, project, or trace file not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Input exceeds the 16 MiB limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
         };
     };

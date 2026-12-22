@@ -171,6 +171,36 @@ export class FocusStore {
     this.reloadThread(id);
   }
 
+  /** Prepends older message events ahead of the currently loaded timeline without duplicating existing items. */
+  prependTimelineEvents(id: string, olderEvents: readonly FocusEvent[]): void {
+    if (olderEvents.length === 0) return;
+    const current = this.timelines.get(id) ?? EMPTY_TIMELINE;
+    const existingItemIds = new Set(
+      current.events.map((ev) => ('itemId' in ev && ev.itemId ? ev.itemId : `${ev.type}:${ev.at}:${ev.seq}`)),
+    );
+    const uniqueOlder = olderEvents.filter((ev) => {
+      const key = 'itemId' in ev && ev.itemId ? ev.itemId : `${ev.type}:${ev.at}:${ev.seq}`;
+      return !existingItemIds.has(key);
+    });
+    if (uniqueOlder.length === 0) return;
+    // Shift seq & turn numbers so timeline turns stay monotonically increasing.
+    const olderMaxTurn = Math.max(0, ...uniqueOlder.map((ev) => ev.turn));
+    const renumberedOlder = uniqueOlder.map((ev, idx) => ({
+      ...ev,
+      seq: -(uniqueOlder.length - idx),
+    })) as FocusEvent[];
+    const shiftedCurrent = current.events.map((ev) => ({
+      ...ev,
+      turn: ev.turn + olderMaxTurn,
+    })) as FocusEvent[];
+    this.timelines.set(id, {
+      loaded: true,
+      events: [...renumberedOlder, ...shiftedCurrent],
+      live: current.live,
+    });
+    this.notify();
+  }
+
   /** Re-reads one thread from the server (a pending approval appeared or was decided mid-turn). */
   private reloadThread(id: string): void {
     if (!this.bridge) return;

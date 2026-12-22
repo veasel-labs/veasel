@@ -48,7 +48,13 @@ import {
 import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { CHORD_DESTINATIONS } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
-import { OPEN_CODE_FILE_EVENT, selectFocusThreadIndex, toggleFocusRail, type OpenCodeFileDetail } from './events';
+import {
+  OPEN_CODE_FILE_EVENT,
+  OPEN_THEME_STUDIO_EVENT,
+  selectFocusThreadIndex,
+  toggleFocusRail,
+  type OpenCodeFileDetail,
+} from './events';
 import { HOME_PATH } from './home';
 import { LimitsChip } from './LimitsChip';
 import { SelfHostedAuthGate } from './SelfHostedAuthGate';
@@ -315,6 +321,12 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
   const health = useBackendHealthIndicator();
   const [themeStudioOpen, setThemeStudioOpen] = useState(false);
 
+  useEffect(() => {
+    const onOpenThemeStudio = () => setThemeStudioOpen(true);
+    window.addEventListener(OPEN_THEME_STUDIO_EVENT, onOpenThemeStudio);
+    return () => window.removeEventListener(OPEN_THEME_STUDIO_EVENT, onOpenThemeStudio);
+  }, []);
+
   const workspacePath = context.workspace || backend?.harness?.path || '';
   const workspaceLabel = workspaceBasename(workspacePath);
   const currentDest =
@@ -441,6 +453,7 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
           className={styles.assistantButton}
           data-active={assistantOpen || undefined}
           aria-expanded={assistantOpen}
+          aria-label="Assistant"
           onClick={onToggleAssistant}
           title="Toggle Veasel Management Assistant (Ctrl+Shift+A)"
         >

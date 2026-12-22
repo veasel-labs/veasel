@@ -2317,4 +2317,237 @@ describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
     expect(JSON.parse(calls[5]?.body ?? '{}')).toMatchObject({ directory: '/ws/sibling', branch: 'feat/x' });
     expect(JSON.parse(calls[6]?.body ?? '{}')).toMatchObject({ directory: '/ws/sibling', title: 'Test PR' });
   });
+
+  it('implements M2 Focus parity bridge methods against canonical /v1 routes', async () => {
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        const url = input.replace('http://veasel.test', '');
+        const method = init?.method ?? 'GET';
+        calls.push({ method, url, body: init?.body ? String(init.body) : undefined });
+        if (url === '/v1/sessions/s1' && method === 'PATCH') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 's1',
+              title: 'Renamed session',
+              directory: '/ws',
+              created_at: '2026-12-22T00:00:00Z',
+            }),
+          };
+        }
+        if (url === '/v1/sessions/s1/compact') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              compacted: true,
+              bytes_before: 4000,
+              bytes_after: 1200,
+              summarized_messages: 6,
+              kept_messages: 2,
+            }),
+          };
+        }
+        if (url === '/v1/usage') {
+          return { ok: true, status: 200, json: async () => ({ sessions: 2, completed_turns: 4, models: [] }) };
+        }
+        if (url === '/v1/sessions/s1/usage') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ session_id: 's1', input_tokens: 100, output_tokens: 50 }),
+          };
+        }
+        if (url === '/v1/sessions/s1/agent-budget') {
+          return { ok: true, status: 200, json: async () => ({ root_session_id: 's1', parent_token_limit: 1000000 }) };
+        }
+        if (url.startsWith('/v1/analytics/summary')) {
+          return { ok: true, status: 200, json: async () => ({ window: '7d', total_runs: 10, total_tokens: 5000 }) };
+        }
+        if (url.startsWith('/v1/sessions/s1/workspace/map')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ text: 'src/app.ts', file_count: 1, symbol_count: 2, ranked_paths: ['src/app.ts'] }),
+          };
+        }
+        if (url === '/v1/sessions/s1/operations') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                id: 'op-1',
+                session_id: 's1',
+                status: 'completed',
+                provider: 'claude',
+                model: 'sonnet',
+                created_at: '',
+                updated_at: '',
+              },
+            ],
+          };
+        }
+        if (url === '/v1/sessions/s1/operations/op-1/result') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ session_id: 's1', operation_id: 'op-1', status: 'completed', content: 'Done' }),
+          };
+        }
+        if (url === '/v1/sessions/s1/operations/op-1/cancel') {
+          return { ok: true, status: 200, json: async () => ({ operation_id: 'op-1', status: 'cancelling' }) };
+        }
+        if (url === '/v1/sessions/s1/context-handoffs') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ artifact_id: 'h-1', source_provider: 'claude', target_provider: 'codex' }],
+          };
+        }
+        if (url === '/v1/sessions/s1/handoff') {
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({ source_session_id: 's1', target_session: { id: 's2', title: 'Handoff' } }),
+          };
+        }
+        if (url === '/v1/sessions/s1/subagents') {
+          return {
+            ok: true,
+            status: 202,
+            json: async () => ({ id: 'sub-1', agent_id: 'reviewer', task: 'Audit diff', status: 'queued' }),
+          };
+        }
+        if (url === '/v1/worktrees/admin') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, worktrees: [{ path: '/ws', is_main: true }] }),
+          };
+        }
+        if (url === '/v1/sessions/s1/checkpoints') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => (method === 'POST' ? { id: 'cp-1', label: 'before' } : [{ id: 'cp-1', label: 'before' }]),
+          };
+        }
+        if (url === '/v1/sessions/s1/checkpoints/cp-1/restore') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ restored_id: 'cp-1', safety_checkpoint: 'cp-0', workspace: '/ws' }),
+          };
+        }
+        if (url === '/v1/sessions/s1/checkpoints/prune') {
+          return { ok: true, status: 200, json: async () => ({ workspace: '/ws', kept: 5, pruned: 2 }) };
+        }
+        if (url === '/v1/sessions/s1/workspace/git/review') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              mode: 'uncommitted',
+              findings: [{ severity: 'warn', path: 'a.ts', line: 3, title: 'Issue', detail: 'Fix it' }],
+            }),
+          };
+        }
+        if (url.startsWith('/v1/plugins')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              plugins: [{ name: 'core', version: '1.0', description: '', skills: [], mcp_servers: [] }],
+            }),
+          };
+        }
+        if (url === '/v1/sessions/s1/skills' || url === '/v1/sessions/s1/mcp-servers') {
+          return { ok: true, status: 200, json: async () => [] };
+        }
+        if (url === '/v1/sessions/s1/skills/invoke') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ plugin_name: 'core', skill_name: 'lint', pending: [] }),
+          };
+        }
+        if (url.startsWith('/v1/sessions/s1/messages')) {
+          return { ok: true, status: 200, json: async () => [{ id: 1, role: 'user', content: 'older' }] };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, removed: '/ws-wt', force: false, worktrees: [] }),
+        };
+      }) as FetchLike,
+    });
+
+    const renamed = await bridge.renameThread?.('s1', 'Renamed session');
+    expect(renamed?.ok).toBe(true);
+    if (renamed?.ok) expect(renamed.value.title).toBe('Renamed session');
+
+    const compacted = await bridge.compactThread?.('s1', 'manual');
+    expect(compacted).toMatchObject({ ok: true, value: { compacted: true, summarized_messages: 6 } });
+
+    const usage = await bridge.getUsage?.('s1');
+    expect(usage).toMatchObject({ ok: true, value: { session: { session_id: 's1' }, global: { sessions: 2 } } });
+
+    const analytics = await bridge.getAnalyticsSummary?.('7d');
+    expect(analytics).toMatchObject({ ok: true, value: { total_runs: 10 } });
+
+    const map = await bridge.getWorkspaceMap?.('s1', 'auth');
+    expect(map).toMatchObject({ ok: true, value: { ranked_paths: ['src/app.ts'] } });
+
+    const ops = await bridge.listOperations('s1');
+    expect(ops).toHaveLength(1);
+    const opRes = await bridge.getOperationResult?.('s1', 'op-1');
+    expect(opRes).toMatchObject({ ok: true, value: { content: 'Done' } });
+    const opCancel = await bridge.cancelOperation?.('s1', 'op-1');
+    expect(opCancel).toMatchObject({ ok: true, value: { status: 'cancelling' } });
+
+    expect(await bridge.listContextHandoffs?.('s1')).toMatchObject({ ok: true });
+    expect(await bridge.createContextHandoff?.('s1', { title: 'Handoff' })).toMatchObject({ ok: true });
+    expect(await bridge.delegateSubagent?.('s1', { task: 'Audit diff', agent_id: 'reviewer' })).toMatchObject({
+      ok: true,
+      value: { id: 'sub-1' },
+    });
+
+    await bridge.removeWorktree?.('s1', { path: '/ws-wt', force: true });
+    await bridge.lockWorktree?.('s1', { path: '/ws-wt', locked: true, reason: 'hold' });
+    await bridge.pruneWorktrees?.('s1');
+    await bridge.adminWorktrees?.();
+
+    expect(await bridge.createCheckpoint?.('s1', 'before')).toMatchObject({ ok: true, value: { id: 'cp-1' } });
+    expect(await bridge.listCheckpoints?.('s1')).toMatchObject({ ok: true });
+    expect(await bridge.restoreCheckpoint?.('s1', 'cp-1')).toMatchObject({ ok: true, value: { restored_id: 'cp-1' } });
+    expect(await bridge.pruneCheckpoints?.('s1', 5)).toMatchObject({ ok: true, value: { pruned: 2 } });
+
+    expect(await bridge.runDeterministicReview?.('s1', { scope: 'uncommitted' })).toMatchObject({
+      ok: true,
+      value: { mode: 'uncommitted' },
+    });
+
+    expect(await bridge.listPlugins?.()).toMatchObject({ ok: true });
+    expect(await bridge.getSessionSkills?.('s1')).toMatchObject({ ok: true });
+    expect(await bridge.setSessionSkill?.('s1', 'core', 'lint', true)).toMatchObject({ ok: true });
+    expect(await bridge.invokeSessionSkill?.('s1', 'core', 'lint')).toMatchObject({ ok: true });
+    expect(await bridge.getSessionMcpTrust?.('s1')).toMatchObject({ ok: true });
+    expect(await bridge.setSessionMcpTrust?.('s1', 'core', 'fs', true, true)).toMatchObject({ ok: true });
+    expect(await bridge.readOlderMessages?.('s1', 10, 20)).toMatchObject({ ok: true });
+
+    expect(
+      calls.some(
+        (c) =>
+          c.method === 'POST' &&
+          c.url === '/v1/sessions/s1/workspace/git/worktrees' &&
+          c.body?.includes('"prune":true'),
+      ),
+    ).toBe(true);
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/sessions/s1/workspace/git/worktrees')).toBe(true);
+    expect(calls.some((c) => c.method === 'PATCH' && c.url === '/v1/sessions/s1/workspace/git/worktrees')).toBe(true);
+  });
 });

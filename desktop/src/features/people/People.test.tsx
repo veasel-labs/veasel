@@ -426,4 +426,138 @@ describe('PeopleView', () => {
       peopleState.partialMode = false;
     }
   });
+
+  it('supports Org Chart sub-view and Company Blueprints modal (templates, export, import)', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+        if (url.includes('/api/v1/people/org-chart')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              total: 2,
+              nodes: [
+                {
+                  person: {
+                    spec: 'agent-toolkit/person@1',
+                    id: 'director',
+                    name: 'Creative Director',
+                    role: 'director',
+                    goal: 'Lead',
+                    archived: false,
+                  },
+                  department: 'Creative',
+                  title: 'VP Creative',
+                  depth: 0,
+                  direct_reports_count: 1,
+                  direct_report_ids: ['copywriter'],
+                },
+                {
+                  person: {
+                    spec: 'agent-toolkit/person@1',
+                    id: 'copywriter',
+                    name: 'Social Copywriter',
+                    role: 'writer',
+                    goal: 'Write',
+                    archived: false,
+                  },
+                  reports_to: 'director',
+                  department: 'Creative',
+                  title: 'Writer',
+                  depth: 1,
+                  direct_reports_count: 0,
+                  direct_report_ids: [],
+                },
+              ],
+              escalation_chain: [{ id: 'director', name: 'Creative Director' }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/api/v1/company/blueprint/templates')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              total: 1,
+              templates: [
+                {
+                  schema_version: '1.0',
+                  kind: 'veasel.company.json',
+                  template_id: 'engineering-core',
+                  org: { name: 'Engineering Core', slug: 'eng-core', description: 'Starter eng org' },
+                  people: [{ id: 'lead' }],
+                  teams: [{ id: 'core' }],
+                  fleets: [],
+                  budget_policies: [],
+                  autopilots: [],
+                  starter_intents: [],
+                  starter_goals: [],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/v1/company/blueprint/export')) {
+          return new Response(
+            JSON.stringify({
+              schema_version: '1.0',
+              kind: 'veasel.company.json',
+              org: { name: 'Exported Org', slug: 'exported-org' },
+              people: [],
+              teams: [],
+              fleets: [],
+              budget_policies: [],
+              autopilots: [],
+              starter_intents: [],
+              starter_goals: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/api/v1/company/blueprint/import')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              dry_run: true,
+              applied: false,
+              org_slug: 'eng-core',
+              effective_permission_mode: 'ask',
+              validation: { valid: true, errors: [], warnings: [], summary: {} },
+              actions: [],
+              created_count: 2,
+              updated_count: 0,
+              unchanged_count: 0,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderPeople();
+
+    await user.click(screen.getByRole('button', { name: 'Org Chart' }));
+    expect(await screen.findByText('Creative Director (VP Creative)')).toBeInTheDocument();
+    expect(screen.getByText(/Escalation chain: Creative Director/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Company Blueprints' }));
+    const dialog = await screen.findByRole('dialog', { name: /Company Blueprints/i });
+    expect(await within(dialog).findByText('Engineering Core')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Dry-Run Preview' }));
+    expect(await within(dialog).findByText(/Dry-run preview \(eng-core\): 2 created/i)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('tab', { name: 'Export JSON' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Export Current Workspace Blueprint' }));
+    expect(await within(dialog).findByText(/"exported-org"/)).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+  });
 });

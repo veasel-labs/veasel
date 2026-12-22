@@ -1,9 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
-import type { FocusGitChanges, FocusGitWorktree, FocusProjectRepo, FocusThread } from '../../types/focus';
-import { Button, Dialog, PixelIcon } from '../../ui';
+import type {
+  FocusGitChanges,
+  FocusGitWorktree,
+  FocusProjectRepo,
+  FocusThread,
+  FocusWorktreeAdminEntry,
+} from '../../types/focus';
+import { Button, Dialog, PixelIcon, StatusBadge } from '../../ui';
 import styles from './focus.module.css';
+import parityStyles from './focusParity.module.css';
 
 export interface ResolvedBranchEnvironment {
   readonly repoLabel: string;
@@ -138,6 +145,13 @@ export function BranchToolbar({
   const [pathEdited, setPathEdited] = useState(false);
   const [wtError, setWtError] = useState<string | null>(null);
   const [wtBusy, setWtBusy] = useState(false);
+  const [wtFeedback, setWtFeedback] = useState<string | null>(null);
+  const [wtActionPath, setWtActionPath] = useState<string | null>(null);
+  const [forceRemovePath, setForceRemovePath] = useState<string | null>(null);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminEntries, setAdminEntries] = useState<FocusWorktreeAdminEntry[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
   const [openingPath, setOpeningPath] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushStatus, setPushStatus] = useState<string | null>(null);
@@ -250,8 +264,109 @@ export function BranchToolbar({
   };
 
   const hasCreateWorktree = typeof bridge?.createWorktree === 'function';
+  const hasLockWorktree = typeof bridge?.lockWorktree === 'function';
+  const hasRemoveWorktree = typeof bridge?.removeWorktree === 'function';
+  const hasPruneWorktrees = typeof bridge?.pruneWorktrees === 'function';
+  const hasAdminWorktrees = typeof bridge?.adminWorktrees === 'function';
   const showWorktreePicker =
-    env.worktrees.length > 1 || (env.isGitRepo && hasCreateWorktree && env.worktrees.length >= 1);
+    env.worktrees.length > 1 ||
+    (env.isGitRepo &&
+      (hasCreateWorktree || hasLockWorktree || hasRemoveWorktree || hasPruneWorktrees || hasAdminWorktrees) &&
+      env.worktrees.length >= 1);
+
+  const handleToggleLockWorktree = async (wt: FocusGitWorktree) => {
+    if (!bridge?.lockWorktree || wtActionPath) return;
+    setWtActionPath(wt.path);
+    setWtError(null);
+    setWtFeedback(null);
+    try {
+      const res = await bridge.lockWorktree(thread.id, {
+        ...(repoOverride ? { directory: repoOverride } : {}),
+        path: wt.path,
+        locked: !wt.locked,
+      });
+      if (!res.ok) {
+        setWtError(res.error);
+        return;
+      }
+      setWtFeedback(`${wt.locked ? 'Unlocked' : 'Locked'} ${basename(wt.path)}.`);
+      await queryClient.invalidateQueries({ queryKey: ['focus', 'git', thread.id, 'worktrees'] });
+    } finally {
+      setWtActionPath(null);
+    }
+  };
+
+  const handleRemoveWorktree = async (wtPath: string, force = false) => {
+    if (!bridge?.removeWorktree || wtActionPath) return;
+    setWtActionPath(wtPath);
+    setWtError(null);
+    setWtFeedback(null);
+    try {
+      const res = await bridge.removeWorktree(thread.id, {
+        ...(repoOverride ? { directory: repoOverride } : {}),
+        path: wtPath,
+        force,
+      });
+      if (!res.ok) {
+        const lower = res.error.toLowerCase();
+        if (
+          !force &&
+          (lower.includes('dirty') ||
+            lower.includes('modified') ||
+            lower.includes('untracked') ||
+            lower.includes('unmerged') ||
+            lower.includes('force'))
+        ) {
+          setForceRemovePath(wtPath);
+          setWtError(res.error);
+        } else {
+          setWtError(res.error);
+        }
+        return;
+      }
+      setForceRemovePath(null);
+      setWtFeedback(`Removed ${basename(wtPath)}.`);
+      await queryClient.invalidateQueries({ queryKey: ['focus', 'git', thread.id, 'worktrees'] });
+    } finally {
+      setWtActionPath(null);
+    }
+  };
+
+  const handlePruneWorktrees = async () => {
+    if (!bridge?.pruneWorktrees || wtBusy) return;
+    setWtBusy(true);
+    setWtError(null);
+    setWtFeedback(null);
+    try {
+      const res = await bridge.pruneWorktrees(thread.id, repoOverride);
+      if (!res.ok) {
+        setWtError(res.error);
+        return;
+      }
+      setWtFeedback('Pruned stale git worktree references.');
+      await queryClient.invalidateQueries({ queryKey: ['focus', 'git', thread.id, 'worktrees'] });
+    } finally {
+      setWtBusy(false);
+    }
+  };
+
+  const openWorktreeAdmin = async () => {
+    if (!bridge?.adminWorktrees) return;
+    setAdminOpen(true);
+    setAdminLoading(true);
+    setAdminError(null);
+    try {
+      const res = await bridge.adminWorktrees(repoOverride ? { directory: repoOverride } : undefined);
+      if (!res.ok) {
+        setAdminError(res.error);
+        setAdminEntries([]);
+        return;
+      }
+      setAdminEntries(res.value);
+    } finally {
+      setAdminLoading(false);
+    }
+  };
 
   const handleGitPush = async (confirmStep = false) => {
     if (!bridge?.gitPush || pushBusy) return;
@@ -468,18 +583,39 @@ export function BranchToolbar({
               <div className={styles.worktreePopover} role="region" aria-label="Linked worktrees">
                 <div className={styles.worktreePopoverHeader}>
                   <span>Git worktrees</span>
-                  {hasCreateWorktree ? (
-                    <button
-                      type="button"
-                      className={styles.branchMiniAction}
-                      onClick={() => {
-                        setNewWtOpen((open) => !open);
-                        setWtError(null);
-                      }}
-                    >
-                      {newWtOpen ? 'Close' : '+ New Worktree'}
-                    </button>
-                  ) : null}
+                  <div className={parityStyles.itemActions}>
+                    {hasPruneWorktrees ? (
+                      <button
+                        type="button"
+                        className={styles.branchMiniAction}
+                        disabled={wtBusy}
+                        onClick={() => void handlePruneWorktrees()}
+                      >
+                        Prune
+                      </button>
+                    ) : null}
+                    {hasAdminWorktrees ? (
+                      <button
+                        type="button"
+                        className={styles.branchMiniAction}
+                        onClick={() => void openWorktreeAdmin()}
+                      >
+                        Admin
+                      </button>
+                    ) : null}
+                    {hasCreateWorktree ? (
+                      <button
+                        type="button"
+                        className={styles.branchMiniAction}
+                        onClick={() => {
+                          setNewWtOpen((open) => !open);
+                          setWtError(null);
+                        }}
+                      >
+                        {newWtOpen ? 'Close' : '+ New Worktree'}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
 
                 {newWtOpen ? (
@@ -529,16 +665,42 @@ export function BranchToolbar({
                     {wtError}
                   </p>
                 ) : null}
+                {wtFeedback ? (
+                  <p className={styles.diffFeedback} role="status">
+                    {wtFeedback}
+                  </p>
+                ) : null}
+                {forceRemovePath ? (
+                  <div className={parityStyles.unknownSlashBar} role="alert">
+                    <span>Force remove dirty worktree {basename(forceRemovePath)}?</span>
+                    <div className={parityStyles.unknownSlashActions}>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={wtActionPath === forceRemovePath}
+                        onClick={() => void handleRemoveWorktree(forceRemovePath, true)}
+                      >
+                        Force Remove
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => setForceRemovePath(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
 
                 <ul className={styles.worktreeList}>
                   {env.worktrees.map((wt) => {
                     const isActive = normalizePath(wt.path) === normalizePath(effectiveCwd);
+                    const rowBusy = wtActionPath === wt.path;
                     return (
                       <li key={wt.path} className={styles.worktreeItem} data-active={isActive || undefined}>
                         <div className={styles.worktreeItemInfo}>
                           <span className={styles.worktreeItemBranch}>
                             {wt.branch || wt.head?.slice(0, 7) || 'detached'}
                             {wt.is_main ? ' (main)' : ''}
+                            {wt.locked ? ' · locked' : ''}
+                            {wt.missing ? ' · missing' : ''}
                             {isActive ? ' · active' : ''}
                           </span>
                           <span className={styles.worktreeItemPath} title={wt.path}>
@@ -561,6 +723,26 @@ export function BranchToolbar({
                               onClick={() => void openSessionInWorktree(wt.path, wt.branch)}
                             >
                               {openingPath === wt.path ? 'Opening…' : 'Open'}
+                            </button>
+                          ) : null}
+                          {!wt.is_main && hasLockWorktree ? (
+                            <button
+                              type="button"
+                              className={styles.branchMiniAction}
+                              disabled={rowBusy}
+                              onClick={() => void handleToggleLockWorktree(wt)}
+                            >
+                              {wt.locked ? 'Unlock' : 'Lock'}
+                            </button>
+                          ) : null}
+                          {!wt.is_main && !isActive && hasRemoveWorktree ? (
+                            <button
+                              type="button"
+                              className={styles.branchMiniAction}
+                              disabled={rowBusy}
+                              onClick={() => void handleRemoveWorktree(wt.path, false)}
+                            >
+                              Remove
                             </button>
                           ) : null}
                         </div>
@@ -692,6 +874,71 @@ export function BranchToolbar({
             </p>
           ) : null}
         </form>
+      </Dialog>
+      <Dialog
+        open={adminOpen}
+        onClose={() => setAdminOpen(false)}
+        title="Worktree Admin"
+        description="Read-only worktree inventory across tracked workspace checkouts."
+        size="wide"
+        footer={
+          <>
+            {hasPruneWorktrees ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={wtBusy}
+                onClick={() => {
+                  void handlePruneWorktrees().then(() => openWorktreeAdmin());
+                }}
+              >
+                Prune Stale
+              </Button>
+            ) : null}
+            <Button variant="primary" size="sm" onClick={() => setAdminOpen(false)}>
+              Close
+            </Button>
+          </>
+        }
+      >
+        <div className={parityStyles.modalStack}>
+          {adminLoading ? <p className={parityStyles.itemMeta}>Inspecting worktrees...</p> : null}
+          {adminError ? (
+            <p className={parityStyles.noticeErr} role="alert">
+              {adminError}
+            </p>
+          ) : null}
+          {!adminLoading && !adminError && adminEntries.length === 0 ? (
+            <p className={parityStyles.itemMeta}>No worktrees reported.</p>
+          ) : (
+            <ul className={parityStyles.itemList}>
+              {adminEntries.map((entry) => (
+                <li key={entry.path} className={parityStyles.itemCard}>
+                  <div className={parityStyles.itemHead}>
+                    <span className={parityStyles.itemTitle}>
+                      {entry.branch || 'detached'}
+                      {entry.is_main ? ' (main)' : ''}
+                    </span>
+                    <div className={parityStyles.itemActions}>
+                      {entry.dirty ? <StatusBadge tone="warn" label="dirty" /> : null}
+                      {entry.unmerged ? <StatusBadge tone="warn" label="unmerged" /> : null}
+                      {entry.locked ? <StatusBadge tone="info" label="locked" /> : null}
+                      {entry.missing ? <StatusBadge tone="err" label="missing" /> : null}
+                      {!entry.dirty && !entry.unmerged && !entry.missing ? (
+                        <StatusBadge tone="ok" label="clean" />
+                      ) : null}
+                    </div>
+                  </div>
+                  <span className={parityStyles.itemMono}>{entry.path}</span>
+                  <span className={parityStyles.itemMeta}>
+                    {entry.base_commit ? `Commit ${entry.base_commit.slice(0, 8)} · ` : ''}
+                    {Math.round(entry.disk_bytes / 1024).toLocaleString()} KiB
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </Dialog>
     </div>
   );

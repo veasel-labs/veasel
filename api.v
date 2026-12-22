@@ -1802,6 +1802,100 @@ pub fn (app &App) patch_session_git_worktree(mut ctx Context, id string) veb.Res
 	return ctx.json(worktree)
 }
 
+struct WorkspaceGitReviewInput {
+pub:
+	scope     string @[omitempty]
+	base_ref  string @[json: 'base_ref'; omitempty]
+	commit    string @[omitempty]
+	directory string @[omitempty]
+}
+
+@['/v1/sessions/:id/workspace/git/review'; post]
+pub fn (app &App) review_session_git(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_000 {
+		return json_request_error(mut ctx, 'Git review request exceeds the size limit')
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	ok, err_res := app.authorize_session_access(mut ctx, session, false)
+	if !ok {
+		return err_res
+	}
+	input := if ctx.req.data.trim_space().len == 0 {
+		WorkspaceGitReviewInput{}
+	} else {
+		json2.decode[WorkspaceGitReviewInput](ctx.req.data) or {
+			return json_request_error(mut ctx, 'Expected a JSON object with optional scope and base_ref')
+		}
+	}
+	requested_dir := if input.directory.trim_space().len > 0 {
+		input.directory
+	} else {
+		ctx.query['directory'] or { '' }
+	}
+	git_dir := app.resolve_session_git_directory(session, requested_dir) or {
+		if err.msg().starts_with('access denied:') {
+			ctx.res.set_status(.forbidden)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	raw_scope := input.scope.trim_space().to_lower()
+	mut mode := 'uncommitted'
+	mut target := ''
+	match raw_scope {
+		'', 'uncommitted' {
+			mode = 'uncommitted'
+		}
+		'unstaged' {
+			mode = 'unstaged'
+		}
+		'staged' {
+			mode = 'staged'
+		}
+		'branch', 'base' {
+			mode = 'base'
+			if input.base_ref.trim_space().len == 0 {
+				return json_request_error(mut ctx, 'base_ref is required for branch/base review scope')
+			}
+			target = validate_review_git_ref(input.base_ref) or {
+				return json_request_error(mut ctx, err.msg())
+			}
+		}
+		'commit' {
+			mode = 'commit'
+			raw_commit := if input.commit.trim_space().len > 0 {
+				input.commit
+			} else {
+				input.base_ref
+			}
+			if raw_commit.trim_space().len == 0 {
+				return json_request_error(mut ctx, 'commit is required for commit review scope')
+			}
+			target = validate_review_git_ref(raw_commit) or {
+				return json_request_error(mut ctx, err.msg())
+			}
+		}
+		else {
+			return json_request_error(mut ctx, 'invalid review scope "${input.scope}"; expected uncommitted, unstaged, staged, branch, base, or commit')
+		}
+	}
+	bundle := collect_review_diff(ReviewCliOptions{
+		mode:      mode
+		target:    target
+		workspace: git_dir
+	}) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(analyze_review_diff(bundle))
+}
+
 @['/v1/sessions/:id/workspace/map'; get]
 pub fn (app &App) get_workspace_repository_map(mut ctx Context, id string) veb.Result {
 	session := app.store.get_session(id) or {
@@ -4550,6 +4644,897 @@ pub fn (app &App) create_session_handoff(mut ctx Context, id string) veb.Result 
 	}
 	ctx.res.set_status(.created)
 	return ctx.json(response)
+}
+
+fn (app &App) authorize_session_access(mut ctx Context, session Session, require_write bool) (bool, veb.Result) {
+	if !enterprise_auth_state().is_self_hosted() || (ctx.is_instance_admin && ctx.org_id == '') {
+		return true, veb.no_result()
+	}
+	if !ctx.authenticated {
+		ctx.res.set_status(.forbidden)
+		return false, ctx.json(APIError{
+			error: 'authentication required to access workspace sessions'
+		})
+	}
+	if ctx.org_role !in ['owner', 'admin', 'member', 'viewer'] {
+		ctx.res.set_status(.forbidden)
+		return false, ctx.json(APIError{
+			error: 'caller role is not permitted to access workspace sessions'
+		})
+	}
+	if require_write && ctx.org_role !in ['owner', 'admin', 'member'] {
+		ctx.res.set_status(.forbidden)
+		return false, ctx.json(APIError{
+			error: 'read-only role cannot modify session'
+		})
+	}
+	scope := resolve_directory_scope(app.store, session.directory)
+	if scope.matched && scope.project_id.len > 0 {
+		return app.authorize_project_access(mut ctx, scope.project_id, require_write)
+	}
+	return true, veb.no_result()
+}
+
+struct SessionCompactInput {
+pub:
+	keep_recent ?int @[json: 'keep_recent']
+}
+
+@['/v1/sessions/:id/compact'; post]
+pub fn (app &App) compact_session(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Compaction request exceeds the 16 KiB limit')
+	}
+	mut keep_recent := 0
+	trimmed_body := ctx.req.data.trim_space()
+	if trimmed_body.len > 0 {
+		input := json2.decode[SessionCompactInput](trimmed_body) or {
+			return json_request_error(mut ctx, 'Expected optional JSON object with keep_recent')
+		}
+		if kr := input.keep_recent {
+			if kr < 1 || kr > 64 {
+				return json_request_error(mut ctx, 'keep_recent must be between 1 and 64')
+			}
+			keep_recent = kr
+		}
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	ok, err_res := app.authorize_session_access(mut ctx, session, true)
+	if !ok {
+		return err_res
+	}
+	mut turn_lock := app.session_turn_lock(id)
+	if !turn_lock.try_wait() {
+		return json_conflict_error(mut ctx, 'cannot compact session while an operation is active')
+	}
+	defer {
+		turn_lock.post()
+	}
+	mut store := app.store
+	result := store.compact_session(id, keep_recent, '') or {
+		msg := err.msg()
+		if msg == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'session not found'
+			})
+		}
+		if msg.starts_with('cannot compact ') {
+			return json_conflict_error(mut ctx, msg)
+		}
+		if msg.starts_with('keep_recent ') {
+			return json_request_error(mut ctx, msg)
+		}
+		eprintln('veasel: compact session failed: ${err}')
+		return json_server_error(mut ctx, 'Unable to compact session')
+	}
+	return ctx.json(result)
+}
+
+struct ShadowCheckpointCreateInput {
+pub:
+	label string @[omitempty]
+}
+
+struct ShadowCheckpointPruneInput {
+pub:
+	keep ?int
+}
+
+struct ShadowCheckpointListResponse {
+pub:
+	workspace   string
+	checkpoints []ShadowCheckpointInfo
+}
+
+@['/v1/sessions/:id/checkpoints'; get]
+pub fn (app &App) list_session_checkpoints(mut ctx Context, id string) veb.Result {
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	ok, err_res := app.authorize_session_access(mut ctx, session, false)
+	if !ok {
+		return err_res
+	}
+	mut limit := 20
+	if raw_limit := ctx.query['limit'] {
+		parsed := strconv.atoi(raw_limit) or {
+			return json_request_error(mut ctx, 'limit must be an integer from 1 to 500')
+		}
+		if parsed < 1 || parsed > 500 {
+			return json_request_error(mut ctx, 'limit must be an integer from 1 to 500')
+		}
+		limit = parsed
+	}
+	items := list_shadow_checkpoints(app.store.checkpoint_data_dir(), session.directory,
+		limit) or { return json_request_error(mut ctx, err.msg()) }
+	return ctx.json(ShadowCheckpointListResponse{
+		workspace:   session.directory
+		checkpoints: items
+	})
+}
+
+@['/v1/sessions/:id/checkpoints'; post]
+pub fn (app &App) create_session_checkpoint(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Checkpoint request exceeds the 16 KiB limit')
+	}
+	mut label := ''
+	trimmed_body := ctx.req.data.trim_space()
+	if trimmed_body.len > 0 {
+		input := json2.decode[ShadowCheckpointCreateInput](trimmed_body) or {
+			return json_request_error(mut ctx, 'Expected optional JSON object with label')
+		}
+		if input.label.contains('\0') || model_settings_text_has_unsafe_controls(input.label)
+			|| !valid_branch_label(input.label.trim_space()) {
+			return json_request_error(mut ctx, 'label must be 0 to 200 printable characters without control bytes')
+		}
+		label = input.label.trim_space()
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	ok, err_res := app.authorize_session_access(mut ctx, session, true)
+	if !ok {
+		return err_res
+	}
+	mut turn_lock := app.session_turn_lock(id)
+	if !turn_lock.try_wait() {
+		return json_conflict_error(mut ctx, 'cannot create checkpoint while a session operation is active')
+	}
+	defer {
+		turn_lock.post()
+	}
+	mut store := app.store
+	store.mu.lock()
+	active_ops := store.db.exec_param("SELECT COUNT(*) FROM session_operations WHERE session_id = ? AND status IN ('running', 'cancelling', 'queued')",
+		id) or {
+		store.mu.unlock()
+		return json_server_error(mut ctx, 'Unable to verify active session operations')
+	}
+	store.mu.unlock()
+	if active_ops.len == 1 && active_ops[0].val(0).int() > 0 {
+		return json_conflict_error(mut ctx, 'cannot create checkpoint while a session operation is active')
+	}
+	info := create_shadow_checkpoint(store.checkpoint_data_dir(), session.directory,
+		label) or { return json_request_error(mut ctx, err.msg()) }
+	ctx.res.set_status(.created)
+	return ctx.json(info)
+}
+
+@['/v1/sessions/:id/checkpoints/prune'; post]
+pub fn (app &App) prune_session_checkpoints(mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 16_384 {
+		return json_request_error(mut ctx, 'Checkpoint prune request exceeds the 16 KiB limit')
+	}
+	mut keep := 20
+	trimmed_body := ctx.req.data.trim_space()
+	if trimmed_body.len > 0 {
+		input := json2.decode[ShadowCheckpointPruneInput](trimmed_body) or {
+			return json_request_error(mut ctx, 'Expected optional JSON object with keep')
+		}
+		if k := input.keep {
+			if k < 1 || k > 1000 {
+				return json_request_error(mut ctx, 'keep must be between 1 and 1000')
+			}
+			keep = k
+		}
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	ok, err_res := app.authorize_session_access(mut ctx, session, true)
+	if !ok {
+		return err_res
+	}
+	mut turn_lock := app.session_turn_lock(id)
+	if !turn_lock.try_wait() {
+		return json_conflict_error(mut ctx, 'cannot prune checkpoints while a session operation is active')
+	}
+	defer {
+		turn_lock.post()
+	}
+	mut store := app.store
+	store.mu.lock()
+	ws_busy := store.has_active_workspace_operation_unlocked(session.directory) or { false }
+	store.mu.unlock()
+	if ws_busy {
+		return json_conflict_error(mut ctx, 'cannot prune workspace checkpoints while an operation is active')
+	}
+	res := prune_shadow_checkpoints(store.checkpoint_data_dir(), session.directory, keep) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/sessions/:id/checkpoints/:cp_id/restore'; post]
+pub fn (app &App) restore_session_checkpoint(mut ctx Context, id string, cp_id string) veb.Result {
+	if !valid_shadow_checkpoint_id(cp_id) {
+		return json_request_error(mut ctx, 'invalid checkpoint id "${cp_id}" (expected hex SHA)')
+	}
+	session := app.store.get_session(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'session not found'
+		})
+	}
+	ok, err_res := app.authorize_session_access(mut ctx, session, true)
+	if !ok {
+		return err_res
+	}
+	mut turn_lock := app.session_turn_lock(id)
+	if !turn_lock.try_wait() {
+		return json_conflict_error(mut ctx, 'cannot restore checkpoint while a session operation is active')
+	}
+	defer {
+		turn_lock.post()
+	}
+	mut store := app.store
+	store.mu.lock()
+	ws_busy := store.has_active_workspace_operation_unlocked(session.directory) or { false }
+	store.mu.unlock()
+	if ws_busy {
+		return json_conflict_error(mut ctx, 'cannot restore workspace checkpoint while an operation is active')
+	}
+	res := restore_shadow_checkpoint(store.checkpoint_data_dir(), session.directory,
+		cp_id) or {
+		if err.msg().contains('not found') {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: err.msg()
+			})
+		}
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(res)
+}
+
+@['/v1/triage'; get]
+pub fn (app &App) get_triage_report(mut ctx Context) veb.Result {
+	if !(ctx.is_instance_admin || ctx.org_role in ['owner', 'admin']) {
+		ctx.res.set_status(.forbidden)
+		return ctx.json(APIError{
+			error: 'owner or admin role required to run system triage'
+		})
+	}
+	aud := (ctx.query['audience'] or { 'all' }).trim_space().to_lower()
+	if aud !in ['all', 'individual', 'team', 'homelab'] {
+		return json_request_error(mut ctx, 'audience must be one of all, individual, team, homelab')
+	}
+	skip_cli := (ctx.query['skip_cli_probes'] or { '' }).trim_space().to_lower() in [
+		'1',
+		'true',
+		'yes',
+	]
+	data_dir := app.store.checkpoint_data_dir()
+	db_path := if app.store.path != '' && app.store.path != ':memory:' {
+		app.store.path
+	} else {
+		''
+	}
+	report := collect_triage_report(TriageCliOptions{
+		data_dir:        data_dir
+		db_path:         db_path
+		audience:        aud
+		skip_cli_probes: skip_cli
+		json:            true
+	}, TriageEnvInput{})
+	return ctx.json(report)
+}
+
+const max_eval_http_payload_bytes = 16 * 1024 * 1024
+const max_eval_score_files = 200
+
+struct EvalInspectApiInput {
+pub:
+	session_id string @[json: 'session_id'; omitempty]
+	project_id string @[json: 'project_id'; omitempty]
+	workspace  string @[omitempty]
+	trace_path string @[json: 'trace_path'; omitempty]
+	trace_json string @[json: 'trace_json'; omitempty]
+}
+
+struct EvalGradeApiInput {
+pub:
+	session_id              string   @[json: 'session_id'; omitempty]
+	project_id              string   @[json: 'project_id'; omitempty]
+	workspace               string   @[omitempty]
+	trace_path              string   @[json: 'trace_path'; omitempty]
+	trace_json              string   @[json: 'trace_json'; omitempty]
+	suite_path              string   @[json: 'suite_path'; omitempty]
+	suite_json              string   @[json: 'suite_json'; omitempty]
+	case_id                 string   @[json: 'case_id'; omitempty]
+	require_completed       bool     @[json: 'require_completed'; omitempty]
+	required_tools          []string @[json: 'required_tools'; omitempty]
+	forbidden_tools         []string @[json: 'forbidden_tools'; omitempty]
+	ordered_tools           []string @[json: 'ordered_tools'; omitempty]
+	max_steps               ?int     @[json: 'max_steps']
+	max_tool_errors         ?int     @[json: 'max_tool_errors']
+	max_repeat_tool_calls   ?int     @[json: 'max_repeat_tool_calls']
+	max_prompt_tokens       ?int     @[json: 'max_prompt_tokens']
+	max_completion_tokens   ?int     @[json: 'max_completion_tokens']
+	require_verified_claims bool     @[json: 'require_verified_claims'; omitempty]
+}
+
+struct EvalTrialOutcomeApiInput {
+pub:
+	case_id string @[json: 'case_id']
+	passed  bool
+}
+
+struct EvalScoreApiInput {
+pub:
+	session_id        string                     @[json: 'session_id'; omitempty]
+	project_id        string                     @[json: 'project_id'; omitempty]
+	workspace         string                     @[omitempty]
+	paths             []string                   @[omitempty]
+	outcomes          []EvalTrialOutcomeApiInput @[omitempty]
+	traces            []string                   @[omitempty]
+	suite_path        string                     @[json: 'suite_path'; omitempty]
+	suite_json        string                     @[json: 'suite_json'; omitempty]
+	case_id           string                     @[json: 'case_id'; omitempty]
+	k                 ?int
+	min_pass_at_k     ?f64 @[json: 'min_pass_at_k']
+	min_pass_pow_k    ?f64 @[json: 'min_pass_pow_k']
+	promote_threshold ?f64 @[json: 'promote_threshold']
+}
+
+struct EvalExportApiInput {
+pub:
+	session_id string @[json: 'session_id'; omitempty]
+	project_id string @[json: 'project_id'; omitempty]
+	workspace  string @[omitempty]
+	trace_path string @[json: 'trace_path'; omitempty]
+	trace_json string @[json: 'trace_json'; omitempty]
+	endpoint   string @[omitempty]
+	out_path   string @[json: 'out_path'; omitempty]
+	out        string @[omitempty]
+}
+
+fn eval_http_error_result(mut ctx Context, err_msg string) veb.Result {
+	if err_msg.starts_with('forbidden:') {
+		ctx.res.set_status(.forbidden)
+		return ctx.json(APIError{
+			error: err_msg.all_after('forbidden:').trim_space()
+		})
+	}
+	if err_msg.starts_with('not_found:') {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: err_msg.all_after('not_found:').trim_space()
+		})
+	}
+	if err_msg.starts_with('too_large:') {
+		ctx.res.set_status(.request_entity_too_large)
+		return ctx.json(APIError{
+			error: err_msg.all_after('too_large:').trim_space()
+		})
+	}
+	return json_request_error(mut ctx, err_msg)
+}
+
+fn (app &App) resolve_eval_registered_workspace(ctx &Context, session_id string, project_id string, workspace string) !string {
+	is_sh := enterprise_auth_state().is_self_hosted()
+		&& !(ctx.is_instance_admin && ctx.org_id == '')
+	if is_sh && (!ctx.authenticated || ctx.org_role !in ['owner', 'admin', 'member', 'viewer']) {
+		return error('forbidden: caller role is not permitted to access evals')
+	}
+	mut store := app.store
+	sid := session_id.trim_space()
+	if sid.len > 0 {
+		sess := store.get_session(sid) or { return error('not_found: session not found') }
+		if is_sh {
+			scope := resolve_directory_scope(app.store, sess.directory)
+			if scope.matched && scope.project_id.len > 0 {
+				proj := store.get_universal_project(scope.project_id) or {
+					return error('not_found: project not found')
+				}
+				share := store.get_project_share(proj.id)
+				allowed, _ := app.can_view_project_with_role(ctx, proj, share)
+				if !allowed {
+					return error('forbidden: not authorized to access this project workspace')
+				}
+			}
+		}
+		real_ws := canonical_workspace_root(sess.directory) or {
+			return error('session workspace directory does not exist')
+		}
+		return real_ws
+	}
+	pid := project_id.trim_space()
+	if pid.len > 0 {
+		proj := store.get_universal_project(pid) or { return error('not_found: project not found') }
+		if is_sh {
+			share := store.get_project_share(proj.id)
+			allowed, _ := app.can_view_project_with_role(ctx, proj, share)
+			if !allowed {
+				return error('forbidden: not authorized to access this project')
+			}
+		}
+		real_ws := canonical_workspace_root(proj.target) or {
+			return error('project workspace directory does not exist')
+		}
+		return real_ws
+	}
+	raw_ws := workspace.trim_space()
+	if raw_ws.len > 0 {
+		real_ws := canonical_workspace_root(raw_ws) or {
+			return error('workspace directory does not exist')
+		}
+		scope := resolve_directory_scope(app.store, real_ws)
+		if scope.matched && scope.project_id.len > 0 {
+			if is_sh {
+				proj := store.get_universal_project(scope.project_id) or {
+					return error('not_found: project not found')
+				}
+				share := store.get_project_share(proj.id)
+				allowed, _ := app.can_view_project_with_role(ctx, proj, share)
+				if !allowed {
+					return error('forbidden: not authorized to access this project workspace')
+				}
+			}
+			return real_ws
+		}
+		sessions := store.list_sessions() or { []Session{} }
+		for sess in sessions {
+			if sess.directory.len > 0 && os.is_dir(sess.directory)
+				&& os.real_path(sess.directory) == real_ws {
+				if is_sh {
+					sess_scope := resolve_directory_scope(app.store, sess.directory)
+					if sess_scope.matched && sess_scope.project_id.len > 0 {
+						proj := store.get_universal_project(sess_scope.project_id) or {
+							return error('not_found: project not found')
+						}
+						share := store.get_project_share(proj.id)
+						allowed, _ := app.can_view_project_with_role(ctx, proj, share)
+						if !allowed {
+							return error('forbidden: not authorized to access this project workspace')
+						}
+					}
+				}
+				return real_ws
+			}
+		}
+		return error('forbidden: workspace is not a registered session or project workspace')
+	}
+	return ''
+}
+
+fn eval_resolve_confined_path(real_root string, raw_path string, allow_dir bool) !(string, bool) {
+	if real_root.len == 0 {
+		return error('session_id, project_id, or registered workspace is required when reading files')
+	}
+	trimmed := raw_path.trim_space()
+	if trimmed.len == 0 || trimmed.len > 4096 || trimmed.contains('\0') {
+		return error('eval path must be 1 to 4096 non-NUL characters')
+	}
+	for segment in trimmed.replace('\\', '/').split('/') {
+		if segment == '..' {
+			return error('forbidden: path traversal ("..") is not allowed')
+		}
+	}
+	candidate := if os.is_abs_path(trimmed) {
+		trimmed
+	} else {
+		os.join_path(real_root, trimmed)
+	}
+	if os.is_link(candidate) {
+		if !os.exists(candidate) {
+			return error('forbidden: dangling symlink escapes or cannot be resolved')
+		}
+		resolved_link := os.real_path(candidate)
+		if !os.is_abs_path(resolved_link) || !path_is_within(real_root, resolved_link) {
+			return error('forbidden: symlink escapes registered workspace root')
+		}
+	}
+	if !os.exists(candidate) {
+		return error('not_found: target path does not exist')
+	}
+	real_target := os.real_path(candidate)
+	if !os.is_abs_path(real_target) || !path_is_within(real_root, real_target) {
+		return error('forbidden: target path escapes registered workspace root')
+	}
+	if os.is_dir(real_target) {
+		if !allow_dir {
+			return error('target path must be a regular file, not a directory')
+		}
+		return real_target, true
+	}
+	if real_target == real_root {
+		return error('target path must be a regular file inside the workspace')
+	}
+	return real_target, false
+}
+
+fn eval_read_confined_regular_file(real_target string, max_bytes int) !string {
+	if max_bytes <= 0 {
+		return error('too_large: eval input exceeds the 16 MiB limit')
+	}
+	$if !windows {
+		bytes := confined_read_file(real_target, max_bytes) or {
+			msg := err.msg()
+			if msg.contains('limit') {
+				return error('too_large: eval file exceeds the 16 MiB limit')
+			}
+			if msg.contains('not a regular file') {
+				return error('target path is not a regular file')
+			}
+			if msg.contains('symbolic link') {
+				return error('forbidden: target path must not be a symbolic link')
+			}
+			return error(msg)
+		}
+		return bytes.bytestr()
+	} $else {
+		if !os.is_file(real_target) {
+			return error('target path is not a regular file')
+		}
+		size := os.file_size(real_target)
+		if size > u64(max_bytes) {
+			return error('too_large: eval file exceeds the 16 MiB limit')
+		}
+		bytes := os.read_bytes(real_target) or { return error('unable to read eval file: ${err}') }
+		if bytes.len > max_bytes {
+			return error('too_large: eval file exceeds the 16 MiB limit')
+		}
+		return bytes.bytestr()
+	}
+}
+
+fn eval_load_trace_input(real_ws string, trace_path string, trace_json string) !(string, string) {
+	if trace_path.trim_space().len > 0 {
+		real_target, _ := eval_resolve_confined_path(real_ws, trace_path, false)!
+		content := eval_read_confined_regular_file(real_target, max_eval_http_payload_bytes)!
+		return content, trace_path.trim_space()
+	}
+	if trace_json.trim_space().len > 0 {
+		if trace_json.len > max_eval_http_payload_bytes {
+			return error('too_large: trace_json exceeds the 16 MiB limit')
+		}
+		return trace_json, 'inline'
+	}
+	return error('trace_path or trace_json is required')
+}
+
+@['/v1/evals/inspect'; post]
+pub fn (app &App) eval_inspect_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_eval_http_payload_bytes {
+		ctx.res.set_status(.request_entity_too_large)
+		return ctx.json(APIError{
+			error: 'Eval request payload exceeds the 16 MiB limit'
+		})
+	}
+	input := json2.decode[EvalInspectApiInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with trace_path or trace_json')
+	}
+	real_ws := app.resolve_eval_registered_workspace(&ctx, input.session_id, input.project_id,
+		input.workspace) or { return eval_http_error_result(mut ctx, err.msg()) }
+	trace_raw, _ := eval_load_trace_input(real_ws, input.trace_path, input.trace_json) or {
+		return eval_http_error_result(mut ctx, err.msg())
+	}
+	summary := parse_atif_trace_summary(trace_raw) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	return ctx.json(summary)
+}
+
+@['/v1/evals/grade'; post]
+pub fn (app &App) eval_grade_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_eval_http_payload_bytes {
+		ctx.res.set_status(.request_entity_too_large)
+		return ctx.json(APIError{
+			error: 'Eval request payload exceeds the 16 MiB limit'
+		})
+	}
+	input := json2.decode[EvalGradeApiInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with trace_path or trace_json')
+	}
+	real_ws := app.resolve_eval_registered_workspace(&ctx, input.session_id, input.project_id,
+		input.workspace) or { return eval_http_error_result(mut ctx, err.msg()) }
+	trace_raw, trace_label := eval_load_trace_input(real_ws, input.trace_path, input.trace_json) or {
+		return eval_http_error_result(mut ctx, err.msg())
+	}
+	mut policy := EvalTrajectoryPolicy{
+		require_completed:       input.require_completed
+		required_tools:          input.required_tools
+		forbidden_tools:         input.forbidden_tools
+		ordered_tools:           input.ordered_tools
+		require_verified_claims: input.require_verified_claims
+	}
+	if v := input.max_steps {
+		policy.max_steps = v
+	}
+	if v := input.max_tool_errors {
+		policy.max_tool_errors = v
+	}
+	if v := input.max_repeat_tool_calls {
+		policy.max_repeat_tool_calls = v
+	}
+	if v := input.max_prompt_tokens {
+		policy.max_prompt_tokens = v
+	}
+	if v := input.max_completion_tokens {
+		policy.max_completion_tokens = v
+	}
+
+	mut suite_id := ''
+	mut resolved_case := input.case_id.trim_space()
+	if input.suite_path.trim_space().len > 0 || input.suite_json.trim_space().len > 0 {
+		suite_raw, suite_label := if input.suite_path.trim_space().len > 0 {
+			real_suite, _ := eval_resolve_confined_path(real_ws, input.suite_path, false) or {
+				return eval_http_error_result(mut ctx, err.msg())
+			}
+			content := eval_read_confined_regular_file(real_suite, max_eval_http_payload_bytes) or {
+				return eval_http_error_result(mut ctx, err.msg())
+			}
+			content, input.suite_path.trim_space()
+		} else {
+			if input.suite_json.len > max_eval_http_payload_bytes {
+				return eval_http_error_result(mut ctx, 'too_large: suite_json exceeds the 16 MiB limit')
+			}
+			input.suite_json, 'inline-suite'
+		}
+		loaded := parse_eval_suite_case(suite_raw, suite_label, resolved_case) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		suite_id = loaded.suite_id
+		resolved_case = loaded.case_id
+		mut merged := loaded.policy
+		if policy.require_completed {
+			merged.require_completed = true
+		}
+		merged.required_tools << policy.required_tools
+		merged.forbidden_tools << policy.forbidden_tools
+		if policy.ordered_tools.len > 0 {
+			merged.ordered_tools = policy.ordered_tools
+		}
+		if policy.max_steps >= 0 {
+			merged.max_steps = policy.max_steps
+		}
+		if policy.max_tool_errors >= 0 {
+			merged.max_tool_errors = policy.max_tool_errors
+		}
+		if policy.max_repeat_tool_calls >= 1 {
+			merged.max_repeat_tool_calls = policy.max_repeat_tool_calls
+		}
+		if policy.max_prompt_tokens >= 0 {
+			merged.max_prompt_tokens = policy.max_prompt_tokens
+		}
+		if policy.max_completion_tokens >= 0 {
+			merged.max_completion_tokens = policy.max_completion_tokens
+		}
+		if policy.require_verified_claims {
+			merged.require_verified_claims = true
+		}
+		policy = merged
+	}
+	summary := parse_atif_trace_summary(trace_raw) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	report := grade_atif_summary(summary, policy, trace_label, suite_id, resolved_case)
+	return ctx.json(report)
+}
+
+@['/v1/evals/score'; post]
+pub fn (app &App) eval_score_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_eval_http_payload_bytes {
+		ctx.res.set_status(.request_entity_too_large)
+		return ctx.json(APIError{
+			error: 'Eval request payload exceeds the 16 MiB limit'
+		})
+	}
+	input := json2.decode[EvalScoreApiInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with paths, outcomes, or traces')
+	}
+	if input.paths.len == 0 && input.outcomes.len == 0 && input.traces.len == 0 {
+		return json_request_error(mut ctx, 'at least one of paths, outcomes, or traces is required')
+	}
+	real_ws := app.resolve_eval_registered_workspace(&ctx, input.session_id, input.project_id,
+		input.workspace) or { return eval_http_error_result(mut ctx, err.msg()) }
+
+	mut suite_id := 'ad-hoc'
+	mut suite_type := 'regression'
+	mut suite_k := 1
+	mut policy := EvalTrajectoryPolicy{
+		require_completed: true
+	}
+	mut thresholds := EvalSuiteThresholds{}
+	mut resolved_case := if input.case_id.trim_space().len > 0 {
+		input.case_id.trim_space()
+	} else {
+		'default'
+	}
+	if input.suite_path.trim_space().len > 0 || input.suite_json.trim_space().len > 0 {
+		suite_raw, suite_label := if input.suite_path.trim_space().len > 0 {
+			real_suite, _ := eval_resolve_confined_path(real_ws, input.suite_path, false) or {
+				return eval_http_error_result(mut ctx, err.msg())
+			}
+			content := eval_read_confined_regular_file(real_suite, max_eval_http_payload_bytes) or {
+				return eval_http_error_result(mut ctx, err.msg())
+			}
+			content, input.suite_path.trim_space()
+		} else {
+			if input.suite_json.len > max_eval_http_payload_bytes {
+				return eval_http_error_result(mut ctx, 'too_large: suite_json exceeds the 16 MiB limit')
+			}
+			input.suite_json, 'inline-suite'
+		}
+		loaded := parse_eval_suite_case(suite_raw, suite_label, input.case_id.trim_space()) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		suite_id = loaded.suite_id
+		suite_type = loaded.suite_type
+		suite_k = loaded.trials
+		policy = loaded.policy
+		thresholds = loaded.thresholds
+		resolved_case = loaded.case_id
+	}
+	if min_pak := input.min_pass_at_k {
+		thresholds = EvalSuiteThresholds{
+			...thresholds
+			has_pass_at_k_min: true
+			pass_at_k_min:     min_pak
+		}
+	}
+	if min_ppk := input.min_pass_pow_k {
+		thresholds = EvalSuiteThresholds{
+			...thresholds
+			has_pass_pow_k_min: true
+			pass_pow_k_min:     min_ppk
+		}
+	}
+
+	mut outcomes := []EvalTrialOutcome{}
+	for o in input.outcomes {
+		cid := o.case_id.trim_space()
+		if cid.len == 0 {
+			return json_request_error(mut ctx, 'each trial outcome requires a non-empty case_id')
+		}
+		outcomes << EvalTrialOutcome{
+			case_id: cid
+			passed:  o.passed
+		}
+	}
+	for raw_trace in input.traces {
+		summary := parse_atif_trace_summary(raw_trace) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		graded := grade_atif_summary(summary, policy, 'inline', suite_id, resolved_case)
+		outcomes << EvalTrialOutcome{
+			case_id: resolved_case
+			passed:  graded.passed
+		}
+	}
+
+	mut total_file_bytes := 0
+	mut resolved_files := []string{}
+	for p in input.paths {
+		real_target, is_dir := eval_resolve_confined_path(real_ws, p, true) or {
+			return eval_http_error_result(mut ctx, err.msg())
+		}
+		if is_dir {
+			entries := os.ls(real_target) or {
+				return json_request_error(mut ctx, 'unable to list directory')
+			}
+			mut sorted_entries := entries.clone()
+			sorted_entries.sort()
+			for e in sorted_entries {
+				if !e.ends_with('.json') {
+					continue
+				}
+				if resolved_files.len >= max_eval_score_files {
+					return json_request_error(mut ctx, 'too many JSON files in score input (max ${max_eval_score_files})')
+				}
+				child_real, child_is_dir := eval_resolve_confined_path(real_ws, os.join_path(real_target,
+					e), false) or { return eval_http_error_result(mut ctx, err.msg()) }
+				if !child_is_dir {
+					resolved_files << child_real
+				}
+			}
+		} else {
+			if resolved_files.len >= max_eval_score_files {
+				return json_request_error(mut ctx, 'too many JSON files in score input (max ${max_eval_score_files})')
+			}
+			resolved_files << real_target
+		}
+	}
+	for file_path in resolved_files {
+		remaining_budget := max_eval_http_payload_bytes - total_file_bytes
+		raw := eval_read_confined_regular_file(file_path, remaining_budget) or {
+			return eval_http_error_result(mut ctx, err.msg())
+		}
+		total_file_bytes += raw.len
+		if parsed := parse_trial_outcomes_json(raw) {
+			outcomes << parsed
+			continue
+		}
+		summary := parse_atif_trace_summary(raw) or {
+			return json_request_error(mut ctx, err.msg())
+		}
+		graded := grade_atif_summary(summary, policy, file_path, suite_id, resolved_case)
+		outcomes << EvalTrialOutcome{
+			case_id: resolved_case
+			passed:  graded.passed
+		}
+	}
+
+	k := if k_val := input.k { k_val } else { suite_k }
+	promote_override := if pt := input.promote_threshold { pt } else { -1.0 }
+	report := compute_eval_score_report(outcomes, k, suite_id, suite_type, thresholds,
+		promote_override) or { return json_request_error(mut ctx, err.msg()) }
+	return ctx.json(report)
+}
+
+@['/v1/evals/export'; post]
+pub fn (app &App) eval_export_route(mut ctx Context) veb.Result {
+	if ctx.req.data.len > max_eval_http_payload_bytes {
+		ctx.res.set_status(.request_entity_too_large)
+		return ctx.json(APIError{
+			error: 'Eval request payload exceeds the 16 MiB limit'
+		})
+	}
+	input := json2.decode[EvalExportApiInput](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with trace_path or trace_json')
+	}
+	if input.endpoint.trim_space().len > 0 {
+		return json_request_error(mut ctx, 'outbound OTLP endpoint push is disabled on the HTTP API')
+	}
+	if input.out_path.trim_space().len > 0 || input.out.trim_space().len > 0 {
+		return json_request_error(mut ctx, 'server-side file output is disabled on the HTTP API')
+	}
+	real_ws := app.resolve_eval_registered_workspace(&ctx, input.session_id, input.project_id,
+		input.workspace) or { return eval_http_error_result(mut ctx, err.msg()) }
+	trace_raw, trace_label := eval_load_trace_input(real_ws, input.trace_path, input.trace_json) or {
+		return eval_http_error_result(mut ctx, err.msg())
+	}
+	payload, report := atif_to_otlp_payload(trace_raw, trace_label) or {
+		return json_request_error(mut ctx, err.msg())
+	}
+	otlp_obj := json2.decode[map[string]json2.Any](payload) or {
+		return json_server_error(mut ctx, 'Unable to encode OTLP export payload')
+	}
+	return ctx.json({
+		'trace_path':  json2.Any(report.trace_path)
+		'trace_id':    json2.Any(report.trace_id)
+		'span_count':  json2.Any(report.span_count)
+		'format':      json2.Any(report.format)
+		'exported_to': json2.Any('response')
+		'otlp':        json2.Any(otlp_obj)
+	})
 }
 
 fn valid_session_title(title string) bool {

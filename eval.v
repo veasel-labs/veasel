@@ -7,7 +7,8 @@ import strings
 
 const eval_command_help = 'Usage: veasel eval <inspect|grade|score|export> [options]\n\nInspect, grade, score, and export Veasel ATIF-v1.8 trajectories and portable agent-toolkit/eval-suite@1 JSON suites.\n\nSubcommands:\n  inspect <trace.json> [--json]\n      Summarize steps, tool sequence, errors, thrashing, and reported tokens.\n  grade <trace.json> [--suite <suite.json> --case <id>] [--require-completed]\n        [--require-tool <name>] [--forbid-tool <name>] [--order <t1,t2,...>]\n        [--max-steps <n>] [--max-tool-errors <n>] [--max-repeat-tool <n>]\n        [--max-prompt-tokens <n>] [--max-completion-tokens <n>]\n        [--require-verified-claims] [--json]\n      Grade a trajectory deterministically (exit 0 pass, 1 fail).\n  score <results.json|trace-dir|trace.json...> [--suite <suite.json>] [--case <id>]\n        [--k <n>] [--min-pass-at-k <f>] [--min-pass-pow-k <f>]\n        [--promote-threshold <f>] [--json]\n      Compute unbiased pass@k, pass^k consistency, and CI gate status.\n  export <trace.json> --otlp [--out <otlp.json>] [--endpoint <url>] [--json]\n      Export a credential-redacted ATIF-v1.8 trajectory to OpenTelemetry GenAI OTLP JSON.\n\nExamples:\n  veasel eval inspect artifacts/trajectory.json\n  veasel eval grade artifacts/trajectory.json --require-completed --order read_file,edit_file,run_command\n  veasel eval score runs/ --k 3 --min-pass-pow-k 0.90 --json\n  veasel eval export artifacts/trajectory.json --otlp --out artifacts/otlp.json'
 
-struct EvalToolCallInfo {
+pub struct EvalToolCallInfo {
+pub:
 	name         string
 	signature    string
 	errored      bool
@@ -16,7 +17,8 @@ struct EvalToolCallInfo {
 	command_text string
 }
 
-struct EvalTraceSummary {
+pub struct EvalTraceSummary {
+pub:
 	schema_version               string
 	session_id                   string
 	agent_name                   string
@@ -49,7 +51,8 @@ mut:
 	require_verified_claims bool
 }
 
-struct EvalGradeReport {
+pub struct EvalGradeReport {
+pub:
 	trace_path string
 	suite_id   string
 	case_id    string
@@ -63,7 +66,8 @@ struct EvalTrialOutcome {
 	passed  bool
 }
 
-struct EvalCaseScore {
+pub struct EvalCaseScore {
+pub:
 	case_id                        string
 	trials                         int
 	passes                         int
@@ -74,7 +78,8 @@ struct EvalCaseScore {
 	ready_for_regression_promotion bool
 }
 
-struct EvalScoreReport {
+pub struct EvalScoreReport {
+pub:
 	suite_id             string
 	suite_type           string
 	k                    int
@@ -379,6 +384,10 @@ fn load_eval_suite_case(suite_path string, requested_case string) !EvalLoadedSui
 	raw := os.read_file(suite_path) or {
 		return error('unable to read eval suite ${suite_path}: ${err}')
 	}
+	return parse_eval_suite_case(raw, suite_path, requested_case)
+}
+
+fn parse_eval_suite_case(raw string, suite_label string, requested_case string) !EvalLoadedSuiteCase {
 	doc := json2.decode[map[string]json2.Any](raw) or {
 		return error('eval suite must be valid JSON (agent-toolkit/eval-suite@1): ${err}')
 	}
@@ -418,7 +427,7 @@ fn load_eval_suite_case(suite_path string, requested_case string) !EvalLoadedSui
 
 	cases_arr := (doc['cases'] or { json2.Any([]json2.Any{}) }).as_array()
 	if cases_arr.len == 0 {
-		return error('eval suite ${suite_path} contains no cases')
+		return error('eval suite ${suite_label} contains no cases')
 	}
 
 	mut selected := map[string]json2.Any{}
@@ -433,7 +442,7 @@ fn load_eval_suite_case(suite_path string, requested_case string) !EvalLoadedSui
 		}
 	}
 	if selected_id.len == 0 {
-		return error('case "${requested_case}" not found in suite ${suite_path}')
+		return error('case "${requested_case}" not found in suite ${suite_label}')
 	}
 
 	mut policy := EvalTrajectoryPolicy{}

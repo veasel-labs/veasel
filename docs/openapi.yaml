@@ -5493,6 +5493,387 @@ paths:
         - { in: path, name: id, required: true, schema: { type: string } }
       responses:
         '200': { description: Project memory retention/sync settings updated. }
+  /v1/sessions/{id}/compact:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: compactSession
+      description: >-
+        Persists a non-destructive manual compaction anchor and untrusted summary
+        message for the session while keeping durable raw message rows and
+        /rewind turn indices intact. Acquires the session turn lock and returns
+        409 Conflict when an operation is active. Emits a session.compaction event.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionCompactInput' }
+      responses:
+        '200':
+          description: Compaction measurement and summary result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCompactionResponse' }
+        '400':
+          description: Invalid compaction parameters.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Forbidden under self-hosted access policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Active session operation prevents compaction.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/sessions/{id}/checkpoints:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listSessionCheckpoints
+      description: Lists shadow checkpoints for the session workspace newest-first without modifying the repository .git directory.
+      parameters:
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 20 }
+      responses:
+        '200':
+          description: Recorded shadow checkpoints for the workspace.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShadowCheckpointListResponse' }
+        '400':
+          description: Invalid limit or workspace unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Forbidden under self-hosted access policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      operationId: createSessionCheckpoint
+      description: Creates a manual shadow checkpoint for the session workspace. Acquires the session turn lock and per-workspace checkpoint lock.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ShadowCheckpointCreateInput' }
+      responses:
+        '201':
+          description: Shadow checkpoint created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShadowCheckpointInfo' }
+        '400':
+          description: Invalid label or workspace unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Forbidden under self-hosted access policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Active session operation prevents checkpoint creation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/sessions/{id}/checkpoints/prune:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: pruneSessionCheckpoints
+      description: Prunes older shadow checkpoints for the session workspace, keeping the newest N checkpoints. Acquires the session turn lock and per-workspace checkpoint lock.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ShadowCheckpointPruneInput' }
+      responses:
+        '200':
+          description: Prune result summary.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShadowCheckpointPruneResult' }
+        '400':
+          description: Invalid keep count or workspace unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Forbidden under self-hosted access policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Active session or workspace operation prevents pruning.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/sessions/{id}/checkpoints/{cp_id}/restore:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: cp_id, required: true, schema: { type: string } }
+    post:
+      operationId: restoreSessionCheckpoint
+      description: Captures an automatic pre-restore safety checkpoint and restores tracked workspace files to the specified shadow checkpoint.
+      responses:
+        '200':
+          description: Checkpoint restored with reversible safety checkpoint ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShadowCheckpointRestoreResult' }
+        '400':
+          description: Invalid checkpoint ID or workspace unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Forbidden under self-hosted access policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session or checkpoint not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Active session or workspace operation prevents restore.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/sessions/{id}/workspace/git/review:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: reviewSessionGit
+      description: Runs deterministic headless git diff inspection on the session repository and returns structured ReviewFinding items.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WorkspaceGitReviewInput' }
+      responses:
+        '200':
+          description: Deterministic review findings report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewReport' }
+        '400':
+          description: Invalid scope/ref, git unavailable, or blocked repository git config.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Access denied for requested directory or role.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/triage:
+    get:
+      operationId: getTriageReport
+      description: >-
+        Runs non-destructive runtime, OS sandbox containment, CLI harness,
+        SQLite WAL, and self-hosted readiness diagnostics with all secrets
+        redacted. Requires owner or admin role (or instance admin).
+      parameters:
+        - in: query
+          name: audience
+          required: false
+          schema: { type: string, enum: [all, individual, team, homelab], default: all }
+        - in: query
+          name: skip_cli_probes
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Redacted diagnostic triage report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TriageReport' }
+        '400':
+          description: Invalid audience filter.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Owner or admin role required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/evals/inspect:
+    post:
+      operationId: inspectEvalTrajectory
+      description: Inspects an ATIF-v1.8 trajectory from a confined workspace path or bounded inline JSON (max 16 MiB).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvalInspectInput' }
+      responses:
+        '200':
+          description: Parsed ATIF trajectory summary.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalTraceSummary' }
+        '400':
+          description: Invalid ATIF payload or path parameters.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Workspace access denied or symlink/traversal rejected.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session, project, or trace file not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Input exceeds the 16 MiB limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/evals/grade:
+    post:
+      operationId: gradeEvalTrajectory
+      description: Deterministically grades an ATIF-v1.8 trajectory against an eval-suite@1 case or explicit trajectory policy (max 16 MiB).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvalGradeInput' }
+      responses:
+        '200':
+          description: Deterministic grading report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalGradeReport' }
+        '400':
+          description: Invalid trajectory, suite, or policy input.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Workspace access denied or symlink/traversal rejected.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session, project, trace, or suite file not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Input exceeds the 16 MiB limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/evals/score:
+    post:
+      operationId: scoreEvalTrials
+      description: Computes unbiased pass@k, pass^k consistency, and promotion candidates across trial outcomes or confined workspace trace files (max 16 MiB).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvalScoreInput' }
+      responses:
+        '200':
+          description: Eval score and gate report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalScoreReport' }
+        '400':
+          description: Invalid score input or suite.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Workspace access denied or symlink/traversal rejected.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session, project, or input file not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Input exceeds the 16 MiB limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /v1/evals/export:
+    post:
+      operationId: exportEvalTrajectory
+      description: Converts an ATIF-v1.8 trajectory to credential-redacted OTLP GenAI JSON returned locally in the response body (outbound endpoint push disabled).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvalExportInput' }
+      responses:
+        '200':
+          description: Redacted OTLP GenAI JSON export payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvalOtlpExportResponse' }
+        '400':
+          description: Invalid ATIF payload or disallowed endpoint/output arguments.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Workspace access denied or symlink/traversal rejected.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Session, project, or trace file not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Input exceeds the 16 MiB limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -8900,3 +9281,367 @@ components:
         steer_first: { type: boolean }
         action_on_trip: { type: string, enum: [escalate_ask, pause, abort] }
         enabled: { type: boolean }
+    SessionCompactInput:
+      type: object
+      properties:
+        keep_recent: { type: integer, minimum: 1, maximum: 64 }
+    SessionCompactionResponse:
+      type: object
+      required: [compacted, bytes_before, bytes_after, summarized_messages, kept_messages, summary]
+      properties:
+        compacted: { type: boolean }
+        bytes_before: { type: integer }
+        bytes_after: { type: integer }
+        summarized_messages: { type: integer }
+        kept_messages: { type: integer }
+        summary: { type: string }
+    ShadowCheckpointInfo:
+      type: object
+      required: [id, label, created_at, workspace]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        created_at: { type: string }
+        workspace: { type: string }
+    ShadowCheckpointListResponse:
+      type: object
+      required: [workspace, checkpoints]
+      properties:
+        workspace: { type: string }
+        checkpoints:
+          type: array
+          items: { $ref: '#/components/schemas/ShadowCheckpointInfo' }
+    ShadowCheckpointCreateInput:
+      type: object
+      properties:
+        label: { type: string, maxLength: 200 }
+    ShadowCheckpointRestoreResult:
+      type: object
+      required: [restored_id, safety_checkpoint, workspace]
+      properties:
+        restored_id: { type: string }
+        safety_checkpoint: { type: string }
+        workspace: { type: string }
+    ShadowCheckpointPruneInput:
+      type: object
+      properties:
+        keep: { type: integer, minimum: 1, maximum: 1000, default: 20 }
+    ShadowCheckpointPruneResult:
+      type: object
+      required: [workspace, kept, pruned]
+      properties:
+        workspace: { type: string }
+        kept: { type: integer }
+        pruned: { type: integer }
+    WorkspaceGitReviewInput:
+      type: object
+      properties:
+        scope: { type: string, enum: [uncommitted, unstaged, staged, branch, base, commit], default: uncommitted }
+        base_ref: { type: string }
+        commit: { type: string }
+        directory: { type: string }
+    ReviewFinding:
+      type: object
+      required: [severity, confidence, path, line, title, detail]
+      properties:
+        severity: { type: string }
+        confidence: { type: string }
+        path: { type: string }
+        line: { type: integer }
+        title: { type: string }
+        detail: { type: string }
+    ReviewReport:
+      type: object
+      required: [mode, workspace, files_changed, additions, deletions, truncated, findings, summary]
+      properties:
+        mode: { type: string }
+        target: { type: string }
+        workspace: { type: string }
+        files_changed:
+          type: array
+          items: { type: string }
+        additions: { type: integer }
+        deletions: { type: integer }
+        truncated: { type: boolean }
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewFinding' }
+        summary: { type: string }
+    TriageSandboxReport:
+      type: object
+      required: [platform, default_provider, selected_provider, os_native_available, os_native_provider, shell_sandbox_mode, mcp_sandbox_mode, shell_network_policy, fail_closed, container_providers, status, detail]
+      properties:
+        platform: { type: string }
+        default_provider: { type: string }
+        selected_provider: { type: string }
+        os_native_available: { type: boolean }
+        os_native_provider: { type: string }
+        os_native_executable: { type: string }
+        shell_sandbox_mode: { type: string }
+        mcp_sandbox_mode: { type: string }
+        shell_network_policy: { type: string }
+        fail_closed: { type: boolean }
+        container_providers:
+          type: array
+          items: { type: string }
+        status: { type: string }
+        detail: { type: string }
+    TriageHarnessItem:
+      type: object
+      required: [id, name, exec, protocol, status, installed, auth_state, launchable]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        exec: { type: string }
+        protocol: { type: string }
+        status: { type: string }
+        installed: { type: boolean }
+        version: { type: string }
+        auth_state: { type: string }
+        launchable: { type: boolean }
+        launch_reason: { type: string }
+    TriageHarnessesReport:
+      type: object
+      required: [total_registered, verified_count, experimental_count, blocked_count, installed_count, ready_count, probes_skipped, api_keys_configured, harnesses]
+      properties:
+        total_registered: { type: integer }
+        verified_count: { type: integer }
+        experimental_count: { type: integer }
+        blocked_count: { type: integer }
+        installed_count: { type: integer }
+        ready_count: { type: integer }
+        probes_skipped: { type: boolean }
+        api_keys_configured:
+          type: object
+          additionalProperties: { type: boolean }
+        harnesses:
+          type: array
+          items: { $ref: '#/components/schemas/TriageHarnessItem' }
+    TriageSqliteReport:
+      type: object
+      required: [db_path, exists, db_bytes, wal_bytes, shm_bytes, journal_mode, integrity_ok, schema_version, expected_schema, sessions_count, status, detail]
+      properties:
+        db_path: { type: string }
+        exists: { type: boolean }
+        db_bytes: { type: integer }
+        wal_bytes: { type: integer }
+        shm_bytes: { type: integer }
+        journal_mode: { type: string }
+        integrity_ok: { type: boolean }
+        schema_version: { type: integer }
+        expected_schema: { type: integer }
+        sessions_count: { type: integer }
+        status: { type: string }
+        detail: { type: string }
+    TriageSelfHostedReport:
+      type: object
+      required: [self_hosted_enabled, data_dir, data_dir_exists, api_token_configured, api_token_file_private, master_key_configured, allow_hosts_configured, allow_origins_configured, magic_code_enabled, smtp_configured, oidc_configured, trusted_proxies_configured, web_dir_ready, issues]
+      properties:
+        self_hosted_enabled: { type: boolean }
+        data_dir: { type: string }
+        data_dir_exists: { type: boolean }
+        api_token_configured: { type: boolean }
+        api_token_file_private: { type: boolean }
+        master_key_configured: { type: boolean }
+        public_url: { type: string }
+        allow_hosts_configured: { type: boolean }
+        allow_origins_configured: { type: boolean }
+        magic_code_enabled: { type: boolean }
+        smtp_configured: { type: boolean }
+        oidc_configured: { type: boolean }
+        trusted_proxies_configured: { type: boolean }
+        web_dir_ready: { type: boolean }
+        issues:
+          type: array
+          items: { type: string }
+    TriageAudienceStatus:
+      type: object
+      required: [id, label, ready, status, summary, next_steps]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        ready: { type: boolean }
+        status: { type: string }
+        summary: { type: string }
+        next_steps:
+          type: array
+          items: { type: string }
+    TriageReport:
+      type: object
+      required: [ok, version, os, checked_at, sandbox, harnesses, sqlite, self_hosted, audiences, redaction_guard]
+      properties:
+        ok: { type: boolean }
+        version: { type: string }
+        os: { type: string }
+        checked_at: { type: string }
+        sandbox: { $ref: '#/components/schemas/TriageSandboxReport' }
+        harnesses: { $ref: '#/components/schemas/TriageHarnessesReport' }
+        sqlite: { $ref: '#/components/schemas/TriageSqliteReport' }
+        self_hosted: { $ref: '#/components/schemas/TriageSelfHostedReport' }
+        audiences:
+          type: array
+          items: { $ref: '#/components/schemas/TriageAudienceStatus' }
+        redaction_guard: { type: string }
+    EvalToolCallInfo:
+      type: object
+      required: [name, signature, errored, has_exit, exit_code, command_text]
+      properties:
+        name: { type: string }
+        signature: { type: string }
+        errored: { type: boolean }
+        has_exit: { type: boolean }
+        exit_code: { type: integer }
+        command_text: { type: string }
+    EvalTraceSummary:
+      type: object
+      required: [schema_version, session_id, agent_name, agent_version, model_name, outcome, step_count, tool_call_count, tool_sequence, tool_errors, max_consecutive_repeat_calls, tokens_reported, prompt_tokens, completion_tokens, assistant_messages, tool_calls]
+      properties:
+        schema_version: { type: string }
+        session_id: { type: string }
+        agent_name: { type: string }
+        agent_version: { type: string }
+        model_name: { type: string }
+        outcome: { type: string }
+        step_count: { type: integer }
+        tool_call_count: { type: integer }
+        tool_sequence:
+          type: array
+          items: { type: string }
+        tool_errors: { type: integer }
+        max_consecutive_repeat_calls: { type: integer }
+        tokens_reported: { type: boolean }
+        prompt_tokens: { type: integer }
+        completion_tokens: { type: integer }
+        assistant_messages:
+          type: array
+          items: { type: string }
+        tool_calls:
+          type: array
+          items: { $ref: '#/components/schemas/EvalToolCallInfo' }
+    EvalInspectInput:
+      type: object
+      properties:
+        session_id: { type: string }
+        project_id: { type: string }
+        workspace: { type: string }
+        trace_path: { type: string }
+        trace_json: { type: string }
+    EvalGradeInput:
+      type: object
+      properties:
+        session_id: { type: string }
+        project_id: { type: string }
+        workspace: { type: string }
+        trace_path: { type: string }
+        trace_json: { type: string }
+        suite_path: { type: string }
+        suite_json: { type: string }
+        case_id: { type: string }
+        require_completed: { type: boolean }
+        required_tools:
+          type: array
+          items: { type: string }
+        forbidden_tools:
+          type: array
+          items: { type: string }
+        ordered_tools:
+          type: array
+          items: { type: string }
+        max_steps: { type: integer }
+        max_tool_errors: { type: integer }
+        max_repeat_tool_calls: { type: integer }
+        max_prompt_tokens: { type: integer }
+        max_completion_tokens: { type: integer }
+        require_verified_claims: { type: boolean }
+    EvalGradeReport:
+      type: object
+      required: [trace_path, suite_id, case_id, passed, failures, summary]
+      properties:
+        trace_path: { type: string }
+        suite_id: { type: string }
+        case_id: { type: string }
+        passed: { type: boolean }
+        failures:
+          type: array
+          items: { type: string }
+        summary: { $ref: '#/components/schemas/EvalTraceSummary' }
+    EvalTrialOutcomeInput:
+      type: object
+      required: [case_id, passed]
+      properties:
+        case_id: { type: string }
+        passed: { type: boolean }
+    EvalScoreInput:
+      type: object
+      properties:
+        session_id: { type: string }
+        project_id: { type: string }
+        workspace: { type: string }
+        paths:
+          type: array
+          items: { type: string }
+        outcomes:
+          type: array
+          items: { $ref: '#/components/schemas/EvalTrialOutcomeInput' }
+        traces:
+          type: array
+          items: { type: string }
+        suite_path: { type: string }
+        suite_json: { type: string }
+        case_id: { type: string }
+        k: { type: integer, minimum: 1 }
+        min_pass_at_k: { type: number }
+        min_pass_pow_k: { type: number }
+        promote_threshold: { type: number }
+    EvalCaseScore:
+      type: object
+      required: [case_id, trials, passes, raw_pass_rate, k, pass_at_k, pass_pow_k, ready_for_regression_promotion]
+      properties:
+        case_id: { type: string }
+        trials: { type: integer }
+        passes: { type: integer }
+        raw_pass_rate: { type: number }
+        k: { type: integer }
+        pass_at_k: { type: number }
+        pass_pow_k: { type: number }
+        ready_for_regression_promotion: { type: boolean }
+    EvalScoreReport:
+      type: object
+      required: [suite_id, suite_type, k, cases_total, mean_pass_at_k, mean_pass_pow_k, promotion_candidates, gate_passed, gate_failures, cases]
+      properties:
+        suite_id: { type: string }
+        suite_type: { type: string }
+        k: { type: integer }
+        cases_total: { type: integer }
+        mean_pass_at_k: { type: number }
+        mean_pass_pow_k: { type: number }
+        promotion_candidates:
+          type: array
+          items: { type: string }
+        gate_passed: { type: boolean }
+        gate_failures:
+          type: array
+          items: { type: string }
+        cases:
+          type: array
+          items: { $ref: '#/components/schemas/EvalCaseScore' }
+    EvalExportInput:
+      type: object
+      properties:
+        session_id: { type: string }
+        project_id: { type: string }
+        workspace: { type: string }
+        trace_path: { type: string }
+        trace_json: { type: string }
+    EvalOtlpExportResponse:
+      type: object
+      required: [trace_path, trace_id, span_count, format, exported_to, otlp]
+      properties:
+        trace_path: { type: string }
+        trace_id: { type: string }
+        span_count: { type: integer }
+        format: { type: string }
+        exported_to: { type: string }
+        otlp:
+          type: object
+          additionalProperties: true

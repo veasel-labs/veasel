@@ -283,4 +283,93 @@ describe('FocusView M2 rail, search, hotkeys, and Subagents tab', () => {
     expect(gitCreatePr).toHaveBeenCalled();
     expect(await screen.findByText('PR #99 opened')).toBeInTheDocument();
   });
+
+  it('supports inline session rename in the rail, Export modal, and Shadow Checkpoints modal', async () => {
+    const t1 = makeThread('th-1', 'Alpha auth refactor', { updatedAt: '2026-12-17T02:00:00.000Z' });
+    const renameThread = vi.fn(async (_id: string, title: string) => ({
+      ok: true as const,
+      value: makeThread('th-1', title, { updatedAt: '2026-12-17T02:00:00.000Z' }),
+    }));
+    const checkpoints = [
+      { id: 'cp_111122223333', label: 'initial', created_at: '2026-12-22T00:00:00Z', workspace: '/ws/alpha' },
+    ];
+    const listCheckpoints = vi.fn(async () => ({ ok: true as const, value: checkpoints }));
+    const createCheckpoint = vi.fn(async (_id: string, label?: string) => ({
+      ok: true as const,
+      value: {
+        id: 'cp_444455556666',
+        label: label ?? 'manual',
+        created_at: '2026-12-22T01:00:00Z',
+        workspace: '/ws/alpha',
+      },
+    }));
+    const restoreCheckpoint = vi.fn(async () => ({
+      ok: true as const,
+      value: { restored_id: 'cp_111122223333', safety_checkpoint: 'cp_999900001111', workspace: '/ws/alpha' },
+    }));
+    const pruneCheckpoints = vi.fn(async () => ({
+      ok: true as const,
+      value: { workspace: '/ws/alpha', kept: 20, pruned: 1 },
+    }));
+
+    const bridge: FocusBridge = {
+      ...makeBridge([t1]),
+      renameThread,
+      listCheckpoints,
+      createCheckpoint,
+      restoreCheckpoint,
+      pruneCheckpoints,
+    };
+
+    const store = new FocusStore(bridge);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/focus?thread=th-1']}>
+          <TerminalProvider>
+            <FocusProvider store={store}>
+              <Routes>
+                <Route path="/focus" element={<FocusView />} />
+              </Routes>
+            </FocusProvider>
+          </TerminalProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const nav = await screen.findByRole('navigation', { name: 'Sessions' });
+    const threadBtn = await within(nav).findByRole('button', { name: /Alpha auth refactor/ });
+    threadBtn.focus();
+    const renameBtn = within(nav).getByRole('button', { name: 'Rename Alpha auth refactor', hidden: true });
+    await user.click(renameBtn);
+
+    const renameInput = within(nav).getByLabelText('Rename session Alpha auth refactor');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Renamed in rail{Enter}');
+    await waitFor(() => expect(renameThread).toHaveBeenCalledWith('th-1', 'Renamed in rail'));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Renamed in rail' })).toBeInTheDocument());
+
+    // Export modal via Header Export button
+    await user.click(screen.getByRole('button', { name: 'Export' }));
+    const exportDialog = await screen.findByRole('dialog', { name: 'Export Session' });
+    expect(exportDialog).toHaveTextContent('# Renamed in rail');
+    await user.click(within(exportDialog).getByRole('button', { name: 'Close' }));
+
+    // Shadow Checkpoints modal via Session tools select
+    await user.selectOptions(screen.getByLabelText('Session tools'), 'checkpoints');
+    const cpDialog = await screen.findByRole('dialog', { name: 'Shadow Checkpoints' });
+    expect(cpDialog).toHaveTextContent('cp_111122223');
+
+    await user.type(within(cpDialog).getByLabelText('Checkpoint label'), 'before-deploy');
+    await user.click(within(cpDialog).getByRole('button', { name: 'Create Checkpoint' }));
+    await waitFor(() => expect(createCheckpoint).toHaveBeenCalledWith('th-1', 'before-deploy'));
+
+    await user.click(within(cpDialog).getByRole('button', { name: 'Restore' }));
+    await waitFor(() => expect(restoreCheckpoint).toHaveBeenCalledWith('th-1', 'cp_111122223333'));
+
+    await user.click(within(cpDialog).getByRole('button', { name: 'Prune Old Checkpoints' }));
+    await waitFor(() => expect(pruneCheckpoints).toHaveBeenCalledWith('th-1', 20));
+  });
 });

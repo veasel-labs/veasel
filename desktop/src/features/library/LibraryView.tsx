@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router';
 import { useBackend } from '../../data/backend';
 import {
   createVeaselLibraryBridge,
@@ -13,6 +14,16 @@ import {
 } from '../../data/veasel-bridge';
 import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
 import { useSessionContext } from '../../shell/useSessionContext';
+import {
+  activateExtension,
+  executeExtensionCommand,
+  fetchExtensionHostStatus,
+  fetchExtensionsCatalog,
+  fetchPluginComponents,
+  patchPluginComponent,
+  restartExtensionHost,
+  stopExtensionHost,
+} from './libraryApi';
 import {
   Button,
   ButtonRow,
@@ -227,6 +238,24 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
   const bridge = useVeaselLibraryBridge(injectedBridge);
   const { context } = useSessionContext();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawPanel = (searchParams.get('panel') ?? searchParams.get('tab') ?? '').trim().toLowerCase();
+  const activePanel =
+    rawPanel === 'catalog' || rawPanel === 'links' || rawPanel === 'active' || rawPanel === 'extensions'
+      ? rawPanel
+      : 'all';
+  const setActivePanel = useCallback(
+    (next: 'all' | 'catalog' | 'links' | 'active' | 'extensions') => {
+      const updated = new URLSearchParams(searchParams);
+      updated.delete('tab');
+      if (next === 'all') updated.delete('panel');
+      else updated.set('panel', next);
+      setSearchParams(updated, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+  const showAll = activePanel === 'all';
+  const showPanel = (panel: 'catalog' | 'links' | 'active' | 'extensions') => showAll || activePanel === panel;
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<CatalogFilter>('all');
@@ -284,6 +313,129 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
     enabled: bridge !== null,
     retry: false,
   });
+
+  const componentsQuery = useQuery({
+    queryKey: ['veasel', 'plugins', 'components'],
+    queryFn: () => fetchPluginComponents(),
+    enabled: bridge !== null,
+    retry: false,
+  });
+
+  const extensionsQuery = useQuery({
+    queryKey: ['veasel', 'extensions'],
+    queryFn: () => fetchExtensionsCatalog(),
+    enabled: bridge !== null,
+    retry: false,
+  });
+
+  const extHostQuery = useQuery({
+    queryKey: ['veasel', 'extensions', 'host'],
+    queryFn: () => fetchExtensionHostStatus(),
+    enabled: bridge !== null,
+    retry: false,
+  });
+
+  const [extCommandInput, setExtCommandInput] = useState('');
+  const [extCommandArgs, setExtCommandArgs] = useState('[]');
+  const [extActionResult, setExtActionResult] = useState<string | null>(null);
+  const [extActionError, setExtActionError] = useState<string | null>(null);
+
+  const toggleComponentMutation = useMutation({
+    mutationFn: (input: { plugin: string; kind: 'skill' | 'mcp' | 'agent'; name: string; enabled: boolean }) =>
+      patchPluginComponent(input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['veasel', 'plugins', 'components'] });
+    },
+  });
+
+  const restartHostMutation = useMutation({
+    mutationFn: () => restartExtensionHost(context.workspace ? { directory: context.workspace } : {}),
+    onSuccess: async (status) => {
+      setExtActionError(null);
+      setExtActionResult(`Extension host restarted (${status.runtime || 'auto'}, state: ${status.state}).`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['veasel', 'extensions'] }),
+        queryClient.invalidateQueries({ queryKey: ['veasel', 'extensions', 'host'] }),
+      ]);
+    },
+    onError: (err) => {
+      setExtActionError(err instanceof Error ? err.message : 'Unable to restart extension host.');
+    },
+  });
+
+  const stopHostMutation = useMutation({
+    mutationFn: () => stopExtensionHost(),
+    onSuccess: async (status) => {
+      setExtActionError(null);
+      setExtActionResult(`Extension host stopped (state: ${status.state}).`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['veasel', 'extensions'] }),
+        queryClient.invalidateQueries({ queryKey: ['veasel', 'extensions', 'host'] }),
+      ]);
+    },
+    onError: (err) => {
+      setExtActionError(err instanceof Error ? err.message : 'Unable to stop extension host.');
+    },
+  });
+
+  const activateExtMutation = useMutation({
+    mutationFn: (extensionId: string) =>
+      activateExtension({
+        extension_id: extensionId,
+        ...(context.workspace ? { directory: context.workspace } : {}),
+      }),
+    onSuccess: async (res) => {
+      setExtActionError(null);
+      setExtActionResult(`Activated ${res.extension_id || res.activated.join(', ') || 'extension'} (${res.state}).`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['veasel', 'extensions'] }),
+        queryClient.invalidateQueries({ queryKey: ['veasel', 'extensions', 'host'] }),
+      ]);
+    },
+    onError: (err) => {
+      setExtActionError(err instanceof Error ? err.message : 'Unable to activate extension.');
+    },
+  });
+
+  const executeExtCommandMutation = useMutation({
+    mutationFn: async () => {
+      const parsedArgs = extCommandArgs.trim() ? (JSON.parse(extCommandArgs) as unknown[]) : [];
+      if (!Array.isArray(parsedArgs)) {
+        throw new Error('Command args must be a JSON array.');
+      }
+      return executeExtensionCommand({
+        command: extCommandInput.trim(),
+        args: parsedArgs,
+        ...(context.workspace ? { directory: context.workspace } : {}),
+      });
+    },
+    onSuccess: (res) => {
+      setExtActionError(null);
+      setExtActionResult(
+        res.result_json
+          ? `Executed ${res.command}: ${res.result_json}`
+          : `Executed ${res.command} (executed=${String(res.executed)}).`,
+      );
+    },
+    onError: (err) => {
+      setExtActionError(err instanceof Error ? err.message : 'Unable to execute extension command.');
+    },
+  });
+
+  const componentEnabledMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    const list = Array.isArray(componentsQuery.data?.components) ? componentsQuery.data.components : [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      map.set(`${item.plugin}:${item.kind}:${item.name}`, item.enabled !== false);
+    }
+    return map;
+  }, [componentsQuery.data]);
+
+  const isComponentEnabled = (pluginName: string, kind: 'skill' | 'mcp' | 'agent', name: string): boolean => {
+    const key = `${pluginName}:${kind}:${name}`;
+    return componentEnabledMap.has(key) ? Boolean(componentEnabledMap.get(key)) : true;
+  };
 
   const invalidatePluginQueries = () =>
     Promise.all([
@@ -465,7 +617,28 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
     void libraryQuery.refetch();
     void linksQuery.refetch();
     void pluginsQuery.refetch();
+    void componentsQuery.refetch();
+    void extensionsQuery.refetch();
+    void extHostQuery.refetch();
   };
+
+  const handleExtCommandSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!extCommandInput.trim()) return;
+    executeExtCommandMutation.mutate();
+  };
+
+  const extCatalog = extensionsQuery.data;
+  const hostStatus = extHostQuery.data ?? extCatalog?.host_status;
+  const extensionsList = Array.isArray(extCatalog?.extensions) ? extCatalog.extensions : [];
+  const hostCommands = Array.isArray(hostStatus?.commands) ? hostStatus.commands : [];
+  const activatedExtIds = new Set(
+    Array.isArray(hostStatus?.activated_ids)
+      ? hostStatus.activated_ids
+      : Array.isArray(extCatalog?.activated_ids)
+        ? extCatalog.activated_ids
+        : [],
+  );
 
   const reviewNeedsCommunityOptIn = Boolean(
     reviewEntry && (reviewEntry.entry.opt_in_required || reviewEntry.entry.trust === 'community'),
@@ -508,432 +681,679 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
       />
 
       <Stack>
-        <div className={styles.toolbar}>
-          <Field label="Filter catalog" hint="Search by plugin id, display name, trust tier, or declared permissions.">
-            {(control) => (
-              <TextInput
-                {...control}
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search curated plugins…"
-                autoComplete="off"
-              />
-            )}
-          </Field>
-          <div className={styles.filterGroup} role="group" aria-label="Catalog availability filter">
-            {(
-              [
-                ['all', `All (${entries.length})`],
-                ['installable', `Installable (${entries.filter((entry) => entry.installable).length})`],
-                [
-                  'installed',
-                  `Installed (${entries.filter((entry) => entry.installed || linksByName.has(entry.id)).length})`,
-                ],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={styles.filterButton}
-                aria-pressed={filter === key}
-                onClick={() => setFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <div className={styles.filterGroup} role="group" aria-label="Library sections">
+          {(
+            [
+              ['all', 'All sections'],
+              ['catalog', 'Curated catalog'],
+              ['links', 'Managed links'],
+              ['active', 'Runtime & components'],
+              ['extensions', 'Extension host'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={styles.filterButton}
+              aria-pressed={activePanel === key}
+              onClick={() => setActivePanel(key)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
-        <Panel
-          title="Curated plugin catalog"
-          meta={
-            libraryQuery.data
-              ? `${libraryQuery.data.name || 'library'} · ${filteredEntries.length} of ${entries.length} plugins`
-              : 'GET /v1/plugins/library'
-          }
-        >
-          {bridge === null || libraryQuery.isPending ? (
-            <div className={styles.catalogGrid}>
-              <Skeleton variant="card" label="Loading plugin library catalog…" />
-              <Skeleton variant="card" />
-              <Skeleton variant="card" />
-            </div>
-          ) : null}
-          {libraryQuery.isError ? (
-            <div className={styles.connectionState}>
-              <ErrorState
-                title="Plugin library catalog is unavailable"
-                error={libraryQuery.error}
-                guidance="Configure VEASEL_CATALOG_PATH or bundle catalog.json with the Veasel backend, then retry. Managed local plugin links below remain available."
-                onRetry={() => void libraryQuery.refetch()}
-                retryLabel="Retry catalog"
-              />
-            </div>
-          ) : null}
-          {libraryQuery.data && entries.length === 0 ? (
-            <EmptyState icon="library" title="No plugins are listed in the Library catalog.">
-              The configured catalog contains zero entries. Link a local plugin directory if you want to load one
-              manually.
-            </EmptyState>
-          ) : null}
-          {libraryQuery.data && entries.length > 0 && filteredEntries.length === 0 ? (
-            <EmptyState icon="search" title="No catalog plugins match the current filter.">
-              Clear the search query or switch back to All to inspect every entry.
-            </EmptyState>
-          ) : null}
-          {libraryQuery.data && filteredEntries.length > 0 ? (
-            <div className={styles.catalogGrid}>
-              {filteredEntries.map((entry) => {
-                const link = linksByName.get(entry.id);
-                const plugin = pluginsByName.get(entry.id);
-                const displayName = link?.display_name || plugin?.veasel_extension?.display_name || entry.id;
-                const description = link?.description || plugin?.description || '';
-                const isInstalled = entry.installed || Boolean(link);
-                const trust = trustBadge(entry.trust);
-                const provenance = provenanceBadge(entry);
-                const permissions = parsePermissionsSummary(entry.permissions_summary);
-
-                return (
-                  <article
-                    key={entry.id}
-                    className={styles.card}
-                    data-installed={isInstalled || undefined}
-                    data-blocked={!entry.installable || undefined}
+        {showPanel('catalog') ? (
+          <>
+            <div className={styles.toolbar}>
+              <Field
+                label="Filter catalog"
+                hint="Search by plugin id, display name, trust tier, or declared permissions."
+              >
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Search curated plugins…"
+                    autoComplete="off"
+                  />
+                )}
+              </Field>
+              <div className={styles.filterGroup} role="group" aria-label="Catalog availability filter">
+                {(
+                  [
+                    ['all', `All (${entries.length})`],
+                    ['installable', `Installable (${entries.filter((entry) => entry.installable).length})`],
+                    [
+                      'installed',
+                      `Installed (${entries.filter((entry) => entry.installed || linksByName.has(entry.id)).length})`,
+                    ],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={styles.filterButton}
+                    aria-pressed={filter === key}
+                    onClick={() => setFilter(key)}
                   >
-                    <header className={styles.cardHeader}>
-                      <div className={styles.cardHeading}>
-                        <h3 className={styles.cardTitle}>{displayName}</h3>
-                        <p className={styles.cardSubtitle}>
-                          <Mono>{entry.id}</Mono>
-                          <span>v{entry.version || '0.0.0'}</span>
-                          {entry.license ? <span>{entry.license}</span> : null}
-                        </p>
-                      </div>
-                      <StatusBadge
-                        tone={isInstalled ? 'ok' : 'idle'}
-                        label={isInstalled ? (link ? 'Installed · Linked' : 'Installed') : 'Not installed'}
-                      />
-                    </header>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                    <div className={styles.badges}>
-                      <StatusBadge tone={trust.tone} label={trust.label} />
-                      <StatusBadge tone={provenance.tone} label={provenance.label} />
-                      {entry.opt_in_required ? <StatusBadge tone="warn" label="Opt-in required" /> : null}
-                    </div>
+            <Panel
+              title="Curated plugin catalog"
+              meta={
+                libraryQuery.data
+                  ? `${libraryQuery.data.name || 'library'} · ${filteredEntries.length} of ${entries.length} plugins`
+                  : 'GET /v1/plugins/library'
+              }
+            >
+              {bridge === null || libraryQuery.isPending ? (
+                <div className={styles.catalogGrid}>
+                  <Skeleton variant="card" label="Loading plugin library catalog…" />
+                  <Skeleton variant="card" />
+                  <Skeleton variant="card" />
+                </div>
+              ) : null}
+              {libraryQuery.isError ? (
+                <div className={styles.connectionState}>
+                  <ErrorState
+                    title="Plugin library catalog is unavailable"
+                    error={libraryQuery.error}
+                    guidance="Configure VEASEL_CATALOG_PATH or bundle catalog.json with the Veasel backend, then retry. Managed local plugin links below remain available."
+                    onRetry={() => void libraryQuery.refetch()}
+                    retryLabel="Retry catalog"
+                  />
+                </div>
+              ) : null}
+              {libraryQuery.data && entries.length === 0 ? (
+                <EmptyState icon="library" title="No plugins are listed in the Library catalog.">
+                  The configured catalog contains zero entries. Link a local plugin directory if you want to load one
+                  manually.
+                </EmptyState>
+              ) : null}
+              {libraryQuery.data && entries.length > 0 && filteredEntries.length === 0 ? (
+                <EmptyState icon="search" title="No catalog plugins match the current filter.">
+                  Clear the search query or switch back to All to inspect every entry.
+                </EmptyState>
+              ) : null}
+              {libraryQuery.data && filteredEntries.length > 0 ? (
+                <div className={styles.catalogGrid}>
+                  {filteredEntries.map((entry) => {
+                    const link = linksByName.get(entry.id);
+                    const plugin = pluginsByName.get(entry.id);
+                    const displayName = link?.display_name || plugin?.veasel_extension?.display_name || entry.id;
+                    const description = link?.description || plugin?.description || '';
+                    const isInstalled = entry.installed || Boolean(link);
+                    const trust = trustBadge(entry.trust);
+                    const provenance = provenanceBadge(entry);
+                    const permissions = parsePermissionsSummary(entry.permissions_summary);
 
-                    {description ? (
-                      <p className={styles.description}>{description}</p>
-                    ) : (
-                      <p className={styles.descriptionMuted}>
-                        Catalog metadata only: manifest description is read from plugin.json once installed or linked.
-                      </p>
-                    )}
+                    return (
+                      <article
+                        key={entry.id}
+                        className={styles.card}
+                        data-installed={isInstalled || undefined}
+                        data-blocked={!entry.installable || undefined}
+                      >
+                        <header className={styles.cardHeader}>
+                          <div className={styles.cardHeading}>
+                            <h3 className={styles.cardTitle}>{displayName}</h3>
+                            <p className={styles.cardSubtitle}>
+                              <Mono>{entry.id}</Mono>
+                              <span>v{entry.version || '0.0.0'}</span>
+                              {entry.license ? <span>{entry.license}</span> : null}
+                            </p>
+                          </div>
+                          <StatusBadge
+                            tone={isInstalled ? 'ok' : 'idle'}
+                            label={isInstalled ? (link ? 'Installed · Linked' : 'Installed') : 'Not installed'}
+                          />
+                        </header>
 
-                    {permissions.length > 0 ? (
-                      <div className={styles.permissions} aria-label={`Declared permissions for ${entry.id}`}>
-                        {permissions.map((perm) => (
-                          <span key={perm.key} className={styles.permChip} data-elevated={perm.elevated || undefined}>
-                            {perm.key}={perm.value}
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
+                        <div className={styles.badges}>
+                          <StatusBadge tone={trust.tone} label={trust.label} />
+                          <StatusBadge tone={provenance.tone} label={provenance.label} />
+                          {entry.opt_in_required ? <StatusBadge tone="warn" label="Opt-in required" /> : null}
+                        </div>
 
-                    <KeyValue
-                      items={[
-                        { label: 'Review status', value: entry.review || 'Unknown' },
-                        {
-                          label: 'Provenance',
-                          value:
-                            entry.review_provenance_valid === true
-                              ? 'Valid and pinned'
-                              : entry.review_provenance_valid === false
-                                ? 'Missing or mismatched'
-                                : 'Not reported by backend',
-                        },
-                        ...(link
-                          ? [
-                              {
-                                label: 'Components',
-                                value: `${link.skill_count} ${link.skill_count === 1 ? 'skill' : 'skills'} · ${link.mcp_server_count} MCP ${link.mcp_server_count === 1 ? 'server' : 'servers'}${(link.agent_count ?? 0) > 0 ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}` : ''}`,
-                              },
-                            ]
-                          : []),
-                      ]}
-                    />
+                        {description ? (
+                          <p className={styles.description}>{description}</p>
+                        ) : (
+                          <p className={styles.descriptionMuted}>
+                            Catalog metadata only: manifest description is read from plugin.json once installed or
+                            linked.
+                          </p>
+                        )}
 
-                    {!entry.installable && entry.installable_reason ? (
-                      <p className={styles.blockedReason}>Blocked: {entry.installable_reason}</p>
-                    ) : null}
+                        {permissions.length > 0 ? (
+                          <div className={styles.permissions} aria-label={`Declared permissions for ${entry.id}`}>
+                            {permissions.map((perm) => (
+                              <span
+                                key={perm.key}
+                                className={styles.permChip}
+                                data-elevated={perm.elevated || undefined}
+                              >
+                                {perm.key}={perm.value}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
 
-                    <footer className={styles.cardFooter}>
-                      {isInstalled ? (
-                        <ButtonRow>
-                          {entry.installable ? (
+                        <KeyValue
+                          items={[
+                            { label: 'Review status', value: entry.review || 'Unknown' },
+                            {
+                              label: 'Provenance',
+                              value:
+                                entry.review_provenance_valid === true
+                                  ? 'Valid and pinned'
+                                  : entry.review_provenance_valid === false
+                                    ? 'Missing or mismatched'
+                                    : 'Not reported by backend',
+                            },
+                            ...(link
+                              ? [
+                                  {
+                                    label: 'Components',
+                                    value: `${link.skill_count} ${link.skill_count === 1 ? 'skill' : 'skills'} · ${link.mcp_server_count} MCP ${link.mcp_server_count === 1 ? 'server' : 'servers'}${(link.agent_count ?? 0) > 0 ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}` : ''}`,
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
+
+                        {!entry.installable && entry.installable_reason ? (
+                          <p className={styles.blockedReason}>Blocked: {entry.installable_reason}</p>
+                        ) : null}
+
+                        <footer className={styles.cardFooter}>
+                          {isInstalled ? (
+                            <ButtonRow>
+                              {entry.installable ? (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => openInstallReview(entry, true)}
+                                  busy={installMutation.isPending && installMutation.variables?.id === entry.id}
+                                >
+                                  Update
+                                </Button>
+                              ) : null}
+                              <ConfirmAction
+                                label="Uninstall"
+                                size="sm"
+                                variant="danger"
+                                title={`Uninstall ${entry.id}?`}
+                                description="Removes the managed plugin symlink and registry entry. Preserves PLUGIN_DATA on disk and never deletes non-link directories."
+                                confirmLabel="Uninstall plugin"
+                                busy={removeLibraryMutation.isPending && removeLibraryMutation.variables === entry.id}
+                                onConfirm={() => removeLibraryMutation.mutate(entry.id)}
+                              />
+                            </ButtonRow>
+                          ) : entry.installable ? (
                             <Button
                               size="sm"
-                              variant="secondary"
-                              onClick={() => openInstallReview(entry, true)}
+                              variant="primary"
+                              onClick={() => openInstallReview(entry, false)}
                               busy={installMutation.isPending && installMutation.variables?.id === entry.id}
                             >
-                              Update
+                              Install
                             </Button>
-                          ) : null}
-                          <ConfirmAction
-                            label="Uninstall"
+                          ) : (
+                            <Button size="sm" variant="secondary" disabled>
+                              Install unavailable
+                            </Button>
+                          )}
+                        </footer>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {removeLibraryMutation.isError ? (
+                <p className={styles.reviewNotice} role="alert">
+                  {removeLibraryMutation.error.message}
+                </p>
+              ) : null}
+            </Panel>
+          </>
+        ) : null}
+
+        {showPanel('links') || showPanel('active') ? (
+          <div className={styles.bottomGrid}>
+            {showPanel('links') ? (
+              <Panel
+                title="Managed plugin links"
+                meta={linksQuery.data ? `${links.length} linked packages` : 'GET /v1/plugins/links'}
+              >
+                {bridge === null || linksQuery.isPending ? (
+                  <Stack>
+                    <Skeleton variant="row" label="Reading managed plugin links…" />
+                    <Skeleton variant="row" />
+                  </Stack>
+                ) : null}
+                {linksQuery.isError ? (
+                  <div className={styles.connectionState}>
+                    <ErrorState
+                      title="Managed plugin links could not be read"
+                      error={linksQuery.error}
+                      onRetry={() => void linksQuery.refetch()}
+                      retryLabel="Retry links"
+                    />
+                  </div>
+                ) : null}
+                {linksQuery.data ? (
+                  <>
+                    {links.length === 0 ? (
+                      <EmptyState icon="library" title="No operator-linked plugins yet.">
+                        Install a plugin from the curated catalog above or link a local Agent Plugin directory.
+                      </EmptyState>
+                    ) : (
+                      <Table caption="Symlinked Agent Plugin packages registered with Veasel">
+                        <thead>
+                          <tr>
+                            <th scope="col">Plugin</th>
+                            <th scope="col">Components</th>
+                            <th scope="col">Package path</th>
+                            <th scope="col">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {links.map((link) => {
+                            const badge = scopeBadge(link.scope);
+                            const skillCount = link.skill_count ?? 0;
+                            const mcpCount = link.mcp_server_count ?? 0;
+                            return (
+                              <tr key={link.name}>
+                                <th scope="row" className={styles.tableCellTop}>
+                                  <PluginSummaryCell
+                                    name={link.display_name || link.name}
+                                    version={link.version}
+                                    description={link.description}
+                                  />
+                                  <div className={styles.badges}>
+                                    <StatusBadge tone={badge.tone} label={badge.label} />
+                                  </div>
+                                </th>
+                                <td className={styles.tableCellTop}>
+                                  {skillCount} {skillCount === 1 ? 'skill' : 'skills'} · {mcpCount} MCP
+                                  {(link.agent_count ?? 0) > 0
+                                    ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}`
+                                    : ''}
+                                </td>
+                                <td className={`${styles.tableCellTop} ${styles.packagePathCell}`}>
+                                  <Mono className={styles.packagePath}>{link.path}</Mono>
+                                </td>
+                                <td className={`${styles.tableCellTop} ${styles.actionCell}`}>
+                                  <ButtonRow>
+                                    <Button size="sm" variant="secondary" onClick={() => openEditScope(link)}>
+                                      Edit scope
+                                    </Button>
+                                    <ConfirmAction
+                                      label="Unlink"
+                                      size="sm"
+                                      variant="danger"
+                                      title={`Unlink ${link.name}?`}
+                                      description="Removes the managed symlink from the plugin directory. The source folder on disk and any PLUGIN_DATA remain untouched."
+                                      confirmLabel="Unlink plugin"
+                                      busy={removeLinkMutation.isPending && removeLinkMutation.variables === link.name}
+                                      onConfirm={() => removeLinkMutation.mutate(link.name)}
+                                    />
+                                  </ButtonRow>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </Table>
+                    )}
+                    {linkDiagnostics.length > 0 ? (
+                      <details className={styles.diagnostics}>
+                        <summary>{linkDiagnostics.length} link diagnostics</summary>
+                        <ul>
+                          {linkDiagnostics.map((diag, index) => (
+                            <li key={`${diag.component}-${index}`}>
+                              <Mono>{diag.component}</Mono>: {diag.message}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
+                    {removeLinkMutation.isError ? (
+                      <p className={styles.reviewNotice} role="alert">
+                        {removeLinkMutation.error.message}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </Panel>
+            ) : null}
+
+            {showPanel('active') ? (
+              <Panel
+                title="Active runtime plugins"
+                meta={pluginsQuery.data ? `${plugins.length} discovered` : context.workspace || 'GET /v1/plugins'}
+              >
+                {bridge === null || pluginsQuery.isPending ? (
+                  <Stack>
+                    <Skeleton variant="row" label="Inspecting runtime plugins…" />
+                    <Skeleton variant="row" />
+                  </Stack>
+                ) : null}
+                {pluginsQuery.isError ? (
+                  <div className={styles.connectionState}>
+                    <ErrorState
+                      title="Active plugins could not be inspected"
+                      error={pluginsQuery.error}
+                      onRetry={() => void pluginsQuery.refetch()}
+                      retryLabel="Retry discovery"
+                    />
+                  </div>
+                ) : null}
+                {pluginsQuery.data ? (
+                  <>
+                    {plugins.length === 0 ? (
+                      <EmptyState icon="library" title="No active plugins discovered in the runtime." />
+                    ) : (
+                      <Table caption="Discovered plugins and standalone skills exposed to sessions">
+                        <thead>
+                          <tr>
+                            <th scope="col">Plugin</th>
+                            <th scope="col">Origin</th>
+                            <th scope="col">Capabilities</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {plugins.map((plugin) => {
+                            const skills = Array.isArray(plugin.skills) ? plugin.skills : [];
+                            const mcpServers = Array.isArray(plugin.mcp_servers) ? plugin.mcp_servers : [];
+                            const agents = Array.isArray(plugin.agents) ? plugin.agents : [];
+                            const activeBadge = plugin.scope ? scopeBadge(plugin.scope) : null;
+                            return (
+                              <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
+                                <th scope="row" className={styles.tableCellTop}>
+                                  <PluginSummaryCell
+                                    name={plugin.veasel_extension?.display_name || plugin.name}
+                                    version={plugin.version}
+                                    description={plugin.description}
+                                  />
+                                </th>
+                                <td className={styles.tableCellTop}>
+                                  <div className={styles.badges}>
+                                    <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
+                                    {activeBadge ? (
+                                      <StatusBadge tone={activeBadge.tone} label={activeBadge.label} />
+                                    ) : null}
+                                  </div>
+                                </td>
+                                <td className={styles.tableCellTop}>
+                                  <span>
+                                    {skills.length} {skills.length === 1 ? 'skill' : 'skills'} · {mcpServers.length} MCP
+                                    {agents.length > 0
+                                      ? ` · ${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
+                                      : ''}
+                                  </span>
+                                  {skills.length > 0 || mcpServers.length > 0 || agents.length > 0 ? (
+                                    <details className={styles.componentDetails}>
+                                      <summary>Inspect components</summary>
+                                      <ul>
+                                        {skills.map((skill) => {
+                                          const enabled = isComponentEnabled(plugin.name, 'skill', skill.name);
+                                          return (
+                                            <li key={`skill:${skill.name}`} className={styles.componentRow}>
+                                              <span>
+                                                skill <Mono>{skill.name}</Mono>
+                                                {skill.description ? `: ${skill.description}` : ''}
+                                              </span>
+                                              <Button
+                                                role="switch"
+                                                size="sm"
+                                                variant={enabled ? 'secondary' : 'ghost'}
+                                                aria-checked={enabled}
+                                                aria-label={`Toggle skill ${plugin.name}/${skill.name}`}
+                                                disabled={toggleComponentMutation.isPending}
+                                                onClick={() =>
+                                                  toggleComponentMutation.mutate({
+                                                    plugin: plugin.name,
+                                                    kind: 'skill',
+                                                    name: skill.name,
+                                                    enabled: !enabled,
+                                                  })
+                                                }
+                                              >
+                                                {enabled ? 'Enabled' : 'Disabled'}
+                                              </Button>
+                                            </li>
+                                          );
+                                        })}
+                                        {mcpServers.map((mcp) => {
+                                          const enabled = isComponentEnabled(plugin.name, 'mcp', mcp.name);
+                                          return (
+                                            <li key={`mcp:${mcp.name}`} className={styles.componentRow}>
+                                              <span>
+                                                mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
+                                              </span>
+                                              <Button
+                                                role="switch"
+                                                size="sm"
+                                                variant={enabled ? 'secondary' : 'ghost'}
+                                                aria-checked={enabled}
+                                                aria-label={`Toggle MCP ${plugin.name}/${mcp.name}`}
+                                                disabled={toggleComponentMutation.isPending}
+                                                onClick={() =>
+                                                  toggleComponentMutation.mutate({
+                                                    plugin: plugin.name,
+                                                    kind: 'mcp',
+                                                    name: mcp.name,
+                                                    enabled: !enabled,
+                                                  })
+                                                }
+                                              >
+                                                {enabled ? 'Enabled' : 'Disabled'}
+                                              </Button>
+                                            </li>
+                                          );
+                                        })}
+                                        {agents.map((agent) => {
+                                          const enabled = isComponentEnabled(plugin.name, 'agent', agent.name);
+                                          return (
+                                            <li key={`agent:${agent.name}`} className={styles.componentRow}>
+                                              <span>
+                                                agent <Mono>{agent.name}</Mono>
+                                                {agent.kind ? ` [${agent.kind}]` : ''}
+                                                {agent.description ? `: ${agent.description}` : ''}
+                                              </span>
+                                              <Button
+                                                role="switch"
+                                                size="sm"
+                                                variant={enabled ? 'secondary' : 'ghost'}
+                                                aria-checked={enabled}
+                                                aria-label={`Toggle agent ${plugin.name}/${agent.name}`}
+                                                disabled={toggleComponentMutation.isPending}
+                                                onClick={() =>
+                                                  toggleComponentMutation.mutate({
+                                                    plugin: plugin.name,
+                                                    kind: 'agent',
+                                                    name: agent.name,
+                                                    enabled: !enabled,
+                                                  })
+                                                }
+                                              >
+                                                {enabled ? 'Enabled' : 'Disabled'}
+                                              </Button>
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
+                                    </details>
+                                  ) : null}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </Table>
+                    )}
+                    {pluginDiagnostics.length > 0 ? (
+                      <details className={styles.diagnostics}>
+                        <summary>{pluginDiagnostics.length} discovery diagnostics</summary>
+                        <ul>
+                          {pluginDiagnostics.map((diag, index) => (
+                            <li key={`${diag.component}-${index}`}>
+                              <Mono>{diag.component}</Mono>: {diag.message}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
+                    {toggleComponentMutation.isError ? (
+                      <p className={styles.reviewNotice} role="alert">
+                        {toggleComponentMutation.error.message}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </Panel>
+            ) : null}
+          </div>
+        ) : null}
+
+        {showPanel('extensions') ? (
+          <Panel
+            title="Extension Host & Extensions"
+            meta={
+              hostStatus
+                ? `runtime: ${hostStatus.runtime || hostStatus.runtime_mode || 'auto'} · state: ${hostStatus.state || 'idle'} · ${extensionsList.length} extensions`
+                : 'GET /v1/extensions & /v1/extensions/host'
+            }
+            actions={
+              <ButtonRow>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={restartHostMutation.isPending}
+                  onClick={() => restartHostMutation.mutate()}
+                >
+                  Restart Host
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  busy={stopHostMutation.isPending}
+                  onClick={() => stopHostMutation.mutate()}
+                >
+                  Stop Host
+                </Button>
+              </ButtonRow>
+            }
+          >
+            <Stack>
+              {extActionResult ? (
+                <p className={styles.description} role="status">
+                  {extActionResult}
+                </p>
+              ) : null}
+              {extActionError ? (
+                <p className={styles.reviewNotice} role="alert">
+                  {extActionError}
+                </p>
+              ) : null}
+
+              {hostStatus ? (
+                <KeyValue
+                  items={[
+                    { label: 'State', value: hostStatus.state || 'stopped' },
+                    {
+                      label: 'Runtime',
+                      value: `${hostStatus.runtime || 'none'} (${hostStatus.runtime_mode || 'auto'})`,
+                    },
+                    { label: 'PID', value: hostStatus.pid ? String(hostStatus.pid) : 'Not running' },
+                    { label: 'Loaded', value: String(hostStatus.loaded_count ?? extensionsList.length) },
+                    { label: 'Activated', value: String(activatedExtIds.size) },
+                    { label: 'Commands', value: String(hostCommands.length) },
+                  ]}
+                />
+              ) : extensionsQuery.isPending ? (
+                <Skeleton variant="row" label="Loading extension host status..." />
+              ) : null}
+
+              {extensionsList.length > 0 ? (
+                <div className={styles.extGrid}>
+                  {extensionsList.map((ext) => {
+                    const isActive = activatedExtIds.has(ext.id);
+                    return (
+                      <article key={ext.id} className={styles.card}>
+                        <header className={styles.cardHeader}>
+                          <div className={styles.cardHeading}>
+                            <h3 className={styles.cardTitle}>{ext.display_name || ext.name || ext.id}</h3>
+                            <p className={styles.cardSubtitle}>
+                              <Mono>{ext.id}</Mono>
+                              <span>v{ext.version || '0.0.0'}</span>
+                            </p>
+                          </div>
+                          <StatusBadge tone={isActive ? 'ok' : 'idle'} label={isActive ? 'Activated' : 'Inactive'} />
+                        </header>
+                        {ext.description ? <p className={styles.description}>{ext.description}</p> : null}
+                        <footer className={styles.cardFooter}>
+                          <Button
                             size="sm"
-                            variant="danger"
-                            title={`Uninstall ${entry.id}?`}
-                            description="Removes the managed plugin symlink and registry entry. Preserves PLUGIN_DATA on disk and never deletes non-link directories."
-                            confirmLabel="Uninstall plugin"
-                            busy={removeLibraryMutation.isPending && removeLibraryMutation.variables === entry.id}
-                            onConfirm={() => removeLibraryMutation.mutate(entry.id)}
-                          />
-                        </ButtonRow>
-                      ) : entry.installable ? (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() => openInstallReview(entry, false)}
-                          busy={installMutation.isPending && installMutation.variables?.id === entry.id}
-                        >
-                          Install
-                        </Button>
-                      ) : (
-                        <Button size="sm" variant="secondary" disabled>
-                          Install unavailable
-                        </Button>
-                      )}
-                    </footer>
-                  </article>
-                );
-              })}
-            </div>
-          ) : null}
-          {removeLibraryMutation.isError ? (
-            <p className={styles.reviewNotice} role="alert">
-              {removeLibraryMutation.error.message}
-            </p>
-          ) : null}
-        </Panel>
+                            variant={isActive ? 'secondary' : 'primary'}
+                            busy={activateExtMutation.isPending && activateExtMutation.variables === ext.id}
+                            onClick={() => activateExtMutation.mutate(ext.id)}
+                          >
+                            {isActive ? 'Re-activate' : 'Activate'}
+                          </Button>
+                        </footer>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : extensionsQuery.isSuccess ? (
+                <EmptyState icon="library" title="No IDE extensions discovered." />
+              ) : null}
 
-        <div className={styles.bottomGrid}>
-          <Panel
-            title="Managed plugin links"
-            meta={linksQuery.data ? `${links.length} linked packages` : 'GET /v1/plugins/links'}
-          >
-            {bridge === null || linksQuery.isPending ? (
-              <Stack>
-                <Skeleton variant="row" label="Reading managed plugin links…" />
-                <Skeleton variant="row" />
-              </Stack>
-            ) : null}
-            {linksQuery.isError ? (
-              <div className={styles.connectionState}>
-                <ErrorState
-                  title="Managed plugin links could not be read"
-                  error={linksQuery.error}
-                  onRetry={() => void linksQuery.refetch()}
-                  retryLabel="Retry links"
-                />
-              </div>
-            ) : null}
-            {linksQuery.data ? (
-              <>
-                {links.length === 0 ? (
-                  <EmptyState icon="library" title="No operator-linked plugins yet.">
-                    Install a plugin from the curated catalog above or link a local Agent Plugin directory.
-                  </EmptyState>
-                ) : (
-                  <Table caption="Symlinked Agent Plugin packages registered with Veasel">
-                    <thead>
-                      <tr>
-                        <th scope="col">Plugin</th>
-                        <th scope="col">Components</th>
-                        <th scope="col">Package path</th>
-                        <th scope="col">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {links.map((link) => {
-                        const badge = scopeBadge(link.scope);
-                        const skillCount = link.skill_count ?? 0;
-                        const mcpCount = link.mcp_server_count ?? 0;
-                        return (
-                          <tr key={link.name}>
-                            <th scope="row" className={styles.tableCellTop}>
-                              <PluginSummaryCell
-                                name={link.display_name || link.name}
-                                version={link.version}
-                                description={link.description}
-                              />
-                              <div className={styles.badges}>
-                                <StatusBadge tone={badge.tone} label={badge.label} />
-                              </div>
-                            </th>
-                            <td className={styles.tableCellTop}>
-                              {skillCount} {skillCount === 1 ? 'skill' : 'skills'} · {mcpCount} MCP
-                              {(link.agent_count ?? 0) > 0
-                                ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}`
-                                : ''}
-                            </td>
-                            <td className={`${styles.tableCellTop} ${styles.packagePathCell}`}>
-                              <Mono className={styles.packagePath}>{link.path}</Mono>
-                            </td>
-                            <td className={`${styles.tableCellTop} ${styles.actionCell}`}>
-                              <ButtonRow>
-                                <Button size="sm" variant="secondary" onClick={() => openEditScope(link)}>
-                                  Edit scope
-                                </Button>
-                                <ConfirmAction
-                                  label="Unlink"
-                                  size="sm"
-                                  variant="danger"
-                                  title={`Unlink ${link.name}?`}
-                                  description="Removes the managed symlink from the plugin directory. The source folder on disk and any PLUGIN_DATA remain untouched."
-                                  confirmLabel="Unlink plugin"
-                                  busy={removeLinkMutation.isPending && removeLinkMutation.variables === link.name}
-                                  onConfirm={() => removeLinkMutation.mutate(link.name)}
-                                />
-                              </ButtonRow>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </Table>
-                )}
-                {linkDiagnostics.length > 0 ? (
-                  <details className={styles.diagnostics}>
-                    <summary>{linkDiagnostics.length} link diagnostics</summary>
-                    <ul>
-                      {linkDiagnostics.map((diag, index) => (
-                        <li key={`${diag.component}-${index}`}>
-                          <Mono>{diag.component}</Mono>: {diag.message}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                ) : null}
-                {removeLinkMutation.isError ? (
-                  <p className={styles.reviewNotice} role="alert">
-                    {removeLinkMutation.error.message}
-                  </p>
-                ) : null}
-              </>
-            ) : null}
+              <form className={styles.extCommandForm} onSubmit={handleExtCommandSubmit}>
+                <Field label="Execute extension command">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      mono
+                      value={extCommandInput}
+                      placeholder={hostCommands[0]?.command ?? 'extension.commandId'}
+                      onChange={(event) => setExtCommandInput(event.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label="Args (JSON array)">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      mono
+                      value={extCommandArgs}
+                      placeholder="[]"
+                      onChange={(event) => setExtCommandArgs(event.target.value)}
+                    />
+                  )}
+                </Field>
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="primary"
+                  disabled={!extCommandInput.trim()}
+                  busy={executeExtCommandMutation.isPending}
+                >
+                  Execute Command
+                </Button>
+              </form>
+            </Stack>
           </Panel>
-
-          <Panel
-            title="Active runtime plugins"
-            meta={pluginsQuery.data ? `${plugins.length} discovered` : context.workspace || 'GET /v1/plugins'}
-          >
-            {bridge === null || pluginsQuery.isPending ? (
-              <Stack>
-                <Skeleton variant="row" label="Inspecting runtime plugins…" />
-                <Skeleton variant="row" />
-              </Stack>
-            ) : null}
-            {pluginsQuery.isError ? (
-              <div className={styles.connectionState}>
-                <ErrorState
-                  title="Active plugins could not be inspected"
-                  error={pluginsQuery.error}
-                  onRetry={() => void pluginsQuery.refetch()}
-                  retryLabel="Retry discovery"
-                />
-              </div>
-            ) : null}
-            {pluginsQuery.data ? (
-              <>
-                {plugins.length === 0 ? (
-                  <EmptyState icon="library" title="No active plugins discovered in the runtime." />
-                ) : (
-                  <Table caption="Discovered plugins and standalone skills exposed to sessions">
-                    <thead>
-                      <tr>
-                        <th scope="col">Plugin</th>
-                        <th scope="col">Origin</th>
-                        <th scope="col">Capabilities</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {plugins.map((plugin) => {
-                        const skills = Array.isArray(plugin.skills) ? plugin.skills : [];
-                        const mcpServers = Array.isArray(plugin.mcp_servers) ? plugin.mcp_servers : [];
-                        const agents = Array.isArray(plugin.agents) ? plugin.agents : [];
-                        const activeBadge = plugin.scope ? scopeBadge(plugin.scope) : null;
-                        return (
-                          <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
-                            <th scope="row" className={styles.tableCellTop}>
-                              <PluginSummaryCell
-                                name={plugin.veasel_extension?.display_name || plugin.name}
-                                version={plugin.version}
-                                description={plugin.description}
-                              />
-                            </th>
-                            <td className={styles.tableCellTop}>
-                              <div className={styles.badges}>
-                                <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
-                                {activeBadge ? <StatusBadge tone={activeBadge.tone} label={activeBadge.label} /> : null}
-                              </div>
-                            </td>
-                            <td className={styles.tableCellTop}>
-                              <span>
-                                {skills.length} {skills.length === 1 ? 'skill' : 'skills'} · {mcpServers.length} MCP
-                                {agents.length > 0
-                                  ? ` · ${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
-                                  : ''}
-                              </span>
-                              {skills.length > 0 || mcpServers.length > 0 || agents.length > 0 ? (
-                                <details className={styles.componentDetails}>
-                                  <summary>Inspect components</summary>
-                                  <ul>
-                                    {skills.map((skill) => (
-                                      <li key={`skill:${skill.name}`}>
-                                        skill <Mono>{skill.name}</Mono>
-                                        {skill.description ? `: ${skill.description}` : ''}
-                                      </li>
-                                    ))}
-                                    {mcpServers.map((mcp) => (
-                                      <li key={`mcp:${mcp.name}`}>
-                                        mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
-                                      </li>
-                                    ))}
-                                    {agents.map((agent) => (
-                                      <li key={`agent:${agent.name}`}>
-                                        agent <Mono>{agent.name}</Mono>
-                                        {agent.kind ? ` [${agent.kind}]` : ''}
-                                        {agent.description ? `: ${agent.description}` : ''}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </details>
-                              ) : null}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </Table>
-                )}
-                {pluginDiagnostics.length > 0 ? (
-                  <details className={styles.diagnostics}>
-                    <summary>{pluginDiagnostics.length} discovery diagnostics</summary>
-                    <ul>
-                      {pluginDiagnostics.map((diag, index) => (
-                        <li key={`${diag.component}-${index}`}>
-                          <Mono>{diag.component}</Mono>: {diag.message}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                ) : null}
-              </>
-            ) : null}
-          </Panel>
-        </div>
+        ) : null}
 
         <p className={styles.footnote}>
           External Library packages are pinned to an exact commit SHA and verified against review provenance by the

@@ -44,7 +44,7 @@ import {
   type PaletteCommand,
 } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
-import { requestOpenCodeFile, requestOpenCodeQuickOpen, toggleFocusRail } from './events';
+import { requestFocusParityAction, requestOpenCodeFile, requestOpenCodeQuickOpen, toggleFocusRail } from './events';
 import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
 
@@ -436,6 +436,53 @@ export function CommandPalette() {
             return;
           case 'open-studio-wizard':
             navigate(href('/studios', { wizard: '1' }));
+            return;
+          case 'export-session':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'export' });
+            return;
+          case 'compact-session':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'compact' });
+            return;
+          case 'session-status':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'status' });
+            return;
+          case 'session-usage':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'usage' });
+            return;
+          case 'repo-map':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'map' });
+            return;
+          case 'durable-runs':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'runs' });
+            return;
+          case 'shadow-checkpoints':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'checkpoints' });
+            return;
+          case 'deterministic-review':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'review' });
+            return;
+          case 'session-skills':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'skills' });
+            return;
+          case 'session-mcp':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'mcp' });
+            return;
+          case 'rename-session':
+            navigate(href('/focus'));
+            requestFocusParityAction({ action: 'rename' });
+            return;
+          case 'system-triage':
+            navigate(href('/providers', { panel: 'triage' }));
             return;
         }
         return;

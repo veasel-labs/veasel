@@ -9,7 +9,12 @@ import { useFocusThreads } from '../../data/focus';
 import { useGovernanceBreakers } from '../../data/governance';
 import { useContinuousLoops } from '../../data/studios';
 import { useAttentionFeed, useMobileDevices } from '../../data/unified';
-import type { ContinuousLoopRecord, MobilePairCreateResponse, PairedDevice } from '../../lib/api/contracts';
+import type {
+  ContinuousLoopRecord,
+  MobilePairCreateResponse,
+  PairedDevice,
+  WorkspaceWorktreeAdminEntry,
+} from '../../lib/api/contracts';
 import { qk } from '../../lib/query/keys';
 import { authStatusLabel, providerAuthTone } from '../../data/workspace-capabilities';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -19,29 +24,49 @@ import { ATTENTION_FILTERS, type FleetAttentionFilter } from '../focus/attention
 import { useOptionalFleetAttention } from '../focus/useOptionalFleetAttention';
 import { processRefineryQueue } from '../../data/teamwork';
 import { AutopilotsTab } from './AutopilotsTab';
+import { BotGatewaysTab } from './BotGatewaysTab';
+import { EvalInspectorTab } from './EvalInspectorTab';
+import { GoalsTab } from './GoalsTab';
 import { GovernanceTab } from './GovernanceTab';
 import { OpsBoardTab } from './OpsBoardTab';
 import { SharingTab } from './SharingTab';
+import { TaskLedgerTab } from './TaskLedgerTab';
 import {
   decideMissionApproval,
   fetchMissionControlSnapshot,
+  listAdminWorktrees,
   type MissionControlSnapshot,
   type PendingApprovalItem,
 } from './missionControlApi';
 import styles from './missionControl.module.css';
 
-export type MissionControlTab = 'fleet' | 'board' | 'autopilots' | 'governance' | 'sharing';
+export type MissionControlTab =
+  'fleet' | 'board' | 'goals' | 'tasks' | 'autopilots' | 'bots' | 'governance' | 'evals' | 'sharing';
 
 const MISSION_TABS: ReadonlyArray<{ id: MissionControlTab; label: string }> = [
   { id: 'fleet', label: 'Live Fleet' },
   { id: 'board', label: 'Ops Board' },
+  { id: 'goals', label: 'Goals' },
+  { id: 'tasks', label: 'Task Ledger' },
   { id: 'autopilots', label: 'Autopilots' },
+  { id: 'bots', label: 'Bot Gateways' },
   { id: 'governance', label: 'Governance' },
+  { id: 'evals', label: 'ATIF Evals' },
   { id: 'sharing', label: 'Sharing & Nodes' },
 ];
 
 function parseMissionTab(raw: string | null): MissionControlTab {
-  if (raw === 'board' || raw === 'autopilots' || raw === 'governance' || raw === 'sharing' || raw === 'fleet') {
+  if (
+    raw === 'board' ||
+    raw === 'goals' ||
+    raw === 'tasks' ||
+    raw === 'autopilots' ||
+    raw === 'bots' ||
+    raw === 'governance' ||
+    raw === 'evals' ||
+    raw === 'sharing' ||
+    raw === 'fleet'
+  ) {
     return raw;
   }
   return 'fleet';
@@ -164,10 +189,14 @@ export default function MissionControlView() {
   const { context, href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
-  const activeTab = parseMissionTab(searchParams.get('tab'));
+  const activeTab = parseMissionTab(searchParams.get('tab') ?? searchParams.get('panel') ?? searchParams.get('modal'));
+  const [inspectGoalId, setInspectGoalId] = useState<string>('');
+  const [adminWorktrees, setAdminWorktrees] = useState<WorkspaceWorktreeAdminEntry[]>([]);
   const setActiveTab = useCallback(
     (next: MissionControlTab) => {
       const updated = new URLSearchParams(searchParams);
+      updated.delete('panel');
+      updated.delete('modal');
       if (next === 'fleet') {
         updated.delete('tab');
       } else {
@@ -192,6 +221,7 @@ export default function MissionControlView() {
   const [pairError, setPairError] = useState<string | null>(null);
   const [busyLoopId, setBusyLoopId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionFilter, setSessionFilter] = useState<FleetAttentionFilter>('all');
   const [busyApprovalKey, setBusyApprovalKey] = useState<string | null>(null);
@@ -226,8 +256,12 @@ export default function MissionControlView() {
     setLoading(true);
     setError(null);
     try {
-      const next = await fetchMissionControlSnapshot(threads);
+      const [next, adminWtRes] = await Promise.all([
+        fetchMissionControlSnapshot(threads),
+        listAdminWorktrees().catch(() => ({ ok: false, worktrees: [] as WorkspaceWorktreeAdminEntry[] })),
+      ]);
       setSnapshot(next);
+      setAdminWorktrees(Array.isArray(adminWtRes?.worktrees) ? adminWtRes.worktrees : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Mission Control telemetry.');
     } finally {
@@ -371,7 +405,16 @@ export default function MissionControlView() {
           <Button size="sm" variant="ghost" onClick={() => navigate(href('/people'))}>
             People
           </Button>
-          <Button size="sm" variant="primary" busy={loading} busyLabel="Syncing…" onClick={() => void refresh()}>
+          <Button
+            size="sm"
+            variant="primary"
+            busy={manualRefreshing}
+            busyLabel="Syncing..."
+            onClick={() => {
+              setManualRefreshing(true);
+              void refresh().finally(() => setManualRefreshing(false));
+            }}
+          >
             Refresh
           </Button>
         </div>
@@ -413,8 +456,12 @@ export default function MissionControlView() {
       </div>
 
       {activeTab === 'board' ? <OpsBoardTab /> : null}
+      {activeTab === 'goals' ? <GoalsTab initialGoalId={inspectGoalId} /> : null}
+      {activeTab === 'tasks' ? <TaskLedgerTab /> : null}
       {activeTab === 'autopilots' ? <AutopilotsTab /> : null}
+      {activeTab === 'bots' ? <BotGatewaysTab /> : null}
       {activeTab === 'governance' ? <GovernanceTab /> : null}
+      {activeTab === 'evals' ? <EvalInspectorTab /> : null}
       {activeTab === 'sharing' ? <SharingTab /> : null}
 
       {activeTab === 'fleet' ? (
@@ -759,7 +806,15 @@ export default function MissionControlView() {
 
             {/* Secondary right column: Goals, Worktrees, Provider Health */}
             <div className={styles.column}>
-              <Panel title="Goals" meta="Admitted goals from /v1/goals">
+              <Panel
+                title="Goals"
+                meta="Admitted goals from /v1/goals"
+                actions={
+                  <Button size="sm" variant="primary" onClick={() => setActiveTab('goals')}>
+                    Admit / Inspect Goals
+                  </Button>
+                }
+              >
                 {goals.length === 0 ? (
                   <p className={styles.emptyNote}>No goals admitted on this Veasel runtime yet.</p>
                 ) : (
@@ -777,14 +832,26 @@ export default function MissionControlView() {
                             {goal.deadline ? ` · due ${goal.deadline}` : ''}
                           </span>
                         </div>
+                        <div className={styles.rowActions}>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setInspectGoalId(goal.id);
+                              setActiveTab('goals');
+                            }}
+                          >
+                            Inspect
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>
                 )}
               </Panel>
 
-              <Panel title="Git Worktrees" meta="Live worktrees discovered across session repositories">
-                {worktrees.length === 0 ? (
+              <Panel title="Git Worktrees" meta="Live session worktrees & global admin overview (/v1/worktrees/admin)">
+                {worktrees.length === 0 && adminWorktrees.length === 0 ? (
                   <p className={styles.emptyNote}>No Git worktrees reported for active session directories.</p>
                 ) : (
                   <div className={styles.list}>
@@ -813,6 +880,26 @@ export default function MissionControlView() {
                         </div>
                       </div>
                     ))}
+                    {adminWorktrees
+                      .filter((awt) => !worktrees.some((wt) => wt.path === awt.path))
+                      .map((awt) => (
+                        <div key={`admin:${awt.path}`} className={styles.rowCard}>
+                          <div className={styles.rowMain}>
+                            <div className={styles.rowTitleLine}>
+                              <span className={styles.rowTitle}>{awt.branch || '(detached)'}</span>
+                              {awt.is_main ? <StatusBadge tone="info" label="main" /> : null}
+                              {awt.locked ? <StatusBadge tone="warn" label="locked" /> : null}
+                              {awt.dirty ? <StatusBadge tone="warn" label="dirty" /> : null}
+                              {awt.unmerged ? <StatusBadge tone="warn" label="unmerged" /> : null}
+                              {awt.missing ? <StatusBadge tone="err" label="missing" /> : null}
+                            </div>
+                            <span className={styles.rowDetail} title={awt.path}>
+                              {awt.base_commit ? `${awt.base_commit.slice(0, 8)} · ` : ''}
+                              {Math.round((awt.disk_bytes || 0) / 1024)} KiB · {awt.path}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
                   </div>
                 )}
               </Panel>

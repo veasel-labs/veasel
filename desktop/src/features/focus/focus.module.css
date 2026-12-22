@@ -285,17 +285,24 @@
 }
 
 .headerMain {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
   min-width: 0;
   flex: 1 1 auto;
 }
 
 .title {
+  margin: 0;
   font-size: var(--text-lg);
   font-weight: 600;
 }
 
 .title button {
-  display: -webkit-box;
+  display: inline-flex;
+  align-items: center;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
   width: 100%;
   max-width: 100%;
   overflow: hidden;
@@ -309,8 +316,6 @@
   white-space: normal;
   overflow-wrap: anywhere;
   text-overflow: ellipsis;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
   cursor: text;
 }
 
@@ -344,7 +349,8 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  min-height: 1.25rem;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
   padding: 0 var(--space-1-5);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
@@ -374,6 +380,8 @@
 
 .headerControls button,
 .headerControls a {
+  min-width: 1.75rem;
+  min-height: 1.75rem;
   padding-inline: var(--space-1-5);
   white-space: nowrap;
 }
@@ -880,10 +888,11 @@
 .diffLineRow {
   position: relative;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
   width: max-content;
   min-width: 100%;
+  min-height: 1.5rem;
   padding: 0 var(--space-1);
 }
 
@@ -893,6 +902,11 @@
 
 .diffLineButton {
   flex: 0 0 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2756,6 +2770,7 @@
   grid-template-columns: 1.85rem minmax(0, 1fr);
   align-items: center;
   gap: var(--space-1-5, 0.375rem);
+  min-height: 1.5rem;
   padding: 0 var(--space-1-5, 0.375rem);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2788,6 +2803,8 @@
 
 .splitDiffCellButton {
   position: relative;
+  grid-template-columns: 1.85rem minmax(0, 1fr) auto;
+  min-height: 1.5rem;
 }
 
 .splitDiffCellButton:hover {
@@ -2897,8 +2914,11 @@
   position: relative;
   z-index: 2;
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 1.5rem;
-  height: 1.25rem;
+  min-height: 1.5rem;
   padding: 0 var(--space-1);
   border: 1px solid transparent;
   border-radius: var(--radius-xs);

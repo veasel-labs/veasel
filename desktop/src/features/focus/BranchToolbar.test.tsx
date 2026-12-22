@@ -360,4 +360,78 @@ describe('BranchToolbar', () => {
       }),
     );
   });
+
+  it('supports worktree lock/unlock, remove with force confirm, prune, and admin dialog', async () => {
+    const lockWorktree = vi.fn(async () => ({
+      ok: true as const,
+      value: { path: '/ws/wt-feat', branch: 'feat/ui', locked: true, missing: false, is_main: false },
+    }));
+    const removeWorktree = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false as const, error: 'worktree has modified or untracked files' })
+      .mockResolvedValueOnce({ ok: true as const, value: { removed: '/ws/wt-feat', force: true } });
+    const pruneWorktrees = vi.fn(async () => ({
+      ok: true as const,
+      value: { worktrees: [{ path: '/ws/repo', branch: 'main', locked: false, missing: false, is_main: true }] },
+    }));
+    const adminWorktrees = vi.fn(async () => ({
+      ok: true as const,
+      value: [
+        {
+          path: '/ws/wt-feat',
+          branch: 'feat/ui',
+          base_commit: 'deadbeef1234',
+          is_main: false,
+          locked: true,
+          missing: false,
+          dirty: true,
+          unmerged: false,
+          disk_bytes: 4096,
+        },
+      ],
+    }));
+
+    const bridge = makeBridge({
+      gitChanges: async () => ({ ok: true, value: { branch: 'main', changes: [], truncated: false } }),
+      gitWorktrees: async () => ({
+        ok: true,
+        value: {
+          worktrees: [
+            { path: '/ws/repo', branch: 'main', locked: false, missing: false, is_main: true },
+            { path: '/ws/wt-feat', branch: 'feat/ui', locked: false, missing: false, is_main: false },
+          ],
+        },
+      }),
+      lockWorktree,
+      removeWorktree,
+      pruneWorktrees,
+      adminWorktrees,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <FocusProvider store={new FocusStore(bridge)}>
+          <BranchToolbar thread={makeThread({ cwd: '/ws/repo' })} onOpenChanges={vi.fn()} onOpenFind={vi.fn()} />
+        </FocusProvider>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: /Worktrees \(2\)/ }));
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    expect(lockWorktree).toHaveBeenCalledWith('th_branch_1', { path: '/ws/wt-feat', locked: true });
+
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(removeWorktree).toHaveBeenCalledWith('th_branch_1', { path: '/ws/wt-feat', force: false });
+    await user.click(await screen.findByRole('button', { name: 'Force Remove' }));
+    expect(removeWorktree).toHaveBeenLastCalledWith('th_branch_1', { path: '/ws/wt-feat', force: true });
+
+    await user.click(screen.getByRole('button', { name: 'Prune' }));
+    expect(pruneWorktrees).toHaveBeenCalledWith('th_branch_1', undefined);
+
+    await user.click(screen.getByRole('button', { name: 'Admin' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Worktree Admin' });
+    expect(dialog).toHaveTextContent('/ws/wt-feat');
+    expect(dialog).toHaveTextContent('dirty');
+  });
 });

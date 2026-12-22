@@ -11,9 +11,18 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from 'react';
+import { openAssistantDrawer } from '../../data/assistant';
 import { useFocusBridge, useFocusStore, useFocusTimeline } from '../../data/focus';
 import { parseTeamworkCommand, type TeamworkParsedCommand, type TeamworkRunSnapshot } from '../../data/teamwork';
-import { nextChatWidth, setChatWidth, setDiffColorScheme, useAppearance } from '../../design/theme';
+import {
+  nextChatWidth,
+  setChatWidth,
+  setDiffColorScheme,
+  setThemePreference,
+  useAppearance,
+  type ThemePreference,
+} from '../../design/theme';
+import { openThemeStudio } from '../../shell/events';
 import type {
   FocusApprovalDecision,
   FocusApprovalRule,
@@ -50,6 +59,8 @@ import { Markdown } from './Markdown';
 import type { StartProject } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
 import { usePromptStash } from './promptStashStore';
+import { SessionInsightsModals, triggerSessionExportDownload } from './SessionInsightsModals';
+import { dispatchFocusSlashCommand, type FocusModalId, type FocusSlashAction } from './slashCommands';
 import { findThreadMatches, stepThreadFindIndex } from './threadFind';
 import { ThreadFindBar } from './ThreadFindBar';
 import {
@@ -69,6 +80,7 @@ import { WorkGroupRow } from './WorkGroupRow';
 import { appendDroppedFilesToDraft, makeWorkspaceFileDropHandlers } from './workspaceFileDrop';
 import { WorkspaceFileDropOverlay } from './WorkspaceFileDropOverlay';
 import styles from './focus.module.css';
+import parityStyles from './focusParity.module.css';
 
 interface StagedClipboardImage {
   id: string;
@@ -571,6 +583,13 @@ export function Conversation({
   onTeamworkCommand,
   onSelectThread,
   onOpenSubagents,
+  onNavigate,
+  onOpenModal,
+  onNewSession,
+  onShowSessions,
+  onOpenChanges,
+  onRunReview,
+  onRequestRename,
   findOpenRequestId = 0,
 }: {
   thread: FocusThread;
@@ -582,7 +601,14 @@ export function Conversation({
   onError: (message: string) => void;
   onTeamworkCommand?: (command: TeamworkParsedCommand) => void;
   onSelectThread?: (threadId: string) => void;
-  onOpenSubagents?: () => void;
+  onOpenSubagents?: (delegateTask?: string) => void;
+  onNavigate?: (path: string, search?: Record<string, string>) => void;
+  onOpenModal?: (modal: FocusModalId, initialArg?: string) => void;
+  onNewSession?: () => void;
+  onShowSessions?: () => void;
+  onOpenChanges?: (focusPending?: 'patch' | 'command' | 'mcp' | 'attention') => void;
+  onRunReview?: (scope?: 'uncommitted' | 'base' | 'commit', target?: string) => void;
+  onRequestRename?: () => void;
   findOpenRequestId?: number;
 }) {
   const bridge = useFocusBridge();
@@ -627,6 +653,9 @@ export function Conversation({
   const [approvalRules, setApprovalRules] = useState<FocusApprovalRule[]>([]);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [handoffProviderNotice, setHandoffProviderNotice] = useState<string | null>(null);
+  const [localModal, setLocalModal] = useState<{ modal: FocusModalId; initialArg?: string } | null>(null);
+  const [slashNotice, setSlashNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
+  const [unknownSlash, setUnknownSlash] = useState<{ command: string; rawText: string } | null>(null);
   const pasteInlineNextRef = useRef(false);
   const [viewportRatio, setViewportRatio] = useState(0);
   const [activeMinimapTurn, setActiveMinimapTurn] = useState<number | null>(null);
@@ -677,6 +706,9 @@ export function Conversation({
     setApprovalRules([]);
     setRulesOpen(false);
     setHandoffProviderNotice(null);
+    setLocalModal(null);
+    setSlashNotice(null);
+    setUnknownSlash(null);
     setHistoryIndex(-1);
     setStagedTextAttachments([]);
     setQueuedFollowUps([]);
@@ -1290,6 +1322,352 @@ export function Conversation({
     return items;
   }, [sentHistory, turns]);
 
+  const openModal = useCallback(
+    (modal: FocusModalId, initialArg?: string) => {
+      if (onOpenModal) {
+        onOpenModal(modal, initialArg);
+      } else {
+        setLocalModal({ modal, ...(initialArg !== undefined ? { initialArg } : {}) });
+      }
+    },
+    [onOpenModal],
+  );
+
+  const navigateRoute = useCallback(
+    (path: string, search?: Record<string, string>) => {
+      if (onNavigate) {
+        onNavigate(path, search);
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(search);
+        const qs = params.toString();
+        window.location.hash = `#${path}${qs ? `?${qs}` : ''}`;
+      }
+    },
+    [onNavigate],
+  );
+
+  const clearComposerAttachments = useCallback(() => {
+    setSecretWarning(null);
+    setStagedTextAttachments([]);
+    setStagedImages((prev) => {
+      for (const img of prev) {
+        if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+      }
+      return [];
+    });
+  }, []);
+
+  const dispatchPayloadToAgent = useCallback(
+    async (payloadText: string, rawDraftText: string) => {
+      if (!bridge || waitingForTurn) return;
+      const threadId = thread.id;
+      const wasRunning = running;
+      const userCount = timeline.events.filter((item) => item.type === 'user').length;
+      const turnFinishedCount = timeline.events.filter((item) => item.type === 'turn.finished').length;
+      const assistantCount = timeline.events.filter((item) => item.type === 'assistant').length;
+      const activeTurnHasPersistedUser = userCount > Math.max(turnFinishedCount, assistantCount);
+      const minUserIndex = userCount + (activeTurnHasPersistedUser ? 0 : 1);
+      const prevTextAttachments = stagedTextAttachments;
+      const prevImages = stagedImages;
+      if (rawDraftText) setSentHistory((prev) => [...prev, rawDraftText]);
+      setHistoryIndex(-1);
+      setDraft('');
+      setCursorPos(0);
+      setSecretWarning(null);
+      setUnknownSlash(null);
+      setStagedTextAttachments([]);
+      setStagedImages([]);
+      focusStore.setDraft(threadId, '');
+      pinned.current = true;
+      const sent = await run(bridge.send(threadId, payloadText));
+      if (!sent) {
+        focusStore.setDraft(threadId, rawDraftText);
+        if (activeThreadId.current === threadId) {
+          setDraft(rawDraftText);
+          if (prevTextAttachments.length > 0) setStagedTextAttachments(prevTextAttachments);
+          if (prevImages.length > 0) setStagedImages(prevImages);
+        } else {
+          for (const img of prevImages) {
+            if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+          }
+        }
+      } else {
+        for (const img of prevImages) {
+          if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+        }
+        if (wasRunning && activeThreadId.current === threadId) {
+          setQueuedFollowUps((prev) => {
+            const maxExistingRequired = prev.reduce((max, item) => Math.max(max, item.requiredTurnFinishes), 0);
+            return [
+              ...prev,
+              {
+                id: `queued-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                text: payloadText,
+                minUserIndex,
+                requiredTurnFinishes: Math.max(turnFinishedCount + 2, maxExistingRequired + 1),
+              },
+            ];
+          });
+        }
+      }
+    },
+    [bridge, focusStore, run, running, stagedImages, stagedTextAttachments, thread.id, timeline.events, waitingForTurn],
+  );
+
+  const handleSlashAction = useCallback(
+    async (action: FocusSlashAction): Promise<void> => {
+      setUnknownSlash(null);
+      switch (action.kind) {
+        case 'teamwork':
+          updateDraft('', 0);
+          clearComposerAttachments();
+          if (onTeamworkCommand) onTeamworkCommand(action.command);
+          return;
+        case 'clear-draft':
+          updateDraft('', 0);
+          setSlashNotice(null);
+          return;
+        case 'open-modal':
+          updateDraft('', 0);
+          openModal(action.modal, action.initialArg);
+          return;
+        case 'navigate':
+          updateDraft('', 0);
+          navigateRoute(action.path, action.search);
+          return;
+        case 'theme':
+          updateDraft('', 0);
+          if (action.themeId) {
+            setThemePreference(action.themeId as ThemePreference);
+            setSlashNotice({ tone: 'info', text: `Switched theme to ${action.themeId}.` });
+          } else {
+            openThemeStudio();
+          }
+          return;
+        case 'new-session':
+          updateDraft('', 0);
+          if (onNewSession) onNewSession();
+          else navigateRoute('/focus');
+          return;
+        case 'show-sessions':
+          updateDraft('', 0);
+          onShowSessions?.();
+          return;
+        case 'open-assistant':
+          updateDraft('', 0);
+          openAssistantDrawer();
+          return;
+        case 'open-subagents':
+          updateDraft('', 0);
+          if (action.delegateTask && bridge?.delegateSubagent) {
+            const res = await bridge.delegateSubagent(thread.id, { task: action.delegateTask });
+            if (!res.ok) {
+              onError(res.error);
+            } else {
+              setSlashNotice({ tone: 'info', text: `Delegated subagent (${res.value.agent_id}).` });
+              void queryClient?.invalidateQueries({ queryKey: ['focus', 'subagents', thread.id] });
+            }
+          }
+          onOpenSubagents?.(action.delegateTask);
+          return;
+        case 'open-approvals-or-changes':
+          updateDraft('', 0);
+          if (approval || userInput) {
+            document
+              .querySelector('[aria-label="Approval needed"], [aria-label*="asks a question"]')
+              ?.scrollIntoView?.({
+                block: 'nearest',
+              });
+          } else {
+            onOpenChanges?.(action.focusPending);
+          }
+          return;
+        case 'fork':
+          updateDraft('', 0);
+          await handleForkTurn(turns.at(-1));
+          return;
+        case 'rewind':
+          updateDraft('', 0);
+          openRewindForTurn(turns.at(-1));
+          return;
+        case 'steer':
+          if (!action.directive) {
+            setSlashNotice({ tone: 'error', text: 'Usage: /steer <directive>' });
+            return;
+          }
+          if (!canSteerBridge) {
+            onError('Steering is unavailable in this session.');
+            return;
+          }
+          updateDraft('', 0);
+          await steerNow(action.directive);
+          return;
+        case 'compact': {
+          updateDraft('', 0);
+          if (!bridge?.compactThread) {
+            onError('Session compaction is unavailable on this bridge.');
+            return;
+          }
+          const res = await bridge.compactThread(thread.id, action.reason);
+          if (!res.ok) {
+            onError(res.error);
+            return;
+          }
+          focusStore.refreshThread(thread.id);
+          setSlashNotice({
+            tone: 'info',
+            text: `Compacted ${res.value.summarized_messages} messages, kept ${res.value.kept_messages}.`,
+          });
+          return;
+        }
+        case 'export':
+          updateDraft('', 0);
+          if (action.format) {
+            const { filename } = triggerSessionExportDownload(thread, timeline.events, action.format);
+            setSlashNotice({ tone: 'info', text: `Exported ${filename}.` });
+          } else {
+            openModal('export');
+          }
+          return;
+        case 'rename': {
+          if (!action.title.trim()) {
+            updateDraft('', 0);
+            if (onRequestRename) onRequestRename();
+            else setSlashNotice({ tone: 'error', text: 'Usage: /rename <title>' });
+            return;
+          }
+          updateDraft('', 0);
+          const res = bridge?.renameThread
+            ? await bridge.renameThread(thread.id, action.title.trim())
+            : await bridge?.updateThread(thread.id, { title: action.title.trim() });
+          if (res && !res.ok) {
+            onError(res.error);
+            return;
+          }
+          if (res?.ok) {
+            focusStore.apply({ kind: 'thread', thread: res.value });
+            setSlashNotice({ tone: 'info', text: `Renamed session to "${res.value.title}".` });
+          }
+          return;
+        }
+        case 'checkpoint-create': {
+          updateDraft('', 0);
+          if (!bridge?.createCheckpoint) {
+            onError('Shadow checkpoints are unavailable on this bridge.');
+            return;
+          }
+          const res = await bridge.createCheckpoint(thread.id, action.label);
+          if (!res.ok) {
+            onError(res.error);
+            return;
+          }
+          void queryClient?.invalidateQueries({ queryKey: ['focus', 'insights', 'checkpoints', thread.id] });
+          setSlashNotice({ tone: 'info', text: `Created shadow checkpoint ${res.value.id.slice(0, 12)}.` });
+          return;
+        }
+        case 'review':
+          updateDraft('', 0);
+          if (onRunReview) onRunReview(action.scope, action.target);
+          else onOpenChanges?.();
+          return;
+        case 'history-older': {
+          updateDraft('', 0);
+          if (!bridge?.readOlderMessages) {
+            setSlashNotice({ tone: 'info', text: 'All available session messages are already loaded.' });
+            return;
+          }
+          const res = await bridge.readOlderMessages(thread.id);
+          if (!res.ok) {
+            onError(res.error);
+            return;
+          }
+          if (res.value.events.length === 0) {
+            setSlashNotice({ tone: 'info', text: 'No earlier messages found.' });
+            return;
+          }
+          focusStore.prependTimelineEvents(thread.id, res.value.events);
+          setSlashNotice({ tone: 'info', text: `Loaded ${res.value.events.length} earlier message events.` });
+          return;
+        }
+        case 'skill-action': {
+          updateDraft('', 0);
+          if (action.verb === 'run') {
+            const res = await bridge?.invokeSessionSkill?.(thread.id, action.pluginName, action.skillName);
+            if (res && !res.ok) {
+              onError(res.error);
+              return;
+            }
+            setSlashNotice({
+              tone: 'info',
+              text: `Queued one-shot skill ${action.pluginName}/${action.skillName}.`,
+            });
+          } else {
+            const enabled = action.verb === 'on';
+            const res = await bridge?.setSessionSkill?.(thread.id, action.pluginName, action.skillName, enabled);
+            if (res && !res.ok) {
+              onError(res.error);
+              return;
+            }
+            setSlashNotice({
+              tone: 'info',
+              text: `${enabled ? 'Enabled' : 'Disabled'} skill ${action.pluginName}/${action.skillName}.`,
+            });
+          }
+          return;
+        }
+        case 'mcp-trust-action': {
+          updateDraft('', 0);
+          const res = await bridge?.setSessionMcpTrust?.(
+            thread.id,
+            action.pluginName,
+            action.serverName,
+            action.trusted,
+          );
+          if (res && !res.ok) {
+            onError(res.error);
+            return;
+          }
+          setSlashNotice({
+            tone: 'info',
+            text: `${action.trusted ? 'Trusted' : 'Untrusted'} MCP server ${action.pluginName}/${action.serverName}.`,
+          });
+          return;
+        }
+        case 'unknown':
+          setUnknownSlash({ command: action.command, rawText: action.rawText });
+          return;
+      }
+    },
+    [
+      approval,
+      bridge,
+      canSteerBridge,
+      clearComposerAttachments,
+      focusStore,
+      handleForkTurn,
+      navigateRoute,
+      onError,
+      onNewSession,
+      onOpenChanges,
+      onOpenSubagents,
+      onRequestRename,
+      onRunReview,
+      onShowSessions,
+      onTeamworkCommand,
+      openModal,
+      openRewindForTurn,
+      queryClient,
+      steerNow,
+      thread,
+      timeline.events,
+      turns,
+      updateDraft,
+      userInput,
+    ],
+  );
+
   const send = async () => {
     const text = draft.trim();
     const attachmentBlocks =
@@ -1304,97 +1682,16 @@ export function Conversation({
         : '';
     const payloadText = `${text}${attachmentBlocks}${imageNotes}`.trim();
     if (!payloadText) return;
-    const parsedTeamwork = parseTeamworkCommand(text);
-    if (parsedTeamwork && onTeamworkCommand) {
-      updateDraft('', 0);
-      setSecretWarning(null);
-      setStagedTextAttachments([]);
-      setStagedImages((prev) => {
-        for (const img of prev) {
-          if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
-        }
-        return [];
-      });
-      onTeamworkCommand(parsedTeamwork);
-      return;
-    }
-    if (text === '/clear') {
-      updateDraft('', 0);
-      return;
-    }
-    if (text === '/side') {
-      updateDraft('', 0);
-      onOpenSubagents?.();
-      return;
-    }
-    if (text === '/fork' || text.startsWith('/fork ')) {
-      updateDraft('', 0);
-      await handleForkTurn(turns.at(-1));
-      return;
-    }
-    if (text === '/rewind') {
-      updateDraft('', 0);
-      openRewindForTurn(turns.at(-1));
-      return;
-    }
-    if (text.startsWith('/steer ')) {
-      const directive = text.slice('/steer '.length).trim();
-      if (directive && canSteerBridge) {
-        updateDraft('', 0);
-        await steerNow(directive);
+
+    if (text.startsWith('/') && stagedTextAttachments.length === 0 && stagedImages.length === 0) {
+      const action = dispatchFocusSlashCommand(text);
+      if (action) {
+        await handleSlashAction(action);
         return;
       }
     }
-    if (!bridge || waitingForTurn) return;
-    const threadId = thread.id;
-    const wasRunning = running;
-    const userCount = timeline.events.filter((item) => item.type === 'user').length;
-    const turnFinishedCount = timeline.events.filter((item) => item.type === 'turn.finished').length;
-    const assistantCount = timeline.events.filter((item) => item.type === 'assistant').length;
-    const activeTurnHasPersistedUser = userCount > Math.max(turnFinishedCount, assistantCount);
-    const minUserIndex = userCount + (activeTurnHasPersistedUser ? 0 : 1);
-    const prevTextAttachments = stagedTextAttachments;
-    const prevImages = stagedImages;
-    if (text) setSentHistory((prev) => [...prev, text]);
-    setHistoryIndex(-1);
-    setDraft('');
-    setCursorPos(0);
-    setSecretWarning(null);
-    setStagedTextAttachments([]);
-    setStagedImages([]);
-    focusStore.setDraft(threadId, '');
-    pinned.current = true;
-    const sent = await run(bridge.send(threadId, payloadText));
-    if (!sent) {
-      focusStore.setDraft(threadId, text);
-      if (activeThreadId.current === threadId) {
-        setDraft(text);
-        if (prevTextAttachments.length > 0) setStagedTextAttachments(prevTextAttachments);
-        if (prevImages.length > 0) setStagedImages(prevImages);
-      } else {
-        for (const img of prevImages) {
-          if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
-        }
-      }
-    } else {
-      for (const img of prevImages) {
-        if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
-      }
-      if (wasRunning && activeThreadId.current === threadId) {
-        setQueuedFollowUps((prev) => {
-          const maxExistingRequired = prev.reduce((max, item) => Math.max(max, item.requiredTurnFinishes), 0);
-          return [
-            ...prev,
-            {
-              id: `queued-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              text: payloadText,
-              minUserIndex,
-              requiredTurnFinishes: Math.max(turnFinishedCount + 2, maxExistingRequired + 1),
-            },
-          ];
-        });
-      }
-    }
+
+    await dispatchPayloadToAgent(payloadText, text);
   };
 
   const stop = () => void run(bridge?.interrupt(thread.id));
@@ -1519,6 +1816,27 @@ export function Conversation({
       pasteInlineNextRef.current = true;
     }
 
+    if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && draft === '') {
+      event.preventDefault();
+      openModal('help');
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'e') {
+      event.preventDefault();
+      openModal('export');
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'r') {
+      event.preventDefault();
+      if (approval || userInput) {
+        document.querySelector('[aria-label="Approval needed"], [aria-label*="asks a question"]')?.scrollIntoView?.({
+          block: 'nearest',
+        });
+      } else {
+        onOpenChanges?.();
+      }
+      return;
+    }
     if (
       event.key === 'Enter' &&
       (event.ctrlKey || event.metaKey) &&
@@ -1630,13 +1948,14 @@ export function Conversation({
   const mode = MODE_OPTIONS.find((option) => option.id === thread.permissionMode);
   const parsedTeamworkDraft = useMemo(() => parseTeamworkCommand(draft), [draft]);
   const showTeamworkHint = draft.trimStart().startsWith('/teamwork');
-  const isSpecialSlash =
-    draft.trim() === '/clear' ||
-    draft.trim() === '/side' ||
-    draft.trim() === '/fork' ||
-    draft.trim().startsWith('/fork ') ||
-    draft.trim() === '/rewind' ||
-    (draft.trim().startsWith('/steer ') && canSteerBridge);
+  const isSpecialSlash = useMemo(() => {
+    const t = draft.trim();
+    if (!t.startsWith('/')) return false;
+    const action = dispatchFocusSlashCommand(t);
+    if (!action) return false;
+    if (action.kind === 'steer') return Boolean(action.directive && canSteerBridge);
+    return true;
+  }, [canSteerBridge, draft]);
   const sendDisabled =
     (!draft.trim() && stagedImages.length === 0) ||
     Boolean(approval || userInput) ||
@@ -1846,6 +2165,48 @@ export function Conversation({
           <div className={styles.teamworkHint} role="status">
             <span className={styles.teamworkHintPill}>/teamwork</span>
             <span>Scoping interview &amp; multi-agent team · flags: --skip-interview, status, cancel</span>
+          </div>
+        ) : null}
+        {slashNotice ? (
+          <p className={slashNotice.tone === 'error' ? parityStyles.noticeErr : parityStyles.noticeOk} role="status">
+            {slashNotice.text}
+          </p>
+        ) : null}
+        {unknownSlash ? (
+          <div className={parityStyles.unknownSlashBar} role="alert" aria-label="Unknown slash command">
+            <span>
+              Unknown command <code>{unknownSlash.command}</code>. Run <code>/help</code> to see available slash
+              commands, or send it as a plain message.
+            </span>
+            <div className={parityStyles.unknownSlashActions}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setUnknownSlash(null);
+                  openModal('help');
+                }}
+              >
+                Show /help
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={waitingForTurn}
+                onClick={() => {
+                  const textToSend = unknownSlash.rawText;
+                  setUnknownSlash(null);
+                  void dispatchPayloadToAgent(textToSend, textToSend);
+                }}
+              >
+                Send as message
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setUnknownSlash(null)}>
+                Dismiss
+              </Button>
+            </div>
           </div>
         ) : null}
         {stashOpen && stashEntries.length > 0 ? (
@@ -2222,6 +2583,16 @@ export function Conversation({
         ) : null}
       </Dialog>
       {permissionGuard.dialog}
+      {!onOpenModal && localModal ? (
+        <SessionInsightsModals
+          activeModal={localModal.modal}
+          initialArg={localModal.initialArg}
+          thread={thread}
+          events={timeline.events}
+          onClose={() => setLocalModal(null)}
+          onSelectThread={onSelectThread}
+        />
+      ) : null}
     </div>
   );
 }

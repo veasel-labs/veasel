@@ -672,3 +672,112 @@ fn test_multi_repo_project_git_resolution_and_http_routes() {
 	assert mb_sess.diff.contains('branch commit line')
 	assert mb_sess.diff.contains('working edit line')
 }
+
+fn test_format_universal_project_context_multirepo_and_single_repo() {
+	single := UniversalProject{
+		id:           'single-app'
+		name:         'Single App'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'single-app'
+				path: '/tmp/single-app'
+			},
+		]
+	}
+	assert format_universal_project_context(single, '/tmp/single-app') == ''
+
+	multi := UniversalProject{
+		id:              'platform-suite'
+		name:            'Platform Suite'
+		kind:            'engineering'
+		repositories:    [
+			ProjectRepositorySpec{
+				name:           'platform-api'
+				path:           '/tmp/suite/api'
+				default_branch: 'main'
+			},
+			ProjectRepositorySpec{
+				name:           'platform-web'
+				path:           '/tmp/suite/web'
+				default_branch: 'main'
+			},
+			ProjectRepositorySpec{
+				name: 'blocked-secret-repo'
+				path: '/tmp/suite/secret-vault'
+			},
+		]
+		directories:     ['/tmp/suite/docs']
+		knowledge_paths: ['/tmp/suite/knowledge/arch.md']
+		denied_patterns: ['secret-vault']
+	}
+	ctx := format_universal_project_context(multi, '/tmp/suite/api')
+	assert ctx.contains('<veasel_project_context>')
+	assert ctx.contains('Project: Platform Suite (id: platform-suite) [engineering]')
+	assert ctx.contains('platform-api: /tmp/suite/api (branch: main, active cwd)')
+	assert ctx.contains('platform-web: /tmp/suite/web (branch: main)')
+	assert !ctx.contains('secret-vault')
+	assert ctx.contains('/tmp/suite/docs')
+	assert ctx.contains('/tmp/suite/knowledge/arch.md')
+	assert ctx.contains('</veasel_project_context>')
+}
+
+fn test_session_git_directory_override_multirepo_project_boundary() {
+	tmp := os.join_path(os.temp_dir(), 'veasel_multirepo_git_dir_${os.getpid()}_${time.now().unix_micro()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	repo_a := os.join_path(tmp, 'repo-a')
+	repo_b := os.join_path(tmp, 'repo-b')
+	outside := os.join_path(tmp, 'outside')
+	os.mkdir_all(repo_a) or { panic(err) }
+	os.mkdir_all(repo_b) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer {
+		store.close() or {}
+	}
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'multi-suite'
+		name:         'Multi Suite'
+		kind:         'engineering'
+		workspace:    tmp
+		target:       repo_a
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo-a'
+				path: repo_a
+			},
+			ProjectRepositorySpec{
+				name: 'repo-b'
+				path: repo_b
+			},
+		]
+	}) or { panic(err) }
+
+	sess := store.create_session(SessionInput{
+		title:     'Multi-repo session'
+		directory: repo_a
+	}) or { panic(err) }
+
+	// Empty override returns session.directory.
+	default_dir := resolve_session_git_directory_in_store(store, sess, '') or { panic(err) }
+	assert os.real_path(default_dir) == os.real_path(repo_a)
+
+	// Sibling repository in the same Universal Project is allowed.
+	sibling_dir := resolve_session_git_directory_in_store(store, sess, repo_b) or { panic(err) }
+	assert os.real_path(sibling_dir) == os.real_path(repo_b)
+
+	// Context injection resolves the multi-repo project from session.directory.
+	ctx := resolve_session_project_context_in_store(store, sess.directory)
+	assert ctx.contains('Multi Suite')
+	assert ctx.contains('repo-a')
+	assert ctx.contains('repo-b')
+
+	// Directory outside the project boundary is denied.
+	if _ := resolve_session_git_directory_in_store(store, sess, outside) {
+		assert false, 'expected outside directory to be rejected'
+	}
+}

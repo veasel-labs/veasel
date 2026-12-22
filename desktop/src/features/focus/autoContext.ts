@@ -187,7 +187,10 @@ export function resolveAutoContext({
             status: 'ok',
           },
           label: `Matched ${bestRepo.name}`,
-          detail: `Detected from your task inside ${scopedProject.name}. Veasel will start in this repository.`,
+          detail:
+            repos.length > 1
+              ? `Detected from your task inside ${scopedProject.name}. Starts in ${bestRepo.name} with full access to all ${repos.length} linked repositories.`
+              : `Detected from your task inside ${scopedProject.name}. Veasel will start in this repository.`,
           matchedRepoName: bestRepo.name,
         };
       }
@@ -204,7 +207,7 @@ export function resolveAutoContext({
       label: `Veasel decides · ${scopedProject.name}${repoNote}`,
       detail:
         repos.length > 1
-          ? 'Starts in this project context and lets Veasel navigate across its linked repositories.'
+          ? `Works across all ${repos.length} linked repositories in ${scopedProject.name} without restricting you to a single Git repo.`
           : 'Starts in this project context automatically without requiring a separate repository pick.',
     };
   }

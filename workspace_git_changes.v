@@ -315,6 +315,7 @@ pub:
 
 pub struct WorkspaceGitPushInput {
 pub:
+	directory              string @[omitempty]
 	remote                 string @[omitempty]
 	branch                 string @[omitempty]
 	confirm_default_branch bool   @[json: 'confirm_default_branch']
@@ -331,10 +332,11 @@ pub:
 
 pub struct WorkspaceGitPrInput {
 pub:
-	title string
-	body  string @[omitempty]
-	base  string @[omitempty]
-	draft bool
+	directory string @[omitempty]
+	title     string
+	body      string @[omitempty]
+	base      string @[omitempty]
+	draft     bool
 }
 
 pub struct WorkspaceGitPrResult {

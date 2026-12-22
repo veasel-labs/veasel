@@ -324,6 +324,13 @@
   font-weight: 600;
 }
 
+.headerContextRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
 .headerPath {
   overflow: hidden;
   font-family: var(--font-mono);
@@ -331,6 +338,28 @@
   color: var(--text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.multiRepoBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.25rem;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.multiRepoBadge:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 .headerControls {
@@ -776,13 +805,8 @@
 }
 
 .toolStatusPill[data-state='running'] {
-  background: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgba(56, 189, 248, 0.25) 50%,
-      transparent 100%
-    ),
-    var(--status-info-bg);
+  background:
+    linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, 0.25) 50%, transparent 100%), var(--status-info-bg);
   background-size:
     4.5rem 100%,
     100% 100%;
@@ -1155,7 +1179,9 @@
 
 .composer:focus-within {
   border-color: var(--hearth-border-strong);
-  box-shadow: var(--hearth-glow), 0 0 0 2px var(--focus-halo);
+  box-shadow:
+    var(--hearth-glow),
+    0 0 0 2px var(--focus-halo);
 }
 
 .composerInput {
@@ -1777,7 +1803,6 @@
   }
 }
 
-
 /* ---------- Teamwork & Pending Proposals ---------- */
 
 .teamworkHint {
@@ -2257,6 +2282,125 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+}
+
+.branchRepoSelectWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 1.5rem;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.branchRepoSelect {
+  max-width: 12rem;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
+
+.branchRepoCount {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.repoSwitcherBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+  margin-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.repoSwitcherPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 1.5rem;
+  max-width: 100%;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.repoSwitcherPill:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.repoSwitcherPill[data-active='true'] {
+  border-color: var(--border-strong);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.repoSwitcherPill[data-dirty='true'] {
+  border-color: var(--accent-gold);
+}
+
+.repoSwitcherDot {
+  flex: 0 0 auto;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--accent-gold);
+}
+
+.repoSwitcherName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repoSwitcherCount {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--status-warn-fg);
+}
+
+.startRepoPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.startRepoPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem var(--space-1-5);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--text-secondary);
+}
+
+.startRepoPill[data-active='true'] {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .branchCopied {

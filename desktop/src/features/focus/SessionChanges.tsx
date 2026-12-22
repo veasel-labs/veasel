@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
@@ -14,7 +14,7 @@ import {
   type DiffComment,
   type DiffCommentCreateResponse,
 } from '../../data/teamwork';
-import type { FocusGitChange } from '../../types/focus';
+import type { FocusGitChange, FocusProjectRepo } from '../../types/focus';
 import { Button } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { discardSessionGitHunk, readSessionWorkspaceFile, stageSessionGitHunk } from '../code/codeApi';
@@ -797,6 +797,10 @@ function SplitDiffPreview({
   );
 }
 
+function normalizeRepoPath(value: string): string {
+  return value.replaceAll('\\', '/').replace(/\/+$/, '');
+}
+
 /**
  * What the agent changed, read straight from the repository the session runs in (Veasel backend
  * `workspace/git/changes` and `workspace/git/diff`), plus pending `WorkspaceEditProposal`s
@@ -806,12 +810,18 @@ export function SessionChanges({
   threadId,
   threadCwd,
   projectId,
+  projectRepos = [],
+  activeRepoPath,
+  onSelectRepo,
   onDiffLayoutChange,
   onSendAnnotationsPrompt,
 }: {
   threadId: string;
   threadCwd?: string;
   projectId?: string | null;
+  projectRepos?: readonly FocusProjectRepo[];
+  activeRepoPath?: string;
+  onSelectRepo?: (path: string) => void;
   onDiffLayoutChange?: (layout: 'unified' | 'split') => void;
   onSendAnnotationsPrompt?: (prompt: string) => void;
 }) {
@@ -819,6 +829,12 @@ export function SessionChanges({
   const focusStore = useOptionalFocusStore();
   const queryClient = useQueryClient();
   const baseUrl = useResolvedVeaselBackendUrl();
+  const isMultiRepo = projectRepos.length > 1;
+  const effectiveCwd = activeRepoPath?.trim() || threadCwd || '';
+  const repoOverride =
+    effectiveCwd && threadCwd && normalizeRepoPath(effectiveCwd) !== normalizeRepoPath(threadCwd)
+      ? effectiveCwd
+      : undefined;
   const [selected, setSelected] = useState<{ path: string; staged: boolean } | null>(null);
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -873,7 +889,7 @@ export function SessionChanges({
     setEditingAnnotation(null);
     setEditingAnnotationComment('');
     setAnnotationNotice(null);
-  }, [threadId]);
+  }, [threadId, effectiveCwd]);
 
   useEffect(() => () => void (copyTimer.current && clearTimeout(copyTimer.current)), []);
 
@@ -917,10 +933,35 @@ export function SessionChanges({
     retry: false,
   });
 
+  const repoStatusQueries = useQueries({
+    queries: isMultiRepo
+      ? projectRepos.map((repo) => {
+          const override =
+            threadCwd && normalizeRepoPath(repo.path) !== normalizeRepoPath(threadCwd) ? repo.path : undefined;
+          return {
+            queryKey: ['focus', 'git', threadId, 'changes', override ?? ''],
+            queryFn: async () => {
+              const result = override
+                ? await bridge?.gitChanges(threadId, override)
+                : await bridge?.gitChanges(threadId);
+              if (!result) throw new Error('Unavailable');
+              if (!result.ok) throw new Error(result.error);
+              return result.value;
+            },
+            enabled: bridge !== undefined,
+            staleTime: 15_000,
+            retry: false,
+          };
+        })
+      : [],
+  });
+
   const changes = useQuery({
-    queryKey: ['focus', 'git', threadId, 'changes'],
+    queryKey: ['focus', 'git', threadId, 'changes', repoOverride ?? ''],
     queryFn: async () => {
-      const result = await bridge?.gitChanges(threadId);
+      const result = repoOverride
+        ? await bridge?.gitChanges(threadId, repoOverride)
+        : await bridge?.gitChanges(threadId);
       if (!result) throw new Error('Sessions run inside the Veasel Desktop app.');
       if (!result.ok) throw new Error(result.error);
       return result.value;
@@ -1009,7 +1050,16 @@ export function SessionChanges({
   }, [diffMode, onDiffLayoutChange]);
 
   const diff = useQuery({
-    queryKey: ['focus', 'git', threadId, 'diff', active?.path ?? '', active?.staged ?? false, diffScope],
+    queryKey: [
+      'focus',
+      'git',
+      threadId,
+      'diff',
+      repoOverride ?? '',
+      active?.path ?? '',
+      active?.staged ?? false,
+      diffScope,
+    ],
     queryFn: async () => {
       if (diffScope === 'turn' && active?.path) {
         const turnEdit = (edits.data ?? []).find((entry) => entry.path === active.path);
@@ -1022,13 +1072,17 @@ export function SessionChanges({
             truncated: false,
           };
         }
-        const turnFallback = await bridge?.gitDiff(threadId, active.path, false, 'merge-base');
+        const turnFallback = repoOverride
+          ? await bridge?.gitDiff(threadId, active.path, false, 'merge-base', repoOverride)
+          : await bridge?.gitDiff(threadId, active.path, false, 'merge-base');
         if (!turnFallback) throw new Error('Sessions run inside the Veasel Desktop app.');
         if (!turnFallback.ok) throw new Error(turnFallback.error);
         return turnFallback.value;
       }
       const apiScope = diffScope === 'merge-base' ? 'merge-base' : 'working';
-      const result = await bridge?.gitDiff(threadId, active?.path ?? '', active?.staged ?? false, apiScope);
+      const result = repoOverride
+        ? await bridge?.gitDiff(threadId, active?.path ?? '', active?.staged ?? false, apiScope, repoOverride)
+        : await bridge?.gitDiff(threadId, active?.path ?? '', active?.staged ?? false, apiScope);
       if (!result) throw new Error('Sessions run inside the Veasel Desktop app.');
       if (!result.ok) throw new Error(result.error);
       return result.value;
@@ -1043,15 +1097,18 @@ export function SessionChanges({
   });
 
   const compareQuery = useQuery({
-    queryKey: ['focus', 'git', threadId, 'compare', compareBase, compareHead, compareMode],
+    queryKey: ['focus', 'git', threadId, 'compare', repoOverride ?? '', compareBase, compareHead, compareMode],
     queryFn: async () => {
       if (!bridge?.gitCompare) throw new Error('Ref compare requires the Veasel git compare bridge.');
-      const res = await bridge.gitCompare(
-        threadId,
-        compareBase.trim() || 'main',
-        compareHead.trim() || 'HEAD',
-        compareMode,
-      );
+      const res = repoOverride
+        ? await bridge.gitCompare(
+            threadId,
+            compareBase.trim() || 'main',
+            compareHead.trim() || 'HEAD',
+            compareMode,
+            repoOverride,
+          )
+        : await bridge.gitCompare(threadId, compareBase.trim() || 'main', compareHead.trim() || 'HEAD', compareMode);
       if (!res.ok) throw new Error(res.error);
       return res.value;
     },
@@ -1123,7 +1180,7 @@ export function SessionChanges({
     }
   };
 
-  const activeFullPath = active ? resolveSessionFilePath(threadCwd, active.path) : null;
+  const activeFullPath = active ? resolveSessionFilePath(effectiveCwd || threadCwd, active.path) : null;
   const canOpenExternal = Boolean(activeFullPath && typeof window !== 'undefined' && window.atk?.openPath);
   const diffHunks = useMemo(() => (diff.data?.diff ? parseDiffHunks(diff.data.diff) : []), [diff.data?.diff]);
   const activeComments = useMemo(
@@ -1277,18 +1334,58 @@ export function SessionChanges({
     return activeDiffText.split('\n').filter((line) => line.toLowerCase().includes(q)).length;
   }, [activeDiffText, diffSearchQuery]);
 
+  const repoSwitcherBar =
+    isMultiRepo && onSelectRepo ? (
+      <div className={styles.repoSwitcherBar} role="tablist" aria-label="Project repositories">
+        {projectRepos.map((repo, index) => {
+          const isSelected = normalizeRepoPath(repo.path) === normalizeRepoPath(effectiveCwd);
+          const repoQuery = repoStatusQueries[index];
+          const count = repoQuery?.data?.changes.length ?? 0;
+          const truncated = repoQuery?.data?.truncated ?? false;
+          return (
+            <button
+              key={repo.path}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              className={styles.repoSwitcherPill}
+              data-active={isSelected || undefined}
+              data-dirty={count > 0 || undefined}
+              onClick={() => onSelectRepo(repo.path)}
+              title={`${repo.name} (${repo.path})`}
+            >
+              {count > 0 ? <span className={styles.repoSwitcherDot} aria-hidden="true" /> : null}
+              <span className={styles.repoSwitcherName}>{repo.name}</span>
+              {count > 0 ? (
+                <span className={styles.repoSwitcherCount}>
+                  {count}
+                  {truncated ? '+' : ''}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    ) : null;
+
   if (changes.isPending && pendingProposals.length === 0)
     return (
-      <div className={styles.changesSkeleton} aria-label="Reading working tree">
-        <Skeleton variant="row" lines={4} label="Reading working tree" />
+      <div ref={containerRef}>
+        {repoSwitcherBar}
+        <div className={styles.changesSkeleton} aria-label="Reading working tree">
+          <Skeleton variant="row" lines={4} label="Reading working tree" />
+        </div>
       </div>
     );
 
   if (changes.isError && pendingProposals.length === 0) {
     return (
-      <p className={styles.quiet} role="alert">
-        {changes.error.message}
-      </p>
+      <div ref={containerRef}>
+        {repoSwitcherBar}
+        <p className={styles.quiet} role="alert">
+          {changes.error.message}
+        </p>
+      </div>
     );
   }
 
@@ -1308,6 +1405,7 @@ export function SessionChanges({
 
   return (
     <div ref={containerRef}>
+      {repoSwitcherBar}
       {workbenchHeader}
       {pendingSection}
       <section aria-label="Changes">

@@ -480,7 +480,8 @@ export function NewSession({
           What should we work on?
         </h1>
         <p className={styles.startSubtitle}>
-          Describe a task or choose a starter. Veasel picks the right repository context automatically.
+          Describe a task or choose a starter. Veasel works across all repositories in your Universal Project
+          automatically.
         </p>
       </div>
 
@@ -589,6 +590,23 @@ export function NewSession({
                   ? autoResolution.detail
                   : 'Veasel will start directly inside this folder.'}
               </p>
+              {pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? (
+                <div className={styles.startRepoPills} aria-label="Linked project repositories">
+                  {pinnedProject.repositories!.slice(0, 6).map((repo) => (
+                    <span
+                      key={repo.path}
+                      className={styles.startRepoPill}
+                      data-active={autoResolution.matchedRepoName === repo.name || undefined}
+                      title={repo.path}
+                    >
+                      {repo.name}
+                    </span>
+                  ))}
+                  {pinnedProject.repositories!.length > 6 ? (
+                    <span className={styles.startRepoPill}>+{pinnedProject.repositories!.length - 6} more</span>
+                  ) : null}
+                </div>
+              ) : null}
               <p className={styles.startPath}>{activeProject.target}</p>
             </div>
           ) : projectsLoading ? (

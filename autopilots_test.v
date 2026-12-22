@@ -954,8 +954,13 @@ fn test_autopilot_multirepo_project_context_and_repo_directory_resolution() {
 		]
 	}) or { panic(err) }
 
-	// resolve_autopilot_session_directory picks repositories[0].path when directories is empty.
-	assert store.resolve_autopilot_session_directory('multi-ap') == repo_a
+	// resolve_autopilot_session_directory uses managed workspace root for multi-repo projects
+	// and falls back to repositories[0].path for single-repo projects.
+	multi_ws_dir := store.resolve_autopilot_session_directory('multi-ap')
+	assert multi_ws_dir == os.real_path(os.join_path(tmp, 'workspaces', 'multi-ap')), multi_ws_dir
+	assert os.is_link(os.join_path(multi_ws_dir, 'service-a'))
+	assert os.is_link(os.join_path(multi_ws_dir, 'service-b'))
+	assert store.resolve_autopilot_session_directory('single-ap') == solo
 
 	multi_def, _ := store.create_autopilot(AutopilotCreateInput{
 		project_id:   'multi-ap'
@@ -1131,4 +1136,57 @@ fn test_autopilot_spawn_session_hydrates_preset_and_honors_permission_mode() {
 	}) {
 		assert false, 'expected bypass autopilot creation to fail'
 	}
+
+	// Multi-repo spawn_session creates session in workspaces/<project-id>, and
+	// derive_autopilot_run_status_for_session_turn maps denials/cancellations accurately.
+	repo2 := os.join_path(tmp, 'repo2')
+	os.mkdir_all(repo2) or { panic(err) }
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'ap-multi'
+		name:         'Autopilot Multi'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo-one'
+				path: repo
+			},
+			ProjectRepositorySpec{
+				name: 'repo-two'
+				path: repo2
+			},
+		]
+	}) or { panic(err) }
+	ap_multi, _ := store.create_autopilot(AutopilotCreateInput{
+		project_id:      'ap-multi'
+		name:            'Multi Spawn'
+		trigger_kind:    'manual'
+		mode:            'spawn_session'
+		permission_mode: 'accept-edits'
+		preset_id:       'triage-reviewer'
+		prompt:          'Triage all repos'
+	}) or { panic(err) }
+	res_multi := app.execute_autopilot_trigger(ap_multi.id, 'manual', '', '') or { panic(err) }
+	sess_multi := store.get_session(res_multi.spawned_session_id) or { panic(err) }
+	assert sess_multi.directory == os.real_path(os.join_path(tmp, 'workspaces', 'ap-multi')), sess_multi.directory
+
+	store.append_exchange_with_outcome(sess_multi.id, 'op-denial', 'triage', 'Aborted',
+		'copilot-cli', 'claude-sonnet-5.6', '', ProviderUsage{}, TurnOutcome{
+			outcome: 'completed_with_denials'
+			summary: 'Denied bash'
+		}) or { panic(err) }
+	assert store.derive_autopilot_run_status_for_session_turn(sess_multi.id, 'op-denial') == 'needs_you'
+
+	store.append_exchange_with_outcome(sess_multi.id, 'op-cancel', 'triage', 'Info: Operation cancelled by user',
+		'copilot-cli', 'claude-sonnet-5.6', '', ProviderUsage{}, TurnOutcome{
+			outcome: 'uncertain'
+			summary: 'Uncertain'
+		}) or { panic(err) }
+	assert store.derive_autopilot_run_status_for_session_turn(sess_multi.id, 'op-cancel') == 'needs_you'
+
+	store.append_exchange_with_outcome(sess_multi.id, 'op-ok', 'triage', 'All 12 repos triaged cleanly.',
+		'copilot-cli', 'claude-sonnet-5.6', '', ProviderUsage{}, TurnOutcome{
+			outcome: 'completed'
+			summary: 'Done'
+		}) or { panic(err) }
+	assert store.derive_autopilot_run_status_for_session_turn(sess_multi.id, 'op-ok') == 'succeeded'
 }

@@ -618,4 +618,10 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert !decide('71', 'Bash', '{"command":"echo \$(echo \$(pwd))"}')
 	assert !decide('72', 'Bash', '{"command":"echo \$(gh auth token)"}')
 	assert !decide('73', 'Bash', '{"command":"echo \$(cat repo-link/.env)"}')
+
+	// git fetch --dry-run & git ls-remote allowed in read-only inspection; mutating git fetch denied
+	assert decide('74', 'Bash', '{"command":"git -C repo-link fetch --dry-run 2>&1 | head -3"}')
+	assert decide_plan('75', 'Bash', '{"command":"git -C repo-link ls-remote origin"}')
+	assert !decide('76', 'Bash', '{"command":"git -C repo-link fetch origin"}')
+	assert !decide('77', 'Bash', '{"command":"git -C repo-link fetch --dry-run --prune origin"}')
 }

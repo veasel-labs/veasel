@@ -602,4 +602,51 @@ rl.on("line", (line) => {
 	merged := json2.decode[map[string]json2.Any](merged_json) or { panic(err) }
 	assert (merged['Path'] or { json2.Any('') }) as string == '/tmp/repo/README.md'
 	assert (merged['_acp_kind'] or { json2.Any('') }) as string == 'read'
+
+	// Empty toolCall.name and toolCall.title fall back to toolCall.kind so deciders never see "".
+	fake_muse := os.join_path(tmp_dir, 'muse-empty-name')
+	os.write_file(fake_muse, '#!/usr/bin/env node
+const readline = require("readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "muse-s1" } }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 77,
+      method: "session/request_permission",
+      params: {
+        sessionId: "muse-s1",
+        toolCall: { toolCallId: "tc-empty", kind: "read", rawInput: { path: "README.md" } },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Deny" }
+        ]
+      }
+    }));
+  } else if (msg.id === 77) {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } }));
+  }
+});
+') or {
+		panic(err)
+	}
+	os.chmod(fake_muse, 0o755) or { panic(err) }
+	mut seen_tool_ref := &StreamedFlag{}
+	muse_turn := run_acp_cli_turn(fake_muse, ['acp'], tmp_dir, []AcpSessionConfig{},
+		'', 'inspect', 15_000, ignore_provider_text_delta, fn [mut seen_tool_ref] (_ string, tool_name string, _ string) bool {
+			if tool_name == 'read' {
+				seen_tool_ref.value = true
+				return true
+			}
+			return false
+		}) or { panic(err) }
+	assert muse_turn.outcome == 'completed'
+	assert muse_turn.approvals_approved == 1
+	assert seen_tool_ref.value
 }

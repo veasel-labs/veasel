@@ -2163,6 +2163,58 @@ fn (mut store Store) finish_autopilot_run(run_id string, status string) !Autopil
 	return updated_run
 }
 
+fn (mut store Store) derive_autopilot_run_status_for_session_turn(session_id string, operation_id string) string {
+	clean_sid := session_id.trim_space()
+	clean_op := operation_id.trim_space()
+	if clean_sid.len == 0 {
+		return 'succeeded'
+	}
+	mut turn_outcome_val := ''
+	mut latest_assistant_text := ''
+	{
+		store.mu.lock()
+		if sqlite_table_exists_unlocked(mut store.db, 'events') {
+			rows := store.db.exec_param("SELECT data FROM events WHERE session_id = ? AND type = 'session.turn_completed' ORDER BY id DESC LIMIT 10",
+				clean_sid) or { []sqlite.Row{} }
+			for row in rows {
+				raw := row.val(0)
+				if decoded := json2.decode[map[string]json2.Any](raw) {
+					ev_op := if v := decoded['operation_id'] {
+						if v is string { (v as string).trim_space() } else { '' }
+					} else {
+						''
+					}
+					if clean_op.len > 0 && ev_op.len > 0 && ev_op != clean_op {
+						continue
+					}
+					if v := decoded['outcome'] {
+						if v is string {
+							turn_outcome_val = (v as string).trim_space().to_lower()
+							break
+						}
+					}
+				}
+			}
+		}
+		if sqlite_table_exists_unlocked(mut store.db, 'messages') {
+			msg_rows := store.db.exec_param("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+				clean_sid) or { []sqlite.Row{} }
+			if msg_rows.len == 1 {
+				latest_assistant_text = msg_rows[0].val(0)
+			}
+		}
+		store.mu.unlock()
+	}
+	if turn_outcome_val == 'failed' || latest_assistant_text.trim_space() == 'The assistant turn failed.' {
+		return 'failed'
+	}
+	if turn_outcome_val in ['completed_with_denials', 'partial']
+		|| latest_assistant_text.to_lower().contains('operation cancelled by user') {
+		return 'needs_you'
+	}
+	return 'succeeded'
+}
+
 fn (mut store Store) finish_running_autopilot_runs_for_session(session_id string, status string) {
 	clean_sid := session_id.trim_space()
 	if clean_sid.len == 0 || status !in ['succeeded', 'failed', 'needs_you'] {
@@ -2279,6 +2331,16 @@ fn (mut store Store) resolve_autopilot_session_directory(project_id string) stri
 	clean_pid := project_id.trim_space()
 	if clean_pid.len > 0 {
 		if proj := store.get_universal_project(clean_pid) {
+			if project_needs_workspace_root(proj) {
+				data_dir := store_data_dir(store)
+				if data_dir.len > 0 {
+					if ws_root := ensure_project_workspace_root(data_dir, proj) {
+						if ws_root.trim_space().len > 0 {
+							return ws_root.trim_space()
+						}
+					}
+				}
+			}
 			if proj.directories.len > 0 && proj.directories[0].trim_space().len > 0 {
 				return proj.directories[0].trim_space()
 			}

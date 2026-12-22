@@ -223,7 +223,8 @@ fn (app &App) schedule_durable_session_operation(operation_id string, cancel vco
 			store.finish_running_autopilot_runs_for_session(id, 'failed')
 			return
 		}
-		store.finish_running_autopilot_runs_for_session(id, 'succeeded')
+		final_ap_status := store.derive_autopilot_run_status_for_session_turn(id, operation_id)
+		store.finish_running_autopilot_runs_for_session(id, final_ap_status)
 	}(app, operation_id, cancel, turn_done, id, session, input)
 }
 

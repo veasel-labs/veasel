@@ -476,6 +476,9 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 						if tool_name.len == 0 {
 							tool_name = opencode_cli_string(tool_call, 'title')
 						}
+						if tool_name.len == 0 {
+							tool_name = opencode_cli_string(tool_call, 'kind')
+						}
 						input_json := acp_permission_input_json(tool_call)
 						request_id := 'opencode-${event.request_id}'
 						last_activity = time.now()

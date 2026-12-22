@@ -1532,8 +1532,25 @@ fn is_safe_readonly_git_command(tokens []SafeShellAtom, loop_vars map[string]boo
 		}
 	}
 	match sub {
-		'status', 'log', 'rev-parse', 'show', 'diff', 'ls-files', 'describe' {
+		'status', 'log', 'rev-parse', 'show', 'diff', 'ls-files', 'describe', 'ls-remote' {
 			return true
+		}
+		'fetch' {
+			mut has_dry_run := false
+			for arg in rest {
+				low := arg.text.to_lower()
+				if low == '--dry-run' {
+					has_dry_run = true
+					continue
+				}
+				if low in ['-f', '--force', '-p', '--prune', '--prune-tags', '-u', '--update-head-ok',
+					'--write-fetch-head', '--recurse-submodules']
+					|| arg.text == '-P' || low.starts_with('--refmap')
+					|| low.starts_with('--recurse-submodules=') || low.contains(':') {
+					return false
+				}
+			}
+			return has_dry_run
 		}
 		'branch' {
 			for arg in rest {

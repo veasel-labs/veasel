@@ -414,6 +414,14 @@ pub:
 	feedback_id                    string @[omitempty]
 	steering_id                    string @[omitempty]
 	activity_id                    int    @[omitempty]
+	tool_call_id                   string @[omitempty]
+	tool_name                      string @[omitempty]
+	tool_kind                      string @[omitempty]
+	tool_title                     string @[omitempty]
+	tool_ok                        bool   @[omitempty]
+	tool_output_preview            string @[omitempty]
+	parent_item_id                 string @[omitempty]
+	steering_channel               string @[omitempty]
 }
 
 pub struct SessionPluginSkill {
@@ -3604,15 +3612,104 @@ fn (mut store Store) events_after(after int) ![]Event {
 	return events
 }
 
+fn (mut store Store) record_tool_started(session_id string, operation_id string, call_id string, tool_name string, tool_kind string, title string, parent_item_id string) ! {
+	if session_id.trim_space().len == 0 || session_id.contains('\0') || operation_id.contains('\0') {
+		return error('invalid tool event session or operation identifier')
+	}
+	secrets := trace_secret_env_values()
+	safe_title := truncate_utf8_bytes(redact_trace_text(title, secrets), 1024)
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+		'tool.started',
+		session_id,
+		json2.encode[EventData](EventData{
+			operation_id:   operation_id
+			tool_call_id:   truncate_utf8_bytes(call_id, 256)
+			tool_name:      truncate_utf8_bytes(tool_name, 128)
+			tool_kind:      truncate_utf8_bytes(tool_kind, 64)
+			tool_title:     safe_title
+			parent_item_id: truncate_utf8_bytes(parent_item_id, 256)
+		}),
+	]) or { return error('unable to record tool.started event') }
+	store.prune_session_events_unlocked(session_id)
+	store.notify_events_published()
+}
+
+fn (mut store Store) record_tool_finished(session_id string, operation_id string, call_id string, tool_name string, ok bool, output_preview string, parent_item_id string) ! {
+	if session_id.trim_space().len == 0 || session_id.contains('\0') || operation_id.contains('\0') {
+		return error('invalid tool event session or operation identifier')
+	}
+	secrets := trace_secret_env_values()
+	safe_preview := truncate_utf8_bytes(redact_trace_text(output_preview, secrets), 1024)
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+		'tool.finished',
+		session_id,
+		json2.encode[EventData](EventData{
+			operation_id:        operation_id
+			tool_call_id:        truncate_utf8_bytes(call_id, 256)
+			tool_name:           truncate_utf8_bytes(tool_name, 128)
+			tool_ok:             ok
+			status:              if ok { 'completed' } else { 'failed' }
+			tool_output_preview: safe_preview
+			parent_item_id:      truncate_utf8_bytes(parent_item_id, 256)
+		}),
+	]) or { return error('unable to record tool.finished event') }
+	store.prune_session_events_unlocked(session_id)
+	store.notify_events_published()
+}
+
+fn (mut store Store) record_subagent_status_unlocked(parent_session_id string, parent_operation_id string, subagent_run_id string, status string, detail string) ! {
+	if parent_session_id.trim_space().len == 0 || parent_session_id.contains('\0')
+		|| parent_operation_id.contains('\0') {
+		return error('invalid subagent event session or operation identifier')
+	}
+	secrets := trace_secret_env_values()
+	safe_detail := truncate_utf8_bytes(redact_trace_text(detail, secrets), 1024)
+	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
+		'subagent.updated',
+		parent_session_id,
+		json2.encode[EventData](EventData{
+			operation_id:       parent_operation_id
+			subagent_run_id:    truncate_utf8_bytes(subagent_run_id, 256)
+			subagent_status:    truncate_utf8_bytes(status, 64)
+			subagent_untrusted: true
+			error:              safe_detail
+		}),
+	]) or { return error('unable to record subagent.updated event') }
+	store.prune_session_events_unlocked(parent_session_id)
+}
+
+fn (mut store Store) record_subagent_status(parent_session_id string, parent_operation_id string, subagent_run_id string, status string, detail string) ! {
+	if parent_session_id.trim_space().len == 0 || parent_session_id.contains('\0')
+		|| parent_operation_id.contains('\0') {
+		return error('invalid subagent event session or operation identifier')
+	}
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	store.record_subagent_status_unlocked(parent_session_id, parent_operation_id, subagent_run_id,
+		status, detail)!
+	store.notify_events_published()
+}
+
 // Session history needs durable turn boundaries as well as persisted chat text.
-// Return only the public message markers and completion facts; live deltas are
-// deliberately excluded because they are replayed only while a turn is active.
+// Return only the public message markers, tool/subagent/compaction/steering/teamwork
+// timeline entries, and completion facts; live deltas remain excluded because they
+// are replayed only while a turn is active.
 fn (mut store Store) session_history_events(session_id string) ![]Event {
 	store.mu.lock()
 	defer {
 		store.mu.unlock()
 	}
-	rows := store.db.exec_param("SELECT id, type, session_id, created_at, data FROM events WHERE session_id = ? AND type IN ('message.created', 'session.turn_completed') ORDER BY id",
+	rows := store.db.exec_param("SELECT id, type, session_id, created_at, data FROM events WHERE session_id = ? AND (type IN ('message.created', 'session.turn_completed', 'tool.started', 'tool.finished', 'subagent.updated', 'session.compaction', 'session.steering_queued', 'session.steering_applied') OR type LIKE 'teamwork.%') ORDER BY id",
 		session_id)!
 	mut events := []Event{cap: rows.len}
 	for row in rows {
@@ -3734,6 +3831,46 @@ fn (mut store Store) prune_session_events_unlocked(session_id string) {
 
 fn (mut store Store) messages_for_session(session_id string, limit int) ![]ChatTurn {
 	return store.messages_page_for_session(session_id, limit, 0)!
+}
+
+pub fn (mut s Store) messages_for_session_paginated(session_id string, total_limit int) ![]ChatTurn {
+	if total_limit < 1 {
+		return error('chat history page bounds are invalid')
+	}
+	mut chunks := [][]ChatTurn{}
+	mut remaining := total_limit
+	mut before_id := 0
+	for remaining > 0 {
+		page_limit := if remaining > max_session_history_page_size {
+			max_session_history_page_size
+		} else {
+			remaining
+		}
+		page := s.messages_page_for_session(session_id, page_limit, before_id)!
+		if page.len == 0 {
+			break
+		}
+		chunks << page
+		remaining -= page.len
+		if page.len < page_limit || page[0].id <= 1 {
+			break
+		}
+		before_id = page[0].id
+	}
+	if chunks.len == 0 {
+		return []ChatTurn{}
+	}
+	mut total_len := 0
+	for chunk in chunks {
+		total_len += chunk.len
+	}
+	mut out := []ChatTurn{cap: total_len}
+	for i := chunks.len - 1; i >= 0; i-- {
+		for turn in chunks[i] {
+			out << turn
+		}
+	}
+	return out
 }
 
 fn (mut store Store) messages_page_for_session(session_id string, limit int, before_id int) ![]ChatTurn {

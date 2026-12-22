@@ -125,6 +125,16 @@ pub fn run_codex_cli_turn_cancellable_observed_with_env_and_flags(command string
 	timeout_ms int, on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn,
 	cancel CliCancelFn, facts &TurnFacts, extra_env map[string]string,
 	cli_flags []string) !CodexCliTurnResult {
+	return run_codex_cli_turn_cancellable_observed_with_env_and_flags_and_hooks(command,
+		cwd, permission_mode, model, resume_thread_id, user_text, timeout_ms, on_text_delta,
+		decide, cancel, facts, extra_env, cli_flags, CliTurnHooks{})
+}
+
+fn run_codex_cli_turn_cancellable_observed_with_env_and_flags_and_hooks(command string, cwd string,
+	permission_mode string, model string, resume_thread_id string, user_text string,
+	timeout_ms int, on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn,
+	cancel CliCancelFn, facts &TurnFacts, extra_env map[string]string,
+	cli_flags []string, hooks CliTurnHooks) !CodexCliTurnResult {
 	mut observed := unsafe { facts }
 	mut process := os.new_process(command)
 	mut args := ['app-server']
@@ -147,8 +157,8 @@ pub fn run_codex_cli_turn_cancellable_observed_with_env_and_flags(command string
 		cli_terminate_process(mut process)
 	}
 	policy := codex_policy(permission_mode)
-	timeout := if timeout_ms > 0 { timeout_ms } else { 120_000 }
-	started := time.now()
+	idle_timeout_ms := configured_cli_turn_timeout_ms(timeout_ms)
+	mut last_activity := time.now()
 	// capabilities must stay null: sending {"experimentalApi": false} (or
 	// true) makes codex-cli 0.170 withhold the thread's filesystem tools,
 	// so the model truthfully reports none are available (veasel#786,
@@ -172,11 +182,24 @@ pub fn run_codex_cli_turn_cancellable_observed_with_env_and_flags(command string
 		if reason := cli_cancel_reason(cancel) {
 			return error(reason)
 		}
-		if time.since(started).milliseconds() > timeout {
-			return error('installed CLI turn timed out after ${timeout}ms')
+		if deadline := hooks.hard_deadline {
+			if time.now() > deadline {
+				return error('deadline_exceeded')
+			}
 		}
-		discard_cli_stderr(mut process)
-		buffer += process.stdout_read()
+		if time.since(last_activity).milliseconds() > idle_timeout_ms {
+			return error('installed CLI turn timed out after ${idle_timeout_ms}ms of inactivity')
+		}
+		if discard_cli_stderr(mut process) > 0 {
+			last_activity = time.now()
+			emit_cli_activity(hooks)
+		}
+		chunk := process.stdout_read()
+		if chunk.len > 0 {
+			last_activity = time.now()
+			emit_cli_activity(hooks)
+			buffer += chunk
+		}
 		if buffer.contains('\n') {
 			for {
 				newline := buffer.index('\n') or { break }
@@ -286,12 +309,24 @@ pub fn run_codex_cli_turn_cancellable_observed_with_env_and_flags(command string
 								// summary contains only the effect category.
 								observed.note_tool_use(event.item_id, event.tool_name, '{}')
 							}
+							emit_cli_tool_event(hooks, CliToolEvent{
+								kind:      'started'
+								call_id:   event.item_id
+								tool_name: event.tool_name
+								title:     event.tool_name
+							})
 						}
 						'tool_completed' {
 							if observed != unsafe { nil } {
 								observed.note_cli_tool_result(event.item_id, event.tool_name,
 									!event.succeeded, event.effect_free)
 							}
+							emit_cli_tool_event(hooks, CliToolEvent{
+								kind:      'finished'
+								call_id:   event.item_id
+								tool_name: event.tool_name
+								ok:        event.succeeded
+							})
 						}
 						'untracked_tool' {
 							if observed != unsafe { nil } {
@@ -336,7 +371,12 @@ pub fn run_codex_cli_turn_cancellable_observed_with_env_and_flags(command string
 								continue
 							}
 						}
-						if decide(request_id, tool_name, input_json) {
+						last_activity = time.now()
+						emit_cli_activity(hooks)
+						allowed := decide(request_id, tool_name, input_json)
+						last_activity = time.now()
+						emit_cli_activity(hooks)
+						if allowed {
 							available := codex_available_decisions(params)
 							if available.len == 0 || 'accept' in available {
 								process.stdin_write('{"id":${codex_frame_id_json(frame)},"result":{"decision":"accept"}}' +

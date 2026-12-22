@@ -299,7 +299,7 @@ pub:
 
 pub fn parse_teamwork_slash_command(raw string) ?TeamworkSlashCommand {
 	trimmed := raw.trim_space()
-	if !trimmed.starts_with('/teamwork') {
+	if trimmed.len < '/teamwork'.len || trimmed[..'/teamwork'.len].to_lower() != '/teamwork' {
 		return none
 	}
 	if trimmed.len > '/teamwork'.len {
@@ -316,14 +316,15 @@ pub fn parse_teamwork_slash_command(raw string) ?TeamworkSlashCommand {
 			prompt:         ''
 		}
 	}
-	if rest == 'status' {
+	lower_rest := rest.to_lower()
+	if lower_rest == 'status' {
 		return TeamworkSlashCommand{
 			kind:           'status'
 			skip_interview: false
 			prompt:         ''
 		}
 	}
-	if rest == 'cancel' || rest == 'stop' {
+	if lower_rest == 'cancel' || lower_rest == 'stop' {
 		return TeamworkSlashCommand{
 			kind:           'cancel'
 			skip_interview: false
@@ -340,7 +341,7 @@ pub fn parse_teamwork_slash_command(raw string) ?TeamworkSlashCommand {
 			}
 		}
 		token := if split_idx >= 0 { rest[..split_idx] } else { rest }
-		if token in ['--skip-interview', '--fast', '--no-interview'] {
+		if token.to_lower() in ['--skip-interview', '--fast', '--no-interview'] {
 			skip_interview = true
 			rest = if split_idx >= 0 { rest[split_idx..].trim_space() } else { '' }
 			continue
@@ -362,6 +363,9 @@ fn (app &App) resolve_teamwork_model_config(session Session, target_provider str
 	}
 	if session.preferred_provider.len > 0 {
 		return app.resolve_explicit_target(session.preferred_provider, session.preferred_model)
+	}
+	if session.harness.len > 0 && session.harness !in ['veasel', 'custom'] {
+		return app.resolve_explicit_target(session.harness, session.preferred_model)
 	}
 	return app.model_config_for_session(session.id)
 }

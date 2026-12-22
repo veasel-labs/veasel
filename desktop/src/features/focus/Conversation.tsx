@@ -85,6 +85,13 @@ interface StagedTextAttachment {
   text: string;
 }
 
+interface QueuedFollowUp {
+  id: string;
+  text: string;
+  minUserIndex: number;
+  requiredTurnFinishes: number;
+}
+
 export const LARGE_PASTE_BYTES = 32 * 1024;
 
 function utf8ByteLength(text: string): number {
@@ -611,6 +618,7 @@ export function Conversation({
   const [rewindError, setRewindError] = useState<{ message: string; missingCheckpoint: boolean } | null>(null);
   const [steerReceipts, setSteerReceipts] = useState<FocusSteeringDirective[]>([]);
   const [steerBusy, setSteerBusy] = useState(false);
+  const [queuedFollowUps, setQueuedFollowUps] = useState<QueuedFollowUp[]>([]);
   const [secretWarning, setSecretWarning] = useState<SecretMatch | null>(null);
   const [stagedImages, setStagedImages] = useState<StagedClipboardImage[]>([]);
   const [stagedTextAttachments, setStagedTextAttachments] = useState<StagedTextAttachment[]>([]);
@@ -634,7 +642,8 @@ export function Conversation({
   const running =
     thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'awaiting-input';
   const isMidRunRunning = thread.status === 'running' && !approval && !userInput;
-  const waitingForTurn = (running && !provider?.capabilities?.sendWhileRunning) || Boolean(approval || userInput);
+  const canSendWhileRunning = provider?.capabilities?.sendWhileRunning !== false;
+  const waitingForTurn = (running && !canSendWhileRunning) || Boolean(approval || userInput);
   const providerLabel =
     provider?.label ?? (thread.provider && thread.provider !== 'unknown' ? thread.provider : 'The agent');
   const isAssistantSession = thread.sessionKind === 'veasel_assistant';
@@ -670,6 +679,7 @@ export function Conversation({
     setHandoffProviderNotice(null);
     setHistoryIndex(-1);
     setStagedTextAttachments([]);
+    setQueuedFollowUps([]);
   }, [thread.id]);
 
   const refreshApprovalRules = useCallback(() => {
@@ -749,6 +759,59 @@ export function Conversation({
     const timer = setInterval(() => void fetchSteerQueue(), 2_500);
     return () => clearInterval(timer);
   }, [bridge, fetchSteerQueue, isMidRunRunning]);
+
+  useEffect(() => {
+    if (queuedFollowUps.length === 0) return;
+    const userEvents = timeline.events.filter(
+      (item): item is Extract<FocusEvent, { type: 'user' }> => item.type === 'user',
+    );
+    const turnFinishedCount = timeline.events.filter((item) => item.type === 'turn.finished').length;
+    setQueuedFollowUps((prev) => {
+      if (prev.length === 0) return prev;
+      const consumedUserIndices = new Set<number>();
+      const next: QueuedFollowUp[] = [];
+      for (const item of prev) {
+        const matchedIndex = userEvents.findIndex(
+          (userEvent, userIndex) =>
+            userIndex >= item.minUserIndex &&
+            !consumedUserIndices.has(userIndex) &&
+            userEvent.text.trim() === item.text.trim(),
+        );
+        if (matchedIndex !== -1) {
+          consumedUserIndices.add(matchedIndex);
+          continue;
+        }
+        if (turnFinishedCount >= item.requiredTurnFinishes) {
+          continue;
+        }
+        next.push(item);
+      }
+      return next.length === prev.length ? prev : next;
+    });
+  }, [queuedFollowUps.length, timeline.events]);
+
+  useEffect(() => {
+    if (running || queuedFollowUps.length === 0 || typeof bridge?.listOperations !== 'function') return;
+    let cancelled = false;
+    const targetThreadId = thread.id;
+    void bridge
+      .listOperations()
+      .then((operations) => {
+        if (cancelled || activeThreadId.current !== targetThreadId) return;
+        const hasPendingForThread = operations.some(
+          (op) =>
+            op.sessionId === targetThreadId &&
+            (op.status === 'queued' || op.status === 'running' || op.status === 'cancelling'),
+        );
+        if (!hasPendingForThread) {
+          setQueuedFollowUps([]);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, queuedFollowUps.length, running, thread.id]);
 
   const currentTreeNode = useMemo(() => findCurrentTreeNode(treeData?.root, thread.id), [thread.id, treeData?.root]);
 
@@ -1244,6 +1307,14 @@ export function Conversation({
     const parsedTeamwork = parseTeamworkCommand(text);
     if (parsedTeamwork && onTeamworkCommand) {
       updateDraft('', 0);
+      setSecretWarning(null);
+      setStagedTextAttachments([]);
+      setStagedImages((prev) => {
+        for (const img of prev) {
+          if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+        }
+        return [];
+      });
       onTeamworkCommand(parsedTeamwork);
       return;
     }
@@ -1276,24 +1347,53 @@ export function Conversation({
     }
     if (!bridge || waitingForTurn) return;
     const threadId = thread.id;
+    const wasRunning = running;
+    const userCount = timeline.events.filter((item) => item.type === 'user').length;
+    const turnFinishedCount = timeline.events.filter((item) => item.type === 'turn.finished').length;
+    const assistantCount = timeline.events.filter((item) => item.type === 'assistant').length;
+    const activeTurnHasPersistedUser = userCount > Math.max(turnFinishedCount, assistantCount);
+    const minUserIndex = userCount + (activeTurnHasPersistedUser ? 0 : 1);
+    const prevTextAttachments = stagedTextAttachments;
+    const prevImages = stagedImages;
     if (text) setSentHistory((prev) => [...prev, text]);
     setHistoryIndex(-1);
     setDraft('');
     setCursorPos(0);
     setSecretWarning(null);
     setStagedTextAttachments([]);
-    setStagedImages((prev) => {
-      for (const img of prev) {
-        if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
-      }
-      return [];
-    });
+    setStagedImages([]);
     focusStore.setDraft(threadId, '');
     pinned.current = true;
     const sent = await run(bridge.send(threadId, payloadText));
     if (!sent) {
       focusStore.setDraft(threadId, text);
-      if (activeThreadId.current === threadId) setDraft(text);
+      if (activeThreadId.current === threadId) {
+        setDraft(text);
+        if (prevTextAttachments.length > 0) setStagedTextAttachments(prevTextAttachments);
+        if (prevImages.length > 0) setStagedImages(prevImages);
+      } else {
+        for (const img of prevImages) {
+          if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+        }
+      }
+    } else {
+      for (const img of prevImages) {
+        if (img.previewUrl.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl);
+      }
+      if (wasRunning && activeThreadId.current === threadId) {
+        setQueuedFollowUps((prev) => {
+          const maxExistingRequired = prev.reduce((max, item) => Math.max(max, item.requiredTurnFinishes), 0);
+          return [
+            ...prev,
+            {
+              id: `queued-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              text: payloadText,
+              minUserIndex,
+              requiredTurnFinishes: Math.max(turnFinishedCount + 2, maxExistingRequired + 1),
+            },
+          ];
+        });
+      }
     }
   };
 
@@ -1423,11 +1523,12 @@ export function Conversation({
       event.key === 'Enter' &&
       (event.ctrlKey || event.metaKey) &&
       isMidRunRunning &&
-      canSteerBridge &&
       !event.nativeEvent.isComposing
     ) {
       event.preventDefault();
-      void steerNow();
+      if (canSteerBridge) {
+        void steerNow();
+      }
       return;
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -1614,6 +1715,16 @@ export function Conversation({
                 registerRef={registerTurnRef}
               />
             ))}
+            {queuedFollowUps.length > 0 ? (
+              <div className={styles.steerReceipts} aria-label="Queued follow-ups">
+                {queuedFollowUps.map((item) => (
+                  <div key={item.id} className={styles.steerReceipt} data-status="queued">
+                    <span className={styles.steerReceiptBadge}>Queued</span>
+                    <span className={styles.steerReceiptText}>{item.text}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {combinedSteerReceipts.length > 0 ? (
               <div className={styles.steerReceipts} aria-label="Steering directives">
                 {combinedSteerReceipts.map((receipt) => (
@@ -1864,12 +1975,14 @@ export function Conversation({
             approval
               ? 'Answer the request above to continue'
               : isMidRunRunning && canSteerBridge
-                ? 'Steer the active run (Ctrl+Enter), or type @ / $ for mentions & commands'
-                : waitingForTurn
-                  ? 'Draft your next message. Send it when the agent finishes, or stop the current turn'
-                  : running
-                    ? 'Add a note for the agent. It is delivered when the current step ends'
-                    : 'Describe the next change - type @ for files, / for commands, $ for skills'
+                ? 'Queue a follow-up (Enter), steer mid-run (Ctrl+Enter), or type @ / $ for mentions & commands'
+                : isMidRunRunning
+                  ? 'Queue a follow-up (Enter), or type @ / $ for mentions & commands'
+                  : waitingForTurn
+                    ? 'Draft your next message. Send it when the agent finishes, or stop the current turn'
+                    : running
+                      ? 'Add a note for the agent. It is delivered when the current step ends'
+                      : 'Describe the next change - type @ for files, / for commands, $ for skills'
           }
           disabled={Boolean(approval || userInput)}
           onChange={(event) =>
@@ -2006,7 +2119,7 @@ export function Conversation({
             {isMidRunRunning && canSteerBridge ? (
               <Button
                 type="button"
-                variant="primary"
+                variant="secondary"
                 size="sm"
                 disabled={!draft.trim() || steerBusy}
                 busy={steerBusy}
@@ -2023,12 +2136,15 @@ export function Conversation({
                 Stop
               </Button>
             ) : null}
-            {!(isMidRunRunning && canSteerBridge) ? (
-              <Button type="submit" variant="primary" disabled={sendDisabled} title="Send (Enter)">
-                <PixelIcon name="send" size={12} />
-                Send
-              </Button>
-            ) : null}
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={sendDisabled}
+              title={isMidRunRunning && canSendWhileRunning ? 'Queue follow-up (Enter)' : 'Send (Enter)'}
+            >
+              <PixelIcon name="send" size={12} />
+              {isMidRunRunning && canSendWhileRunning ? 'Queue' : 'Send'}
+            </Button>
           </div>
         </div>
       </form>

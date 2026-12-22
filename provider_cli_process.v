@@ -58,6 +58,16 @@ fn cli_terminate_process(mut process os.Process) {
 // The native agent may log warnings to its separate pipe before writing a
 // protocol response. Leave the bytes out of the journal and keep draining so
 // that a full stderr pipe cannot block protocol and cancellation progress.
-fn discard_cli_stderr(mut process os.Process) {
-	_ = process.stderr_read()
+// Returns the total number of bytes drained so callers can treat stderr output
+// as liveness/activity for idle-timeout tracking.
+fn discard_cli_stderr(mut process os.Process) int {
+	mut total := 0
+	for _ in 0 .. 16 {
+		chunk := process.stderr_read()
+		if chunk.len == 0 {
+			break
+		}
+		total += chunk.len
+	}
+	return total
 }

@@ -238,6 +238,16 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 	timeout_ms int, on_text_delta ProviderTextDeltaFn,
 	decide CliApprovalDecisionFn, cancel CliCancelFn,
 	extra_env map[string]string, mcp_servers_json string) !OpencodeCliTurnResult {
+	return run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command, spawn_args, cwd,
+		config_options, resume_session_id, user_text, timeout_ms, on_text_delta, decide,
+		cancel, extra_env, mcp_servers_json, CliTurnHooks{})
+}
+
+fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn_args []string, cwd string,
+	config_options []AcpSessionConfig, resume_session_id string, user_text string,
+	timeout_ms int, on_text_delta ProviderTextDeltaFn,
+	decide CliApprovalDecisionFn, cancel CliCancelFn,
+	extra_env map[string]string, mcp_servers_json string, hooks CliTurnHooks) !OpencodeCliTurnResult {
 	mut process := os.new_process(command)
 	process.set_args(spawn_args)
 	apply_worker_cli_env(mut process, extra_env)
@@ -254,8 +264,8 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 	defer {
 		cli_terminate_process(mut process)
 	}
-	timeout := if timeout_ms > 0 { timeout_ms } else { 120_000 }
-	started := time.now()
+	idle_timeout_ms := configured_cli_turn_timeout_ms(timeout_ms)
+	mut last_activity := time.now()
 	process.stdin_write(opencode_rpc(1, 'initialize',
 		'{"protocolVersion":1,"clientInfo":{"name":"veasel","version":"1"},"clientCapabilities":{}}') +
 		'\n')
@@ -270,16 +280,30 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 	mut config_index := 0
 	prompt_rpc_id := 3 + config_options.len
 	mut buffer := ''
+	mut acp_tool_names := map[string]string{}
 	for {
 		if reason := cli_cancel_reason(cancel) {
 			return error(reason)
 		}
-		if time.since(started).milliseconds() > timeout {
-			return error('installed CLI turn timed out after ${timeout}ms')
+		if deadline := hooks.hard_deadline {
+			if time.now() > deadline {
+				return error('deadline_exceeded')
+			}
 		}
-		discard_cli_stderr(mut process)
+		if time.since(last_activity).milliseconds() > idle_timeout_ms {
+			return error('installed CLI turn timed out after ${idle_timeout_ms}ms of inactivity')
+		}
+		if discard_cli_stderr(mut process) > 0 {
+			last_activity = time.now()
+			emit_cli_activity(hooks)
+		}
 		if process.is_pending(.stdout) {
-			buffer += process.stdout_read()
+			chunk := process.stdout_read()
+			if chunk.len > 0 {
+				last_activity = time.now()
+				emit_cli_activity(hooks)
+				buffer += chunk
+			}
 			for {
 				newline := buffer.index('\n') or { break }
 				line := buffer[..newline]
@@ -415,7 +439,12 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 						}
 						input_json := json2.encode(opencode_cli_map(tool_call, 'rawInput'))
 						request_id := 'opencode-${event.request_id}'
-						if decide(request_id, tool_name, input_json) {
+						last_activity = time.now()
+						emit_cli_activity(hooks)
+						allowed := decide(request_id, tool_name, input_json)
+						last_activity = time.now()
+						emit_cli_activity(hooks)
+						if allowed {
 							option_id := opencode_option_id(params, 'allow_once')
 							process.stdin_write('{"jsonrpc":"2.0","id":${id_json},"result":{"outcome":{"outcome":"selected","optionId":${json2.encode(option_id)}}}}' +
 								'\n')
@@ -442,12 +471,61 @@ pub fn run_acp_cli_turn_cancellable_with_env_and_mcp(command string, spawn_args 
 					}
 					continue
 				}
+				if phase == 3 && event.kind == 'tool_call' {
+					update := opencode_cli_map(params, 'update')
+					title := opencode_cli_string(update, 'title')
+					name := opencode_cli_string(update, 'name')
+					tool_name := if name.len > 0 {
+						name
+					} else if title.len > 0 {
+						title
+					} else {
+						'tool'
+					}
+					tool_title := if title.len > 0 { title } else { tool_name }
+					if event.tool_id.len > 0 && acp_tool_names.len < 512 {
+						acp_tool_names[event.tool_id] = tool_name
+					}
+					emit_cli_tool_event(hooks, CliToolEvent{
+						kind:      'started'
+						call_id:   event.tool_id
+						tool_name: tool_name
+						title:     tool_title
+					})
+				} else if phase == 3 && event.kind == 'tool_update' {
+					update := opencode_cli_map(params, 'update')
+					status := opencode_cli_string(update, 'status')
+					if status in ['completed', 'failed', 'error', 'cancelled'] {
+						title := opencode_cli_string(update, 'title')
+						name := opencode_cli_string(update, 'name')
+						cached_name := acp_tool_names[event.tool_id] or { '' }
+						tool_name := if name.len > 0 {
+							name
+						} else if cached_name.len > 0 {
+							cached_name
+						} else if title.len > 0 {
+							title
+						} else {
+							'tool'
+						}
+						acp_tool_names.delete(event.tool_id)
+						emit_cli_tool_event(hooks, CliToolEvent{
+							kind:      'finished'
+							call_id:   event.tool_id
+							tool_name: tool_name
+							title:     title
+							ok:        status == 'completed'
+						})
+					}
+				}
 				if phase == 3 && event.kind == 'text_delta' {
 					text += event.text
 					on_text_delta(event.text) or {}
 				}
 			}
-			continue
+			if chunk.len > 0 {
+				continue
+			}
 		}
 		if !process.is_alive() {
 			return error('installed CLI exited before a prompt result')

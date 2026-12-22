@@ -806,18 +806,86 @@ fn execute_agent_tool_batch(app &App, mut turn_ctx vcontext.Context, root string
 		mut empty_catalog, policy, mut read_paths, mut inspected_edit_paths, loop_skip_notes)
 }
 
+fn agent_tool_kind_for_name(name string) string {
+	return match name {
+		'workspace_propose_shell_command' {
+			'command'
+		}
+		'workspace_propose_file_edit', 'workspace_propose_file_content' {
+			'edit'
+		}
+		'workspace_read_file', 'workspace_read_batch', 'batch_read_tools',
+		'workspace_list_files', 'agent_skill_load', 'agent_skill_read_resource' {
+			'read'
+		}
+		'workspace_search', 'workspace_structural_search', 'workspace_diagnostics' {
+			'search'
+		}
+		'subagent_run', 'subagent_wait' {
+			'agent'
+		}
+		else {
+			'other'
+		}
+	}
+}
+
+fn (app &App) emit_agent_tool_started(session_id string, operation_id string, call ProviderToolCall, mcp_bindings map[string]PluginMCPToolBinding, parent_item_id string) {
+	app.touch_turn_operation_activity(operation_id)
+	target_arg := agent_tool_target_argument(call, mcp_bindings)
+	title := if target_arg.len > 0 {
+		'${call.function.name}: ${target_arg}'
+	} else {
+		call.function.name
+	}
+	kind := agent_tool_kind_for_name(call.function.name)
+	mut store := app.store
+	store.record_tool_started(session_id, operation_id, call.id, call.function.name, kind,
+		title, parent_item_id) or {}
+}
+
+fn (app &App) emit_agent_tool_finished(session_id string, operation_id string, call ProviderToolCall, result string, ok bool, parent_item_id string) {
+	app.touch_turn_operation_activity(operation_id)
+	mut store := app.store
+	store.record_tool_finished(session_id, operation_id, call.id, call.function.name, ok,
+		result, parent_item_id) or {}
+}
+
 fn execute_agent_tool_batch_with_mcp_catalog(app &App, mut turn_ctx vcontext.Context, root string,
 	session_id string, operation_id string, calls []ProviderToolCall,
 	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
 	mut mcp_connections []PluginMCPConnection, mut mcp_catalog MCPLazyCatalog,
 	policy ExecutionPolicyTurn, mut read_paths map[string]bool,
 	mut inspected_edit_paths map[string]bool, loop_skip_notes map[string]string) ![]string {
+	return execute_agent_tool_batch_with_mcp_catalog_and_parent(app, mut turn_ctx, root,
+		session_id, operation_id, calls, mut skill_context, mcp_bindings, mut mcp_connections,
+		mut mcp_catalog, policy, mut read_paths, mut inspected_edit_paths, loop_skip_notes,
+		'')
+}
+
+fn execute_agent_tool_batch_with_mcp_catalog_and_parent(app &App, mut turn_ctx vcontext.Context, root string,
+	session_id string, operation_id string, calls []ProviderToolCall,
+	mut skill_context SessionSkillContext, mcp_bindings map[string]PluginMCPToolBinding,
+	mut mcp_connections []PluginMCPConnection, mut mcp_catalog MCPLazyCatalog,
+	policy ExecutionPolicyTurn, mut read_paths map[string]bool,
+	mut inspected_edit_paths map[string]bool, loop_skip_notes map[string]string,
+	parent_item_id string) ![]string {
 	if calls.len > 1 && agent_tool_readonly_run_end(calls, 0) == calls.len {
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
 		}
+		for call in calls {
+			app.emit_agent_tool_started(session_id, operation_id, call, mcp_bindings,
+				parent_item_id)
+		}
 		results := execute_parallel_readonly_workspace_tools(app, root, session_id, calls,
 			skill_context.tool_policy, mut read_paths, loop_skip_notes)
+		for i, call in calls {
+			res := if i < results.len { results[i] } else { '' }
+			ok := classify_tool_activity_kind(call.function.name, res) != 'error'
+			app.emit_agent_tool_finished(session_id, operation_id, call, res, ok,
+				parent_item_id)
+		}
 		record_inspected_read_identities(mut inspected_edit_paths, read_paths)
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
@@ -835,12 +903,19 @@ fn execute_agent_tool_batch_with_mcp_catalog(app &App, mut turn_ctx vcontext.Con
 			start := index
 			index = end
 			if index - start > 1 {
+				batch_calls := calls[start..index]
+				for call in batch_calls {
+					app.emit_agent_tool_started(session_id, operation_id, call, mcp_bindings,
+						parent_item_id)
+				}
 				batch_results := execute_parallel_readonly_workspace_tools(app, root, session_id,
-					calls[start..index], skill_context.tool_policy, mut read_paths,
-					loop_skip_notes)
+					batch_calls, skill_context.tool_policy, mut read_paths, loop_skip_notes)
 				record_inspected_read_identities(mut inspected_edit_paths, read_paths)
 				for offset, result in batch_results {
 					results[start + offset] = result
+					ok := classify_tool_activity_kind(batch_calls[offset].function.name, result) != 'error'
+					app.emit_agent_tool_finished(session_id, operation_id, batch_calls[offset],
+						result, ok, parent_item_id)
 				}
 				if context_error := turn_context_error(mut turn_ctx) {
 					return error(context_error)
@@ -850,8 +925,12 @@ fn execute_agent_tool_batch_with_mcp_catalog(app &App, mut turn_ctx vcontext.Con
 			index = start
 		}
 		call := calls[index]
+		app.emit_agent_tool_started(session_id, operation_id, call, mcp_bindings, parent_item_id)
 		if note := loop_skip_notes[call.id] {
 			results[index] = note
+			ok := classify_tool_activity_kind(call.function.name, note) != 'error'
+			app.emit_agent_tool_finished(session_id, operation_id, call, note, ok,
+				parent_item_id)
 			index++
 			continue
 		}
@@ -859,7 +938,10 @@ fn execute_agent_tool_batch_with_mcp_catalog(app &App, mut turn_ctx vcontext.Con
 			if skill_context.tool_policy.allows(call.function.name) {
 				path := workspace_read_path_from_call(call) or { '' }
 				if read_paths[identity] || read_paths[json2.encode[[]string]([path])] {
-					results[index] = duplicate_workspace_read_note(path)
+					dup_note := duplicate_workspace_read_note(path)
+					results[index] = dup_note
+					app.emit_agent_tool_finished(session_id, operation_id, call, dup_note, true,
+						parent_item_id)
 					index++
 					continue
 				}
@@ -867,7 +949,10 @@ fn execute_agent_tool_batch_with_mcp_catalog(app &App, mut turn_ctx vcontext.Con
 		}
 		if call.function.name == 'workspace_propose_file_edit'
 			&& !workspace_edit_path_was_read(call, inspected_edit_paths) {
-			results[index] = encode_agent_tool_error('Focused edit rejected: search for the target and read the complete file with workspace_read_file first, then use that exact path. Do not use a placeholder or guessed path.')
+			err_msg := encode_agent_tool_error('Focused edit rejected: search for the target and read the complete file with workspace_read_file first, then use that exact path. Do not use a placeholder or guessed path.')
+			results[index] = err_msg
+			app.emit_agent_tool_finished(session_id, operation_id, call, err_msg, false,
+				parent_item_id)
 			index++
 			continue
 		}
@@ -880,8 +965,16 @@ fn execute_agent_tool_batch_with_mcp_catalog(app &App, mut turn_ctx vcontext.Con
 		}
 		execution_result := execute_agent_tool_if_allowed_with_status_and_mcp_catalog(app,
 			mut turn_ctx, root, session_id, operation_id, call, mut skill_context, mcp_bindings,
-			mut mcp_connections, mut mcp_catalog, policy)!
-		results[index] = sanitize_agent_tool_result(execution_result.result)
+			mut mcp_connections, mut mcp_catalog, policy) or {
+			app.emit_agent_tool_finished(session_id, operation_id, call, err.msg(), false,
+				parent_item_id)
+			return err
+		}
+		sanitized := sanitize_agent_tool_result(execution_result.result)
+		results[index] = sanitized
+		ok := classify_tool_activity_kind(call.function.name, sanitized) != 'error'
+		app.emit_agent_tool_finished(session_id, operation_id, call, sanitized, ok,
+			parent_item_id)
 		if identity := workspace_read_identity_from_call(call) {
 			if execution_result.workspace_read_succeeded {
 				read_paths[identity] = true
@@ -1455,15 +1548,21 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 	mut gov_escalation_state := 'healthy'
 	mut gov_last_work_at_unix := turn_started_at.unix()
 	mut gov_turn_usd_cents := i64(0)
+	mut child_lookup_store := app.store
+	parent_item_id := child_lookup_store.subagent_run_id_for_child_session(session_id)
 	role_router_cfg := app.effective_model_role_router_config()
 	for round in 0 .. max_agent_turn_rounds {
 		if context_error := turn_context_error(mut turn_ctx) {
 			return error(context_error)
 		}
+		app.touch_turn_operation_activity(operation_id)
 		app.inject_pending_session_steering(session_id, operation_id, round > 0, mut messages,
 			mut trace_steps)
 		app.apply_session_compaction_if_due(mut turn_ctx, mut messages, session_id, operation_id,
 			request_deadline, provider_pool, model_config_override)!
+		if messages.len > max_chat_messages {
+			messages = trim_messages_to_max_chat_messages(messages)
+		}
 		if agent_context_bytes(messages) > agent_context_byte_limit() {
 			return error('agent context size limit reached')
 		}
@@ -1519,11 +1618,11 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		} else {
 			model_config_override
 		}
-		output := app.complete_agent_with_model_override(mut turn_ctx, session_id, messages, turn_tools,
-			code_change_request && (!edit_proposal_attempted || (verification_required
-				&& workspace_effect_applied && !verification_succeeded && !verification_failed)),
-			stream_text_delta, request_deadline,
-			provider_pool, round_model_override) or {
+		output := app.complete_agent_with_operation_and_model_override(mut turn_ctx, session_id,
+			operation_id, messages, turn_tools, code_change_request
+				&& (!edit_proposal_attempted || (verification_required && workspace_effect_applied
+					&& !verification_succeeded && !verification_failed)), stream_text_delta,
+			request_deadline, provider_pool, round_model_override) or {
 			if buffer_provider_text && buffered_text.len > 0
 				&& !agent_discard_buffered_text_on_provider_error(code_change_request) {
 				on_text_delta(buffered_text) or { return err }
@@ -1773,18 +1872,18 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 			}
 			// Over-budget turns must still produce a durable reply: ask the model
 			// for the budget summary instead of failing the whole operation.
-			return app.finish_with_tool_budget_summary(mut turn_ctx, session_id, messages, output,
-				on_text_delta, mut trace_steps, mut trace_usage, collect_trace, request_deadline,
-				provider_pool, model_config_override)
+			return app.finish_with_tool_budget_summary(mut turn_ctx, session_id, operation_id,
+				messages, output, on_text_delta, mut trace_steps, mut trace_usage, collect_trace,
+				request_deadline, provider_pool, model_config_override)
 		}
 		if round == max_agent_turn_rounds - 1
 			|| (round == max_agent_base_turn_rounds - 1 && !acceptance_review_started) {
 			if buffer_provider_text && buffered_text.len > 0 {
 				on_text_delta(buffered_text)!
 			}
-			return app.finish_with_tool_budget_summary(mut turn_ctx, session_id, messages, output, on_text_delta,
-				mut trace_steps, mut trace_usage, collect_trace, request_deadline, provider_pool,
-				model_config_override)
+			return app.finish_with_tool_budget_summary(mut turn_ctx, session_id, operation_id,
+				messages, output, on_text_delta, mut trace_steps, mut trace_usage, collect_trace,
+				request_deadline, provider_pool, model_config_override)
 		}
 		for call in output.tool_calls {
 			if context_error := turn_context_error(mut turn_ctx) {
@@ -1868,10 +1967,10 @@ fn (app &App) run_workspace_agent_turn_with_model_override(mut turn_ctx vcontext
 		search_performed_before_tool_batch := workspace_search_performed
 		mut batch_productive_progress := false
 		mut batch_tool_errors := 0
-		tool_results := execute_agent_tool_batch_with_mcp_catalog(app, mut turn_ctx, root,
-			session_id, operation_id, output.tool_calls, mut skill_context, mcp_bindings,
+		tool_results := execute_agent_tool_batch_with_mcp_catalog_and_parent(app, mut turn_ctx,
+			root, session_id, operation_id, output.tool_calls, mut skill_context, mcp_bindings,
 			mut mcp_connections, mut mcp_catalog, policy, mut read_paths,
-			mut inspected_edit_paths, loop_skip_notes)!
+			mut inspected_edit_paths, loop_skip_notes, parent_item_id)!
 		app.record_tool_batch_activity(session_id, operation_id, output.tool_calls, tool_results)
 		for index, call in output.tool_calls {
 			if index < tool_results.len {
@@ -2146,7 +2245,7 @@ fn messages_for_tool_budget_summary(messages []ChatMessage, calls []ProviderTool
 }
 
 fn (app &App) finish_with_tool_budget_summary(mut turn_ctx vcontext.Context, session_id string,
-	messages []ChatMessage,
+	operation_id string, messages []ChatMessage,
 	blocked CompletionOutput, on_text_delta ProviderTextDeltaFn, mut trace_steps []ATIFStep,
 	mut trace_usage ProviderUsage, collect_trace bool, request_deadline time.Time, provider_pool ProviderPool,
 	model_config_override ?ModelConfig) !AgentTraceResult {
@@ -2158,8 +2257,9 @@ fn (app &App) finish_with_tool_budget_summary(mut turn_ctx vcontext.Context, ses
 	if boundary.len > 0 {
 		on_text_delta(boundary)!
 	}
-	summary := app.complete_agent_with_model_override(mut turn_ctx, session_id, summary_messages, [],
-		false, on_text_delta, request_deadline, provider_pool, model_config_override)!
+	summary := app.complete_agent_with_operation_and_model_override(mut turn_ctx, session_id,
+		operation_id, summary_messages, [], false, on_text_delta, request_deadline, provider_pool,
+		model_config_override)!
 	if has_provider_usage_data(summary.usage) {
 		trace_usage = add_provider_usage(trace_usage, summary.usage)
 	}
@@ -2525,6 +2625,13 @@ fn (app &App) execute_plugin_mcp_tool_with_approval(mut turn_ctx vcontext.Contex
 		}
 		return err
 	}
+	mut waiting_approval := true
+	app.begin_turn_approval_wait(operation_id)
+	defer {
+		if waiting_approval {
+			app.end_turn_approval_wait(operation_id)
+		}
+	}
 	for {
 		if context_error := turn_context_error(mut turn_ctx) {
 			mut store := app.store
@@ -2541,6 +2648,10 @@ fn (app &App) execute_plugin_mcp_tool_with_approval(mut turn_ctx vcontext.Contex
 				return encode_agent_tool_error('The user rejected this MCP tool call. Do not retry it unless the user asks.')
 			}
 			'approved' {
+				if waiting_approval {
+					app.end_turn_approval_wait(operation_id)
+					waiting_approval = false
+				}
 				if context_error := turn_context_error(mut turn_ctx) {
 					mut store := app.store
 					store.cancel_plugin_mcp_tool_call(session_id, call.id) or {}
@@ -2763,6 +2874,7 @@ fn parse_model_context_window(raw string) ?int {
 fn (app &App) apply_session_compaction_if_due(mut turn_ctx vcontext.Context, mut messages []ChatMessage,
 	session_id string, operation_id string, request_deadline time.Time, provider_pool ProviderPool,
 	model_config_override ?ModelConfig) ! {
+	app.touch_turn_operation_activity(operation_id)
 	mode := session_compaction_summarizer_mode()
 	context_tokens, reserved_output_tokens := app.active_model_token_budget_with_model_override(model_config_override)
 	result := match mode {
@@ -2771,14 +2883,15 @@ fn (app &App) apply_session_compaction_if_due(mut turn_ctx vcontext.Context, mut
 				context_tokens, reserved_output_tokens)
 		}
 		'llm' {
-			app.compact_session_messages_with_llm_summarizer(mut turn_ctx, session_id, messages,
-				context_tokens, reserved_output_tokens, request_deadline, provider_pool,
+			app.compact_session_messages_with_llm_summarizer(mut turn_ctx, session_id, operation_id,
+				messages, context_tokens, reserved_output_tokens, request_deadline, provider_pool,
 				model_config_override)
 		}
 		else {
 			compact_session_messages(messages, context_tokens, reserved_output_tokens)
 		}
 	}
+	app.touch_turn_operation_activity(operation_id)
 	if !result.measurement.triggered {
 		return
 	}
@@ -2788,7 +2901,7 @@ fn (app &App) apply_session_compaction_if_due(mut turn_ctx vcontext.Context, mut
 }
 
 fn (app &App) compact_session_messages_with_llm_summarizer(mut turn_ctx vcontext.Context,
-	session_id string, messages []ChatMessage, model_context_tokens int,
+	session_id string, operation_id string, messages []ChatMessage, model_context_tokens int,
 	reserved_output_tokens int, request_deadline time.Time, provider_pool ProviderPool,
 	model_config_override ?ModelConfig) SessionCompactionResult {
 	bytes_before := agent_context_bytes(messages)
@@ -2806,8 +2919,8 @@ fn (app &App) compact_session_messages_with_llm_summarizer(mut turn_ctx vcontext
 	if older.len == 0 {
 		return compaction_result_unchanged(messages, bytes_before, reason)
 	}
-	preferred := app.llm_session_compaction_summary(mut turn_ctx, session_id, older, bytes_before,
-		reason, request_deadline, provider_pool, model_config_override) or {
+	preferred := app.llm_session_compaction_summary(mut turn_ctx, session_id, operation_id,
+		older, bytes_before, reason, request_deadline, provider_pool, model_config_override) or {
 		return apply_extractive_compaction(messages, bytes_before, reason, 'llm_fallback_extractive',
 			ProviderUsage{}, keep_bytes)
 	}
@@ -2816,7 +2929,7 @@ fn (app &App) compact_session_messages_with_llm_summarizer(mut turn_ctx vcontext
 }
 
 fn (app &App) llm_session_compaction_summary(mut turn_ctx vcontext.Context, session_id string,
-	older []ChatMessage,
+	operation_id string, older []ChatMessage,
 	bytes_before int, reason string, request_deadline time.Time, provider_pool ProviderPool,
 	model_config_override ?ModelConfig) !SessionCompactionSummarizerOutput {
 	// Feed the bounded extractive digest to the model so the summarizer request
@@ -2832,8 +2945,9 @@ fn (app &App) llm_session_compaction_summary(mut turn_ctx vcontext.Context, sess
 			content: digest
 		},
 	]
-	output := app.complete_agent_with_model_override(mut turn_ctx, session_id, prompt, [],
-		false, ignore_provider_text_delta, request_deadline, provider_pool, model_config_override)!
+	output := app.complete_agent_with_operation_and_model_override(mut turn_ctx, session_id,
+		operation_id, prompt, [], false, ignore_provider_text_delta, request_deadline,
+		provider_pool, model_config_override)!
 	text := output.content.trim_space()
 	if text.len == 0 {
 		return error('compaction summarizer returned empty content')

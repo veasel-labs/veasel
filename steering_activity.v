@@ -409,13 +409,14 @@ pub fn (mut store Store) enqueue_session_steering(session_id string, input Enque
 		})
 	}, secrets)!
 	event_data := json2.encode(EventData{
-		operation_id: input.operation_id.trim_space()
-		project_id:   project_id
-		person_id:    session.person_id
-		steering_id:  directive_id
-		activity_id:  activity.id
-		status:       'queued'
-		delta:        redacted_preview
+		operation_id:     input.operation_id.trim_space()
+		project_id:       project_id
+		person_id:        session.person_id
+		steering_id:      directive_id
+		steering_channel: delivery_channel
+		activity_id:      activity.id
+		status:           'queued'
+		delta:            redacted_preview
 	})
 	_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)',
 		['session.steering_queued', session_id, event_data])!
@@ -508,13 +509,14 @@ pub fn (mut store Store) drain_pending_session_steering(session_id string, opera
 			})
 		}, secrets)!
 		event_data := json2.encode(EventData{
-			operation_id: resolved_op
-			project_id:   updated.project_id
-			person_id:    updated.person_id
-			steering_id:  updated.id
-			activity_id:  activity.id
-			status:       target_status
-			delta:        redacted_preview
+			operation_id:     resolved_op
+			project_id:       updated.project_id
+			person_id:        updated.person_id
+			steering_id:      updated.id
+			steering_channel: updated.delivery_channel
+			activity_id:      activity.id
+			status:           target_status
+			delta:            redacted_preview
 		})
 		_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)',
 			['session.steering_applied', session_id, event_data])!

@@ -1,9 +1,53 @@
 module main
 
 import context as vcontext
+import os
+import strconv
 import sync
 import time
 import uuid
+
+const max_turn_duration_env = 'VEASEL_MAX_TURN_DURATION_MS'
+const default_max_turn_duration_ms = i64(3_600_000)
+const min_max_turn_duration_ms = i64(60_000)
+const max_max_turn_duration_ms = i64(14_400_000)
+
+const turn_idle_timeout_env = 'VEASEL_TURN_IDLE_TIMEOUT_MS'
+const default_turn_idle_timeout_ms = i64(600_000)
+const min_turn_idle_timeout_ms = i64(5_000)
+const max_turn_idle_timeout_ms = i64(3_600_000)
+
+const turn_idle_watchdog_poll_interval = 1_000 * time.millisecond
+
+fn parse_clamped_env_i64(env_name string, default_val i64, min_val i64, max_val i64) i64 {
+	raw := os.getenv_opt(env_name) or { return default_val }
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 {
+		return default_val
+	}
+	parsed := strconv.parse_int(trimmed, 10, 64) or { return default_val }
+	if parsed <= 0 {
+		return default_val
+	}
+	if parsed < min_val {
+		return min_val
+	}
+	if parsed > max_val {
+		return max_val
+	}
+	return parsed
+}
+
+fn configured_max_turn_duration() time.Duration {
+	ms := parse_clamped_env_i64(max_turn_duration_env, default_max_turn_duration_ms,
+		min_max_turn_duration_ms, max_max_turn_duration_ms)
+	return ms * time.millisecond
+}
+
+fn configured_turn_idle_timeout_ms() i64 {
+	return parse_clamped_env_i64(turn_idle_timeout_env, default_turn_idle_timeout_ms,
+		min_turn_idle_timeout_ms, max_turn_idle_timeout_ms)
+}
 
 @[heap]
 struct TurnOperationRegistry {
@@ -19,13 +63,20 @@ struct ActiveTurnOperation {
 	cancel            vcontext.CancelFn @[required]
 	durable_queue     bool
 	persistence_ready chan int
+	watchdog_stop     chan int
+	watchdog_done     chan int
 mut:
-	persistence_resolved bool
+	persistence_resolved   bool
+	last_activity_unix_ms  i64
+	pending_approval_count int
+	idle_timeout_ms        i64
+	idle_expired           bool
+	watchdog_active        bool
 }
 
 fn (app &App) begin_turn_operation(session_id string, requested_id string) !(string, vcontext.Context, vcontext.CancelFn, time.Time) {
 	mut background := vcontext.background()
-	deadline := time.now().add(max_agent_turn_duration)
+	deadline := time.now().add(configured_max_turn_duration())
 	turn_ctx, cancel := vcontext.with_deadline(mut background, deadline)
 	operation_id, registered_ctx, registered_cancel := app.register_turn_operation(session_id,
 		requested_id, turn_ctx, cancel, false)!
@@ -76,22 +127,169 @@ fn (app &App) register_turn_operation(session_id string, requested_id string, tu
 		cancel()
 		return error('operations_busy')
 	}
+	watchdog_stop := chan int{cap: 1}
+	watchdog_done := chan int{cap: 1}
+	idle_timeout_ms := configured_turn_idle_timeout_ms()
+	now_ms := time.now().unix_milli()
 	registry.operations[operation_id] = ActiveTurnOperation{
-		session_id:        session_id
-		cancel:            cancel
-		durable_queue:     durable_queue
-		persistence_ready: chan int{cap: 1}
+		session_id:            session_id
+		cancel:                cancel
+		durable_queue:         durable_queue
+		persistence_ready:     chan int{cap: 1}
+		watchdog_stop:         watchdog_stop
+		watchdog_done:         watchdog_done
+		last_activity_unix_ms: now_ms
+		idle_timeout_ms:       idle_timeout_ms
+		watchdog_active:       false
 	}
+	mut workers := registry.provider_workers
+	workers.add(1)
 	registry_lock.unlock()
+	spawn app.run_turn_idle_watchdog(operation_id, watchdog_stop, watchdog_done, workers)
 	return operation_id, turn_ctx, cancel
+}
+
+fn (app &App) run_turn_idle_watchdog(operation_id string, watchdog_stop chan int, watchdog_done chan int, workers &sync.WaitGroup) {
+	defer {
+		_ = watchdog_done.try_push(0)
+		mut w := unsafe { workers }
+		w.done()
+	}
+	for {
+		select {
+			_ := <-watchdog_stop {
+				return
+			}
+			turn_idle_watchdog_poll_interval {
+			}
+		}
+		mut registry := app.operation_registry
+		mut registry_lock := registry.mutex
+		registry_lock.lock()
+		if registry.closing {
+			registry_lock.unlock()
+			return
+		}
+		mut op := registry.operations[operation_id] or {
+			registry_lock.unlock()
+			return
+		}
+		if op.watchdog_active && op.pending_approval_count == 0 && op.idle_timeout_ms > 0 {
+			now_ms := time.now().unix_milli()
+			if now_ms - op.last_activity_unix_ms > op.idle_timeout_ms {
+				op.idle_expired = true
+				registry.operations[operation_id] = op
+				cancel := op.cancel
+				registry_lock.unlock()
+				cancel()
+				return
+			}
+		}
+		registry_lock.unlock()
+	}
+}
+
+fn (app &App) touch_turn_operation_activity(operation_id string) {
+	if operation_id.len == 0 {
+		return
+	}
+	mut registry := app.operation_registry
+	mut registry_lock := registry.mutex
+	registry_lock.lock()
+	mut op := registry.operations[operation_id] or {
+		registry_lock.unlock()
+		return
+	}
+	op.last_activity_unix_ms = time.now().unix_milli()
+	registry.operations[operation_id] = op
+	registry_lock.unlock()
+}
+
+fn (app &App) activate_turn_operation_idle_watchdog(operation_id string) {
+	if operation_id.len == 0 {
+		return
+	}
+	idle_timeout_ms := configured_turn_idle_timeout_ms()
+	mut registry := app.operation_registry
+	mut registry_lock := registry.mutex
+	registry_lock.lock()
+	mut op := registry.operations[operation_id] or {
+		registry_lock.unlock()
+		return
+	}
+	op.last_activity_unix_ms = time.now().unix_milli()
+	op.idle_timeout_ms = idle_timeout_ms
+	op.watchdog_active = true
+	registry.operations[operation_id] = op
+	registry_lock.unlock()
+}
+
+fn (app &App) begin_turn_approval_wait(operation_id string) {
+	if operation_id.len == 0 {
+		return
+	}
+	mut registry := app.operation_registry
+	mut registry_lock := registry.mutex
+	registry_lock.lock()
+	mut op := registry.operations[operation_id] or {
+		registry_lock.unlock()
+		return
+	}
+	op.pending_approval_count += 1
+	op.last_activity_unix_ms = time.now().unix_milli()
+	registry.operations[operation_id] = op
+	registry_lock.unlock()
+}
+
+fn (app &App) end_turn_approval_wait(operation_id string) {
+	if operation_id.len == 0 {
+		return
+	}
+	mut registry := app.operation_registry
+	mut registry_lock := registry.mutex
+	registry_lock.lock()
+	mut op := registry.operations[operation_id] or {
+		registry_lock.unlock()
+		return
+	}
+	if op.pending_approval_count > 0 {
+		op.pending_approval_count -= 1
+	}
+	op.last_activity_unix_ms = time.now().unix_milli()
+	registry.operations[operation_id] = op
+	registry_lock.unlock()
+}
+
+fn (app &App) is_turn_operation_idle_expired(operation_id string) bool {
+	if operation_id.len == 0 {
+		return false
+	}
+	mut registry := app.operation_registry
+	mut registry_lock := registry.mutex
+	registry_lock.lock()
+	op := registry.operations[operation_id] or {
+		registry_lock.unlock()
+		return false
+	}
+	expired := op.idle_expired
+	registry_lock.unlock()
+	return expired
 }
 
 fn (app &App) finish_turn_operation(operation_id string) {
 	mut registry := app.operation_registry
 	mut registry_lock := registry.mutex
 	registry_lock.lock()
+	op := registry.operations[operation_id] or {
+		registry_lock.unlock()
+		return
+	}
 	registry.operations.delete(operation_id)
 	registry_lock.unlock()
+	_ = op.watchdog_stop.try_push(0)
+	_ = <-op.watchdog_done
+	op.watchdog_stop.close()
+	op.watchdog_done.close()
 }
 
 fn (app &App) begin_provider_worker() ?&sync.WaitGroup {
@@ -161,6 +359,9 @@ fn (mut app App) cancel_all_turn_operations() {
 	registry_lock.lock()
 	registry.closing = true
 	operations := registry.operations.values()
+	for operation in operations {
+		_ = operation.watchdog_stop.try_push(0)
+	}
 	registry_lock.unlock()
 	for operation in operations {
 		operation.cancel()

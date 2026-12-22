@@ -180,9 +180,10 @@ fn find_compaction_cut(messages []ChatMessage, keep_bytes int, reason string) in
 		total += size
 		start = candidate
 	}
-	// Message-count pressure can fire while the recent byte budget still holds
-	// the whole transcript; force a recent window so older turns are summarized.
-	if reason == 'message_pressure' {
+	// Message-count pressure (or byte/token pressure on >60-message sessions)
+	// can leave too many turns in the recent window; enforce the bounded recent
+	// window whenever conversation length exceeds max_chat_messages - 4.
+	if reason == 'message_pressure' || messages.len - first > max_chat_messages - 4 {
 		message_cut := messages.len - compaction_keep_recent_messages
 		if message_cut > first && message_cut > start {
 			start = message_cut
@@ -467,7 +468,7 @@ fn compaction_accepts_candidate(reason string, bytes_before int, messages_before
 	bytes_after := agent_context_bytes(candidate)
 	reduced_bytes := bytes_after < bytes_before
 	reduced_messages := candidate.len < messages_before
-	if reason == 'message_pressure' {
+	if reason == 'message_pressure' || messages_before > max_chat_messages - 4 {
 		return reduced_messages || reduced_bytes
 	}
 	return reduced_bytes
@@ -659,4 +660,143 @@ fn compaction_summary_preview(summary string) string {
 		return summary
 	}
 	return summary[..compaction_summary_preview_chars] + '\n[truncated]'
+}
+
+// trim_messages_to_max_chat_messages enforces the hard max_chat_messages
+// provider ceiling after compaction while keeping leading system messages, any
+// compaction summary immediately following them, and intact tool-call pairs.
+fn trim_messages_to_max_chat_messages(messages []ChatMessage) []ChatMessage {
+	if messages.len <= max_chat_messages {
+		return messages
+	}
+	mut prefix_end := first_conversation_index(messages)
+	if prefix_end < messages.len && messages[prefix_end].role == 'user'
+		&& messages[prefix_end].content.contains(compaction_summary_open)
+		&& prefix_end + 1 < max_chat_messages {
+		prefix_end++
+	}
+	if prefix_end >= max_chat_messages {
+		return messages[..max_chat_messages].clone()
+	}
+	min_cut := messages.len - (max_chat_messages - prefix_end)
+	mut cut := min_cut
+	for cut < messages.len {
+		mut candidate := []ChatMessage{cap: prefix_end + (messages.len - cut)}
+		for i in 0 .. prefix_end {
+			candidate << messages[i]
+		}
+		for i in cut .. messages.len {
+			candidate << messages[i]
+		}
+		if compaction_preserves_tool_call_pairs(candidate) {
+			return candidate
+		}
+		cut++
+	}
+	// Trailing tool-call batch exceeds max_chat_messages - prefix_end: try
+	// truncating the trailing assistant tool_calls and matching tool results so
+	// every retained tool message stays paired and candidate.len <= max_chat_messages.
+	if messages[messages.len - 1].role == 'tool' {
+		mut batch_asst := -1
+		mut idx := messages.len - 1
+		for idx >= prefix_end {
+			if messages[idx].role == 'tool' {
+				idx--
+				continue
+			}
+			if messages[idx].role == 'assistant' && messages[idx].tool_calls.len > 0 {
+				batch_asst = idx
+			}
+			break
+		}
+		if batch_asst >= prefix_end {
+			mut prefix_list := []ChatMessage{cap: prefix_end + 1}
+			for i in 0 .. prefix_end {
+				prefix_list << messages[i]
+			}
+			avail_after_prefix := max_chat_messages - prefix_end
+			mut include_user := false
+			if avail_after_prefix >= 3 && batch_asst > prefix_end
+				&& messages[batch_asst - 1].role == 'user' {
+				include_user = true
+			}
+			reserved := if include_user { 2 } else { 1 }
+			max_tools := avail_after_prefix - reserved
+			if max_tools >= 1 {
+				mut call_by_id := map[string]ProviderToolCall{}
+				for call in messages[batch_asst].tool_calls {
+					if call.id.len > 0 {
+						call_by_id[call.id] = call
+					}
+				}
+				mut valid_tools := []ChatMessage{}
+				for i in batch_asst + 1 .. messages.len {
+					msg := messages[i]
+					if msg.role == 'tool' && msg.tool_call_id.len > 0
+						&& msg.tool_call_id in call_by_id {
+						valid_tools << msg
+					}
+				}
+				if valid_tools.len > 0 {
+					take_start := if valid_tools.len > max_tools {
+						valid_tools.len - max_tools
+					} else {
+						0
+					}
+					kept_tools := valid_tools[take_start..]
+					mut kept_call_ids := map[string]bool{}
+					for t in kept_tools {
+						kept_call_ids[t.tool_call_id] = true
+					}
+					mut kept_calls := []ProviderToolCall{cap: kept_tools.len}
+					mut seen_calls := map[string]bool{}
+					for call in messages[batch_asst].tool_calls {
+						if call.id in kept_call_ids && !seen_calls[call.id] {
+							seen_calls[call.id] = true
+							kept_calls << call
+						}
+					}
+					asst_msg := messages[batch_asst]
+					trimmed_asst := ChatMessage{
+						role:                  asst_msg.role
+						content:               asst_msg.content
+						name:                  asst_msg.name
+						tool_call_id:          asst_msg.tool_call_id
+						provider_tool_call_id: asst_msg.provider_tool_call_id
+						tool_calls:            kept_calls
+						provider_context:      asst_msg.provider_context
+					}
+					mut paired := []ChatMessage{cap: max_chat_messages}
+					for p in prefix_list {
+						paired << p
+					}
+					if include_user {
+						paired << messages[batch_asst - 1]
+					}
+					paired << trimmed_asst
+					for t in kept_tools {
+						paired << t
+					}
+					if paired.len <= max_chat_messages
+						&& compaction_preserves_tool_call_pairs(paired) {
+						return paired
+					}
+				}
+			}
+		}
+	}
+	mut fallback := []ChatMessage{cap: prefix_end + 1}
+	for i in 0 .. prefix_end {
+		fallback << messages[i]
+	}
+	mut k := messages.len - 1
+	for k >= prefix_end {
+		msg := messages[k]
+		if msg.role != 'tool' && msg.tool_calls.len == 0 {
+			fallback << msg
+			break
+		}
+		k--
+	}
+	return fallback
 }

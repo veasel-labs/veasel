@@ -227,4 +227,46 @@ describe("transcriptSegments", () => {
     }))
     expect(text).toBe("◆ Veasel\n  line one\n  line two")
   })
+
+  test("renders live tool rows, subagent badges, and compaction/steering/teamwork notices", () => {
+    const segments = transcriptSegments({
+      messages: [{ role: "user", content: "Audit repo" }],
+      liveNotices: [
+        { kind: "compaction", text: "Context compacted (message_pressure) · 42 summarized, 16 kept" },
+        { kind: "steering", text: "Steering applied mid-turn: focus on tests" },
+        { kind: "teamwork", text: "Teamwork · Executing · running" },
+      ],
+      liveSubagents: [
+        { runId: "sub-1", status: "running", detail: "Inspecting provider_cli_session.v" },
+      ],
+      liveTools: [
+        {
+          callId: "c1",
+          toolName: "workspace_read_file",
+          title: "workspace_read_file: provider.v",
+          status: "running",
+        },
+        {
+          callId: "c2",
+          toolName: "Bash",
+          title: "Bash: v test",
+          status: "done",
+          ok: true,
+          preview: "1 passed",
+        },
+      ],
+    })
+    const plain = transcriptPlainText(segments)
+    expect(plain).toContain("Context compacted (message_pressure)")
+    expect(plain).toContain("Steering applied mid-turn: focus on tests")
+    expect(plain).toContain("Teamwork · Executing · running")
+    expect(plain).toContain("subagent sub-1 [running]")
+    expect(plain).toContain("workspace_read_file · workspace_read_file: provider.v")
+    expect(plain).toContain("Bash · Bash: v test")
+    expect(plain).toContain("1 passed")
+    expect(segments).toContainEqual({ text: "  ·  running", tone: "status" })
+    expect(segments).toContainEqual({ text: "  ·  ok", tone: "status" })
+    expect(segments).toContainEqual({ text: "  ·  subagent · running", tone: "status" })
+    expect(segments).toContainEqual({ text: toolLabel, tone: "toolLabel" })
+  })
 })

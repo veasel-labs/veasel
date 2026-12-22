@@ -97,6 +97,7 @@ provider_cli_registry_test.v
 provider_cli_resume_test.v
 provider_cli_session_test.v
 provider_cli_status_test.v
+provider_cli_timeout_test.v
 provider_gemini_cache_test.v
 provider_quota_test.v
 provider_retry_after_test.v
@@ -124,6 +125,7 @@ subagent_runtime_test.v
 symbol_locks_test.v
 task_ledger_test.v
 teamwork_scaling_test.v
+teamwork_slash_api_test.v
 teamwork_test.v
 tool_spill_test.v
 trace_redaction_test.v

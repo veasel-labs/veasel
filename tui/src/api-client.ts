@@ -764,7 +764,57 @@ export type ApiTeamworkSseEvent = {
     teamwork_phase?: string
     teamwork_member?: string
     teamwork_task_id?: string
+    teamwork_stage?: string
   }
+}
+
+export type ApiToolEvent = {
+  type: "tool.started" | "tool.finished"
+  session_id: string
+  operation_id?: string
+  call_id: string
+  tool_name: string
+  tool_kind?: string
+  title?: string
+  ok?: boolean
+  output_preview?: string
+  parent_item_id?: string
+}
+
+export type ApiSubagentUpdatedEvent = {
+  session_id: string
+  operation_id?: string
+  subagent_run_id: string
+  subagent_status: string
+  error?: string
+  subagent_untrusted?: boolean
+}
+
+export type ApiSessionCompactionEvent = {
+  session_id: string
+  operation_id?: string
+  bytes_before?: number
+  bytes_after?: number
+  token_bound_before?: number
+  token_bound_after?: number
+  summarized_messages?: number
+  kept_messages?: number
+  reason?: string
+  summary_preview?: string
+  summarizer_mode?: string
+  usage_reported?: boolean
+  input_tokens?: number
+  output_tokens?: number
+}
+
+export type ApiSessionSteeringEvent = {
+  type: "session.steering_queued" | "session.steering_applied"
+  session_id: string
+  operation_id?: string
+  steering_id?: string
+  status?: string
+  delta?: string
+  steering_channel?: string
 }
 
 export type EventHandlers = {
@@ -772,6 +822,12 @@ export type EventHandlers = {
   onTurnQueued?: (sessionId: string, operationId: string) => void
   onTurnStarted?: (sessionId: string, operationId: string) => void
   onTurnCompleted?: (sessionId: string, completion: SessionTurnCompletion) => void
+  onToolStarted?: (event: ApiToolEvent) => void
+  onToolFinished?: (event: ApiToolEvent) => void
+  onSubagentUpdated?: (event: ApiSubagentUpdatedEvent) => void
+  onSessionCompaction?: (event: ApiSessionCompactionEvent) => void
+  onSteeringQueued?: (event: ApiSessionSteeringEvent) => void
+  onSteeringApplied?: (event: ApiSessionSteeringEvent) => void
   onTeamworkEvent?: (event: ApiTeamworkSseEvent) => void
   onEvent?: (eventType: string) => void
   onReconnect?: () => void
@@ -1733,13 +1789,162 @@ export class VeaselApiClient {
                   session_id?: string
                   data?: ApiTeamworkSseEvent["data"]
                 }
-                handlers.onTeamworkEvent?.({
-                  type: eventType,
-                  session_id: event.session_id,
-                  data: event.data,
-                })
+                const activeSessionId = context.activeSessionId()
+                if (activeSessionId && event.session_id === activeSessionId) {
+                  handlers.onTeamworkEvent?.({
+                    type: eventType,
+                    session_id: event.session_id,
+                    data: event.data,
+                  })
+                }
               } catch {
                 // Malformed payloads are ignored; persisted teamwork state stays authoritative.
+              }
+            }
+            if (eventType === "tool.started" || eventType === "tool.finished") {
+              try {
+                const event = JSON.parse(parsed.data) as {
+                  session_id?: string
+                  data?: {
+                    operation_id?: string
+                    tool_call_id?: string
+                    tool_name?: string
+                    tool_kind?: string
+                    tool_title?: string
+                    tool_ok?: boolean
+                    tool_output_preview?: string
+                    parent_item_id?: string
+                    status?: string
+                  }
+                }
+                const activeSessionId = context.activeSessionId()
+                if (!activeSessionId || event.session_id !== activeSessionId) continue
+                const data = event.data ?? {}
+                const toolName = typeof data.tool_name === "string" ? data.tool_name.trim() : ""
+                const callId = typeof data.tool_call_id === "string" ? data.tool_call_id.trim() : ""
+                if (!toolName && !callId) continue
+                const resolvedOk = typeof data.tool_ok === "boolean"
+                  ? data.tool_ok
+                  : (data.status === "error" || data.status === "failed" ? false : undefined)
+                const payload: ApiToolEvent = {
+                  type: eventType,
+                  session_id: event.session_id,
+                  operation_id: data.operation_id,
+                  call_id: callId || `${toolName}-${data.operation_id ?? "live"}`,
+                  tool_name: toolName || "tool",
+                  tool_kind: data.tool_kind,
+                  title: data.tool_title,
+                  ok: resolvedOk,
+                  output_preview: data.tool_output_preview,
+                  parent_item_id: data.parent_item_id,
+                }
+                if (eventType === "tool.started") handlers.onToolStarted?.(payload)
+                else handlers.onToolFinished?.(payload)
+              } catch {
+                // Malformed payloads are ignored.
+              }
+            }
+            if (eventType === "subagent.updated") {
+              try {
+                const event = JSON.parse(parsed.data) as {
+                  session_id?: string
+                  data?: {
+                    operation_id?: string
+                    subagent_run_id?: string
+                    subagent_status?: string
+                    error?: string
+                    subagent_untrusted?: boolean
+                  }
+                }
+                const activeSessionId = context.activeSessionId()
+                if (!activeSessionId || event.session_id !== activeSessionId) continue
+                const data = event.data ?? {}
+                const runId = typeof data.subagent_run_id === "string" ? data.subagent_run_id.trim() : ""
+                const subagentStatus = typeof data.subagent_status === "string" ? data.subagent_status.trim() : ""
+                if (!runId && !subagentStatus) continue
+                handlers.onSubagentUpdated?.({
+                  session_id: event.session_id,
+                  operation_id: data.operation_id,
+                  subagent_run_id: runId || "subagent",
+                  subagent_status: subagentStatus || "updated",
+                  error: data.error,
+                  subagent_untrusted: data.subagent_untrusted,
+                })
+              } catch {
+                // Malformed payloads are ignored.
+              }
+            }
+            if (eventType === "session.compaction") {
+              try {
+                const event = JSON.parse(parsed.data) as {
+                  session_id?: string
+                  data?: {
+                    operation_id?: string
+                    compaction_bytes_before?: number
+                    compaction_bytes_after?: number
+                    compaction_token_bound_before?: number
+                    compaction_token_bound_after?: number
+                    compaction_summarized_messages?: number
+                    compaction_kept_messages?: number
+                    compaction_reason?: string
+                    compaction_summary_preview?: string
+                    compaction_summarizer_mode?: string
+                    compaction_usage_reported?: boolean
+                    compaction_input_tokens?: number
+                    compaction_output_tokens?: number
+                  }
+                }
+                const activeSessionId = context.activeSessionId()
+                if (!activeSessionId || event.session_id !== activeSessionId) continue
+                const data = event.data ?? {}
+                handlers.onSessionCompaction?.({
+                  session_id: event.session_id,
+                  operation_id: data.operation_id,
+                  bytes_before: data.compaction_bytes_before,
+                  bytes_after: data.compaction_bytes_after,
+                  token_bound_before: data.compaction_token_bound_before,
+                  token_bound_after: data.compaction_token_bound_after,
+                  summarized_messages: data.compaction_summarized_messages,
+                  kept_messages: data.compaction_kept_messages,
+                  reason: data.compaction_reason,
+                  summary_preview: data.compaction_summary_preview,
+                  summarizer_mode: data.compaction_summarizer_mode,
+                  usage_reported: data.compaction_usage_reported,
+                  input_tokens: data.compaction_input_tokens,
+                  output_tokens: data.compaction_output_tokens,
+                })
+              } catch {
+                // Malformed payloads are ignored.
+              }
+            }
+            if (eventType === "session.steering_queued" || eventType === "session.steering_applied") {
+              try {
+                const event = JSON.parse(parsed.data) as {
+                  session_id?: string
+                  data?: {
+                    operation_id?: string
+                    steering_id?: string
+                    status?: string
+                    delta?: string
+                    steering_channel?: string
+                  }
+                }
+                const activeSessionId = context.activeSessionId()
+                if (!activeSessionId || event.session_id !== activeSessionId) continue
+                const data = event.data ?? {}
+                const payload: ApiSessionSteeringEvent = {
+                  type: eventType,
+                  session_id: event.session_id,
+                  operation_id: data.operation_id,
+                  steering_id: data.steering_id,
+                  status: data.status,
+                  delta: data.delta,
+                  steering_channel: data.steering_channel,
+                }
+                if (eventType === "session.steering_queued") handlers.onSteeringQueued?.(payload)
+                else handlers.onSteeringApplied?.(payload)
+              } catch {
+                // Malformed payloads are ignored.
               }
             }
             if (

@@ -47,6 +47,9 @@ const provider_transient_retry_delays_ms = [500, 2000]
 const provider_retry_poll_step_ms = 50
 const provider_default_stream_read_timeout = 180 * time.second
 const provider_local_model_stream_read_timeout = 180 * time.second
+const provider_stream_read_timeout_env = 'VEASEL_PROVIDER_STREAM_READ_TIMEOUT_MS'
+const provider_min_stream_read_timeout_ms = i64(5_000)
+const provider_max_stream_read_timeout_ms = i64(3_600_000)
 // Leave this margin under the request deadline so a retried request still
 // gets bounded read time instead of failing instantly on a deadline race.
 const provider_retry_remaining_floor = 2 * time.second
@@ -84,12 +87,33 @@ const gemini_cached_content_ttl_default = '3600s'
 const max_gemini_cached_content_response_bytes = 256_000
 const gemini_cached_content_http_timeout = 30 * time.second
 
+fn configured_provider_stream_read_timeout(default_limit time.Duration) time.Duration {
+	raw := os.getenv_opt(provider_stream_read_timeout_env) or { return default_limit }
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 {
+		return default_limit
+	}
+	parsed := strconv.parse_int(trimmed, 10, 64) or { return default_limit }
+	if parsed <= 0 {
+		return default_limit
+	}
+	clamped := if parsed < provider_min_stream_read_timeout_ms {
+		provider_min_stream_read_timeout_ms
+	} else if parsed > provider_max_stream_read_timeout_ms {
+		provider_max_stream_read_timeout_ms
+	} else {
+		parsed
+	}
+	return clamped * time.millisecond
+}
+
 fn provider_stream_read_timeout(provider string, remaining time.Duration) time.Duration {
-	limit := if provider == 'ollama' || is_llama_v_provider(provider) {
+	base_limit := if provider == 'ollama' || is_llama_v_provider(provider) {
 		provider_local_model_stream_read_timeout
 	} else {
 		provider_default_stream_read_timeout
 	}
+	limit := configured_provider_stream_read_timeout(base_limit)
 	return if remaining < limit { remaining } else { limit }
 }
 
@@ -672,6 +696,20 @@ fn (mut decoder ProviderSSEDecoder) finish() ! {
 	decoder.feed([]u8{})!
 }
 
+pub struct CliToolEvent {
+pub:
+	kind           string // 'started' | 'finished'
+	call_id        string
+	tool_name      string
+	title          string
+	ok             bool
+	output_preview string
+}
+
+pub type CliToolEventFn = fn (event CliToolEvent)
+pub type CliSteerDrainFn = fn () string
+pub type CliActivityFn = fn ()
+
 struct ModelConfig {
 	provider string
 	base_url string
@@ -695,11 +733,15 @@ mut:
 	turn_facts &TurnFacts = unsafe { nil }
 	// Reports why an installed-CLI turn must stop (operation cancel or
 	// deadline). nil outside installed-CLI session turns.
-	cli_cancel     CliCancelFn = unsafe { nil }
-	worker_token   string
-	harness        string
-	custom_command string
-	cli_flags      []string
+	cli_cancel         CliCancelFn = unsafe { nil }
+	worker_token       string
+	harness            string
+	custom_command     string
+	cli_flags          []string
+	operation_id       string
+	cli_tool_event_fn  CliToolEventFn  = unsafe { nil }
+	cli_steer_drain_fn CliSteerDrainFn = unsafe { nil }
+	cli_activity_fn    CliActivityFn   = unsafe { nil }
 }
 
 fn fetch_provider_models(config ModelConfig) ![]ModelCatalogEntry {

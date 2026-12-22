@@ -17,7 +17,9 @@ import {
   cancelTeamworkRun,
   consumePendingOpenTeamwork,
   createTeamworkRun,
+  getTeamworkRun,
   isTeamworkActive,
+  listTeamworkRuns,
   mapPermissionModeToExecutionPolicy,
   OPEN_TEAMWORK_EVENT,
   useTeamworkSession,
@@ -1129,7 +1131,28 @@ export default function FocusView() {
         return;
       }
       if (command.kind === 'cancel') {
-        const snap = teamwork.snapshot;
+        let snap = teamwork.snapshot;
+        if (!snap || !isTeamworkActive(snap.run.status)) {
+          try {
+            const opts = teamwork.baseUrl ? { baseUrl: teamwork.baseUrl } : undefined;
+            const listed = await listTeamworkRuns(active.id, opts);
+            if (listed.active && isTeamworkActive(listed.active.run.status)) {
+              snap = listed.active;
+              queryClient.setQueryData(['teamwork', active.id], listed.active);
+            } else {
+              const activeRun = listed.runs.find((run) => isTeamworkActive(run.status));
+              if (activeRun) {
+                const fetched = await getTeamworkRun(active.id, activeRun.id, opts);
+                if (isTeamworkActive(fetched.run.status)) {
+                  snap = fetched;
+                  queryClient.setQueryData(['teamwork', active.id], fetched);
+                }
+              }
+            }
+          } catch {
+            // Fall through to the no-active-run notice below.
+          }
+        }
         if (!snap || !isTeamworkActive(snap.run.status)) {
           showError('No active teamwork run to cancel in this session.');
           return;
@@ -1356,6 +1379,7 @@ export default function FocusView() {
               openTeamworkLauncher(
                 {
                   initialPrompt: defaults.initialPrompt,
+                  skipInterview: defaults.skipInterview,
                   project: defaults.project ?? params.get('project') ?? undefined,
                   providerId: defaults.providerId,
                   model: defaults.model,

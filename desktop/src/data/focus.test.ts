@@ -230,6 +230,65 @@ describe('FocusStore', () => {
     expect(store.getTimeline('th_a').live).toEqual({});
   });
 
+  it('normalizes turn numbers via liveTurnNumber for live tool and notice events on turn > 1', async () => {
+    const { bridge: api, push } = bridge({
+      readThread: async () => ({
+        thread: thread('th_a', { status: 'running' }),
+        events: [
+          event(1, { type: 'user', text: 'turn 1' }),
+          event(2, { type: 'assistant', itemId: 'm1', text: 'reply 1' }),
+          event(3, { type: 'turn.finished', outcome: 'completed', detail: null, durationMs: null, usage: null }),
+          event(4, { type: 'user', text: 'turn 2' }),
+        ],
+      }),
+    });
+    const store = new FocusStore(api);
+    store.connect();
+    store.ensureTimeline('th_a');
+    await vi.waitFor(() => expect(store.getTimeline('th_a').loaded).toBe(true));
+
+    push({
+      kind: 'event',
+      threadId: 'th_a',
+      event: event(5, {
+        type: 'tool.started',
+        itemId: 'call-t2',
+        name: 'Bash',
+        kind: 'command',
+        title: 'Bash',
+        input: {},
+        parentItemId: null,
+      }),
+    });
+    push({
+      kind: 'event',
+      threadId: 'th_a',
+      event: event(6, {
+        type: 'tool.finished',
+        itemId: 'call-t2',
+        ok: true,
+        output: 'ok',
+        truncated: false,
+      }),
+    });
+    push({
+      kind: 'event',
+      threadId: 'th_a',
+      event: event(7, {
+        type: 'notice',
+        level: 'info',
+        text: 'Session compacted (10 summarized, 5 kept).',
+      }),
+    });
+
+    const events = store.getTimeline('th_a').events;
+    expect(events.slice(-3).map((e) => ({ type: e.type, turn: e.turn }))).toEqual([
+      { type: 'tool.started', turn: 2 },
+      { type: 'tool.finished', turn: 2 },
+      { type: 'notice', turn: 2 },
+    ]);
+  });
+
   it('is inert without a runtime', () => {
     const store = new FocusStore(undefined);
     store.connect();

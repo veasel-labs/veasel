@@ -50,9 +50,11 @@ import type {
   FocusThread,
   FocusThreadPatch,
   FocusThreadSnapshot,
+  FocusToolKind,
   FocusOperation,
   FocusUsage,
 } from '../types/focus';
+import { TEAMWORK_SSE_EVENT_TYPES } from './teamwork';
 
 export interface VeaselSession {
   id: string;
@@ -146,11 +148,142 @@ export interface VeaselServerEvent {
     input_tokens?: number;
     output_tokens?: number;
     cache_read_tokens?: number;
+    tool_call_id?: string;
+    tool_name?: string;
+    tool_kind?: string;
+    tool_title?: string;
+    tool_ok?: boolean;
+    tool_output_preview?: string;
+    parent_item_id?: string;
+    steering_channel?: string;
+    steering_id?: string;
+    subagent_run_id?: string;
+    subagent_status?: string;
+    compaction_bytes_before?: number;
+    compaction_bytes_after?: number;
+    compaction_summarized_messages?: number;
+    compaction_kept_messages?: number;
+    compaction_reason?: string;
+    compaction_summarizer_mode?: string;
+    teamwork_id?: string;
+    teamwork_status?: string;
+    teamwork_phase?: string;
+    teamwork_member?: string;
+    teamwork_task_id?: string;
+    teamwork_stage?: string;
+    refinery_status?: string;
+    refinery_branch?: string;
+    ok?: boolean;
   };
 }
 
 /** Subscribe to a server-sent event stream; returns an unsubscribe fn. */
 export type EventStreamFactory = (url: string, onEvent: (type: string, data: string) => void) => () => void;
+
+function toFocusToolKind(kind?: string, toolName?: string): FocusToolKind {
+  const cleanKind = (kind ?? '').trim().toLowerCase();
+  if (
+    cleanKind === 'command' ||
+    cleanKind === 'edit' ||
+    cleanKind === 'read' ||
+    cleanKind === 'search' ||
+    cleanKind === 'web' ||
+    cleanKind === 'agent' ||
+    cleanKind === 'other'
+  ) {
+    return cleanKind;
+  }
+  if (cleanKind === 'shell' || cleanKind === 'bash' || cleanKind === 'exec') return 'command';
+  if (cleanKind === 'write' || cleanKind === 'patch' || cleanKind === 'diff') return 'edit';
+  if (cleanKind === 'grep' || cleanKind === 'glob' || cleanKind === 'find') return 'search';
+  if (cleanKind === 'fetch' || cleanKind === 'browser') return 'web';
+  if (cleanKind === 'subagent' || cleanKind === 'task') return 'agent';
+
+  const name = (toolName ?? '').trim().toLowerCase();
+  if (
+    name === 'bash' ||
+    name.includes('shell') ||
+    name.includes('command') ||
+    name === 'exec' ||
+    name.endsWith('_exec')
+  ) {
+    return 'command';
+  }
+  if (name.includes('edit') || name.includes('write') || name.includes('patch') || name.includes('notebook')) {
+    return 'edit';
+  }
+  if (name === 'read' || name.includes('read_file') || name.includes('view')) return 'read';
+  if (name.includes('grep') || name.includes('glob') || name.includes('search') || name.includes('find')) {
+    return 'search';
+  }
+  if (name.includes('web') || name.includes('fetch') || name.includes('http')) return 'web';
+  if (name.includes('agent') || name.includes('subagent') || name === 'task') return 'agent';
+  return 'other';
+}
+
+function formatTeamworkNotice(event: VeaselServerEvent): { level: 'info' | 'warning' | 'error'; text: string } {
+  const d = event.data ?? {};
+  const status = d.teamwork_status || d.status || '';
+  const phase = d.teamwork_phase || '';
+  const member = d.teamwork_member || '';
+  const taskId = d.teamwork_task_id || '';
+  const stage = d.teamwork_stage || '';
+  const err = d.error || '';
+  const refineryStatus = d.refinery_status || status;
+  const branch = d.refinery_branch || '';
+
+  const level: 'info' | 'warning' | 'error' =
+    event.type === 'teamwork.failed' ||
+    status === 'failed' ||
+    refineryStatus === 'failed' ||
+    refineryStatus === 'conflict'
+      ? 'error'
+      : event.type === 'teamwork.cancelled' || status === 'cancelled' || Boolean(err)
+        ? 'warning'
+        : 'info';
+
+  switch (event.type) {
+    case 'teamwork.started':
+      return { level, text: `Teamwork started${phase ? ` (${phase})` : ''}.` };
+    case 'teamwork.interview_ready':
+      return { level, text: `Teamwork interview ready${err ? `: ${err}` : '.'}` };
+    case 'teamwork.phase_changed':
+      return { level, text: `Teamwork phase: ${phase || status || 'updated'}.` };
+    case 'teamwork.member_updated':
+      return { level, text: `Teamwork member ${member || 'worker'}: ${status || 'updated'}.` };
+    case 'teamwork.task_updated':
+      return {
+        level,
+        text: `Teamwork task ${taskId || 'item'}: ${status || 'updated'}${member ? ` (${member})` : ''}.`,
+      };
+    case 'teamwork.board_posted':
+      return { level, text: `Teamwork update posted${member ? ` by ${member}` : ''}.` };
+    case 'teamwork.verification_updated':
+      return {
+        level,
+        text: `Teamwork verification${stage ? ` (${stage})` : ''}: ${status || 'updated'}${err ? `: ${err}` : '.'}`,
+      };
+    case 'teamwork.refinery_updated':
+      return {
+        level,
+        text: `Teamwork refinery${branch ? ` (${branch})` : ''}: ${refineryStatus || 'updated'}${err ? `: ${err}` : '.'}`,
+      };
+    case 'teamwork.ci_remediation_updated':
+      return { level, text: `Teamwork CI remediation: ${status || 'updated'}${err ? `: ${err}` : '.'}` };
+    case 'teamwork.completed':
+      return { level, text: `Teamwork completed${phase ? ` (${phase})` : ''}.` };
+    case 'teamwork.ready_to_merge':
+      return { level, text: 'Teamwork ready to merge.' };
+    case 'teamwork.failed':
+      return { level, text: `Teamwork failed${err ? `: ${err}` : '.'}` };
+    case 'teamwork.cancelled':
+      return { level, text: `Teamwork cancelled${err ? `: ${err}` : '.'}` };
+    default: {
+      const action = event.type.slice('teamwork.'.length).replace(/_/g, ' ');
+      return { level, text: `Teamwork ${action}${status ? `: ${status}` : ''}.` };
+    }
+  }
+}
 
 /**
  * Maps one canonical Veasel SSE event to a Focus live update. Deltas are
@@ -174,6 +307,141 @@ export function veaselEventToLiveUpdate(event: VeaselServerEvent): FocusLiveUpda
   if (event.type === 'session.turn_started' || event.type === 'session.turn_queued') {
     // Without this the thread stays 'idle' for the whole turn and Focus never shows a Stop button.
     return { kind: 'status', threadId: event.session_id, status: 'running' };
+  }
+  if (event.type === 'tool.started') {
+    const name = event.data?.tool_name || 'tool';
+    const itemId = event.data?.tool_call_id || `${event.data?.operation_id ?? 'tool'}:${name}`;
+    return {
+      kind: 'event',
+      threadId: event.session_id,
+      event: {
+        seq: event.id,
+        at: event.created_at ?? '',
+        turn: 1,
+        type: 'tool.started',
+        itemId,
+        name,
+        kind: toFocusToolKind(event.data?.tool_kind, name),
+        title: event.data?.tool_title || name,
+        input: {},
+        parentItemId: event.data?.parent_item_id || null,
+      },
+    };
+  }
+  if (event.type === 'tool.finished') {
+    const name = event.data?.tool_name || 'tool';
+    const itemId = event.data?.tool_call_id || `${event.data?.operation_id ?? 'tool'}:${name}`;
+    const ok =
+      event.data?.tool_ok === true ||
+      event.data?.ok === true ||
+      event.data?.status === 'ok' ||
+      event.data?.status === 'completed';
+    return {
+      kind: 'event',
+      threadId: event.session_id,
+      event: {
+        seq: event.id,
+        at: event.created_at ?? '',
+        turn: 1,
+        type: 'tool.finished',
+        itemId,
+        ok,
+        output: event.data?.tool_output_preview ?? '',
+        truncated: false,
+      },
+    };
+  }
+  if (event.type === 'subagent.updated') {
+    const runId = event.data?.subagent_run_id || '';
+    const status = event.data?.subagent_status || event.data?.status || 'updated';
+    const detail = event.data?.error || '';
+    const level: 'info' | 'warning' | 'error' =
+      status === 'failed' || status === 'error'
+        ? 'error'
+        : status === 'cancelled' || status === 'uncertain'
+          ? 'warning'
+          : 'info';
+    return {
+      kind: 'event',
+      threadId: event.session_id,
+      event: {
+        seq: event.id,
+        at: event.created_at ?? '',
+        turn: 1,
+        type: 'notice',
+        level,
+        text: `Subagent ${runId ? `${runId} ` : ''}${status}${detail ? `: ${detail}` : ''}.`,
+      },
+    };
+  }
+  if (event.type === 'session.compaction') {
+    const summarized = event.data?.compaction_summarized_messages ?? 0;
+    const kept = event.data?.compaction_kept_messages ?? 0;
+    const reason = event.data?.compaction_reason || '';
+    const text =
+      summarized > 0 || kept > 0
+        ? `Session compacted (${summarized} summarized, ${kept} kept${reason ? `, ${reason}` : ''}).`
+        : `Session context compacted${reason ? ` (${reason})` : ''}.`;
+    return {
+      kind: 'event',
+      threadId: event.session_id,
+      event: {
+        seq: event.id,
+        at: event.created_at ?? '',
+        turn: 1,
+        type: 'notice',
+        level: 'info',
+        text,
+      },
+    };
+  }
+  if (event.type === 'session.steering_queued') {
+    const preview = event.data?.delta?.trim() ?? '';
+    return {
+      kind: 'event',
+      threadId: event.session_id,
+      event: {
+        seq: event.id,
+        at: event.created_at ?? '',
+        turn: 1,
+        type: 'notice',
+        level: 'info',
+        text: preview ? `Steering queued: ${preview}` : 'Steering directive queued.',
+      },
+    };
+  }
+  if (event.type === 'session.steering_applied') {
+    const preview = event.data?.delta?.trim() ?? '';
+    const status = event.data?.status ?? '';
+    const modeLabel =
+      status === 'injected_mid_turn' ? 'mid-turn' : status === 'delivered_next_turn' ? 'next-turn' : status;
+    return {
+      kind: 'event',
+      threadId: event.session_id,
+      event: {
+        seq: event.id,
+        at: event.created_at ?? '',
+        turn: 1,
+        type: 'notice',
+        level: 'info',
+        text: `Steering applied${modeLabel ? ` (${modeLabel})` : ''}${preview ? `: ${preview}` : '.'}`,
+      },
+    };
+  }
+  if (event.type.startsWith('teamwork.')) {
+    const notice = formatTeamworkNotice(event);
+    return {
+      kind: 'event',
+      threadId: event.session_id,
+      event: {
+        seq: event.id,
+        at: event.created_at ?? '',
+        turn: 1,
+        type: 'notice',
+        level: notice.level,
+        text: notice.text,
+      },
+    };
   }
   if (event.type === 'session.turn_completed') {
     const status = event.data?.status ?? '';
@@ -217,7 +485,19 @@ function defaultEventStream(url: string, onEvent: (type: string, data: string) =
   const EventSourceCtor = (globalThis as { EventSource?: typeof EventSource }).EventSource;
   if (!EventSourceCtor) return () => {};
   const source = new EventSourceCtor(url);
-  const types = ['assistant.delta', 'session.turn_started', 'session.turn_queued', 'session.turn_completed'];
+  const types = [
+    'assistant.delta',
+    'session.turn_started',
+    'session.turn_queued',
+    'session.turn_completed',
+    'tool.started',
+    'tool.finished',
+    'subagent.updated',
+    'session.compaction',
+    'session.steering_queued',
+    'session.steering_applied',
+    ...TEAMWORK_SSE_EVENT_TYPES,
+  ];
   const listeners = types.map((type) => {
     const listener = (message: MessageEvent) => onEvent(type, String(message.data ?? ''));
     source.addEventListener(type, listener);
@@ -570,6 +850,19 @@ export function messagesToEvents(messages: readonly VeaselMessage[]): FocusEvent
   return events;
 }
 
+const REPLAYED_HISTORY_EVENT_TYPES = new Set([
+  'tool.started',
+  'tool.finished',
+  'subagent.updated',
+  'session.compaction',
+  'session.steering_queued',
+  'session.steering_applied',
+]);
+
+function isReplayedHistoryEvent(type: string): boolean {
+  return REPLAYED_HISTORY_EVENT_TYPES.has(type) || type.startsWith('teamwork.');
+}
+
 /**
  * Rebuild the persisted Focus timeline from chat messages and durable server
  * event markers. Operation completion is journaled separately from chat text;
@@ -580,7 +873,21 @@ export function messagesAndHistoryEventsToEvents(
   journal: readonly VeaselServerEvent[],
 ): FocusEvent[] {
   const markers = journal.filter((event) => event.type === 'message.created');
-  if (markers.length === 0) return messagesToEvents(messages);
+  if (markers.length === 0) {
+    const baseEvents = messagesToEvents(messages);
+    const replayed: FocusEvent[] = [];
+    for (const event of journal) {
+      if (!isReplayedHistoryEvent(event.type)) continue;
+      const update = veaselEventToLiveUpdate(event);
+      if (update?.kind === 'event') {
+        replayed.push({ ...update.event, turn: 1 });
+      }
+    }
+    if (replayed.length === 0) return baseEvents;
+    const firstUserIndex = baseEvents.findIndex((event) => event.type === 'user');
+    if (firstUserIndex === -1) return [...baseEvents, ...replayed];
+    return [...baseEvents.slice(0, firstUserIndex + 1), ...replayed, ...baseEvents.slice(firstUserIndex + 1)];
+  }
 
   // Event retention may prune markers while chat history keeps messages. If
   // the retained journal has fewer markers than the messages page, their positions
@@ -602,11 +909,20 @@ export function messagesAndHistoryEventsToEvents(
   let hasUnfinishedMessage = false;
   let matched = false;
   const events: FocusEvent[] = [];
+  const pendingTurnEvents: VeaselServerEvent[] = [];
+
+  const pushReplayed = (rawEvent: VeaselServerEvent, targetTurn: number) => {
+    const update = veaselEventToLiveUpdate(rawEvent);
+    if (update?.kind === 'event') {
+      events.push({ ...update.event, turn: targetTurn });
+    }
+  };
 
   for (const event of journal) {
     if (event.type === 'message.created') {
       if (markersToSkip > 0) {
         markersToSkip -= 1;
+        pendingTurnEvents.length = 0;
         continue;
       }
       const message = messages[messageIndex++];
@@ -617,7 +933,13 @@ export function messagesAndHistoryEventsToEvents(
         turn += 1;
         hasUnfinishedMessage = true;
         events.push({ seq: event.id, at, turn, type: 'user', text: message.content });
+        for (const buffered of pendingTurnEvents.splice(0)) {
+          pushReplayed(buffered, turn);
+        }
       } else if (message.role === 'assistant') {
+        for (const buffered of pendingTurnEvents.splice(0)) {
+          pushReplayed(buffered, Math.max(turn, 1));
+        }
         events.push({
           seq: event.id,
           at,
@@ -630,16 +952,44 @@ export function messagesAndHistoryEventsToEvents(
       continue;
     }
 
-    if (event.type === 'session.turn_completed' && hasUnfinishedMessage) {
-      const update = veaselEventToLiveUpdate(event);
-      if (update?.kind === 'event' && update.event.type === 'turn.finished') {
-        events.push({ ...update.event, turn });
+    if (markersToSkip > 0) continue;
+
+    if (event.type === 'session.turn_completed') {
+      if (hasUnfinishedMessage) {
+        for (const buffered of pendingTurnEvents.splice(0)) {
+          pushReplayed(buffered, turn);
+        }
+        const update = veaselEventToLiveUpdate(event);
+        if (update?.kind === 'event' && update.event.type === 'turn.finished') {
+          events.push({ ...update.event, turn });
+        }
+        hasUnfinishedMessage = false;
+      } else {
+        pendingTurnEvents.length = 0;
       }
-      hasUnfinishedMessage = false;
+      continue;
+    }
+
+    if (isReplayedHistoryEvent(event.type)) {
+      if (hasUnfinishedMessage) {
+        pushReplayed(event, turn);
+      } else {
+        pendingTurnEvents.push(event);
+      }
     }
   }
 
-  return matched && messageIndex >= messages.length ? events : messagesToEvents(messages);
+  if (matched && messageIndex >= messages.length) {
+    if (pendingTurnEvents.length > 0) {
+      const nextTurn = hasUnfinishedMessage ? Math.max(turn, 1) : turn + 1;
+      for (const buffered of pendingTurnEvents.splice(0)) {
+        pushReplayed(buffered, nextTurn);
+      }
+    }
+    return events;
+  }
+
+  return messagesToEvents(messages);
 }
 
 /** A pending durable CLI approval becomes a Focus approval request. */
@@ -1186,6 +1536,7 @@ export function createVeaselFocusBridge(options: {
           interrupt: true,
           resume: id !== 'cursor-agent',
           modelSwitch: false,
+          sendWhileRunning: true,
         },
         launchBlocker: id === 'cursor-agent' ? 'Cursor Agent requires verified launch gate.' : null,
         category: 'cli',
@@ -1256,6 +1607,7 @@ export function createVeaselFocusBridge(options: {
               interrupt: true,
               resume: status.session_resume_verified,
               modelSwitch: false,
+              sendWhileRunning: true,
               permissionModes: Array.isArray(status.permission_modes)
                 ? PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode))
                 : [],
@@ -1304,6 +1656,7 @@ export function createVeaselFocusBridge(options: {
         );
         for (const { item, models } of fetchedCliModels) {
           if (models.length > 0) item.models = models;
+          item.capabilities.modelSwitch = item.models.length > 0;
         }
       }
 
@@ -1357,6 +1710,7 @@ export function createVeaselFocusBridge(options: {
               interrupt: true,
               resume: true,
               modelSwitch: true,
+              sendWhileRunning: true,
               permissionModes: ['ask', 'accept-edits', 'plan', 'bypass'],
             },
             launchBlocker: null,

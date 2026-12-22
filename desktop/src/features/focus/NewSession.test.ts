@@ -336,4 +336,97 @@ describe('NewSession specialist agent and preset selector', () => {
       screen.queryByRole('option', { name: 'nanlabs-architect (nanlabs-agents · group)' }),
     ).not.toBeInTheDocument();
   });
+
+  it('handles /teamwork status and cancel inline without creating a session, /teamwork <goal> via launcher, and /teamwork --skip-interview <goal> directly', async () => {
+    const teamworkPayloads: Array<{ url: string; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/v1/presets')) {
+        return new Response(JSON.stringify({ ok: true, presets: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/plugins/agents')) {
+        return new Response(JSON.stringify({ ok: true, directory: '/ws/personal', agents: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/sessions/th_spec_1/teamwork')) {
+        teamworkPayloads.push({
+          url,
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return new Response(
+          JSON.stringify({
+            run: { id: 'tw-1', session_id: 'th_spec_1', status: 'running', phase_label: 'Planning' },
+          }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const createThread = vi.fn(async () => ({ ok: true as const, value: createdThread }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    window.atk = { focus: { createThread, send } as unknown as FocusBridge } as unknown as AtkBridge;
+    const onStarted = vi.fn();
+    const onStartTeamwork = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      createElement(NewSession, {
+        projects: [{ id: 'personal', name: 'personal', target: '/ws/personal', status: 'ok' }],
+        projectsLoading: false,
+        providers: [provider],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted,
+        onStartTeamwork,
+      }),
+    );
+
+    const taskBox = screen.getByLabelText('Task');
+
+    // 1. /teamwork status shows inline error without creating a session.
+    await user.type(taskBox, '/teamwork status');
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No active session yet');
+    expect(createThread).not.toHaveBeenCalled();
+
+    // 2. /teamwork cancel shows inline error without creating a session.
+    await user.clear(taskBox);
+    await user.type(taskBox, '/teamwork cancel');
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No active session or teamwork run to cancel');
+    expect(createThread).not.toHaveBeenCalled();
+
+    // 3. /teamwork <prompt> opens the teamwork launcher without creating a session.
+    await user.clear(taskBox);
+    await user.type(taskBox, '/teamwork Build feature');
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+    expect(onStartTeamwork).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialPrompt: 'Build feature',
+        skipInterview: false,
+      }),
+    );
+    expect(createThread).not.toHaveBeenCalled();
+
+    // 4. /teamwork --skip-interview <prompt> creates session, starts teamwork run, and calls onStarted.
+    await user.clear(taskBox);
+    await user.type(taskBox, '/teamwork --skip-interview Audit codebase');
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith('th_spec_1'));
+    expect(createThread).toHaveBeenCalledWith(expect.objectContaining({ title: 'Audit codebase' }));
+    expect(send).not.toHaveBeenCalled();
+    expect(teamworkPayloads).toHaveLength(1);
+    expect(teamworkPayloads[0]?.body).toMatchObject({
+      prompt: 'Audit codebase',
+      skip_interview: true,
+      execution_policy: 'ask',
+    });
+  });
 });

@@ -978,3 +978,102 @@ fn test_adaptive_teamwork_topology_and_permission_ceiling() {
 	}
 	assert resolved_topo == 'single_direct'
 }
+
+fn test_teamwork_prompts_include_multirepo_project_context_and_omit_single_repo() {
+	multi_proj := UniversalProject{
+		id:           'platform-suite'
+		name:         'Platform Suite'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name:           'backend-api'
+				path:           '/tmp/platform/backend-api'
+				default_branch: 'main'
+			},
+			ProjectRepositorySpec{
+				name:           'web-app'
+				path:           '/tmp/platform/web-app'
+				default_branch: 'main'
+			},
+		]
+	}
+	single_proj := UniversalProject{
+		id:           'solo-repo'
+		name:         'Solo Repo'
+		kind:         'engineering'
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'solo-repo'
+				path: '/tmp/solo-repo'
+			},
+		]
+	}
+	multi_ctx := format_universal_project_context(multi_proj, '/tmp/platform/backend-api')
+	single_ctx := format_universal_project_context(single_proj, '/tmp/solo-repo')
+	assert multi_ctx.contains('<veasel_project_context>')
+	assert single_ctx == ''
+
+	// 1. Interview prompt
+	interview_multi := build_teamwork_interview_messages(1, 'Sync API schema with frontend',
+		multi_ctx)
+	assert interview_multi[0].content.contains('<veasel_project_context>')
+	assert interview_multi[0].content.contains('/tmp/platform/web-app')
+	interview_single := build_teamwork_interview_messages(1, 'Fix typo', single_ctx)
+	assert !interview_single[0].content.contains('<veasel_project_context>')
+
+	// 2. Direct topology router prompt
+	direct_multi := build_teamwork_direct_messages('/tmp/platform/backend-api',
+		'Check API and UI versions', multi_ctx)
+	assert direct_multi[0].content.contains('<veasel_project_context>')
+	assert direct_multi[0].content.contains('web-app')
+	direct_single := build_teamwork_direct_messages('/tmp/solo-repo', 'Summarize README',
+		single_ctx)
+	assert !direct_single[0].content.contains('<veasel_project_context>')
+
+	// 3. Planner prompt
+	planner_multi := build_teamwork_planner_messages('/tmp/platform/backend-api',
+		'Add health endpoint and UI badge', multi_ctx)
+	assert planner_multi[0].content.contains('<veasel_project_context>')
+	assert planner_multi[0].content.contains('/tmp/platform/web-app')
+	planner_single := build_teamwork_planner_messages('/tmp/solo-repo', 'Refactor parser',
+		single_ctx)
+	assert !planner_single[0].content.contains('<veasel_project_context>')
+
+	// 4. Worker brief
+	task := TeamworkTask{
+		id:          't1'
+		seq:         1
+		title:       'Inspect sibling repos'
+		description: 'Compare shared types across repos'
+		owned_paths: ['src/']
+	}
+	brief_multi := build_teamwork_worker_brief_with_project_context('Align shared types',
+		task, [task], map[string]string{}, multi_ctx)
+	assert brief_multi.contains('<veasel_project_context>')
+	assert brief_multi.contains('/tmp/platform/web-app')
+	brief_single := build_teamwork_worker_brief_with_project_context('Align shared types',
+		task, [task], map[string]string{}, single_ctx)
+	assert !brief_single.contains('<veasel_project_context>')
+}
+
+fn test_classify_teamwork_interview_provider_error() {
+	quota_msg := classify_teamwork_interview_provider_error("You've hit your usage limit for today. Upgrade to continue.")
+	assert quota_msg.contains('quota or rate limit')
+	assert quota_msg.contains('Skip & Launch')
+	assert !quota_msg.contains('invalid JSON')
+
+	rate_msg := classify_teamwork_interview_provider_error('HTTP 429 Too Many Requests: rate limit exceeded')
+	assert rate_msg.contains('quota or rate limit')
+	assert rate_msg.contains('429')
+
+	billing_msg := classify_teamwork_interview_provider_error('Error: insufficient_quota, please check your credit balance')
+	assert billing_msg.contains('quota or rate limit')
+
+	auth_msg := classify_teamwork_interview_provider_error('Error: Not authenticated. Please sign in again.')
+	assert auth_msg.contains('authentication failed')
+	assert auth_msg.contains('Skip & Launch')
+
+	// Normal non-JSON prose must not be misclassified as a provider quota/auth error.
+	assert classify_teamwork_interview_provider_error('Here are three clarifying questions about your project.') == ''
+	assert classify_teamwork_interview_provider_error('') == ''
+}

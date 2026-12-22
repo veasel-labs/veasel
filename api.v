@@ -4044,14 +4044,9 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 				symbolic_skills.join(', ')
 		}
 	}
-	if !is_assistant {
-		project_context := app.resolve_session_project_context(session.directory)
-		if project_context.len > 0 {
-			messages[0] = ChatMessage{
-				role:    'system'
-				content: messages[0].content + '\n\n' + project_context
-			}
-		}
+	if !is_assistant && !input.content.contains('<veasel_project_context>') {
+		project_context := app.resolve_session_project_context_for_session(session)
+		inject_universal_project_context_into_messages(mut messages, project_context)
 	}
 	// Sticky hint-free map on system keeps the prompt-cacheable prefix stable
 	// across turns; mention focus (if any) lands on the user message below.

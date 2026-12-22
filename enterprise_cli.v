@@ -806,6 +806,8 @@ fn execute_confined_node_lease(server_url string, node_token string, node_id str
 				content: prompt
 			},
 		]
+		inject_universal_project_context_into_messages(mut messages,
+			runner_app.resolve_session_project_context(lease_dir))
 		op_id := uuid.new_v4().str()
 		mut bg := vcontext.background()
 		mut turn_ctx, cancel := vcontext.with_timeout(mut bg, 5 * time.minute)

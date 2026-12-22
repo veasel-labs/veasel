@@ -1147,8 +1147,91 @@ fn resolve_session_project_context_in_store(store &Store, directory string) stri
 	return format_universal_project_context(proj, directory)
 }
 
+fn resolve_project_context_by_id_in_store(store &Store, project_id string, active_dir string) string {
+	clean_pid := project_id.trim_space()
+	if clean_pid.len == 0 || store == unsafe { nil } {
+		return ''
+	}
+	mut mutable_store := unsafe { store }
+	proj := mutable_store.get_universal_project(clean_pid) or { return '' }
+	return format_universal_project_context(proj, active_dir)
+}
+
+fn resolve_session_project_context_for_session_in_store(store &Store, session Session) string {
+	ctx := resolve_session_project_context_in_store(store, session.directory)
+	if ctx.len > 0 {
+		return ctx
+	}
+	clean_session_id := session.id.trim_space()
+	if clean_session_id.len == 0 || store == unsafe { nil } {
+		return ''
+	}
+	mut mutable_store := unsafe { store }
+	mutable_store.mu.lock()
+	rows := mutable_store.db.exec_param("SELECT project_id FROM person_sessions WHERE session_id = ? AND project_id != '' ORDER BY started_at DESC LIMIT 1",
+		clean_session_id) or {
+		mutable_store.mu.unlock()
+		return ''
+	}
+	mutable_store.mu.unlock()
+	if rows.len == 0 {
+		return ''
+	}
+	return resolve_project_context_by_id_in_store(store, rows[0].val(0), session.directory)
+}
+
 fn (app &App) resolve_session_project_context(directory string) string {
 	return resolve_session_project_context_in_store(app.store, directory)
+}
+
+fn (app &App) resolve_project_context_by_id(project_id string, active_dir string) string {
+	return resolve_project_context_by_id_in_store(app.store, project_id, active_dir)
+}
+
+fn (app &App) resolve_session_project_context_for_session(session Session) string {
+	return resolve_session_project_context_for_session_in_store(app.store, session)
+}
+
+// append_universal_project_context appends a formatted <veasel_project_context>
+// block to a prompt string unless it is empty or already present.
+fn append_universal_project_context(prompt string, project_context string) string {
+	clean_ctx := project_context.trim_space()
+	if clean_ctx.len == 0 {
+		return prompt
+	}
+	if prompt.contains('<veasel_project_context>') {
+		return prompt
+	}
+	if prompt.trim_space().len == 0 {
+		return clean_ctx
+	}
+	return prompt + '\n\n' + clean_ctx
+}
+
+// inject_universal_project_context_into_messages attaches a formatted
+// <veasel_project_context> block to the system message unless any message
+// already carries project context.
+fn inject_universal_project_context_into_messages(mut messages []ChatMessage, project_context string) {
+	clean_ctx := project_context.trim_space()
+	if clean_ctx.len == 0 {
+		return
+	}
+	for msg in messages {
+		if msg.content.contains('<veasel_project_context>') {
+			return
+		}
+	}
+	if messages.len > 0 && messages[0].role == 'system' {
+		messages[0] = ChatMessage{
+			role:    'system'
+			content: append_universal_project_context(messages[0].content, clean_ctx)
+		}
+		return
+	}
+	messages.prepend(ChatMessage{
+		role:    'system'
+		content: clean_ctx
+	})
 }
 
 fn resolve_session_git_directory_in_store(store &Store, session Session, raw_requested string) !string {

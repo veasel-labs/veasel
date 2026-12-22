@@ -527,16 +527,11 @@ fn (app &App) spawn_teamwork_interview(session Session, run TeamworkRun, round i
 	}(app, workers, mut turn_ctx, cancel, cancel_token, session, run, round)
 }
 
-fn (app &App) generate_teamwork_interview(mut turn_ctx vcontext.Context, session Session,
-	run TeamworkRun, round int) {
-	mut store := app.store
-	config := app.resolve_teamwork_model_config(session, run.target_provider, run.target_model) or {
-		_ = store.record_teamwork_interview_error(run.id, session.id, err.msg()) or { false }
-		return
-	}
-	system_prompt := 'You are the Teamwork Scoping Coordinator. Ask 2 to 4 concise, high-signal clarifying questions to turn the user goal into an unambiguous multi-agent execution brief. Respond ONLY with strict JSON matching: {"ready_to_launch": false, "questions": [{"id": "q1", "header": "Short Label", "question": "Specific question?", "options": [{"label": "Option A", "description": "Why"}], "allow_other": true}]}. Keep headers <= 30 chars. Set ready_to_launch=true and questions=[] only if the brief already specifies exact scope, deliverables, and verification.'
-	user_prompt := 'Round ${round} of ${max_teamwork_interview_rounds}.\n\nCurrent Brief:\n${run.refined_brief}'
-	messages := [
+fn build_teamwork_interview_messages(round int, refined_brief string, project_context string) []ChatMessage {
+	base_system_prompt := 'You are the Teamwork Scoping Coordinator. Ask 2 to 4 concise, high-signal clarifying questions to turn the user goal into an unambiguous multi-agent execution brief. Respond ONLY with strict JSON matching: {"ready_to_launch": false, "questions": [{"id": "q1", "header": "Short Label", "question": "Specific question?", "options": [{"label": "Option A", "description": "Why"}], "allow_other": true}]}. Keep headers <= 30 chars. Set ready_to_launch=true and questions=[] only if the brief already specifies exact scope, deliverables, and verification.'
+	system_prompt := append_universal_project_context(base_system_prompt, project_context)
+	user_prompt := 'Round ${round} of ${max_teamwork_interview_rounds}.\n\nCurrent Brief:\n${refined_brief}'
+	return [
 		ChatMessage{
 			role:    'system'
 			content: system_prompt
@@ -546,19 +541,101 @@ fn (app &App) generate_teamwork_interview(mut turn_ctx vcontext.Context, session
 			content: user_prompt
 		},
 	]
+}
+
+fn sanitize_teamwork_provider_error_snippet(raw string) string {
+	collapsed := raw.replace('\r', ' ').replace('\n', ' ').trim_space()
+	if collapsed.len == 0 {
+		return ''
+	}
+	redacted := redact_trace_text(collapsed, []string{})
+	return truncate_utf8_bytes(redacted, 200)
+}
+
+// classify_teamwork_interview_provider_error detects provider quota, rate-limit,
+// billing, and authentication failures returned as plain text by a provider or
+// installed CLI so the UI surfaces an actionable message instead of "invalid JSON".
+fn classify_teamwork_interview_provider_error(raw_content string) string {
+	snippet := sanitize_teamwork_provider_error_snippet(raw_content)
+	if snippet.len == 0 {
+		return ''
+	}
+	low := snippet.to_lower()
+	quota_markers := [
+		'usage limit',
+		'rate limit',
+		'rate_limit',
+		'too many requests',
+		'insufficient_quota',
+		'quota',
+		'out of tokens',
+		'credit balance',
+		'spending limit',
+		'billing limit',
+		'billing hard limit',
+		'check your billing',
+		'http 429',
+		'status 429',
+		'error 429',
+		'429 ',
+		' 429',
+	]
+	for marker in quota_markers {
+		if low.contains(marker) {
+			return 'Provider hit a quota or rate limit during scoping interview: "${snippet}". Switch provider/model or click Skip & Launch.'
+		}
+	}
+	auth_markers := [
+		'not authenticated',
+		'unauthenticated',
+		'unauthorized',
+		'authentication failed',
+		'invalid api key',
+		'invalid_api_key',
+		'expired token',
+		'login required',
+		'please sign in',
+		'please log in',
+	]
+	for marker in auth_markers {
+		if low.contains(marker) {
+			return 'Provider authentication failed during scoping interview: "${snippet}". Re-authenticate or switch provider/model, or click Skip & Launch.'
+		}
+	}
+	return ''
+}
+
+fn (app &App) generate_teamwork_interview(mut turn_ctx vcontext.Context, session Session,
+	run TeamworkRun, round int) {
+	mut store := app.store
+	config := app.resolve_teamwork_model_config(session, run.target_provider, run.target_model) or {
+		_ = store.record_teamwork_interview_error(run.id, session.id, err.msg()) or { false }
+		return
+	}
+	project_context := app.resolve_session_project_context_for_session(session)
+	messages := build_teamwork_interview_messages(round, run.refined_brief, project_context)
 	deadline := time.now().add(90 * time.second)
 	output := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
 		messages, deadline) or {
 		if turn_context_error(mut turn_ctx) != none {
 			return
 		}
-		_ = store.record_teamwork_interview_error(run.id, session.id, err.msg()) or { false }
+		classified := classify_teamwork_interview_provider_error(err.msg())
+		err_text := if classified.len > 0 { classified } else { err.msg() }
+		_ = store.record_teamwork_interview_error(run.id, session.id, err_text) or { false }
 		return
 	}
 	if turn_context_error(mut turn_ctx) != none {
 		return
 	}
 	mut parsed := json2.decode[TeamworkInterviewPromptResponse](extract_teamwork_json_object(output.content)) or {
+		initial_provider_err := classify_teamwork_interview_provider_error(output.content)
+		if initial_provider_err.len > 0 {
+			_ = store.record_teamwork_interview_error(run.id, session.id, initial_provider_err) or {
+				false
+			}
+			return
+		}
 		// One strict JSON-repair attempt.
 		repair_messages := [
 			ChatMessage{
@@ -575,17 +652,23 @@ fn (app &App) generate_teamwork_interview(mut turn_ctx vcontext.Context, session
 			if turn_context_error(mut turn_ctx) != none {
 				return
 			}
-			_ = store.record_teamwork_interview_error(run.id, session.id,
-				'Scoping question generation returned invalid JSON; retry or skip interview to launch.') or {
-				false
+			repair_provider_err := classify_teamwork_interview_provider_error(err.msg())
+			err_text := if repair_provider_err.len > 0 {
+				repair_provider_err
+			} else {
+				'Scoping question generation returned invalid JSON; retry or skip interview to launch.'
 			}
+			_ = store.record_teamwork_interview_error(run.id, session.id, err_text) or { false }
 			return
 		}
 		json2.decode[TeamworkInterviewPromptResponse](extract_teamwork_json_object(repaired.content)) or {
-			_ = store.record_teamwork_interview_error(run.id, session.id,
-				'Scoping question generation returned invalid JSON; retry or skip interview to launch.') or {
-				false
+			repaired_provider_err := classify_teamwork_interview_provider_error(repaired.content)
+			err_text := if repaired_provider_err.len > 0 {
+				repaired_provider_err
+			} else {
+				'Scoping question generation returned invalid JSON; retry or skip interview to launch.'
 			}
+			_ = store.record_teamwork_interview_error(run.id, session.id, err_text) or { false }
 			return
 		}
 	}
@@ -709,23 +792,17 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 		store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '', err.msg()) or {}
 		return
 	}
+	project_context := app.resolve_session_project_context_for_session(session)
 	if topology in ['single_direct', 'single_with_skills'] {
 		// Execute simple deterministic / single-step task directly with 1 turn:
 		// zero worktrees, zero subagents, zero mandatory reviewer child task.
 		store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
 			'', 'working', 'Executing direct single-agent topology', []string{}, config.provider,
 			config.model) or { TeamworkMember{} }
+		direct_messages := build_teamwork_direct_messages(session.directory, initial_run.goal,
+			project_context)
 		result := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
-			[
-				ChatMessage{
-					role:    'system'
-					content: 'Execute this focused single-step request concisely and summarize the exact result.'
-				},
-				ChatMessage{
-					role:    'user'
-					content: 'Workspace: ${session.directory}\nRequest: ${initial_run.goal}'
-				},
-			], time.now().add(120 * time.second)) or {
+			direct_messages, time.now().add(120 * time.second)) or {
 			store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
 				err.msg()) or {}
 			return
@@ -1078,8 +1155,8 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 					runner_target: eff_runner_target
 				}
 				if matched_node := select_teamwork_runner_node(nodes, target_task) {
-					brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
-						task_summaries)
+					brief := build_teamwork_worker_brief_with_project_context(initial_run.refined_brief,
+						t, current_tasks, task_summaries, project_context)
 					lease := enqueue_teamwork_task_runner_lease(mut store, initial_run, target_task,
 						matched_node, matched_node.org_id, brief) or {
 						failed_count++
@@ -1153,8 +1230,8 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 					continue
 				}
 			}
-			brief := build_teamwork_worker_brief(initial_run.refined_brief, t, current_tasks,
-				task_summaries)
+			brief := build_teamwork_worker_brief_with_project_context(initial_run.refined_brief,
+				t, current_tasks, task_summaries, project_context)
 			req_id := if t.retry_count > 0 {
 				'tw-${initial_run.id}-${t.seq}-r${t.retry_count}'
 			} else {
@@ -1574,11 +1651,26 @@ fn (app &App) fail_remaining_queued_teamwork_tasks(mut tasks []TeamworkTask, tea
 	}
 }
 
-fn (app &App) plan_teamwork_tasks(mut turn_ctx vcontext.Context, session Session, run TeamworkRun,
-	config ModelConfig) !(string, []TeamworkTask, []TeamworkMember) {
-	system_prompt := 'You are the Teamwork Lead Coordinator. Decompose the brief into 1 to 6 focused milestone tasks with disjoint owned_paths for implementers. Allowed roles: "explorer" (read-only discovery), "implementer" (isolated worktree changes), "reviewer" (read-only verification). Respond ONLY with strict JSON: {"headline": "...", "tasks": [{"key": "t1", "title": "...", "description": "...", "role": "explorer|implementer|reviewer", "owned_paths": ["path/or/dir"], "depends_on": ["t0"]}]}.'
-	user_prompt := 'Workspace: ${session.directory}\n\nRefined Brief:\n${run.refined_brief}'
-	messages := [
+fn build_teamwork_direct_messages(workspace string, goal string, project_context string) []ChatMessage {
+	base_system_prompt := 'Execute this focused single-step request concisely and summarize the exact result.'
+	system_prompt := append_universal_project_context(base_system_prompt, project_context)
+	return [
+		ChatMessage{
+			role:    'system'
+			content: system_prompt
+		},
+		ChatMessage{
+			role:    'user'
+			content: 'Workspace: ${workspace}\nRequest: ${goal}'
+		},
+	]
+}
+
+fn build_teamwork_planner_messages(workspace string, refined_brief string, project_context string) []ChatMessage {
+	base_system_prompt := 'You are the Teamwork Lead Coordinator. Decompose the brief into 1 to 6 focused milestone tasks with disjoint owned_paths for implementers. Allowed roles: "explorer" (read-only discovery), "implementer" (isolated worktree changes), "reviewer" (read-only verification). Respond ONLY with strict JSON: {"headline": "...", "tasks": [{"key": "t1", "title": "...", "description": "...", "role": "explorer|implementer|reviewer", "owned_paths": ["path/or/dir"], "depends_on": ["t0"]}]}.'
+	system_prompt := append_universal_project_context(base_system_prompt, project_context)
+	user_prompt := 'Workspace: ${workspace}\n\nRefined Brief:\n${refined_brief}'
+	return [
 		ChatMessage{
 			role:    'system'
 			content: system_prompt
@@ -1588,6 +1680,13 @@ fn (app &App) plan_teamwork_tasks(mut turn_ctx vcontext.Context, session Session
 			content: user_prompt
 		},
 	]
+}
+
+fn (app &App) plan_teamwork_tasks(mut turn_ctx vcontext.Context, session Session, run TeamworkRun,
+	config ModelConfig) !(string, []TeamworkTask, []TeamworkMember) {
+	project_context := app.resolve_session_project_context_for_session(session)
+	messages := build_teamwork_planner_messages(session.directory, run.refined_brief,
+		project_context)
 	output := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
 		messages, time.now().add(90 * time.second))!
 	if context_err := turn_context_error(mut turn_ctx) {
@@ -1978,10 +2077,20 @@ fn teamwork_paths_overlap(raw_a string, raw_b string) bool {
 
 fn build_teamwork_worker_brief(refined_brief string, task TeamworkTask, all_tasks []TeamworkTask,
 	summaries map[string]string) string {
+	return build_teamwork_worker_brief_with_project_context(refined_brief, task, all_tasks,
+		summaries, '')
+}
+
+fn build_teamwork_worker_brief_with_project_context(refined_brief string, task TeamworkTask,
+	all_tasks []TeamworkTask, summaries map[string]string, project_context string) string {
 	mut parts := [
 		'Teamwork Goal & Brief:\n${truncate_utf8_bytes(refined_brief, 2500)}',
 		'Assigned Milestone (#${task.seq} - ${task.title}):\n${task.description}',
 	]
+	clean_ctx := project_context.trim_space()
+	if clean_ctx.len > 0 && !refined_brief.contains('<veasel_project_context>') {
+		parts << clean_ctx
+	}
 	if task.owned_paths.len > 0 {
 		parts << 'Owned Paths (stay strictly within these paths): ${task.owned_paths.join(', ')}'
 	}

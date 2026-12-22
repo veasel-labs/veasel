@@ -951,3 +951,66 @@ fn test_delegation_preflight_allows_verifiable_targets() {
 		model:    'smoke-model'
 	}) or { panic(err) }
 }
+
+fn test_subagent_child_messages_and_parent_project_context_resolution() {
+	root := os.join_path(os.temp_dir(), 'veasel-subagent-proj-ctx-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	repo_a := os.join_path(root, 'repo-a')
+	repo_b := os.join_path(root, 'repo-b')
+	child_worktree := os.join_path(root, 'isolated-worktree')
+	os.mkdir_all(repo_a) or { panic(err) }
+	os.mkdir_all(repo_b) or { panic(err) }
+	os.mkdir_all(child_worktree) or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'data')) or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'plugins')) or { panic(err) }
+
+	mut store := open_store(os.join_path(root, 'data', 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.join_path(root, 'plugins'))
+	defer { app.close() }
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'multi-sub'
+		name:         'Multi Subagent Suite'
+		kind:         'engineering'
+		workspace:    root
+		target:       repo_a
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo-a'
+				path: repo_a
+			},
+			ProjectRepositorySpec{
+				name: 'repo-b'
+				path: repo_b
+			},
+		]
+	}) or { panic(err) }
+
+	parent := store.create_session(SessionInput{
+		title:     'Parent multi-repo session'
+		directory: repo_a
+	}) or { panic(err) }
+	child := store.create_session(SessionInput{
+		title:     'Child worktree session'
+		directory: child_worktree
+	}) or { panic(err) }
+
+	// Child worktree is outside repo_a/repo_b, so parent fallback resolves the project context.
+	ctx := app.resolve_subagent_project_context(child, parent.id)
+	assert ctx.contains('<veasel_project_context>')
+	assert ctx.contains('Multi Subagent Suite')
+	assert ctx.contains('repo-b')
+
+	profile := builtin_subagent_profile('explorer') or { panic(err) }
+	msgs := build_subagent_child_messages(profile, false, 'Inspect API contracts', ctx)
+	assert msgs[0].content.contains('<veasel_project_context>')
+	assert msgs[0].content.contains('repo-b')
+
+	// When task already carries <veasel_project_context> (e.g. Teamwork worker brief), avoid duplicating it.
+	task_with_ctx := 'Inspect API contracts\n\n${ctx}'
+	msgs_dedup := build_subagent_child_messages(profile, false, task_with_ctx, ctx)
+	assert !msgs_dedup[0].content.contains('<veasel_project_context>')
+	assert msgs_dedup[1].content.contains('<veasel_project_context>')
+}

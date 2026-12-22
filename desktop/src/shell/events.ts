@@ -19,7 +19,48 @@ export interface OpenCodeFileDetail {
   col?: number;
 }
 
+export type FocusParityActionName =
+  | 'export'
+  | 'compact'
+  | 'status'
+  | 'usage'
+  | 'map'
+  | 'runs'
+  | 'checkpoints'
+  | 'review'
+  | 'skills'
+  | 'mcp'
+  | 'help'
+  | 'rename'
+  | 'delegate';
+
+export interface FocusParityActionDetail {
+  action: FocusParityActionName;
+  arg?: string;
+}
+
+export const FOCUS_PARITY_ACTION_EVENT = 'veasel:focus-parity-action';
+export const OPEN_THEME_STUDIO_EVENT = 'veasel:open-theme-studio';
+
+export function openThemeStudio(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(OPEN_THEME_STUDIO_EVENT));
+  }
+}
+
 let pendingOpenCodeQuickOpen = false;
+let pendingFocusParityAction: FocusParityActionDetail | null = null;
+
+export function requestFocusParityAction(detail: FocusParityActionDetail): void {
+  pendingFocusParityAction = detail;
+  window.dispatchEvent(new CustomEvent<FocusParityActionDetail>(FOCUS_PARITY_ACTION_EVENT, { detail }));
+}
+
+export function consumePendingFocusParityAction(): FocusParityActionDetail | null {
+  const pending = pendingFocusParityAction;
+  pendingFocusParityAction = null;
+  return pending;
+}
 
 export function toggleFocusRail(): void {
   window.dispatchEvent(new Event(TOGGLE_FOCUS_RAIL_EVENT));

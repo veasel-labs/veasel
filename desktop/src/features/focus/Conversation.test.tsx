@@ -1055,4 +1055,106 @@ describe('Conversation', () => {
     });
     await waitFor(() => expect(screen.queryByLabelText('Queued follow-ups')).toBeNull());
   });
+
+  it('routes Focus slash commands, blocks unknown /foo from silent LLM send, and supports Ctrl+E and ? shortcuts', async () => {
+    const compactThread = vi.fn(async () => ({
+      ok: true as const,
+      value: { compacted: true, bytes_before: 2000, bytes_after: 500, summarized_messages: 4, kept_messages: 2 },
+    }));
+    const renameThread = vi.fn(async (_id: string, title: string) => ({
+      ok: true as const,
+      value: thread({ title }),
+    }));
+    const createCheckpoint = vi.fn(async () => ({
+      ok: true as const,
+      value: { id: 'cp_abc123456789', label: 'before-edit', created_at: '2026-12-22T00:00:00Z', workspace: '/ws/demo' },
+    }));
+    const getUsage = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        global: {
+          sessions: 1,
+          completed_turns: 1,
+          reported_turns: 1,
+          input_tokens: 300,
+          output_tokens: 100,
+          usage_reported: true,
+          cache_read_tokens: 0,
+          cache_creation_tokens: 0,
+          cache_reported: false,
+          reasoning_tokens: 0,
+          reasoning_reported: false,
+          allowance_usd: 0,
+          allowance_reported: false,
+          cost: 'unavailable',
+          models: [],
+        },
+        session: {
+          session_id: 'th_test000001',
+          completed_turns: 1,
+          reported_turns: 1,
+          input_tokens: 300,
+          output_tokens: 100,
+          usage_reported: true,
+          cache_read_tokens: 0,
+          cache_creation_tokens: 0,
+          cache_reported: false,
+          reasoning_tokens: 0,
+          reasoning_reported: false,
+          allowance_usd: 0,
+          allowance_reported: false,
+          cost: 'unavailable',
+        },
+      },
+    }));
+
+    const { api, user } = setup(
+      thread(),
+      journal([
+        { type: 'user', text: 'hello' },
+        { type: 'assistant', itemId: 'a1', text: 'hi' },
+      ]),
+    );
+    Object.assign(api, { compactThread, renameThread, createCheckpoint, getUsage });
+
+    const box = await screen.findByLabelText('Message');
+
+    // Unknown slash command must NOT silently call send()
+    await user.type(box, '/foo arg1{Enter}');
+    expect(api.send).not.toHaveBeenCalled();
+    const unknownBar = await screen.findByRole('alert', { name: 'Unknown slash command' });
+    expect(unknownBar).toHaveTextContent('/foo');
+
+    // Explicit "Send as message" forwards it when user confirms
+    await user.click(screen.getByRole('button', { name: 'Send as message' }));
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith('th_test000001', '/foo arg1'));
+
+    // /compact calls compactThread
+    await user.type(box, '/compact manual{Enter}');
+    await waitFor(() => expect(compactThread).toHaveBeenCalledWith('th_test000001', 'manual'));
+    expect(await screen.findByText(/Compacted 4 messages/)).toBeInTheDocument();
+
+    // /rename calls renameThread
+    await user.type(box, '/rename Parity Session{Enter}');
+    await waitFor(() => expect(renameThread).toHaveBeenCalledWith('th_test000001', 'Parity Session'));
+
+    // /checkpoint create calls createCheckpoint
+    await user.type(box, '/checkpoint create before-edit{Enter}');
+    await waitFor(() => expect(createCheckpoint).toHaveBeenCalledWith('th_test000001', 'before-edit'));
+
+    // /usage opens Usage modal (Escape dismisses slash autocomplete, Enter submits)
+    await user.type(box, '/usage{Escape}{Enter}');
+    expect(await screen.findByRole('dialog', { name: 'Usage, Cost & Limits' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+
+    // ? on empty composer opens Help modal
+    await user.click(box);
+    await user.keyboard('?');
+    expect(await screen.findByRole('dialog', { name: 'Focus Shortcuts & Slash Commands' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+
+    // Ctrl+E opens Export modal
+    fireEvent.keyDown(box, { key: 'e', ctrlKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Export Session' })).toBeInTheDocument();
+  });
 });

@@ -7,6 +7,7 @@ import type {
   AttentionDecideInput,
   AttentionDecideResponse,
   AttentionListResponse,
+  AuthRotationResponse,
   AutopilotNextRunsResponse,
   AutopilotRotateSecretResponse,
   BoardIssueCommentResponse,
@@ -22,18 +23,82 @@ import type {
   BoardTriggerPreviewResponse,
   BoardWakeupsResponse,
   BoardWorkflowResponse,
+  BotGatewayDeleteResponse,
+  BotGatewayInput,
+  BotGatewayListResponse,
+  BotGatewayResponse,
   BudgetPolicyInput,
+  CompanyBlueprint,
+  CompanyBlueprintImportResult,
+  CompanyBlueprintTemplateResponse,
+  CompanyBlueprintTemplatesResponse,
+  ConfiguredMcpCatalog,
+  ConfiguredMcpRemoval,
+  ConfiguredMcpServerInput,
+  ConfiguredMcpServerView,
   CreateBoardIssueCommentInput,
   CreateBoardIssueInput,
+  EvalExportInput,
+  EvalGradeInput,
+  EvalGradeReport,
+  EvalInspectInput,
+  EvalOtlpExportResponse,
+  EvalScoreInput,
+  EvalScoreReport,
+  EvalTraceSummary,
+  ExtensionActivationResult,
+  ExtensionCatalogWithHost,
+  ExtensionCommandResult,
+  ExtensionHostStatus,
+  GoalAdmission,
+  GoalAdmittedSummary,
+  GoalNonGitAcceptanceRequest,
+  GoalPreflightReport,
+  GoalTaskAcceptanceRequest,
+  GoalTaskDispatchResponse,
+  GoalTaskReceiptProjection,
+  GoalTaskStartRequest,
+  GoalTasksProjection,
   GovernanceBreakerEventResponse,
   GovernanceBreakersResponse,
   GovernanceBudgetDeleteResponse,
   GovernanceBudgetResponse,
   GovernanceBudgetsResponse,
+  ImportedUrlSkillResponse,
+  McpCredentialCatalog,
+  McpCredentialInput,
+  McpCredentialRemoval,
+  McpCredentialView,
+  McpOAuthAuthorizeInput,
+  McpOAuthAuthorizeView,
+  McpOAuthCompleteInput,
+  McpOAuthRefreshClearResult,
+  McpRegistryParseResult,
+  McpRegistryValidationResult,
+  PeopleOrgChartResponse,
+  PluginComponentCatalog,
+  PluginComponentToggleInput,
+  PluginComponentView,
   ProjectActivityPage,
   ProjectActivityQuery,
+  ReviewReport,
   ScheduleBoardIssueWakeupInput,
-  ConfiguredMcpCatalog,
+  SessionCompactInput,
+  SessionCompactionResponse,
+  ShadowCheckpointCreateInput,
+  ShadowCheckpointInfo,
+  ShadowCheckpointListResponse,
+  ShadowCheckpointPruneInput,
+  ShadowCheckpointPruneResult,
+  ShadowCheckpointRestoreResult,
+  SkillUrlImportInput,
+  TriageReport,
+  WorkTask,
+  WorkTaskClaimInput,
+  WorkTaskCreateInput,
+  WorkTaskGraph,
+  WorkspaceGitReviewInput,
+  WorkspaceWorktreesAdminResponse,
   ContinuousLoopRecord,
   CopilotProjectInstallResponse,
   CreativeAssetRecord,
@@ -1909,5 +1974,403 @@ export class ApiClient {
 
   getProviderCliQuotas(): Promise<ProviderCliQuotasResponse> {
     return this.json('GET', '/api/v1/providers/cli/quotas');
+  }
+
+  // --- M1 Parity Routes (Compaction, Checkpoints, Deterministic Review, Triage, ATIF Evals) ---
+
+  compactSession(sessionId: string, input?: SessionCompactInput): Promise<SessionCompactionResponse> {
+    return this.json('POST', fillPath('/api/v1/sessions/{id}/compact' satisfies PathWith<'post'>, { id: sessionId }), {
+      body: input ?? {},
+    });
+  }
+
+  getTriageReport(
+    params: { audience?: 'all' | 'individual' | 'team' | 'homelab'; skip_cli_probes?: boolean } = {},
+  ): Promise<TriageReport> {
+    const query: Record<string, string> = {};
+    if (params.audience) query['audience'] = params.audience;
+    if (params.skip_cli_probes !== undefined) query['skip_cli_probes'] = params.skip_cli_probes ? 'true' : 'false';
+    return this.json('GET', '/api/v1/triage' satisfies PathWith<'get'>, {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  listSessionCheckpoints(sessionId: string, limit?: number): Promise<ShadowCheckpointListResponse> {
+    return this.json(
+      'GET',
+      fillPath('/api/v1/sessions/{id}/checkpoints' satisfies PathWith<'get'>, { id: sessionId }),
+      {
+        query: limit !== undefined ? { limit: String(limit) } : undefined,
+      },
+    );
+  }
+
+  createSessionCheckpoint(sessionId: string, input?: ShadowCheckpointCreateInput): Promise<ShadowCheckpointInfo> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/sessions/{id}/checkpoints' satisfies PathWith<'post'>, { id: sessionId }),
+      { body: input ?? {} },
+    );
+  }
+
+  restoreSessionCheckpoint(sessionId: string, cpId: string): Promise<ShadowCheckpointRestoreResult> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/sessions/{id}/checkpoints/{cp_id}/restore' satisfies PathWith<'post'>, {
+        id: sessionId,
+        cp_id: cpId,
+      }),
+      { body: {} },
+    );
+  }
+
+  pruneSessionCheckpoints(sessionId: string, input?: ShadowCheckpointPruneInput): Promise<ShadowCheckpointPruneResult> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/sessions/{id}/checkpoints/prune' satisfies PathWith<'post'>, { id: sessionId }),
+      { body: input ?? {} },
+    );
+  }
+
+  reviewSessionGit(sessionId: string, input?: WorkspaceGitReviewInput): Promise<ReviewReport> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/sessions/{id}/workspace/git/review' satisfies PathWith<'post'>, { id: sessionId }),
+      { body: input ?? {} },
+    );
+  }
+
+  inspectEval(input: EvalInspectInput): Promise<EvalTraceSummary> {
+    return this.json('POST', '/api/v1/evals/inspect' satisfies PathWith<'post'>, { body: input });
+  }
+
+  gradeEval(input: EvalGradeInput): Promise<EvalGradeReport> {
+    return this.json('POST', '/api/v1/evals/grade' satisfies PathWith<'post'>, { body: input });
+  }
+
+  scoreEval(input: EvalScoreInput): Promise<EvalScoreReport> {
+    return this.json('POST', '/api/v1/evals/score' satisfies PathWith<'post'>, { body: input });
+  }
+
+  exportEval(input: EvalExportInput): Promise<EvalOtlpExportResponse> {
+    return this.json('POST', '/api/v1/evals/export' satisfies PathWith<'post'>, { body: input });
+  }
+
+  // --- M3 Parity Routes (Auth Rotate, MCP CRUD/Credentials/OAuth/Registry, Skills, Components/ExtHost, Goals, Tasks, Bots, Worktrees, Org Chart/Blueprints) ---
+
+  rotateAuthToken(): Promise<AuthRotationResponse> {
+    return this.json('POST', '/api/v1/auth/rotate', { body: {} });
+  }
+
+  upsertMcpServer(input: ConfiguredMcpServerInput): Promise<ConfiguredMcpServerView> {
+    return this.json('POST', '/api/v1/mcp-servers', { body: input });
+  }
+
+  removeMcpServer(name: string, options: { scope?: string; directory?: string } = {}): Promise<ConfiguredMcpRemoval> {
+    const query: Record<string, string> = {};
+    if (options.scope) query['scope'] = options.scope;
+    if (options.directory) query['directory'] = options.directory;
+    return this.json('DELETE', fillPath('/api/v1/mcp-servers/{name}', { name }), {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  listMcpCredentials(): Promise<McpCredentialCatalog> {
+    return this.json('GET', '/api/v1/mcp-credentials');
+  }
+
+  upsertMcpCredential(input: McpCredentialInput): Promise<McpCredentialView> {
+    return this.json('POST', '/api/v1/mcp-credentials', { body: input });
+  }
+
+  removeMcpCredential(name: string): Promise<McpCredentialRemoval> {
+    return this.json('DELETE', fillPath('/api/v1/mcp-credentials/{name}', { name }));
+  }
+
+  authorizeMcpOAuth(input: McpOAuthAuthorizeInput): Promise<McpOAuthAuthorizeView> {
+    return this.json('POST', '/api/v1/mcp-oauth/authorize', { body: input });
+  }
+
+  completeMcpOAuth(input: McpOAuthCompleteInput): Promise<McpCredentialView> {
+    return this.json('POST', '/api/v1/mcp-oauth/complete', { body: input });
+  }
+
+  refreshMcpOAuth(credential: string): Promise<McpCredentialView> {
+    return this.json('POST', '/api/v1/mcp-oauth/refresh', { body: { credential } });
+  }
+
+  revokeMcpOAuthRefresh(credential: string): Promise<McpOAuthRefreshClearResult> {
+    return this.json('DELETE', '/api/v1/mcp-oauth/refresh', { body: { credential } });
+  }
+
+  validateMcpRegistry(params: {
+    url?: string;
+    name?: string;
+    version?: string;
+    expected_sha256?: string;
+  }): Promise<McpRegistryValidationResult> {
+    const query: Record<string, string> = {};
+    if (params.url) query['url'] = params.url;
+    if (params.name) query['name'] = params.name;
+    if (params.version) query['version'] = params.version;
+    if (params.expected_sha256) query['expected_sha256'] = params.expected_sha256;
+    return this.json('GET', '/api/v1/mcp/registry/validate', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  parseMcpRegistry(
+    document: string | Record<string, unknown>,
+    expectedSha256?: string,
+  ): Promise<McpRegistryParseResult> {
+    return this.json('POST', '/api/v1/mcp/registry/parse', {
+      query: expectedSha256 ? { expected_sha256: expectedSha256 } : undefined,
+      body: typeof document === 'string' ? { server_json: document } : document,
+    });
+  }
+
+  importSkillFromUrl(input: SkillUrlImportInput): Promise<ImportedUrlSkillResponse> {
+    return this.json('POST', '/api/v1/skills/import-url', { body: input });
+  }
+
+  refreshSkill(id: string): Promise<ImportedUrlSkillResponse> {
+    return this.json('POST', fillPath('/api/v1/skills/{id}/refresh', { id }), { body: {} });
+  }
+
+  listPluginComponents(): Promise<PluginComponentCatalog> {
+    return this.json('GET', '/api/v1/plugins/components');
+  }
+
+  setPluginComponentEnabled(input: PluginComponentToggleInput): Promise<PluginComponentView> {
+    return this.json('PATCH', '/api/v1/plugins/components', { body: input });
+  }
+
+  listExtensions(): Promise<ExtensionCatalogWithHost> {
+    return this.json('GET', '/api/v1/extensions');
+  }
+
+  getExtensionHost(): Promise<ExtensionHostStatus> {
+    return this.json('GET', '/api/v1/extensions/host');
+  }
+
+  activateExtension(input: {
+    extension_id?: string;
+    event?: string;
+    session_id?: string;
+    directory?: string;
+  }): Promise<ExtensionActivationResult> {
+    return this.json('POST', '/api/v1/extensions/activate', { body: input });
+  }
+
+  executeExtensionCommand(input: {
+    command: string;
+    args?: unknown[];
+    session_id?: string;
+    directory?: string;
+  }): Promise<ExtensionCommandResult> {
+    return this.json('POST', '/api/v1/extensions/commands/execute', { body: input });
+  }
+
+  restartExtensionHost(input?: { session_id?: string; directory?: string }): Promise<ExtensionHostStatus> {
+    return this.json('POST', '/api/v1/extensions/host/restart', { body: input ?? {} });
+  }
+
+  stopExtensionHost(): Promise<ExtensionHostStatus> {
+    return this.json('POST', '/api/v1/extensions/host/stop', { body: {} });
+  }
+
+  listAdminWorktrees(
+    params: { directory?: string; project_id?: string } = {},
+  ): Promise<WorkspaceWorktreesAdminResponse> {
+    const query: Record<string, string> = {};
+    if (params.directory) query['directory'] = params.directory;
+    if (params.project_id) query['project_id'] = params.project_id;
+    return this.json('GET', '/api/v1/worktrees/admin', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  listGoals(): Promise<GoalAdmittedSummary[]> {
+    return this.json('GET', '/api/v1/goals');
+  }
+
+  admitGoal(goal: GoalAdmission): Promise<GoalAdmission> {
+    return this.json('POST', '/api/v1/goals', { body: goal });
+  }
+
+  getGoal(id: string): Promise<GoalAdmission> {
+    return this.json('GET', fillPath('/api/v1/goals/{id}', { id }));
+  }
+
+  getGoalPreflight(id: string): Promise<GoalPreflightReport> {
+    return this.json('GET', fillPath('/api/v1/goals/{id}/preflight', { id }));
+  }
+
+  getGoalTasks(id: string): Promise<GoalTasksProjection> {
+    return this.json('GET', fillPath('/api/v1/goals/{id}/tasks', { id }));
+  }
+
+  startGoalTask(goalId: string, taskId: string, input: GoalTaskStartRequest): Promise<GoalTaskDispatchResponse> {
+    return this.json('POST', fillPath('/api/v1/goals/{id}/tasks/{task_id}/start', { id: goalId, task_id: taskId }), {
+      body: input,
+    });
+  }
+
+  acceptGoalTask(goalId: string, taskId: string, input: GoalTaskAcceptanceRequest): Promise<Record<string, unknown>> {
+    return this.json('POST', fillPath('/api/v1/goals/{id}/tasks/{task_id}/accept', { id: goalId, task_id: taskId }), {
+      body: input,
+    });
+  }
+
+  acceptGoalTaskArtifact(
+    goalId: string,
+    taskId: string,
+    input: GoalNonGitAcceptanceRequest,
+  ): Promise<Record<string, unknown>> {
+    return this.json(
+      'POST',
+      fillPath('/api/v1/goals/{id}/tasks/{task_id}/accept-artifact', { id: goalId, task_id: taskId }),
+      { body: input },
+    );
+  }
+
+  getGoalTaskReceipts(goalId: string, taskId: string, attempt: number): Promise<GoalTaskReceiptProjection> {
+    return this.json(
+      'GET',
+      fillPath('/api/v1/goals/{id}/tasks/{task_id}/attempts/{attempt}/receipts', {
+        id: goalId,
+        task_id: taskId,
+        attempt: String(attempt),
+      }),
+    );
+  }
+
+  listWorkTasks(params: { status?: string; goal_id?: string; team_id?: string } = {}): Promise<WorkTask[]> {
+    const query: Record<string, string> = {};
+    if (params.status) query['status'] = params.status;
+    if (params.goal_id) query['goal_id'] = params.goal_id;
+    if (params.team_id) query['team_id'] = params.team_id;
+    return this.json('GET', '/api/v1/tasks', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  createWorkTask(input: WorkTaskCreateInput): Promise<WorkTask> {
+    return this.json('POST', '/api/v1/tasks', { body: input });
+  }
+
+  listReadyWorkTasks(params: { goal_id?: string; team_id?: string } = {}): Promise<WorkTask[]> {
+    const query: Record<string, string> = {};
+    if (params.goal_id) query['goal_id'] = params.goal_id;
+    if (params.team_id) query['team_id'] = params.team_id;
+    return this.json('GET', '/api/v1/tasks/ready', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  getWorkTaskGraph(params: { goal_id?: string; team_id?: string } = {}): Promise<WorkTaskGraph> {
+    const query: Record<string, string> = {};
+    if (params.goal_id) query['goal_id'] = params.goal_id;
+    if (params.team_id) query['team_id'] = params.team_id;
+    return this.json('GET', '/api/v1/tasks/graph', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  addWorkTaskEdge(taskId: string, dependsOnTaskId: string): Promise<WorkTask> {
+    return this.json('POST', fillPath('/api/v1/tasks/{id}/edges', { id: taskId }), {
+      body: { depends_on_task_id: dependsOnTaskId },
+    });
+  }
+
+  claimWorkTask(taskId: string, input: WorkTaskClaimInput): Promise<WorkTask> {
+    return this.json('POST', fillPath('/api/v1/tasks/{id}/claim', { id: taskId }), { body: input });
+  }
+
+  heartbeatWorkTask(taskId: string, input: { worker_id?: string; lease_seconds?: number } = {}): Promise<WorkTask> {
+    return this.json('POST', fillPath('/api/v1/tasks/{id}/heartbeat', { id: taskId }), { body: input });
+  }
+
+  blockWorkTask(taskId: string, reason?: string): Promise<WorkTask> {
+    return this.json('POST', fillPath('/api/v1/tasks/{id}/block', { id: taskId }), {
+      body: reason ? { reason } : {},
+    });
+  }
+
+  completeWorkTask(taskId: string, workerId?: string): Promise<WorkTask> {
+    return this.json('POST', fillPath('/api/v1/tasks/{id}/done', { id: taskId }), {
+      body: workerId ? { worker_id: workerId } : {},
+    });
+  }
+
+  listBotGateways(): Promise<BotGatewayListResponse> {
+    return this.json('GET', '/api/v1/bots/gateways');
+  }
+
+  createBotGateway(input: BotGatewayInput): Promise<BotGatewayResponse> {
+    return this.json('POST', '/api/v1/bots/gateways', { body: input });
+  }
+
+  getBotGateway(id: string): Promise<BotGatewayResponse> {
+    return this.json('GET', fillPath('/api/v1/bots/gateways/{id}', { id }));
+  }
+
+  deleteBotGateway(id: string): Promise<BotGatewayDeleteResponse> {
+    return this.json('DELETE', fillPath('/api/v1/bots/gateways/{id}', { id }));
+  }
+
+  peopleOrgChart(params: {
+    workspace: string;
+    org_id?: string;
+    department?: string;
+    person_id?: string;
+  }): Promise<PeopleOrgChartResponse> {
+    const query: Record<string, string> = { workspace: params.workspace };
+    if (params.org_id) query['org_id'] = params.org_id;
+    if (params.department) query['department'] = params.department;
+    if (params.person_id) query['person_id'] = params.person_id;
+    return this.json('GET', '/api/v1/people/org-chart', { query });
+  }
+
+  listCompanyBlueprintTemplates(
+    id?: string,
+  ): Promise<CompanyBlueprintTemplatesResponse | CompanyBlueprintTemplateResponse> {
+    return this.json('GET', '/api/v1/company/blueprint/templates', {
+      query: id ? { id } : undefined,
+    });
+  }
+
+  exportCompanyBlueprint(
+    params: {
+      workspace?: string;
+      org_id?: string;
+      name?: string;
+      slug?: string;
+      description?: string;
+      mission?: string;
+    } = {},
+  ): Promise<CompanyBlueprint> {
+    const query: Record<string, string> = {};
+    if (params.workspace) query['workspace'] = params.workspace;
+    if (params.org_id) query['org_id'] = params.org_id;
+    if (params.name) query['name'] = params.name;
+    if (params.slug) query['slug'] = params.slug;
+    if (params.description) query['description'] = params.description;
+    if (params.mission) query['mission'] = params.mission;
+    return this.json('GET', '/api/v1/company/blueprint/export', {
+      query: Object.keys(query).length > 0 ? query : undefined,
+    });
+  }
+
+  importCompanyBlueprint(input: {
+    workspace?: string;
+    org_id?: string;
+    template_id?: string;
+    blueprint?: CompanyBlueprint;
+    dry_run?: boolean;
+    allow_permission_modes?: boolean;
+    override_permission_mode?: string;
+  }): Promise<CompanyBlueprintImportResult> {
+    return this.json('POST', '/api/v1/company/blueprint/import', { body: input });
   }
 }

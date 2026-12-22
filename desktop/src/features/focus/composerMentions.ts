@@ -1,3 +1,5 @@
+import { FOCUS_SLASH_COMMANDS } from './slashCommands';
+
 export type ComposerTriggerKind = '@' | '/' | '$';
 
 export interface ComposerTriggerMatch {
@@ -19,80 +21,15 @@ export interface ComposerSuggestionItem {
   appendSpace?: boolean;
 }
 
-export const SLASH_COMMAND_SUGGESTIONS: readonly ComposerSuggestionItem[] = [
-  {
-    id: 'cmd-teamwork',
-    trigger: '/',
-    category: 'command',
-    label: '/teamwork',
-    insertText: '/teamwork',
-    detail: 'Launch multi-agent Teamwork interview & team',
-    appendSpace: true,
-  },
-  {
-    id: 'cmd-teamwork-skip',
-    trigger: '/',
-    category: 'command',
-    label: '/teamwork --skip-interview',
-    insertText: '/teamwork --skip-interview',
-    detail: 'Launch Teamwork immediately without scoping interview',
-    appendSpace: true,
-  },
-  {
-    id: 'cmd-steer',
-    trigger: '/',
-    category: 'command',
-    label: '/steer',
-    insertText: '/steer',
-    detail: 'Enqueue a live mid-run steering directive',
-    appendSpace: true,
-  },
-  {
-    id: 'cmd-fork',
-    trigger: '/',
-    category: 'command',
-    label: '/fork',
-    insertText: '/fork',
-    detail: 'Fork a new branch session from the latest turn',
-    appendSpace: false,
-  },
-  {
-    id: 'cmd-rewind',
-    trigger: '/',
-    category: 'command',
-    label: '/rewind',
-    insertText: '/rewind',
-    detail: 'Rewind conversation and optional shadow checkpoint',
-    appendSpace: false,
-  },
-  {
-    id: 'cmd-side',
-    trigger: '/',
-    category: 'command',
-    label: '/side',
-    insertText: '/side',
-    detail: 'Open the Subagents & side tasks panel',
-    appendSpace: false,
-  },
-  {
-    id: 'cmd-compact',
-    trigger: '/',
-    category: 'command',
-    label: '/compact',
-    insertText: '/compact',
-    detail: 'Ask the agent to summarize and compact context',
-    appendSpace: true,
-  },
-  {
-    id: 'cmd-clear',
-    trigger: '/',
-    category: 'command',
-    label: '/clear',
-    insertText: '/clear',
-    detail: 'Clear the current composer draft',
-    appendSpace: false,
-  },
-];
+export const SLASH_COMMAND_SUGGESTIONS: readonly ComposerSuggestionItem[] = FOCUS_SLASH_COMMANDS.map((cmd) => ({
+  id: `cmd-${cmd.name.slice(1).replace(/[^a-z0-9-]+/gi, '-')}`,
+  trigger: '/',
+  category: 'command',
+  label: cmd.name,
+  insertText: cmd.name,
+  detail: cmd.description,
+  appendSpace: Boolean(cmd.appendSpace),
+}));
 
 export function detectComposerTrigger(text: string, cursorPos: number): ComposerTriggerMatch | null {
   const clamped = Math.max(0, Math.min(cursorPos, text.length));

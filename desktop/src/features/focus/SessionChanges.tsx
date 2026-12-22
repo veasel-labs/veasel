@@ -14,8 +14,14 @@ import {
   type DiffComment,
   type DiffCommentCreateResponse,
 } from '../../data/teamwork';
-import type { FocusGitChange, FocusProjectRepo } from '../../types/focus';
-import { Button } from '../../ui';
+import type {
+  FocusDeterministicReviewInput,
+  FocusDeterministicReviewResult,
+  FocusGitChange,
+  FocusProjectRepo,
+} from '../../types/focus';
+import { requestOpenCodeFile } from '../../shell/events';
+import { Button, StatusBadge, type Tone } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { discardSessionGitHunk, readSessionWorkspaceFile, stageSessionGitHunk } from '../code/codeApi';
 import { tokenizeLine } from '../code/syntaxHighlight';
@@ -31,6 +37,7 @@ import { buildSplitDiffRows, parseDiffHunks, resolveSessionFilePath } from './di
 import { computeWordDiffPair, type WordDiffSegment } from './diffWord';
 import { MarkdownPreviewCard } from './MarkdownPreviewCard';
 import styles from './focus.module.css';
+import parityStyles from './focusParity.module.css';
 
 function languageFromPath(filePath: string): string {
   const lower = filePath.toLowerCase();
@@ -801,6 +808,19 @@ function normalizeRepoPath(value: string): string {
   return value.replaceAll('\\', '/').replace(/\/+$/, '');
 }
 
+export interface DeterministicReviewTrigger {
+  id: number;
+  scope?: 'uncommitted' | 'base' | 'commit';
+  target?: string;
+}
+
+function reviewSeverityTone(severity: string): Tone {
+  const s = severity.toLowerCase();
+  if (s === 'high' || s === 'critical' || s === 'error') return 'err';
+  if (s === 'medium' || s === 'warn' || s === 'warning') return 'warn';
+  return 'info';
+}
+
 /**
  * What the agent changed, read straight from the repository the session runs in (Veasel backend
  * `workspace/git/changes` and `workspace/git/diff`), plus pending `WorkspaceEditProposal`s
@@ -815,6 +835,7 @@ export function SessionChanges({
   onSelectRepo,
   onDiffLayoutChange,
   onSendAnnotationsPrompt,
+  reviewTrigger,
 }: {
   threadId: string;
   threadCwd?: string;
@@ -824,6 +845,7 @@ export function SessionChanges({
   onSelectRepo?: (path: string) => void;
   onDiffLayoutChange?: (layout: 'unified' | 'split') => void;
   onSendAnnotationsPrompt?: (prompt: string) => void;
+  reviewTrigger?: DeterministicReviewTrigger | null;
 }) {
   const bridge = useFocusBridge();
   const focusStore = useOptionalFocusStore();
@@ -859,6 +881,10 @@ export function SessionChanges({
   const [editingAnnotation, setEditingAnnotation] = useState<DiffAnnotationLineTarget | null>(null);
   const [editingAnnotationComment, setEditingAnnotationComment] = useState('');
   const [annotationNotice, setAnnotationNotice] = useState<string | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewResult, setReviewResult] = useState<FocusDeterministicReviewResult | null>(null);
+  const lastReviewTriggerRef = useRef<number>(0);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -889,7 +915,40 @@ export function SessionChanges({
     setEditingAnnotation(null);
     setEditingAnnotationComment('');
     setAnnotationNotice(null);
+    setReviewError(null);
+    setReviewResult(null);
   }, [threadId, effectiveCwd]);
+
+  const runReview = async (input?: FocusDeterministicReviewInput) => {
+    if (!bridge?.runDeterministicReview || reviewBusy) return;
+    setReviewBusy(true);
+    setReviewError(null);
+    try {
+      const payload: FocusDeterministicReviewInput = input ?? {
+        scope: diffScope === 'merge-base' ? 'base' : 'uncommitted',
+        ...(diffScope === 'merge-base' ? { base_ref: compareBase.trim() || 'main' } : {}),
+      };
+      const res = await bridge.runDeterministicReview(threadId, payload);
+      if (!res.ok) {
+        setReviewError(res.error);
+        return;
+      }
+      setReviewResult(res.value);
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!reviewTrigger || reviewTrigger.id === lastReviewTriggerRef.current) return;
+    lastReviewTriggerRef.current = reviewTrigger.id;
+    const scope = reviewTrigger.scope ?? 'uncommitted';
+    void runReview({
+      scope,
+      ...(scope === 'base' && reviewTrigger.target ? { base_ref: reviewTrigger.target } : {}),
+      ...(scope === 'commit' && reviewTrigger.target ? { commit: reviewTrigger.target } : {}),
+    });
+  });
 
   useEffect(() => () => void (copyTimer.current && clearTimeout(copyTimer.current)), []);
 
@@ -1408,6 +1467,76 @@ export function SessionChanges({
       {repoSwitcherBar}
       {workbenchHeader}
       {pendingSection}
+      {reviewError ? (
+        <p className={styles.proposalError} role="alert">
+          {reviewError}
+        </p>
+      ) : null}
+      {reviewResult ? (
+        <section className={parityStyles.reviewFindingsPanel} aria-label="Deterministic review findings">
+          <div className={parityStyles.compactRow}>
+            <strong className={parityStyles.itemTitle}>
+              Deterministic Review ({reviewResult.findings.length} finding
+              {reviewResult.findings.length === 1 ? '' : 's'})
+            </strong>
+            <div className={parityStyles.itemActions}>
+              <span className={parityStyles.itemMeta}>
+                {reviewResult.files_changed.length} files · +{reviewResult.additions} / -{reviewResult.deletions}
+              </span>
+              <Button variant="ghost" size="sm" onClick={() => setReviewResult(null)}>
+                Dismiss
+              </Button>
+            </div>
+          </div>
+          {reviewResult.summary ? <p className={parityStyles.itemMeta}>{reviewResult.summary}</p> : null}
+          {reviewResult.findings.length === 0 ? (
+            <p className={parityStyles.noticeOk} role="status">
+              No findings detected.
+            </p>
+          ) : (
+            <ul className={parityStyles.itemList}>
+              {reviewResult.findings.map((finding, idx) => (
+                <li key={`${finding.path}:${finding.line}:${idx}`} className={parityStyles.reviewFindingCard}>
+                  <div className={parityStyles.itemHead}>
+                    <button
+                      type="button"
+                      className={parityStyles.reviewFindingButton}
+                      onClick={() => {
+                        const match = allGitChanges.find((c) => c.path === finding.path);
+                        setSelected({
+                          path: finding.path,
+                          staged: match ? changeStaged(match) : false,
+                        });
+                      }}
+                      title={`Jump to ${finding.path}:${finding.line}`}
+                    >
+                      {finding.path}
+                      {finding.line > 0 ? `:${finding.line}` : ''}
+                    </button>
+                    <div className={parityStyles.itemActions}>
+                      <StatusBadge tone={reviewSeverityTone(finding.severity)} label={finding.severity} />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          requestOpenCodeFile({
+                            path: finding.path,
+                            ...(finding.line > 0 ? { line: finding.line } : {}),
+                          })
+                        }
+                      >
+                        Open in Code
+                      </Button>
+                    </div>
+                  </div>
+                  <strong className={parityStyles.itemTitle}>{finding.title}</strong>
+                  {finding.detail ? <p className={parityStyles.itemMeta}>{finding.detail}</p> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      ) : null}
       <section aria-label="Changes">
         <div className={styles.changesHeaderRow}>
           <h2 className={styles.threadGroup}>Changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}</h2>
@@ -1423,6 +1552,19 @@ export function SessionChanges({
               <option value="turn">Turn changes</option>
               <option value="compare">Compare refs</option>
             </select>
+            {typeof bridge?.runDeterministicReview === 'function' ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={reviewBusy}
+                busy={reviewBusy}
+                busyLabel="Reviewing..."
+                onClick={() => void runReview()}
+                title="Run deterministic diff review"
+              >
+                Run Deterministic Review
+              </Button>
+            ) : null}
             {allGitChanges.length > 0 ? (
               <Button
                 variant="ghost"

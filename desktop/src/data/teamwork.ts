@@ -103,6 +103,9 @@ export interface TeamworkTask {
   owned_paths: string[];
   depends_on: string[];
   status: TeamworkTaskStatus | string;
+  held?: boolean;
+  hold_reason?: string;
+  held_by_task_id?: string;
   note?: string;
   created_at: string;
   updated_at: string;
@@ -497,6 +500,37 @@ export async function cancelTeamworkRun(
 ): Promise<TeamworkRunSnapshot> {
   return requestJson<TeamworkRunSnapshot>(
     `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/cancel`,
+    { method: 'POST' },
+    options,
+  );
+}
+
+export async function holdTeamworkTask(
+  sessionId: string,
+  teamId: string,
+  taskId: string,
+  reason?: string,
+  options?: TeamworkRequestOptions,
+): Promise<TeamworkRunSnapshot> {
+  const trimmedReason = reason?.trim();
+  return requestJson<TeamworkRunSnapshot>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/tasks/${encodeURIComponent(taskId)}/hold`,
+    {
+      method: 'POST',
+      body: JSON.stringify(trimmedReason ? { reason: trimmedReason } : {}),
+    },
+    options,
+  );
+}
+
+export async function releaseTeamworkTask(
+  sessionId: string,
+  teamId: string,
+  taskId: string,
+  options?: TeamworkRequestOptions,
+): Promise<TeamworkRunSnapshot> {
+  return requestJson<TeamworkRunSnapshot>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/teamwork/${encodeURIComponent(teamId)}/tasks/${encodeURIComponent(taskId)}/release`,
     { method: 'POST' },
     options,
   );

@@ -4,23 +4,43 @@ import crypto.sha256
 import json2
 import os
 import strings
+import sync
+
+const shadow_checkpoint_lock_stripes = 64
+
+@[heap]
+struct ShadowCheckpointLockRegistry {
+mut:
+	stripes [64]sync.Mutex
+}
+
+const shadow_checkpoint_locks = &ShadowCheckpointLockRegistry{}
+
+fn shadow_checkpoint_workspace_lock(shadow_dir string) &sync.Mutex {
+	idx := shadow_dir.hash() % shadow_checkpoint_lock_stripes
+	mut reg := shadow_checkpoint_locks
+	return &reg.stripes[idx]
+}
 
 const checkpoint_command_help = 'Usage: veasel checkpoint <create|list|restore|prune> [options]\n\nCreate and restore instant workspace checkpoints using an isolated shadow git store under $VEASEL_DATA_DIR/checkpoints (never touches the repository .git history or staging index).\n\nSubcommands:\n  create [--workspace <dir>] [--label <text>] [--json]\n      Capture current workspace state into a shadow checkpoint.\n  list [--workspace <dir>] [--limit <n>] [--json]\n      List shadow checkpoints newest-first.\n  restore <id> [--workspace <dir>] [--json]\n      Auto-save a pre-restore safety checkpoint, then restore tracked files to <id>.\n  prune [--workspace <dir>] [--keep <n>] [--json]\n      Keep only the newest <n> checkpoints (default: 20).\n\nExamples:\n  veasel checkpoint create --label "before-refactor"\n  veasel checkpoint list --json\n  veasel checkpoint restore <sha>'
 
-struct ShadowCheckpointInfo {
+pub struct ShadowCheckpointInfo {
+pub:
 	id         string
 	label      string
 	created_at string
 	workspace  string
 }
 
-struct ShadowCheckpointRestoreResult {
+pub struct ShadowCheckpointRestoreResult {
+pub:
 	restored_id       string
 	safety_checkpoint string
 	workspace         string
 }
 
-struct ShadowCheckpointPruneResult {
+pub struct ShadowCheckpointPruneResult {
+pub:
 	workspace string
 	kept      int
 	pruned    int
@@ -59,8 +79,7 @@ fn run_shadow_git(shadow_dir string, workspace string, args []string) !string {
 	return stdout.trim_space()
 }
 
-fn ensure_shadow_checkpoint_repo(data_dir string, workspace string) !string {
-	shadow_dir := shadow_checkpoint_repo_dir(data_dir, workspace)!
+fn ensure_shadow_checkpoint_repo_unlocked(shadow_dir string, workspace string) !string {
 	if os.is_dir(os.join_path(shadow_dir, 'objects')) {
 		return shadow_dir
 	}
@@ -93,6 +112,17 @@ fn ensure_shadow_checkpoint_repo(data_dir string, workspace string) !string {
 	return shadow_dir
 }
 
+fn ensure_shadow_checkpoint_repo(data_dir string, workspace string) !string {
+	real_ws := os.real_path(workspace)
+	shadow_dir := shadow_checkpoint_repo_dir(data_dir, real_ws)!
+	mut ws_mu := shadow_checkpoint_workspace_lock(shadow_dir)
+	ws_mu.lock()
+	defer {
+		ws_mu.unlock()
+	}
+	return ensure_shadow_checkpoint_repo_unlocked(shadow_dir, real_ws)
+}
+
 fn valid_shadow_checkpoint_id(id string) bool {
 	if id.len < 7 || id.len > 64 {
 		return false
@@ -106,12 +136,11 @@ fn valid_shadow_checkpoint_id(id string) bool {
 	return true
 }
 
-fn create_shadow_checkpoint(data_dir string, workspace string, label string) !ShadowCheckpointInfo {
-	real_ws := os.real_path(workspace)
-	shadow_dir := ensure_shadow_checkpoint_repo(data_dir, real_ws)!
+fn create_shadow_checkpoint_unlocked(shadow_dir string, real_ws string, label string) !ShadowCheckpointInfo {
+	_ = ensure_shadow_checkpoint_repo_unlocked(shadow_dir, real_ws)!
 	_ = run_shadow_git(shadow_dir, real_ws, ['add', '-A'])!
 	clean_label := if label.trim_space().len > 0 {
-		label.trim_space().replace('\n', ' ')
+		label.trim_space().replace('\r', ' ').replace('\n', ' ')
 	} else {
 		'manual-checkpoint'
 	}
@@ -129,9 +158,18 @@ fn create_shadow_checkpoint(data_dir string, workspace string, label string) !Sh
 	}
 }
 
-fn list_shadow_checkpoints(data_dir string, workspace string, limit int) ![]ShadowCheckpointInfo {
+fn create_shadow_checkpoint(data_dir string, workspace string, label string) !ShadowCheckpointInfo {
 	real_ws := os.real_path(workspace)
 	shadow_dir := shadow_checkpoint_repo_dir(data_dir, real_ws)!
+	mut ws_mu := shadow_checkpoint_workspace_lock(shadow_dir)
+	ws_mu.lock()
+	defer {
+		ws_mu.unlock()
+	}
+	return create_shadow_checkpoint_unlocked(shadow_dir, real_ws, label)
+}
+
+fn list_shadow_checkpoints_unlocked(shadow_dir string, real_ws string, limit int) ![]ShadowCheckpointInfo {
 	if !os.is_dir(os.join_path(shadow_dir, 'objects')) {
 		return []ShadowCheckpointInfo{}
 	}
@@ -154,18 +192,35 @@ fn list_shadow_checkpoints(data_dir string, workspace string, limit int) ![]Shad
 	return items
 }
 
+fn list_shadow_checkpoints(data_dir string, workspace string, limit int) ![]ShadowCheckpointInfo {
+	real_ws := os.real_path(workspace)
+	shadow_dir := shadow_checkpoint_repo_dir(data_dir, real_ws)!
+	mut ws_mu := shadow_checkpoint_workspace_lock(shadow_dir)
+	ws_mu.lock()
+	defer {
+		ws_mu.unlock()
+	}
+	return list_shadow_checkpoints_unlocked(shadow_dir, real_ws, limit)
+}
+
 fn restore_shadow_checkpoint(data_dir string, workspace string, checkpoint_id string) !ShadowCheckpointRestoreResult {
 	if !valid_shadow_checkpoint_id(checkpoint_id) {
 		return error('invalid checkpoint id "${checkpoint_id}" (expected hex SHA)')
 	}
 	real_ws := os.real_path(workspace)
-	shadow_dir := ensure_shadow_checkpoint_repo(data_dir, real_ws)!
+	shadow_dir := shadow_checkpoint_repo_dir(data_dir, real_ws)!
+	mut ws_mu := shadow_checkpoint_workspace_lock(shadow_dir)
+	ws_mu.lock()
+	defer {
+		ws_mu.unlock()
+	}
+	_ = ensure_shadow_checkpoint_repo_unlocked(shadow_dir, real_ws)!
 	resolved := run_shadow_git(shadow_dir, real_ws, ['rev-parse', '--verify',
 		'${checkpoint_id}^{commit}']) or {
 		return error('checkpoint "${checkpoint_id}" not found')
 	}
 	// Always capture a reversible pre-restore safety checkpoint first
-	safety := create_shadow_checkpoint(data_dir, real_ws, 'pre-restore:${resolved[..8]}')!
+	safety := create_shadow_checkpoint_unlocked(shadow_dir, real_ws, 'pre-restore:${resolved[..8]}')!
 	_ = run_shadow_git(shadow_dir, real_ws, ['checkout', resolved, '--', '.'])!
 	return ShadowCheckpointRestoreResult{
 		restored_id:       resolved
@@ -177,7 +232,13 @@ fn restore_shadow_checkpoint(data_dir string, workspace string, checkpoint_id st
 fn prune_shadow_checkpoints(data_dir string, workspace string, keep int) !ShadowCheckpointPruneResult {
 	real_ws := os.real_path(workspace)
 	keep_count := if keep > 0 { keep } else { 20 }
-	all := list_shadow_checkpoints(data_dir, real_ws, 1000)!
+	shadow_dir := shadow_checkpoint_repo_dir(data_dir, real_ws)!
+	mut ws_mu := shadow_checkpoint_workspace_lock(shadow_dir)
+	ws_mu.lock()
+	defer {
+		ws_mu.unlock()
+	}
+	all := list_shadow_checkpoints_unlocked(shadow_dir, real_ws, 1000)!
 	if all.len <= keep_count {
 		return ShadowCheckpointPruneResult{
 			workspace: real_ws
@@ -185,7 +246,6 @@ fn prune_shadow_checkpoints(data_dir string, workspace string, keep int) !Shadow
 			pruned:    0
 		}
 	}
-	shadow_dir := shadow_checkpoint_repo_dir(data_dir, real_ws)!
 	cutoff := all[keep_count - 1].id
 	// Graft cutoff as root commit so older history becomes unreachable and is GC'd
 	graft_path := os.join_path(shadow_dir, 'info', 'grafts')

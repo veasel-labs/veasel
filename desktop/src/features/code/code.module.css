@@ -71,7 +71,7 @@
   box-shadow: var(--hearth-bevel);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
-  color: var(--accent-amber);
+  color: var(--status-warn-fg);
   white-space: nowrap;
 }
 

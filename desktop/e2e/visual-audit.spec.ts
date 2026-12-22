@@ -873,12 +873,13 @@ async function installAuditApiMocks(page: Page) {
       return;
     }
 
-    if (pathname === '/api/v1/automations') {
-      await json({ ok: true, automations });
+    if (pathname === '/api/v1/automations' || pathname === '/api/v1/autopilots') {
+      await json({ ok: true, automations, autopilots: automations });
       return;
     }
-    if (pathname.startsWith('/api/v1/automations/')) {
-      const rest = pathname.slice('/api/v1/automations/'.length);
+    if (pathname.startsWith('/api/v1/automations/') || pathname.startsWith('/api/v1/autopilots/')) {
+      const prefix = pathname.startsWith('/api/v1/autopilots/') ? '/api/v1/autopilots/' : '/api/v1/automations/';
+      const rest = pathname.slice(prefix.length);
       const [rawId, ...parts] = rest.split('/');
       const autoId = decodeURIComponent(rawId ?? '');
       const sub = parts.join('/');
@@ -900,10 +901,11 @@ async function installAuditApiMocks(page: Page) {
         });
         return;
       }
-      if (sub === 'run') {
+      if (sub === 'run' || sub === 'trigger') {
         await json({
           ok: true,
           automation: automations[0],
+          autopilot: automations[0],
           run: {
             id: 'arun-now',
             automation_id: autoId,
@@ -917,7 +919,11 @@ async function installAuditApiMocks(page: Page) {
         });
         return;
       }
-      await json({ ok: true, automation: automations[0] });
+      if (sub === 'next-runs') {
+        await json({ ok: true, next_runs: [] });
+        return;
+      }
+      await json({ ok: true, automation: automations[0], autopilot: automations[0] });
       return;
     }
 

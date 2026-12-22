@@ -1123,3 +1123,332 @@ describe('Mission Control 2.0: Ops Board, Autopilots & Governance', () => {
     }
   });
 });
+
+describe('Mission Control M3 parity: Goals, Task Ledger, Bot Gateways, Worktrees Admin, ATIF Evals, Org Secrets & Invites', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    viewMocks.client = {};
+  });
+
+  it('supports Goals workspace admit, preflight, start task, accept task, and receipts', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+
+        if (url.endsWith('/v1/goals') && method === 'GET') {
+          return new Response(
+            JSON.stringify([{ id: 'goal-1', title: 'Ship Release', status: 'admitted', created_at: '2026-12-22' }]),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/goals') && method === 'POST') {
+          return new Response(JSON.stringify({ id: 'goal-2', title: 'New Goal' }), { status: 201 });
+        }
+        if (url.endsWith('/v1/goals/goal-1/preflight')) {
+          return new Response(
+            JSON.stringify({ goal_id: 'goal-1', checkouts_validated: true, repositories: [], diagnostics: [] }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/goals/goal-1/tasks')) {
+          return new Response(
+            JSON.stringify({
+              goal_id: 'goal-1',
+              status: 'admitted',
+              tasks: [
+                {
+                  id: 't1',
+                  title: 'Verify tests',
+                  repository: 'repo',
+                  base_sha: 'abc',
+                  paths: ['src/'],
+                  depends_on: [],
+                  recipe: 'verify',
+                  runner: 'veasel',
+                  verifier: 'deterministic',
+                  status: 'pending',
+                  attempt_count: 1,
+                  attempts: [],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/goals/goal-1/tasks/t1/start')) {
+          return new Response(
+            JSON.stringify({ goal_id: 'goal-1', task_id: 't1', attempt: 1, session_id: 's-1', operation_id: 'op-1' }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/goals/goal-1/tasks/t1/accept')) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.endsWith('/v1/goals/goal-1/tasks/t1/attempts/1/receipts')) {
+          return new Response(
+            JSON.stringify({
+              schema_version: 1,
+              goal_id: 'goal-1',
+              task_id: 't1',
+              attempt: 1,
+              verification_receipt: {
+                repository: 'repo',
+                base_sha: 'abc',
+                candidate_sha: 'def',
+                verifier_id: 'v1',
+                verifier_version: '1',
+                reviewer_provider: 'anthropic',
+                reviewer_model: 'sonnet',
+                reviewer_run_id: 'r1',
+                lease_generation: 1,
+                verdict: 'passed',
+                changed_paths: [],
+                created_at: '2026-12-22',
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=goals']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Ship Release')).toBeInTheDocument();
+    expect(await screen.findByText('Validated')).toBeInTheDocument();
+    expect(await screen.findByText('Verify tests')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Start Task' }));
+    const startDialog = await screen.findByRole('dialog', { name: 'Start Goal Task: t1' });
+    await user.type(within(startDialog).getByLabelText('Explicit dispatch prompt'), 'Run full checks');
+    await user.click(within(startDialog).getByRole('button', { name: 'Dispatch Task' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.startsWith('POST ') && c.endsWith('/v1/goals/goal-1/tasks/t1/start'))).toBe(true);
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Receipts' }));
+    expect(await screen.findByText('passed')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Accept' }));
+    const acceptDialog = await screen.findByRole('dialog', { name: 'Accept Goal Task: t1' });
+    await user.type(within(acceptDialog).getByLabelText('Candidate commit SHA'), 'deadbeef');
+    await user.click(within(acceptDialog).getByRole('button', { name: 'Submit Acceptance' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.startsWith('POST ') && c.endsWith('/v1/goals/goal-1/tasks/t1/accept'))).toBe(true);
+    });
+
+    await user.click(screen.getByRole('button', { name: '+ Admit Goal' }));
+    const admitDialog = await screen.findByRole('dialog', { name: 'Admit Goal Manifest' });
+    await user.click(within(admitDialog).getByRole('button', { name: 'Admit Goal' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.startsWith('POST ') && c.endsWith('/v1/goals'))).toBe(true);
+    });
+  });
+
+  it('supports Persistent Task Ledger, Bot Gateways, ATIF Eval Inspector, and Sharing secrets/invites', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+
+        if (url.endsWith('/v1/tasks') && method === 'GET') {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'wt-1',
+                title: 'Wire task graph',
+                description: 'Add dependency edge',
+                status: 'open',
+                owned_paths: ['api.v'],
+                owned_symbols: [],
+                depends_on: [],
+                created_at: '2026-12-22',
+                updated_at: '2026-12-22',
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/tasks/ready')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith('/v1/tasks/graph')) {
+          return new Response(JSON.stringify({ tasks: [], edges: [], ready_ids: ['wt-1'] }), { status: 200 });
+        }
+        if (url.endsWith('/v1/tasks/wt-1/claim') || url.endsWith('/v1/tasks/wt-1/done')) {
+          return new Response(JSON.stringify({ id: 'wt-1', title: 'Wire task graph', status: 'done' }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith('/api/v1/bots/gateways') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              gateways: [
+                {
+                  id: 'gw-1',
+                  provider: 'slack',
+                  name: 'Eng Slack',
+                  enabled: true,
+                  permission_mode: 'ask',
+                  allowed_sender_ids: [],
+                  allowed_channel_ids: [],
+                  local_dev_allow_all: false,
+                  has_bot_token: true,
+                  has_signing_secret: true,
+                  created_at: '2026-12-22',
+                  updated_at: '2026-12-22',
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/api/v1/bots/gateways/gw-1')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              gateway: {
+                id: 'gw-1',
+                provider: 'slack',
+                name: 'Eng Slack',
+                enabled: true,
+                permission_mode: 'ask',
+                allowed_sender_ids: [],
+                allowed_channel_ids: [],
+                local_dev_allow_all: false,
+                has_bot_token: true,
+                has_signing_secret: true,
+                created_at: '2026-12-22',
+                updated_at: '2026-12-22',
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/evals/inspect')) {
+          return new Response(
+            JSON.stringify({
+              schema_version: 'ATIF-v1.8',
+              session_id: 's1',
+              agent_name: 'veasel',
+              agent_version: '0.160.0',
+              model_name: 'claude-sonnet',
+              outcome: 'completed',
+              step_count: 3,
+              tool_call_count: 1,
+              tool_sequence: ['read_file'],
+              tool_errors: 0,
+              max_consecutive_repeat_calls: 1,
+              tokens_reported: true,
+              prompt_tokens: 100,
+              completion_tokens: 50,
+              assistant_messages: [],
+              tool_calls: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/evals/export')) {
+          return new Response(
+            JSON.stringify({
+              trace_path: 'inline',
+              trace_id: 'tr-1',
+              span_count: 2,
+              format: 'otlp',
+              exported_to: 'inline',
+              otlp: { resourceSpans: [] },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/orgs')) {
+          return new Response(
+            JSON.stringify({ orgs: [{ id: 'org-1', slug: 'acme', name: 'Acme', sso_mode: 'token' }] }),
+            {
+              status: 200,
+            },
+          );
+        }
+        if (url.endsWith('/v1/orgs/org-1/secrets') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              secrets: [
+                {
+                  id: 'sec-1',
+                  org_id: 'org-1',
+                  scope_kind: 'org',
+                  scope_id: 'org-1',
+                  name: 'GH_TOKEN',
+                  key_id: 'k1',
+                  updated_at: '2026-12-22',
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/orgs/invites/vs_inv_123/accept')) {
+          return new Response(JSON.stringify({ ok: true, member: { user_id: 'u1' }, token: 'tok_new' }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control?tab=tasks']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Wire task graph')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Claim' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.endsWith('/v1/tasks/wt-1/claim'))).toBe(true);
+    });
+
+    await user.click(screen.getByRole('tab', { name: 'Bot Gateways' }));
+    expect(await screen.findByText('Eng Slack')).toBeInTheDocument();
+    expect(await screen.findByText(/\/api\/v1\/bots\/inbound\/slack\?gateway_id=gw-1/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'ATIF Evals' }));
+    await user.type(screen.getByLabelText('Confined trace path (relative to workspace)'), 'artifacts/trace.json');
+    await user.click(screen.getByRole('button', { name: 'Inspect Trace' }));
+    expect(await screen.findByText('completed')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Export Redacted OTLP' }));
+    expect(await screen.findByText('Redacted OTLP Export')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Sharing & Nodes/i }));
+    expect(await screen.findByText('GH_TOKEN')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Accept invite code'), 'vs_inv_123');
+    await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
+    expect(await screen.findByText(/Save your issued member token once: tok_new/i)).toBeInTheDocument();
+  });
+});

@@ -1,5 +1,20 @@
 import { resolveVeaselBackendUrl } from './veasel-focus';
 import type {
+  AuthRotationResponse,
+  ConfiguredMcpRemoval,
+  ConfiguredMcpServerInput,
+  ConfiguredMcpServerView,
+  ImportedUrlSkillResponse,
+  McpCredentialCatalog,
+  McpCredentialInput,
+  McpCredentialRemoval,
+  McpCredentialView,
+  McpOAuthAuthorizeInput,
+  McpOAuthAuthorizeView,
+  McpOAuthCompleteInput,
+  McpOAuthRefreshClearResult,
+  McpRegistryParseResult,
+  McpRegistryValidationResult,
   ModelCatalogEntry,
   ModelCatalogInput,
   ModelCatalogView,
@@ -8,6 +23,12 @@ import type {
   ModelSettingsInput,
   ModelSettingsView,
   PersonHarnessId,
+  PresetInput,
+  PresetListResponse,
+  PresetResponse,
+  PresetSeedResponse,
+  SkillUrlImportInput,
+  TriageReport,
 } from '../lib/api/contracts';
 
 export type {
@@ -895,4 +916,239 @@ export async function discoverProviderModels(
     throw new Error(`Model discovery failed: ${detail}`);
   }
   return normalizeModelCatalogView(body, input.provider);
+}
+
+// --- M3 Providers Parity Helpers (MCP CRUD/Credentials/OAuth/Registry, Skills Import/Refresh, Triage, Auth Rotate, Presets) ---
+
+export class CapabilityHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'CapabilityHttpError';
+  }
+}
+
+async function veaselRequestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  options?: { baseUrl?: string | null; fetcher?: typeof fetch },
+): Promise<T> {
+  const fetcher = options?.fetcher ?? fetch;
+  const base = options?.baseUrl ?? (await resolveVeaselBackendUrl());
+  if (!base) throw new Error('Veasel backend is not connected.');
+  const headers = new Headers(init.headers);
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const response = await fetcher(`${base.replace(/\/$/, '')}${path}`, {
+    credentials: init.credentials ?? 'same-origin',
+    ...init,
+    headers,
+  });
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok) {
+    const detail = body && typeof body.error === 'string' ? body.error : `HTTP ${response.status}`;
+    throw new CapabilityHttpError(detail, response.status);
+  }
+  return (body ?? {}) as T;
+}
+
+export function upsertMcpServer(
+  input: ConfiguredMcpServerInput,
+  fetcher: typeof fetch = fetch,
+): Promise<ConfiguredMcpServerView> {
+  return veaselRequestJson<ConfiguredMcpServerView>(
+    '/v1/mcp-servers',
+    { method: 'POST', body: JSON.stringify(input) },
+    { fetcher },
+  );
+}
+
+export function removeMcpServer(
+  name: string,
+  options: { scope?: string; directory?: string } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<ConfiguredMcpRemoval> {
+  const query = new URLSearchParams();
+  if (options.scope) query.set('scope', options.scope);
+  if (options.directory && options.scope === 'project') query.set('directory', options.directory);
+  const qs = query.toString();
+  return veaselRequestJson<ConfiguredMcpRemoval>(
+    `/v1/mcp-servers/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`,
+    { method: 'DELETE' },
+    { fetcher },
+  );
+}
+
+export function fetchMcpCredentials(fetcher: typeof fetch = fetch): Promise<McpCredentialCatalog> {
+  return veaselRequestJson<McpCredentialCatalog>('/v1/mcp-credentials', {}, { fetcher });
+}
+
+export function upsertMcpCredential(
+  input: McpCredentialInput,
+  fetcher: typeof fetch = fetch,
+): Promise<McpCredentialView> {
+  return veaselRequestJson<McpCredentialView>(
+    '/v1/mcp-credentials',
+    { method: 'POST', body: JSON.stringify(input) },
+    { fetcher },
+  );
+}
+
+export function removeMcpCredential(name: string, fetcher: typeof fetch = fetch): Promise<McpCredentialRemoval> {
+  return veaselRequestJson<McpCredentialRemoval>(
+    `/v1/mcp-credentials/${encodeURIComponent(name)}`,
+    { method: 'DELETE' },
+    { fetcher },
+  );
+}
+
+export function authorizeMcpOAuth(
+  input: McpOAuthAuthorizeInput,
+  fetcher: typeof fetch = fetch,
+): Promise<McpOAuthAuthorizeView> {
+  return veaselRequestJson<McpOAuthAuthorizeView>(
+    '/v1/mcp-oauth/authorize',
+    { method: 'POST', body: JSON.stringify(input) },
+    { fetcher },
+  );
+}
+
+export function completeMcpOAuth(
+  input: McpOAuthCompleteInput,
+  fetcher: typeof fetch = fetch,
+): Promise<McpCredentialView> {
+  return veaselRequestJson<McpCredentialView>(
+    '/v1/mcp-oauth/complete',
+    { method: 'POST', body: JSON.stringify(input) },
+    { fetcher },
+  );
+}
+
+export function refreshMcpOAuth(credential: string, fetcher: typeof fetch = fetch): Promise<McpCredentialView> {
+  return veaselRequestJson<McpCredentialView>(
+    '/v1/mcp-oauth/refresh',
+    { method: 'POST', body: JSON.stringify({ credential }) },
+    { fetcher },
+  );
+}
+
+export function revokeMcpOAuthRefresh(
+  credential: string,
+  fetcher: typeof fetch = fetch,
+): Promise<McpOAuthRefreshClearResult> {
+  return veaselRequestJson<McpOAuthRefreshClearResult>(
+    '/v1/mcp-oauth/refresh',
+    { method: 'DELETE', body: JSON.stringify({ credential }) },
+    { fetcher },
+  );
+}
+
+export function validateMcpRegistry(
+  params: { url?: string; name?: string; version?: string; expected_sha256?: string },
+  fetcher: typeof fetch = fetch,
+): Promise<McpRegistryValidationResult> {
+  const query = new URLSearchParams();
+  if (params.url) query.set('url', params.url);
+  if (params.name) query.set('name', params.name);
+  if (params.version) query.set('version', params.version);
+  if (params.expected_sha256) query.set('expected_sha256', params.expected_sha256);
+  const qs = query.toString();
+  return veaselRequestJson<McpRegistryValidationResult>(
+    `/v1/mcp/registry/validate${qs ? `?${qs}` : ''}`,
+    {},
+    { fetcher },
+  );
+}
+
+export function parseMcpRegistry(
+  document: string | Record<string, unknown>,
+  expectedSha256?: string,
+  fetcher: typeof fetch = fetch,
+): Promise<McpRegistryParseResult> {
+  const qs = expectedSha256 ? `?expected_sha256=${encodeURIComponent(expectedSha256)}` : '';
+  return veaselRequestJson<McpRegistryParseResult>(
+    `/v1/mcp/registry/parse${qs}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(typeof document === 'string' ? { server_json: document } : document),
+    },
+    { fetcher },
+  );
+}
+
+export function importSkillFromUrl(
+  input: SkillUrlImportInput,
+  fetcher: typeof fetch = fetch,
+): Promise<ImportedUrlSkillResponse> {
+  return veaselRequestJson<ImportedUrlSkillResponse>(
+    '/v1/skills/import-url',
+    { method: 'POST', body: JSON.stringify(input) },
+    { fetcher },
+  );
+}
+
+export function refreshImportedSkill(id: string, fetcher: typeof fetch = fetch): Promise<ImportedUrlSkillResponse> {
+  return veaselRequestJson<ImportedUrlSkillResponse>(
+    `/v1/skills/${encodeURIComponent(id)}/refresh`,
+    { method: 'POST', body: '{}' },
+    { fetcher },
+  );
+}
+
+export function fetchTriageReport(
+  params: { audience?: 'all' | 'individual' | 'team' | 'homelab'; skip_cli_probes?: boolean } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<TriageReport> {
+  const query = new URLSearchParams();
+  if (params.audience) query.set('audience', params.audience);
+  if (params.skip_cli_probes !== undefined) query.set('skip_cli_probes', params.skip_cli_probes ? 'true' : 'false');
+  const qs = query.toString();
+  return veaselRequestJson<TriageReport>(`/v1/triage${qs ? `?${qs}` : ''}`, {}, { fetcher });
+}
+
+export function rotateApiAuthToken(fetcher: typeof fetch = fetch): Promise<AuthRotationResponse> {
+  return veaselRequestJson<AuthRotationResponse>('/v1/auth/rotate', { method: 'POST', body: '{}' }, { fetcher });
+}
+
+export function listAgentPresets(fetcher: typeof fetch = fetch): Promise<PresetListResponse> {
+  return veaselRequestJson<PresetListResponse>('/v1/presets', {}, { fetcher });
+}
+
+export function seedDefaultAgentPresets(fetcher: typeof fetch = fetch): Promise<PresetSeedResponse> {
+  return veaselRequestJson<PresetSeedResponse>(
+    '/v1/presets/seed-defaults',
+    { method: 'POST', body: '{}' },
+    { fetcher },
+  );
+}
+
+export function createAgentPreset(input: PresetInput, fetcher: typeof fetch = fetch): Promise<PresetResponse> {
+  return veaselRequestJson<PresetResponse>('/v1/presets', { method: 'POST', body: JSON.stringify(input) }, { fetcher });
+}
+
+export function updateAgentPreset(
+  id: string,
+  input: PresetInput,
+  fetcher: typeof fetch = fetch,
+): Promise<PresetResponse> {
+  return veaselRequestJson<PresetResponse>(
+    `/v1/presets/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: JSON.stringify(input) },
+    { fetcher },
+  );
+}
+
+export function deleteAgentPreset(
+  id: string,
+  fetcher: typeof fetch = fetch,
+): Promise<{ ok: boolean; deleted?: string }> {
+  return veaselRequestJson<{ ok: boolean; deleted?: string }>(
+    `/v1/presets/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    { fetcher },
+  );
 }

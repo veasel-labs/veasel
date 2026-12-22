@@ -671,3 +671,25 @@ fn test_muse_cli_model_catalog_parses_list_models_and_includes_default() {
 	assert entries.any(it.id == 'muse-wonder-1.0')
 	assert entries.any(it.id == 'muse-spark-1.3')
 }
+
+fn test_openapi_documents_desktop_parity_m1_routes_and_schemas() {
+	openapi := os.read_file('docs/openapi.yaml') or { panic(err) }
+	for route_path in ['/v1/sessions/{id}/compact:', '/v1/sessions/{id}/checkpoints:',
+		'/v1/sessions/{id}/checkpoints/prune:', '/v1/sessions/{id}/checkpoints/{cp_id}/restore:',
+		'/v1/sessions/{id}/workspace/git/review:', '/v1/triage:', '/v1/evals/inspect:',
+		'/v1/evals/grade:', '/v1/evals/score:', '/v1/evals/export:'] {
+		assert openapi.contains(route_path), route_path
+	}
+	for operation_id in ['compactSession', 'listSessionCheckpoints', 'createSessionCheckpoint',
+		'pruneSessionCheckpoints', 'restoreSessionCheckpoint', 'reviewSessionGit', 'getTriageReport',
+		'inspectEvalTrajectory', 'gradeEvalTrajectory', 'scoreEvalTrials', 'exportEvalTrajectory'] {
+		assert openapi.contains('operationId: ${operation_id}'), operation_id
+	}
+	for schema in ['SessionCompactInput:', 'SessionCompactionResponse:', 'ShadowCheckpointInfo:',
+		'ShadowCheckpointListResponse:', 'ShadowCheckpointRestoreResult:',
+		'ShadowCheckpointPruneResult:', 'WorkspaceGitReviewInput:', 'ReviewFinding:', 'ReviewReport:',
+		'TriageReport:', 'EvalTraceSummary:', 'EvalGradeReport:', 'EvalScoreReport:',
+		'EvalOtlpExportResponse:'] {
+		assert openapi.contains(schema), schema
+	}
+}

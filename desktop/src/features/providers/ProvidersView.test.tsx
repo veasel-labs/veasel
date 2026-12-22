@@ -738,3 +738,391 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
     expect(headings.length).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rotation & Presets', () => {
+  it('opens System Triage via ?panel=triage and handles 403 cleanly in non-admin self-hosted mode', async () => {
+    let return403 = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/v1/triage')) {
+          if (return403) {
+            return new Response(JSON.stringify({ error: 'owner or admin role required to run system triage' }), {
+              status: 403,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              version: '0.160.0',
+              os: 'linux',
+              checked_at: '2026-12-22T00:00:00Z',
+              sandbox: {
+                platform: 'linux',
+                default_provider: 'os',
+                selected_provider: 'os',
+                os_native_available: true,
+                os_native_provider: 'bubblewrap',
+                os_native_executable: '/usr/bin/bwrap',
+                shell_sandbox_mode: 'os',
+                mcp_sandbox_mode: 'auto',
+                shell_network_policy: 'deny',
+                fail_closed: true,
+                container_providers: ['docker'],
+                status: 'ok',
+                detail: 'Bubblewrap sandbox ready.',
+              },
+              harnesses: {
+                total_registered: 2,
+                verified_count: 1,
+                experimental_count: 0,
+                blocked_count: 0,
+                installed_count: 1,
+                ready_count: 1,
+                probes_skipped: false,
+                api_keys_configured: { ANTHROPIC_API_KEY: true },
+                harnesses: [],
+              },
+              sqlite: {
+                db_path: '/tmp/veasel.db',
+                exists: true,
+                db_bytes: 65536,
+                wal_bytes: 4096,
+                shm_bytes: 32768,
+                journal_mode: 'wal',
+                integrity_ok: true,
+                schema_version: 57,
+                expected_schema: 57,
+                sessions_count: 4,
+                status: 'ok',
+                detail: 'WAL healthy',
+              },
+              self_hosted: {
+                self_hosted_enabled: false,
+                data_dir: '/tmp',
+                data_dir_exists: true,
+                api_token_configured: true,
+                api_token_file_private: true,
+                master_key_configured: false,
+                allow_hosts_configured: false,
+                allow_origins_configured: false,
+                magic_code_enabled: false,
+                smtp_configured: false,
+                oidc_configured: false,
+                trusted_proxies_configured: false,
+                web_dir_ready: true,
+                issues: [],
+              },
+              audiences: [
+                {
+                  id: 'individual',
+                  label: 'Individual Workstation',
+                  ready: true,
+                  status: 'ready',
+                  summary: 'Bubblewrap + SQLite WAL ready.',
+                  next_steps: [],
+                },
+              ],
+              redaction_guard: 'secrets-redacted',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const { unmount } = render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers?panel=triage']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const panel = await screen.findByTestId('system-triage-panel');
+    expect(await within(panel).findByText('Bubblewrap sandbox ready.')).toBeInTheDocument();
+    expect(within(panel).getByText('Individual Workstation')).toBeInTheDocument();
+    expect(within(panel).getByText('57 / 57')).toBeInTheDocument();
+    unmount();
+
+    return403 = true;
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers?panel=triage']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(/System triage is restricted in self-hosted mode/i)).toBeInTheDocument();
+  });
+
+  it('supports full MCP server add/remove, credentials CRUD, OAuth PKCE, registry parse, and skills URL import/refresh', async () => {
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
+    const servers = [
+      {
+        name: 'existing-mcp',
+        scope: 'user',
+        enabled: true,
+        transport: 'stdio',
+        command: 'npx',
+      },
+    ];
+    const credentials = [{ name: 'github-cred', header_names: ['Authorization'], oauth_refresh: true }];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push({ method, url, body: init?.body ? String(init.body) : undefined });
+
+        if (url.includes('/v1/mcp-servers') && method === 'GET') {
+          return new Response(JSON.stringify({ scope: 'user', servers: [...servers] }), { status: 200 });
+        }
+        if (url.endsWith('/v1/mcp-servers') && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          servers.push({
+            name: String(body.name),
+            scope: 'user',
+            enabled: true,
+            transport: String(body.transport),
+            command: String(body.command ?? ''),
+          });
+          return new Response(
+            JSON.stringify({ name: body.name, scope: 'user', enabled: true, transport: body.transport }),
+            {
+              status: 200,
+            },
+          );
+        }
+        if (url.includes('/v1/mcp-servers/') && method === 'DELETE') {
+          return new Response(JSON.stringify({ removed: 'existing-mcp' }), { status: 200 });
+        }
+        if (url.endsWith('/v1/mcp-credentials') && method === 'GET') {
+          return new Response(JSON.stringify({ credentials: [...credentials] }), { status: 200 });
+        }
+        if (url.endsWith('/v1/mcp-credentials') && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { name: string };
+          return new Response(JSON.stringify({ name: body.name, header_names: ['Authorization'] }), { status: 200 });
+        }
+        if (url.endsWith('/v1/mcp-oauth/authorize')) {
+          return new Response(
+            JSON.stringify({
+              credential: 'oauth-cred',
+              state: 'st_123',
+              authorize_url: 'https://auth.example.com/authorize?state=st_123',
+              redirect_uri: 'http://127.0.0.1:4097/oauth/callback',
+              code_challenge_method: 'S256',
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/mcp-oauth/complete')) {
+          return new Response(
+            JSON.stringify({ name: 'oauth-cred', header_names: ['Authorization'], oauth_refresh: true }),
+            {
+              status: 200,
+            },
+          );
+        }
+        if (url.endsWith('/v1/mcp-oauth/refresh') && method === 'POST') {
+          return new Response(
+            JSON.stringify({ name: 'github-cred', header_names: ['Authorization'], oauth_refresh: true }),
+            {
+              status: 200,
+            },
+          );
+        }
+        if (url.endsWith('/v1/skills/import-url')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              skill: {
+                id: 'sk-url-1',
+                schema_version: 1,
+                source_url: 'https://github.com/org/skills',
+                ref: 'main',
+                resolved_sha: 'abcdef123456',
+                skill_name: 'remote-lint',
+                description: 'Lint rules',
+                content_sha256: 'deadbeef00112233',
+                permissions: { shell: false, network: false },
+                script_execution: 'denied',
+                local_path: '/tmp/skills/remote-lint',
+                provenance: {
+                  imported_at: '2026-12-22T00:00:00Z',
+                  review_status: 'unreviewed',
+                  unreviewed_accepted: true,
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/skills/sk-url-1/refresh')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              skill: {
+                id: 'sk-url-1',
+                schema_version: 1,
+                source_url: 'https://github.com/org/skills',
+                ref: 'main',
+                resolved_sha: 'fedcba654321',
+                skill_name: 'remote-lint',
+                description: 'Lint rules',
+                content_sha256: 'deadbeef00112233',
+                permissions: { shell: false, network: false },
+                script_execution: 'denied',
+                local_path: '/tmp/skills/remote-lint',
+                provenance: {
+                  imported_at: '2026-12-22T00:00:00Z',
+                  review_status: 'unreviewed',
+                  unreviewed_accepted: true,
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/skills')) {
+          return new Response(JSON.stringify({ skills: [], diagnostics: [], roots: [] }), { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // Add stdio MCP server
+    await user.click(await screen.findByText('Add MCP server (stdio or streamable-HTTP)'));
+    await user.type(screen.getByLabelText('Server name'), 'new-stdio');
+    await user.type(screen.getByLabelText('Command'), 'npx');
+    await user.click(screen.getByRole('button', { name: 'Add / Save MCP Server' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/mcp-servers'))).toBe(true);
+    });
+
+    // OAuth PKCE & Credentials
+    await user.click(screen.getByText(/Named HTTP credentials & OAuth PKCE/i));
+    await user.click(await screen.findByRole('button', { name: 'Refresh OAuth' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/mcp-oauth/refresh'))).toBe(true);
+    });
+
+    await user.type(screen.getByLabelText('OAuth credential name'), 'oauth-cred');
+    await user.type(screen.getByLabelText('Authorization endpoint'), 'https://auth.example.com/authorize');
+    await user.type(screen.getByLabelText('Token endpoint'), 'https://auth.example.com/token');
+    await user.type(screen.getByLabelText('Client ID'), 'cid_1');
+    await user.click(screen.getByRole('button', { name: 'Start OAuth PKCE' }));
+    expect(await screen.findByText(/Authorize URL \(S256\)/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Authorization code'), 'code_xyz');
+    await user.click(screen.getByRole('button', { name: 'Complete OAuth PKCE' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/mcp-oauth/complete'))).toBe(true);
+    });
+
+    // Skills URL Import & Refresh
+    const importBtn = screen.getByRole('button', { name: 'Import Skill' });
+    expect(importBtn).toBeDisabled();
+    await user.type(screen.getByLabelText('Git source URL'), 'https://github.com/org/skills');
+    await user.click(screen.getByRole('checkbox', { name: /Accept unreviewed remote skill/i }));
+    expect(importBtn).toBeEnabled();
+    await user.click(importBtn);
+    expect(await screen.findByText('remote-lint')).toBeInTheDocument();
+    expect(screen.getByText('script_execution: denied')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh Skill' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/skills/sk-url-1/refresh'))).toBe(true);
+    });
+  });
+
+  it('rotates API auth token and manages Agent Presets CRUD', async () => {
+    const calls: Array<{ method: string; url: string }> = [];
+    const presets = [
+      {
+        id: 'reviewer',
+        name: 'Reviewer',
+        role: 'reviewer',
+        goal: 'Review PRs',
+        system_prompt: '',
+        harness: 'veasel',
+        preferred_provider: 'anthropic',
+        preferred_model: 'claude-sonnet-4-5',
+        cli_flags: [],
+        skills: [],
+        mcp_servers: [],
+        execution_policy: 'ask',
+        avatar_sprite: '',
+        avatar_accent: '',
+        archived: false,
+        updated_at: 1,
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push({ method, url });
+        if (url.endsWith('/v1/auth/rotate') && method === 'POST') {
+          return new Response(JSON.stringify({ rotated: true }), { status: 200 });
+        }
+        if (url.endsWith('/v1/presets') && method === 'GET') {
+          return new Response(JSON.stringify({ ok: true, presets: [...presets] }), { status: 200 });
+        }
+        if (url.endsWith('/v1/presets/seed-defaults') && method === 'POST') {
+          return new Response(JSON.stringify({ ok: true, seeded: 4, presets: [...presets] }), { status: 200 });
+        }
+        if (url.endsWith('/v1/presets') && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { name: string; role: string };
+          const created = { ...presets[0]!, id: 'security-auditor', name: body.name, role: body.role };
+          presets.push(created);
+          return new Response(JSON.stringify({ ok: true, preset: created }), { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const tokenCard = await screen.findByTestId('auth-token-rotation-card');
+    await user.click(within(tokenCard).getByRole('button', { name: 'Rotate API Token' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: 'Rotate active Veasel API token?' });
+    await user.click(within(confirmDialog).getByRole('button', { name: 'Rotate API Token' }));
+    expect(await screen.findByText(/API token rotated in \$VEASEL_DATA_DIR\/api-token/i)).toBeInTheDocument();
+
+    const presetsPanel = await screen.findByRole('region', { name: 'Agent Presets' });
+    expect(await within(presetsPanel).findByText('Reviewer')).toBeInTheDocument();
+    await user.click(within(presetsPanel).getByRole('button', { name: 'Seed Defaults' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/presets/seed-defaults'))).toBe(true);
+    });
+
+    await user.type(within(presetsPanel).getByLabelText('New preset name'), 'Security Auditor');
+    await user.click(within(presetsPanel).getByRole('button', { name: 'Create Preset' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/presets'))).toBe(true);
+    });
+  });
+});

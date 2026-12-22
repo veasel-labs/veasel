@@ -582,4 +582,32 @@ describe('Shell routing for #/library', () => {
     fetchSpy.mockRestore();
     window.history.replaceState({}, '', '/');
   });
+
+  it('dispatches Focus parity actions and /triage navigation from Command Palette', async () => {
+    const user = userEvent.setup();
+    mockFocusStore.current = new FocusStore(noopFocusBridge([makeThread()]));
+    window.location.hash = '#/mission-control';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Mission Control' })).toBeInTheDocument();
+
+    const paritySpy = vi.fn();
+    window.addEventListener('veasel:focus-parity-action', paritySpy);
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('textbox', { name: 'Filter commands' });
+    await user.type(input, 'Export Focus session');
+    await user.click(screen.getByRole('option', { name: /Export Focus session/i }));
+
+    expect(paritySpy).toHaveBeenCalled();
+    const detail = (paritySpy.mock.calls[0]?.[0] as CustomEvent<{ action: string }>).detail;
+    expect(detail).toEqual({ action: 'export' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+    window.removeEventListener('veasel:focus-parity-action', paritySpy);
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input2 = await screen.findByRole('textbox', { name: 'Filter commands' });
+    await user.type(input2, 'System Triage');
+    await user.click(screen.getByRole('option', { name: /System Triage/i }));
+    expect(window.location.hash).toContain('#/providers?panel=triage');
+  });
 });

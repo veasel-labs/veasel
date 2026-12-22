@@ -455,13 +455,315 @@ export interface FocusSkillSummary {
   allowed_tools?: string[];
 }
 
+export interface FocusCompactResult {
+  compacted: boolean;
+  bytes_before: number;
+  bytes_after: number;
+  summarized_messages: number;
+  kept_messages: number;
+  summary?: string;
+  reason?: string;
+  summary_preview?: string;
+}
+
+export interface FocusSessionUsageSummary {
+  session_id: string;
+  completed_turns: number;
+  reported_turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  usage_reported: boolean;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cache_reported: boolean;
+  reasoning_tokens: number;
+  reasoning_reported: boolean;
+  allowance_usd: number;
+  allowance_reported: boolean;
+  cost: string;
+}
+
+export interface FocusGlobalUsageModelSummary {
+  provider: string;
+  model: string;
+  completed_turns: number;
+  reported_turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cache_reported: boolean;
+  cache_reported_turns: number;
+  reasoning_tokens: number;
+  reasoning_reported: boolean;
+  reasoning_reported_turns: number;
+  cost: string;
+}
+
+export interface FocusGlobalUsageSummary {
+  sessions: number;
+  completed_turns: number;
+  reported_turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  usage_reported: boolean;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cache_reported: boolean;
+  reasoning_tokens: number;
+  reasoning_reported: boolean;
+  allowance_usd: number;
+  allowance_reported: boolean;
+  cost: string;
+  models: FocusGlobalUsageModelSummary[];
+}
+
+export interface FocusAgentTokenBudgetSummary {
+  root_session_id: string;
+  per_child_token_limit: number;
+  parent_token_limit: number;
+  reserved_tokens: number;
+  accounted_tokens: number;
+  actual_tokens: number;
+  provider_calls: number;
+  usage_reported_calls: number;
+  usage_complete: boolean;
+  reported_cost_usd?: number | null;
+  cost_reported_calls: number;
+  cost_reported: boolean;
+  parent_cost_limit_usd?: number | null;
+  reserved_cost_usd: number;
+  cost_bounded: boolean;
+}
+
+export interface FocusUsageBundle {
+  global: FocusGlobalUsageSummary;
+  session?: FocusSessionUsageSummary | null;
+  budget?: FocusAgentTokenBudgetSummary | null;
+}
+
+export interface FocusAnalyticsErrorBucket {
+  kind: string;
+  count: number;
+}
+
+export interface FocusAnalyticsDailyActivity {
+  date: string;
+  runs: number;
+  tokens: number;
+}
+
+export interface FocusAnalyticsSummary {
+  window: string;
+  total_runs: number;
+  total_tokens: number;
+  total_cost_cents: number;
+  failed_runs: number;
+  error_buckets: FocusAnalyticsErrorBucket[];
+  daily_activity: FocusAnalyticsDailyActivity[];
+}
+
+export interface FocusWorkspaceMap {
+  text: string;
+  bytes: number;
+  estimated_token_bound: number;
+  budget_bytes: number;
+  file_count: number;
+  symbol_count: number;
+  files_scanned: number;
+  truncated: boolean;
+  untrusted: boolean;
+  ranked_paths: string[];
+}
+
+export interface FocusOperationDetail extends FocusOperation {
+  error?: string;
+  resolvedProvider?: string;
+  resolvedModel?: string;
+  permissionMode?: string;
+  outcome?: string;
+  outcomeSummary?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  usageReported?: boolean;
+}
+
+export interface FocusOperationResult {
+  session_id: string;
+  operation_id: string;
+  status: string;
+  provider: string;
+  model: string;
+  content: string;
+  trajectory?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  usage_reported?: boolean;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
+  cache_reported?: boolean;
+  reasoning_tokens?: number;
+  reasoning_reported?: boolean;
+}
+
+export interface FocusContextHandoff {
+  artifact_id: string;
+  session_id: string;
+  source_operation_id: string;
+  next_operation_id: string;
+  source_provider: string;
+  source_model: string;
+  target_provider: string;
+  target_model: string;
+  context_mode: string;
+  transcript_bytes: number;
+  omitted_message_count: number;
+  transcript_complete: boolean;
+  fallback_reason: string;
+  workspace_snapshot_ref: string;
+  workspace_snapshot_scope: string;
+  created_at: string;
+}
+
+export interface FocusSessionHandoffInput {
+  title?: string;
+  goal?: string;
+  note?: string;
+}
+
+export interface FocusSessionHandoffResult {
+  source_session_id: string;
+  target_session: {
+    id: string;
+    title: string;
+    directory: string;
+    created_at: string;
+  };
+  summary: string;
+  goal: string;
+  touched_files: string[];
+  verified_receipts: string[];
+  remaining_tasks: string[];
+  git_branch: string;
+  git_head: string;
+  seeded_message_id: number;
+}
+
+export interface FocusDelegateSubagentInput {
+  task: string;
+  agent_id?: string;
+  request_id?: string;
+  parent_operation_id?: string;
+  target?: {
+    provider: string;
+    model: string;
+  };
+}
+
+export interface FocusRemoveWorktreeInput {
+  directory?: string;
+  path: string;
+  force?: boolean;
+}
+
+export interface FocusLockWorktreeInput {
+  directory?: string;
+  path: string;
+  locked: boolean;
+  reason?: string;
+}
+
+export interface FocusWorktreeAdminEntry {
+  path: string;
+  branch?: string;
+  base_commit?: string;
+  is_main: boolean;
+  locked: boolean;
+  missing: boolean;
+  dirty: boolean;
+  unmerged: boolean;
+  disk_bytes: number;
+}
+
+export interface FocusShadowCheckpoint {
+  id: string;
+  label: string;
+  created_at: string;
+  workspace: string;
+}
+
+export interface FocusShadowCheckpointRestoreResult {
+  restored_id: string;
+  safety_checkpoint: string;
+  workspace: string;
+}
+
+export interface FocusShadowCheckpointPruneResult {
+  workspace: string;
+  kept: number;
+  pruned: number;
+}
+
+export interface FocusReviewFinding {
+  severity: string;
+  confidence: string;
+  path: string;
+  line: number;
+  title: string;
+  detail: string;
+}
+
+export interface FocusDeterministicReviewInput {
+  scope?: 'uncommitted' | 'base' | 'commit';
+  base_ref?: string;
+  commit?: string;
+}
+
+export interface FocusDeterministicReviewResult {
+  mode: string;
+  target?: string;
+  workspace: string;
+  files_changed: string[];
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+  findings: FocusReviewFinding[];
+  summary: string;
+}
+
+export interface FocusSessionSkillSelection {
+  plugin_name: string;
+  skill_name: string;
+}
+
+export interface FocusSessionSkillInvokeResult {
+  plugin_name: string;
+  skill_name: string;
+  pending: FocusSessionSkillSelection[];
+}
+
+export interface FocusSessionMcpServerSelection {
+  plugin_name: string;
+  server_name: string;
+  workspace_write_access: boolean;
+}
+
 export interface FocusBridge {
   providers: (options?: { refresh?: boolean }) => Promise<FocusProviderStatus[]>;
   listThreads: () => Promise<FocusThread[]>;
-  listOperations: () => Promise<FocusOperation[]>;
+  listOperations: (threadId?: string) => Promise<FocusOperationDetail[]>;
+  getOperationResult?: (threadId: string, opId: string) => Promise<FocusResult<FocusOperationResult>>;
+  cancelOperation?: (threadId: string, opId: string) => Promise<FocusResult<{ operation_id: string; status: string }>>;
   createThread: (input: FocusCreateThreadInput) => Promise<FocusResult<FocusThread>>;
   readThread: (id: string) => Promise<FocusThreadSnapshot | null>;
+  readOlderMessages?: (
+    id: string,
+    beforeMessageId?: number,
+    limit?: number,
+  ) => Promise<FocusResult<{ events: FocusEvent[]; oldestMessageId: number | null; hasMore: boolean }>>;
   updateThread: (id: string, patch: FocusThreadPatch) => Promise<FocusResult<FocusThread>>;
+  renameThread?: (id: string, title: string) => Promise<FocusResult<FocusThread>>;
+  compactThread?: (id: string, reason?: string) => Promise<FocusResult<FocusCompactResult>>;
   deleteThread: (id: string) => Promise<FocusResult<true>>;
   send: (id: string, text: string) => Promise<FocusResult<true>>;
   respondApproval: (id: string, requestId: string, decision: FocusApprovalDecision) => Promise<FocusResult<true>>;
@@ -469,6 +771,14 @@ export interface FocusBridge {
   revokeApprovalRule?: (id: string, ruleId: string) => Promise<FocusResult<true>>;
   respondUserInput: (id: string, requestId: string, answers: Record<string, string[]>) => Promise<FocusResult<true>>;
   interrupt: (id: string) => Promise<FocusResult<true>>;
+  getUsage?: (threadId?: string) => Promise<FocusResult<FocusUsageBundle>>;
+  getAnalyticsSummary?: (window?: string) => Promise<FocusResult<FocusAnalyticsSummary>>;
+  getWorkspaceMap?: (threadId: string, hint?: string) => Promise<FocusResult<FocusWorkspaceMap>>;
+  listContextHandoffs?: (threadId: string) => Promise<FocusResult<FocusContextHandoff[]>>;
+  createContextHandoff?: (
+    threadId: string,
+    body?: FocusSessionHandoffInput,
+  ) => Promise<FocusResult<FocusSessionHandoffResult>>;
   /** Read-only git working-tree view of the session's directory (or a sibling repo in the same project). */
   gitChanges: (id: string, directory?: string) => Promise<FocusResult<FocusGitChanges>>;
   gitDiff: (
@@ -519,6 +829,24 @@ export interface FocusBridge {
   ) => Promise<FocusResult<FocusGitPrResult>>;
   gitWorktrees?: (id: string, directory?: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
   createWorktree?: (id: string, input: FocusCreateWorktreeInput) => Promise<FocusResult<FocusGitWorktree>>;
+  removeWorktree?: (
+    id: string,
+    input: FocusRemoveWorktreeInput,
+  ) => Promise<FocusResult<{ removed: string; force: boolean }>>;
+  lockWorktree?: (id: string, input: FocusLockWorktreeInput) => Promise<FocusResult<FocusGitWorktree>>;
+  pruneWorktrees?: (id: string, directory?: string) => Promise<FocusResult<FocusGitWorktreeCatalog>>;
+  adminWorktrees?: (options?: {
+    directory?: string;
+    projectId?: string;
+  }) => Promise<FocusResult<FocusWorktreeAdminEntry[]>>;
+  createCheckpoint?: (id: string, label?: string) => Promise<FocusResult<FocusShadowCheckpoint>>;
+  listCheckpoints?: (id: string) => Promise<FocusResult<FocusShadowCheckpoint[]>>;
+  restoreCheckpoint?: (id: string, cpId: string) => Promise<FocusResult<FocusShadowCheckpointRestoreResult>>;
+  pruneCheckpoints?: (id: string, keep?: number) => Promise<FocusResult<FocusShadowCheckpointPruneResult>>;
+  runDeterministicReview?: (
+    id: string,
+    input?: FocusDeterministicReviewInput,
+  ) => Promise<FocusResult<FocusDeterministicReviewResult>>;
   steer?: (
     id: string,
     text: string,
@@ -529,9 +857,41 @@ export interface FocusBridge {
   rewindThread?: (id: string, input: FocusSessionRewindInput) => Promise<FocusResult<FocusSessionRewindResult>>;
   getThreadTree?: (id: string) => Promise<FocusResult<FocusSessionTree>>;
   listSubagents?: (id: string) => Promise<FocusResult<FocusSubagentRun[]>>;
+  delegateSubagent?: (id: string, payload: FocusDelegateSubagentInput) => Promise<FocusResult<FocusSubagentRun>>;
   cancelSubagent?: (id: string, runId: string) => Promise<FocusResult<FocusSubagentRun>>;
   integrateSubagent?: (id: string, runId: string) => Promise<FocusResult<Record<string, unknown>>>;
   listSkills?: (directory?: string) => Promise<FocusResult<FocusSkillSummary[]>>;
+  listPlugins?: (directory?: string) => Promise<
+    FocusResult<
+      Array<{
+        name: string;
+        version: string;
+        description: string;
+        skills: Array<{ name: string; description: string }>;
+        mcp_servers: Array<{ name: string; transport: string; command?: string; url?: string }>;
+      }>
+    >
+  >;
+  getSessionSkills?: (id: string) => Promise<FocusResult<FocusSessionSkillSelection[]>>;
+  setSessionSkill?: (
+    id: string,
+    pluginName: string,
+    skillName: string,
+    enabled: boolean,
+  ) => Promise<FocusResult<FocusSessionSkillSelection[]>>;
+  invokeSessionSkill?: (
+    id: string,
+    pluginName: string,
+    skillName: string,
+  ) => Promise<FocusResult<FocusSessionSkillInvokeResult>>;
+  getSessionMcpTrust?: (id: string) => Promise<FocusResult<FocusSessionMcpServerSelection[]>>;
+  setSessionMcpTrust?: (
+    id: string,
+    pluginName: string,
+    serverName: string,
+    trusted: boolean,
+    workspaceWriteAccess?: boolean,
+  ) => Promise<FocusResult<FocusSessionMcpServerSelection[]>>;
   listWorkspaceFiles?: (id: string) => Promise<FocusResult<string[]>>;
   onUpdate: (listener: (update: FocusLiveUpdate) => void) => () => void;
 }

@@ -192,6 +192,25 @@ fn collect_review_diff(options ReviewCliOptions) !ReviewDiffBundle {
 				truncated = cut
 			}
 		}
+		'unstaged' {
+			status_out, _ := run_untrusted_git(root, ['status', '--porcelain=v1', '-z', '--no-renames',
+				'--untracked-files=all'], max_workspace_git_status_bytes)!
+			for entry in status_out.split('\0') {
+				if entry.len >= 4 && entry.starts_with('??') {
+					untracked << entry[3..]
+				}
+			}
+			wt_diff, cut := run_untrusted_git(root, ['diff', '--no-ext-diff', '--no-textconv',
+				'--no-color', '--no-renames'], max_workspace_git_diff_bytes)!
+			diff_text = wt_diff
+			truncated = cut
+		}
+		'staged' {
+			staged_diff, cut := run_untrusted_git(root, ['diff', '--cached', '--no-ext-diff',
+				'--no-textconv', '--no-color', '--no-renames'], max_workspace_git_diff_bytes)!
+			diff_text = staged_diff
+			truncated = cut
+		}
 		'base' {
 			if out, cut := run_untrusted_git(root, ['diff', '--no-ext-diff', '--no-textconv',
 				'--no-color', '--no-renames', '${options.target}...HEAD'], max_workspace_git_diff_bytes) {

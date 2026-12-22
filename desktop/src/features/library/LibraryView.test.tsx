@@ -564,4 +564,147 @@ describe('LibraryView', () => {
     expect(await screen.findByText('partial-runtime-plugin')).toBeInTheDocument();
     expect(screen.getAllByText('0 skills · 0 MCP')).toHaveLength(2);
   });
+
+  it('toggles plugin components via PATCH /v1/plugins/components and controls Extension Host via /v1/extensions*', async () => {
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push({ method, url, body: init?.body ? String(init.body) : undefined });
+
+        if (url.endsWith('/v1/plugins/components') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              components: [{ plugin: 'veasel-essentials', kind: 'skill', name: 'triage', enabled: true }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/plugins/components') && method === 'PATCH') {
+          return new Response(
+            JSON.stringify({ plugin: 'veasel-essentials', kind: 'skill', name: 'triage', enabled: false }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/extensions')) {
+          return new Response(
+            JSON.stringify({
+              extensions: [
+                {
+                  id: 'acme.theme-pack',
+                  name: 'theme-pack',
+                  display_name: 'Theme Pack',
+                  version: '1.0.0',
+                  description: 'Custom themes',
+                },
+              ],
+              roots: [],
+              diagnostics: [],
+              activated_ids: [],
+              host_status: {
+                available: true,
+                runtime: 'node',
+                runtime_mode: 'auto',
+                state: 'running',
+                pid: 4242,
+                loaded_count: 1,
+                activated: [],
+                activated_ids: [],
+                commands: [{ command: 'themePack.apply', registered: true }],
+                diagnostics_count: 0,
+                notices: [],
+                output_channels: [],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/extensions/host')) {
+          return new Response(
+            JSON.stringify({
+              available: true,
+              runtime: 'node',
+              runtime_mode: 'auto',
+              state: 'running',
+              pid: 4242,
+              loaded_count: 1,
+              activated: [],
+              activated_ids: [],
+              commands: [{ command: 'themePack.apply', registered: true }],
+              diagnostics_count: 0,
+              notices: [],
+              output_channels: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/extensions/activate')) {
+          return new Response(
+            JSON.stringify({
+              extension_id: 'acme.theme-pack',
+              activated: ['acme.theme-pack'],
+              activated_ids: ['acme.theme-pack'],
+              deduplicated: false,
+              runtime: 'node',
+              state: 'running',
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/extensions/commands/execute')) {
+          return new Response(
+            JSON.stringify({ command: 'themePack.apply', executed: true, result_json: '{"ok":true}', runtime: 'node' }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/extensions/host/restart')) {
+          return new Response(JSON.stringify({ available: true, runtime: 'node', state: 'running', pid: 5151 }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith('/v1/extensions/host/stop')) {
+          return new Response(JSON.stringify({ available: true, runtime: 'node', state: 'stopped', pid: 0 }), {
+            status: 200,
+          });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    renderLibrary(bridge);
+
+    const activeTable = await screen.findByRole('table', {
+      name: 'Discovered plugins and standalone skills exposed to sessions',
+    });
+    await user.click(within(activeTable).getByText('Inspect components'));
+    const toggleBtn = await within(activeTable).findByRole('switch', {
+      name: 'Toggle skill veasel-essentials/triage',
+    });
+    await user.click(toggleBtn);
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/v1/plugins/components'))).toBe(true);
+    });
+
+    const extPanel = await screen.findByRole('region', { name: 'Extension Host & Extensions' });
+    expect(await within(extPanel).findByText('Theme Pack')).toBeInTheDocument();
+    await user.click(within(extPanel).getByRole('button', { name: 'Activate' }));
+    expect(await within(extPanel).findByText(/Activated acme.theme-pack/i)).toBeInTheDocument();
+
+    await user.type(within(extPanel).getByLabelText('Execute extension command'), 'themePack.apply');
+    await user.click(within(extPanel).getByRole('button', { name: 'Execute Command' }));
+    expect(await within(extPanel).findByText(/Executed themePack.apply/i)).toBeInTheDocument();
+
+    await user.click(within(extPanel).getByRole('button', { name: 'Restart Host' }));
+    await user.click(within(extPanel).getByRole('button', { name: 'Stop Host' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/extensions/host/restart'))).toBe(true);
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/extensions/host/stop'))).toBe(true);
+    });
+
+    vi.unstubAllGlobals();
+  });
 });

@@ -2426,3 +2426,959 @@ export interface AnalyticsSummaryResponse {
   error_buckets: AnalyticsErrorBucket[];
   daily_activity: AnalyticsDailyActivity[];
 }
+
+// --- M1 Parity Contracts (Compaction, Checkpoints, Deterministic Review, Triage, ATIF Evals) ---
+
+export interface SessionCompactInput {
+  keep_recent?: number;
+}
+
+export interface SessionCompactionResponse {
+  compacted: boolean;
+  bytes_before: number;
+  bytes_after: number;
+  summarized_messages: number;
+  kept_messages: number;
+  summary: string;
+}
+
+export interface ShadowCheckpointInfo {
+  id: string;
+  label: string;
+  created_at: string;
+  workspace: string;
+}
+
+export interface ShadowCheckpointListResponse {
+  workspace: string;
+  checkpoints: ShadowCheckpointInfo[];
+}
+
+export interface ShadowCheckpointCreateInput {
+  label?: string;
+}
+
+export interface ShadowCheckpointPruneInput {
+  keep?: number;
+}
+
+export interface ShadowCheckpointPruneResult {
+  workspace: string;
+  kept: number;
+  pruned: number;
+}
+
+export interface ShadowCheckpointRestoreResult {
+  restored_id: string;
+  safety_checkpoint: string;
+  workspace: string;
+}
+
+export interface WorkspaceGitReviewInput {
+  scope?: 'uncommitted' | 'unstaged' | 'staged' | 'branch' | 'base' | 'commit' | string;
+  base_ref?: string;
+  commit?: string;
+  directory?: string;
+}
+
+export interface ReviewFinding {
+  severity: string;
+  confidence: string;
+  path: string;
+  line: number;
+  title: string;
+  detail: string;
+}
+
+export interface ReviewReport {
+  mode: string;
+  target?: string;
+  workspace: string;
+  files_changed: string[];
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+  findings: ReviewFinding[];
+  summary: string;
+}
+
+export interface TriageSandboxReport {
+  platform: string;
+  default_provider: string;
+  selected_provider: string;
+  os_native_available: boolean;
+  os_native_provider: string;
+  os_native_executable?: string;
+  shell_sandbox_mode: string;
+  mcp_sandbox_mode: string;
+  shell_network_policy: string;
+  fail_closed: boolean;
+  container_providers: string[];
+  status: string;
+  detail: string;
+}
+
+export interface TriageHarnessItem {
+  id: string;
+  name: string;
+  exec: string;
+  protocol: string;
+  status: string;
+  installed: boolean;
+  version?: string;
+  auth_state: string;
+  launchable: boolean;
+  launch_reason?: string;
+}
+
+export interface TriageHarnessesReport {
+  total_registered: number;
+  verified_count: number;
+  experimental_count: number;
+  blocked_count: number;
+  installed_count: number;
+  ready_count: number;
+  probes_skipped: boolean;
+  api_keys_configured: Record<string, boolean>;
+  harnesses: TriageHarnessItem[];
+}
+
+export interface TriageSqliteReport {
+  db_path: string;
+  exists: boolean;
+  db_bytes: number;
+  wal_bytes: number;
+  shm_bytes: number;
+  journal_mode: string;
+  integrity_ok: boolean;
+  schema_version: number;
+  expected_schema: number;
+  sessions_count: number;
+  status: string;
+  detail: string;
+}
+
+export interface TriageSelfHostedReport {
+  self_hosted_enabled: boolean;
+  data_dir: string;
+  data_dir_exists: boolean;
+  api_token_configured: boolean;
+  api_token_file_private: boolean;
+  master_key_configured: boolean;
+  public_url?: string;
+  allow_hosts_configured: boolean;
+  allow_origins_configured: boolean;
+  magic_code_enabled: boolean;
+  smtp_configured: boolean;
+  oidc_configured: boolean;
+  trusted_proxies_configured: boolean;
+  web_dir_ready: boolean;
+  issues: string[];
+}
+
+export interface TriageAudienceStatus {
+  id: string;
+  label: string;
+  ready: boolean;
+  status: string;
+  summary: string;
+  next_steps: string[];
+}
+
+export interface TriageReport {
+  ok: boolean;
+  version: string;
+  os: string;
+  checked_at: string;
+  sandbox: TriageSandboxReport;
+  harnesses: TriageHarnessesReport;
+  sqlite: TriageSqliteReport;
+  self_hosted: TriageSelfHostedReport;
+  audiences: TriageAudienceStatus[];
+  redaction_guard: string;
+}
+
+export interface EvalToolCallInfo {
+  name: string;
+  signature: string;
+  errored: boolean;
+  has_exit: boolean;
+  exit_code: number;
+  command_text: string;
+}
+
+export interface EvalTraceSummary {
+  schema_version: string;
+  session_id: string;
+  agent_name: string;
+  agent_version: string;
+  model_name: string;
+  outcome: string;
+  step_count: number;
+  tool_call_count: number;
+  tool_sequence: string[];
+  tool_errors: number;
+  max_consecutive_repeat_calls: number;
+  tokens_reported: boolean;
+  prompt_tokens: number;
+  completion_tokens: number;
+  assistant_messages: string[];
+  tool_calls: EvalToolCallInfo[];
+}
+
+export interface EvalInspectInput {
+  session_id?: string;
+  project_id?: string;
+  workspace?: string;
+  trace_path?: string;
+  trace_json?: string;
+}
+
+export interface EvalGradeInput {
+  session_id?: string;
+  project_id?: string;
+  workspace?: string;
+  trace_path?: string;
+  trace_json?: string;
+  suite_path?: string;
+  suite_json?: string;
+  case_id?: string;
+  require_completed?: boolean;
+  required_tools?: string[];
+  forbidden_tools?: string[];
+  ordered_tools?: string[];
+  max_steps?: number;
+  max_tool_errors?: number;
+  max_repeat_tool_calls?: number;
+  max_prompt_tokens?: number;
+  max_completion_tokens?: number;
+  require_verified_claims?: boolean;
+}
+
+export interface EvalGradeReport {
+  trace_path: string;
+  suite_id: string;
+  case_id: string;
+  passed: boolean;
+  failures: string[];
+  summary: EvalTraceSummary;
+}
+
+export interface EvalTrialOutcomeInput {
+  case_id: string;
+  passed: boolean;
+}
+
+export interface EvalScoreInput {
+  session_id?: string;
+  project_id?: string;
+  workspace?: string;
+  paths?: string[];
+  outcomes?: EvalTrialOutcomeInput[];
+  traces?: string[];
+  suite_path?: string;
+  suite_json?: string;
+  case_id?: string;
+  k?: number;
+  min_pass_at_k?: number;
+  min_pass_pow_k?: number;
+  promote_threshold?: number;
+}
+
+export interface EvalCaseScore {
+  case_id: string;
+  trials: number;
+  passes: number;
+  raw_pass_rate: number;
+  k: number;
+  pass_at_k: number;
+  pass_pow_k: number;
+  ready_for_regression_promotion: boolean;
+}
+
+export interface EvalScoreReport {
+  suite_id: string;
+  suite_type: string;
+  k: number;
+  cases_total: number;
+  mean_pass_at_k: number;
+  mean_pass_pow_k: number;
+  promotion_candidates: string[];
+  gate_passed: boolean;
+  gate_failures: string[];
+  cases: EvalCaseScore[];
+}
+
+export interface EvalExportInput {
+  session_id?: string;
+  project_id?: string;
+  workspace?: string;
+  trace_path?: string;
+  trace_json?: string;
+}
+
+export interface EvalOtlpExportResponse {
+  trace_path: string;
+  trace_id: string;
+  span_count: number;
+  format: string;
+  exported_to: string;
+  otlp: Record<string, unknown>;
+}
+
+// --- M3 Parity Contracts (MCP CRUD/OAuth/Registry, Skills Import, Auth Rotate, Components/ExtHost, Goals, Tasks, Bots, Worktrees Admin, Org Chart & Blueprints) ---
+
+export interface ConfiguredMcpServerInput {
+  name: string;
+  transport: 'stdio' | 'streamable-http' | string;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  credential?: string;
+  enabled?: boolean;
+  scope?: 'user' | 'project' | string;
+  directory?: string;
+}
+
+export interface ConfiguredMcpRemoval {
+  removed: string;
+}
+
+export interface McpCredentialView {
+  name: string;
+  header_names: string[];
+  oauth_refresh?: boolean;
+}
+
+export interface McpCredentialCatalog {
+  path?: string;
+  credentials: McpCredentialView[];
+}
+
+export interface McpCredentialInput {
+  name: string;
+  headers: Record<string, string>;
+}
+
+export interface McpCredentialRemoval {
+  removed: string;
+}
+
+export interface McpOAuthAuthorizeInput {
+  credential: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  client_id: string;
+  redirect_uri: string;
+  scope?: string;
+  resource?: string;
+}
+
+export interface McpOAuthAuthorizeView {
+  credential: string;
+  state: string;
+  authorize_url: string;
+  redirect_uri: string;
+  code_challenge_method: string;
+}
+
+export interface McpOAuthCompleteInput {
+  credential: string;
+  state?: string;
+  code?: string;
+  callback_url?: string;
+}
+
+export interface McpOAuthRefreshInput {
+  credential: string;
+}
+
+export interface McpOAuthRefreshClearResult {
+  cleared: string;
+}
+
+export interface McpRegistryServer {
+  schema?: string;
+  name: string;
+  title?: string;
+  description?: string;
+  version: string;
+  website_url?: string;
+  packages: Array<{
+    registry_type: string;
+    registry_base_url?: string;
+    identifier: string;
+    version?: string;
+    file_sha256?: string;
+    runtime_hint?: string;
+    transport_type: string;
+    transport_url?: string;
+  }>;
+  remotes: Array<{
+    transport_type: string;
+    url: string;
+    headers?: Array<{ name: string; description?: string; is_required?: boolean; is_secret?: boolean }>;
+  }>;
+  document_sha256: string;
+  verified_digest: boolean;
+}
+
+export interface McpRegistryParseResult {
+  valid: boolean;
+  server: McpRegistryServer;
+  sha256: string;
+  digest_verified: boolean;
+  warnings: string[];
+}
+
+export interface McpRegistryValidationResult {
+  valid: boolean;
+  mode: string;
+  name?: string;
+  version?: string;
+  url?: string;
+  sha256?: string;
+  digest_verified?: boolean;
+  https_only: boolean;
+  allow_template_versions: boolean;
+  supported_registry_types: string[];
+  supported_remote_transports: string[];
+  server?: McpRegistryServer;
+  warnings?: string[];
+}
+
+export interface SkillUrlImportInput {
+  url: string;
+  ref?: string;
+  sha?: string;
+  accept_unreviewed: boolean;
+}
+
+export interface ImportedUrlSkillRecord {
+  id: string;
+  schema_version: number;
+  source_url: string;
+  ref: string;
+  resolved_sha: string;
+  skill_name: string;
+  description: string;
+  content_sha256: string;
+  permissions: {
+    shell: boolean;
+    network: boolean;
+    filesystem?: string;
+    allowed_tools?: string[];
+    dangerous_permissions?: string[];
+  };
+  script_execution: string;
+  local_path: string;
+  provenance: {
+    imported_at: string;
+    imported_by?: string;
+    review_status: string;
+    unreviewed_accepted: boolean;
+    refreshed_at?: string;
+  };
+}
+
+export interface ImportedUrlSkillResponse {
+  ok: boolean;
+  skill: ImportedUrlSkillRecord;
+}
+
+export interface AuthRotationResponse {
+  rotated: boolean;
+}
+
+export interface PluginComponentView {
+  plugin: string;
+  kind: 'skill' | 'mcp' | 'agent' | string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface PluginComponentCatalog {
+  path?: string;
+  components: PluginComponentView[];
+}
+
+export interface PluginComponentToggleInput {
+  plugin: string;
+  kind: 'skill' | 'mcp' | 'agent' | string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface ExtensionHostActivatedInfo {
+  id: string;
+  version: string;
+  code_loading_ms: number;
+  activate_ms: number;
+  failed: boolean;
+  error?: string;
+}
+
+export interface ExtensionHostCommandInfo {
+  command: string;
+  extension_id?: string;
+  title?: string;
+  registered: boolean;
+}
+
+export interface ExtensionHostNotice {
+  severity: string;
+  message: string;
+  created_at: string;
+}
+
+export interface ExtensionHostStatus {
+  available: boolean;
+  runtime: string;
+  runtime_mode: string;
+  runtime_path?: string;
+  state: string;
+  pid: number;
+  socket_path?: string;
+  last_error?: string;
+  loaded_count: number;
+  activated: ExtensionHostActivatedInfo[];
+  activated_ids: string[];
+  commands: ExtensionHostCommandInfo[];
+  diagnostics_count: number;
+  notices: ExtensionHostNotice[];
+  output_channels: Array<{ id: string; label: string; bytes: number }>;
+}
+
+export interface ExtensionManifestSummary {
+  id: string;
+  name: string;
+  display_name?: string;
+  version: string;
+  description?: string;
+  publisher?: string;
+  root?: string;
+  activation_events?: string[];
+  contributes?: {
+    commands?: Array<{ command: string; title?: string }>;
+  };
+}
+
+export interface ExtensionCatalogWithHost {
+  extensions: ExtensionManifestSummary[];
+  roots: Array<{ path: string; source?: string; scope?: string; count?: number }>;
+  diagnostics: Array<{ extension_id?: string; path?: string; message: string; severity?: string }>;
+  host_status: ExtensionHostStatus;
+  activated_ids: string[];
+}
+
+export interface ExtensionActivationResult {
+  event?: string;
+  extension_id?: string;
+  activated: string[];
+  activated_ids: string[];
+  deduplicated: boolean;
+  runtime: string;
+  state: string;
+}
+
+export interface ExtensionCommandResult {
+  command: string;
+  executed: boolean;
+  result_json?: string;
+  runtime: string;
+}
+
+export interface GoalRepositorySpec {
+  owner: string;
+  name: string;
+  path: string;
+}
+
+export interface GoalCriterionSpec {
+  id: string;
+  description: string;
+  verification: string;
+}
+
+export interface GoalTaskSpec {
+  id: string;
+  title: string;
+  repository: string;
+  base_sha: string;
+  paths: string[];
+  depends_on: string[];
+  recipe: string;
+  runner: string;
+  verifier: string;
+  permissions?: string[];
+  verifier_provider?: string;
+  verifier_model?: string;
+  evidence_type?: string;
+  artifact_digest?: string;
+}
+
+export interface GoalAdmission {
+  schema_version: 1 | 2;
+  id: string;
+  title: string;
+  project_id?: string;
+  authorized_repositories: GoalRepositorySpec[];
+  authorized_paths?: string[];
+  acceptance_criteria: GoalCriterionSpec[];
+  deadline: string;
+  budget: {
+    max_attempts: number;
+    wall_seconds: number;
+    provider_turns: number;
+  };
+  delivery_mode: string;
+  policy_ceiling?: string[];
+  tasks: GoalTaskSpec[];
+}
+
+export interface GoalAdmittedSummary {
+  id: string;
+  title: string;
+  status: string;
+  created_at: string;
+}
+
+export interface GoalPreflightReport {
+  goal_id: string;
+  checkouts_validated: boolean;
+  repositories: Array<{
+    owner?: string;
+    name?: string;
+    path?: string;
+    valid?: boolean;
+    head_sha?: string;
+    detail?: string;
+  }>;
+  diagnostics: Array<{
+    code?: string;
+    message: string;
+  }>;
+}
+
+export interface GoalTaskAttemptProjection {
+  attempt: number;
+  status: string;
+  session_id?: string;
+  operation_id?: string;
+  worktree_path?: string;
+  base_sha?: string;
+  candidate_sha?: string;
+  verification_verdict?: string;
+  accepted?: boolean;
+  created_at?: string;
+}
+
+export interface GoalTaskProjectionItem {
+  id: string;
+  title: string;
+  repository: string;
+  base_sha: string;
+  paths: string[];
+  depends_on: string[];
+  recipe: string;
+  runner: string;
+  verifier: string;
+  permissions?: string[];
+  status: string;
+  attempt_count: number;
+  attempts: GoalTaskAttemptProjection[];
+  verifier_provider?: string;
+  verifier_model?: string;
+}
+
+export interface GoalTasksProjection {
+  goal_id: string;
+  status: string;
+  policy_ceiling?: string[];
+  tasks: GoalTaskProjectionItem[];
+}
+
+export interface GoalTaskStartRequest {
+  title: string;
+  prompt: string;
+  preferred_model?: string;
+  permission_mode?: string;
+}
+
+export interface GoalTaskDispatchResponse {
+  goal_id: string;
+  task_id: string;
+  attempt: number;
+  session_id: string;
+  operation_id: string;
+  worktree_path: string;
+  base_sha: string;
+  operation_status: string;
+}
+
+export interface GoalTaskAcceptanceRequest {
+  attempt: number;
+  candidate_sha: string;
+  decision: 'accept' | 'reject';
+}
+
+export interface GoalNonGitAcceptanceRequest {
+  attempt: number;
+  evidence_type: 'creative' | 'research' | 'distribution' | 'media_qa';
+  artifact_path?: string;
+  artifact_digest: string;
+  root_path?: string;
+  receipt: Record<string, unknown>;
+  decision: 'accept';
+}
+
+export interface GoalTaskReceiptProjection {
+  schema_version: number;
+  goal_id: string;
+  task_id: string;
+  attempt: number;
+  verification_receipt?: {
+    repository: string;
+    base_sha: string;
+    candidate_sha: string;
+    verifier_id: string;
+    verifier_version: string;
+    reviewer_provider: string;
+    reviewer_model: string;
+    reviewer_run_id: string;
+    lease_generation: number;
+    verdict: string;
+    changed_paths: string[];
+    created_at: string;
+  };
+  acceptance_receipt?: {
+    repository: string;
+    base_sha: string;
+    candidate_sha: string;
+    decision: string;
+    actor: string;
+    integrity_checks: string[];
+    created_at: string;
+  };
+}
+
+export type WorkTaskStatus = 'open' | 'claimed' | 'blocked' | 'done' | 'cancelled';
+
+export interface WorkTask {
+  id: string;
+  goal_id?: string;
+  team_id?: string;
+  title: string;
+  description: string;
+  status: WorkTaskStatus | string;
+  owner_session_id?: string;
+  owner_worker_id?: string;
+  lease_expires_at?: string;
+  owned_paths: string[];
+  owned_symbols: string[];
+  depends_on: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkTaskEdge {
+  task_id: string;
+  depends_on_task_id: string;
+}
+
+export interface WorkTaskGraph {
+  tasks: WorkTask[];
+  edges: WorkTaskEdge[];
+  ready_ids: string[];
+}
+
+export interface WorkTaskCreateInput {
+  id?: string;
+  goal_id?: string;
+  team_id?: string;
+  title: string;
+  description?: string;
+  owned_paths?: string[];
+  owned_symbols?: string[];
+  depends_on?: string[];
+}
+
+export interface WorkTaskClaimInput {
+  session_id?: string;
+  worker_id: string;
+  lease_seconds?: number;
+}
+
+export interface BotGatewayConfig {
+  id: string;
+  provider: 'slack' | 'discord' | 'telegram' | string;
+  name: string;
+  enabled: boolean;
+  project_id?: string;
+  workspace?: string;
+  person_id?: string;
+  permission_mode: string;
+  allowed_sender_ids: string[];
+  allowed_channel_ids: string[];
+  local_dev_allow_all: boolean;
+  has_bot_token: boolean;
+  has_signing_secret: boolean;
+  telegram_api_base_url?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotGatewayInput {
+  id?: string;
+  provider: 'slack' | 'discord' | 'telegram' | string;
+  name: string;
+  enabled?: boolean;
+  project_id?: string;
+  workspace?: string;
+  person_id?: string;
+  permission_mode?: string;
+  allowed_sender_ids?: string[];
+  allowed_channel_ids?: string[];
+  local_dev_allow_all?: boolean;
+  bot_token?: string;
+  signing_secret?: string;
+  telegram_api_base_url?: string;
+}
+
+export interface BotGatewayListResponse {
+  ok: boolean;
+  gateways: BotGatewayConfig[];
+}
+
+export interface BotGatewayResponse {
+  ok: boolean;
+  gateway: BotGatewayConfig;
+}
+
+export interface BotGatewayDeleteResponse {
+  ok: boolean;
+  deleted: boolean;
+  id: string;
+}
+
+export interface WorkspaceWorktreeAdminEntry {
+  path: string;
+  branch?: string;
+  base_commit?: string;
+  is_main: boolean;
+  locked: boolean;
+  missing: boolean;
+  dirty: boolean;
+  unmerged: boolean;
+  disk_bytes: number;
+}
+
+export interface WorkspaceWorktreesAdminResponse {
+  ok: boolean;
+  worktrees: WorkspaceWorktreeAdminEntry[];
+}
+
+export interface OrgChartNode {
+  person: Person;
+  reports_to?: string;
+  department?: string;
+  title?: string;
+  org_id?: string;
+  depth: number;
+  direct_reports_count: number;
+  direct_report_ids: string[];
+  manager_missing?: boolean;
+}
+
+export interface PeopleOrgChartResponse {
+  ok: boolean;
+  nodes: OrgChartNode[];
+  escalation_chain?: Person[];
+  total: number;
+}
+
+export interface CompanyBlueprint {
+  schema_version: string;
+  kind: string;
+  template_id?: string;
+  org: {
+    name?: string;
+    slug?: string;
+    description?: string;
+    mission?: string;
+  };
+  people: Array<Record<string, unknown>>;
+  teams: Array<Record<string, unknown>>;
+  fleets: Array<Record<string, unknown>>;
+  budget_policies: Array<Record<string, unknown>>;
+  autopilots: Array<Record<string, unknown>>;
+  starter_intents: Array<Record<string, unknown>>;
+  starter_goals: Array<Record<string, unknown>>;
+}
+
+export interface CompanyBlueprintTemplatesResponse {
+  ok: boolean;
+  templates: CompanyBlueprint[];
+  total: number;
+}
+
+export interface CompanyBlueprintTemplateResponse {
+  ok: boolean;
+  template: CompanyBlueprint;
+}
+
+export interface CompanyBlueprintImportResult {
+  ok: boolean;
+  dry_run: boolean;
+  applied: boolean;
+  org_id?: string;
+  org_slug: string;
+  effective_permission_mode: string;
+  validation: {
+    valid: boolean;
+    errors: string[];
+    warnings: string[];
+    summary: {
+      people_count: number;
+      teams_count: number;
+      fleets_count: number;
+      budget_policies_count: number;
+      autopilots_count: number;
+      starter_intents_count: number;
+      starter_goals_count: number;
+    };
+  };
+  actions: Array<{ kind: string; id: string; action: string; permission_mode?: string }>;
+  created_count: number;
+  updated_count: number;
+  unchanged_count: number;
+}
+
+export interface EnterpriseSecretRecord {
+  id: string;
+  org_id: string;
+  scope_kind: string;
+  scope_id: string;
+  name: string;
+  key_id: string;
+  updated_at: string;
+}
+
+export interface OrgSecretsListResponse {
+  ok: boolean;
+  secrets: EnterpriseSecretRecord[];
+}
+
+export interface OrgSecretResponse {
+  ok: boolean;
+  secret: EnterpriseSecretRecord;
+}
+
+export interface OrgInviteAcceptResponse {
+  ok: boolean;
+  member: Record<string, unknown>;
+  token?: string;
+}

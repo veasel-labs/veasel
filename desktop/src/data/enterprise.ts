@@ -1,5 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { resolveVeaselBackendUrl } from './veasel-focus';
+import type {
+  AuthRotationResponse,
+  EnterpriseSecretRecord,
+  OrgInviteAcceptResponse,
+  OrgSecretResponse,
+  OrgSecretsListResponse,
+} from '../lib/api/contracts';
 
 export type OrgRole = 'owner' | 'admin' | 'member' | 'viewer' | 'guest';
 export type OrgSsoMode = 'token' | 'proxy_header' | 'oidc';
@@ -418,6 +425,44 @@ export async function revokeOrgInvite(orgId: string, inviteId: string): Promise<
   );
 }
 
+export async function acceptOrgInvite(
+  code: string,
+  input: { user_id?: string; display_name?: string } = {},
+): Promise<OrgInviteAcceptResponse> {
+  return enterpriseRequest<OrgInviteAcceptResponse>(`/v1/orgs/invites/${encodeURIComponent(code.trim())}/accept`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listOrgSecrets(orgId: string): Promise<OrgSecretsListResponse> {
+  return enterpriseRequest<OrgSecretsListResponse>(`/v1/orgs/${encodeURIComponent(orgId)}/secrets`);
+}
+
+export async function putOrgSecret(
+  orgId: string,
+  input: { name: string; value: string; scope_kind?: string; scope_id?: string },
+): Promise<OrgSecretResponse> {
+  return enterpriseRequest<OrgSecretResponse>(`/v1/orgs/${encodeURIComponent(orgId)}/secrets`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteOrgSecret(orgId: string, secretId: string): Promise<{ ok: boolean; deleted: string }> {
+  return enterpriseRequest<{ ok: boolean; deleted: string }>(
+    `/v1/orgs/${encodeURIComponent(orgId)}/secrets/${encodeURIComponent(secretId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function rotateAuthToken(): Promise<AuthRotationResponse> {
+  return enterpriseRequest<AuthRotationResponse>('/v1/auth/rotate', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
 // --- Shared Fleets / Squads ---
 
 export async function listSharedFleets(orgId?: string): Promise<{ fleets: SharedFleetRecord[] }> {
@@ -637,6 +682,15 @@ export function useEnterpriseAudit(orgId?: string, options?: { enabled?: boolean
     queryKey: ['enterprise', 'audit', orgId ?? ''],
     queryFn: () => listEnterpriseAudit(orgId).catch(() => ({ events: [] as EnterpriseAuditEntry[] })),
     enabled: options?.enabled ?? true,
+    retry: false,
+  });
+}
+
+export function useOrgSecrets(orgId: string, options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ['enterprise', 'orgs', orgId, 'secrets'],
+    queryFn: () => listOrgSecrets(orgId).catch(() => ({ ok: true, secrets: [] as EnterpriseSecretRecord[] })),
+    enabled: Boolean(orgId) && (options?.enabled ?? true),
     retry: false,
   });
 }

@@ -2,26 +2,30 @@ import { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useBackend } from '../../data/backend';
 import {
+  acceptOrgInvite,
   addOrgMember,
   createOrg,
   createOrgInvite,
   createOrgTeam,
   createSharedFleet,
+  deleteOrgSecret,
   deleteSharedFleet,
   drainRunnerNode,
   exportSharedFleet,
   importSharedFleet,
   launchSharedFleet,
+  putOrgSecret,
   registerRunnerNode,
   removeOrgMember,
   removeRunnerNode,
   revokeOrgInvite,
   shareFleet,
   useEnterpriseAudit,
-  useOrganizations,
   useOrgInvites,
   useOrgMembers,
+  useOrgSecrets,
   useOrgTeams,
+  useOrganizations,
   useRunnerNodes,
   useSharedFleets,
   type FleetHandoffMode,
@@ -77,6 +81,7 @@ export function SharingTab() {
   const membersQuery = useOrgMembers(activeOrgId);
   const teamsQuery = useOrgTeams(activeOrgId);
   const invitesQuery = useOrgInvites(activeOrgId);
+  const secretsQuery = useOrgSecrets(activeOrgId);
   const fleetsQuery = useSharedFleets(activeOrgId || undefined);
   const nodesQuery = useRunnerNodes(activeOrgId || undefined);
   const auditQuery = useEnterpriseAudit(activeOrgId || undefined);
@@ -85,6 +90,7 @@ export function SharingTab() {
   const members = Array.isArray(membersQuery.data?.members) ? membersQuery.data.members : [];
   const teams = Array.isArray(teamsQuery.data?.teams) ? teamsQuery.data.teams : [];
   const invites = Array.isArray(invitesQuery.data?.invites) ? invitesQuery.data.invites : [];
+  const orgSecrets = Array.isArray(secretsQuery.data?.secrets) ? secretsQuery.data.secrets : [];
   const fleets = Array.isArray(fleetsQuery.data?.fleets) ? fleetsQuery.data.fleets : [];
   const nodes = useMemo(
     () => (Array.isArray(nodesQuery.data?.nodes) ? nodesQuery.data.nodes : []),
@@ -117,6 +123,11 @@ export function SharingTab() {
   const [teamSlug, setTeamSlug] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<OrgRole>('member');
+  const [acceptInviteCodeInput, setAcceptInviteCodeInput] = useState('');
+  const [acceptInviteDisplayName, setAcceptInviteDisplayName] = useState('');
+  const [secretNameInput, setSecretNameInput] = useState('');
+  const [secretValueInput, setSecretValueInput] = useState('');
+  const [secretScopeKind, setSecretScopeKind] = useState<'org' | 'team' | 'fleet' | 'project'>('org');
   const [issuedSecretNote, setIssuedSecretNote] = useState<string | null>(null);
 
   // Fleet create / import / launch dialogs
@@ -227,6 +238,51 @@ export function SharingTab() {
         tone: 'err',
         title: 'Create invite failed',
         detail: err instanceof Error ? err.message : 'Unable to create invite.',
+      });
+    }
+  };
+
+  const handleAcceptInvite = async () => {
+    const code = acceptInviteCodeInput.trim();
+    if (!code) return;
+    try {
+      const res = await acceptOrgInvite(code, {
+        ...(acceptInviteDisplayName.trim() ? { display_name: acceptInviteDisplayName.trim() } : {}),
+      });
+      setAcceptInviteCodeInput('');
+      setAcceptInviteDisplayName('');
+      if (res.token) {
+        setIssuedSecretNote(`Accepted invite. Save your issued member token once: ${res.token}`);
+      }
+      await invalidateEnterprise();
+      pushReceipt({ tone: 'ok', title: 'Accepted organization invite' });
+    } catch (err) {
+      pushReceipt({
+        tone: 'err',
+        title: 'Accept invite failed',
+        detail: err instanceof Error ? err.message : 'Unable to accept invite code.',
+      });
+    }
+  };
+
+  const handleAddOrgSecret = async () => {
+    if (!activeOrgId || !secretNameInput.trim() || !secretValueInput) return;
+    try {
+      const res = await putOrgSecret(activeOrgId, {
+        name: secretNameInput.trim(),
+        value: secretValueInput,
+        scope_kind: secretScopeKind,
+        scope_id: activeOrgId,
+      });
+      setSecretNameInput('');
+      setSecretValueInput('');
+      await invalidateEnterprise();
+      pushReceipt({ tone: 'ok', title: `Saved sealed secret "${res.secret.name}"` });
+    } catch (err) {
+      pushReceipt({
+        tone: 'err',
+        title: 'Save org secret failed',
+        detail: err instanceof Error ? err.message : 'Unable to store sealed secret.',
       });
     }
   };
@@ -755,8 +811,122 @@ export function SharingTab() {
                     ) : null}
                   </div>
                 ))}
+
+                <div className={styles.formSection}>
+                  <div className={styles.formGrid}>
+                    <Field label="Sealed secret name">
+                      {(control) => (
+                        <TextInput
+                          {...control}
+                          mono
+                          aria-label="Org secret name"
+                          placeholder="GITHUB_PAT"
+                          value={secretNameInput}
+                          onChange={(e) => setSecretNameInput(e.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <Field label="Write-only secret value">
+                      {(control) => (
+                        <TextInput
+                          {...control}
+                          type="password"
+                          aria-label="Org secret value"
+                          placeholder="Secret value"
+                          value={secretValueInput}
+                          onChange={(e) => setSecretValueInput(e.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <Field label="Scope">
+                      {(control) => (
+                        <Select
+                          {...control}
+                          aria-label="Org secret scope"
+                          value={secretScopeKind}
+                          onChange={(e) => setSecretScopeKind(e.target.value as 'org' | 'team' | 'fleet' | 'project')}
+                        >
+                          <option value="org">org</option>
+                          <option value="team">team</option>
+                          <option value="fleet">fleet</option>
+                          <option value="project">project</option>
+                        </Select>
+                      )}
+                    </Field>
+                    <div className={styles.formActionEnd}>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={!secretNameInput.trim() || !secretValueInput}
+                        onClick={() => void handleAddOrgSecret()}
+                      >
+                        Save Secret
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+                {orgSecrets.map((sec) => (
+                  <div key={sec.id} className={styles.rowCard}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitleLine}>
+                        <StatusBadge tone="info" label={sec.scope_kind} />
+                        <span className={styles.rowTitle}>{sec.name}</span>
+                      </div>
+                      <span className={styles.rowDetail}>
+                        key: {sec.key_id} · updated {sec.updated_at}
+                      </span>
+                    </div>
+                    <div className={styles.rowActions}>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => void deleteOrgSecret(activeOrgId, sec.id).then(() => invalidateEnterprise())}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
+
+            <div className={styles.formSection}>
+              <div className={styles.formGrid}>
+                <Field label="Accept Invite Code">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      mono
+                      aria-label="Accept invite code"
+                      placeholder="vs_inv_..."
+                      value={acceptInviteCodeInput}
+                      onChange={(e) => setAcceptInviteCodeInput(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label="Display name (optional)">
+                  {(control) => (
+                    <TextInput
+                      {...control}
+                      aria-label="Invite display name"
+                      placeholder="Your name"
+                      value={acceptInviteDisplayName}
+                      onChange={(e) => setAcceptInviteDisplayName(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <div className={styles.formActionEnd}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!acceptInviteCodeInput.trim()}
+                    onClick={() => void handleAcceptInvite()}
+                  >
+                    Accept Invite
+                  </Button>
+                </div>
+              </div>
+            </div>
           </Panel>
 
           <Panel

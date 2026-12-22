@@ -593,7 +593,7 @@ fn triage_audience_statuses(filter string, sandbox TriageSandboxReport, harnesse
 		} else {
 			'Workstation needs setup: sandbox=${sandbox.status}, sqlite=${sqlite_rep.status}, ready_harnesses=${harnesses.ready_count}'
 		}, secrets)
-		next_steps: ind_steps
+		next_steps: ind_steps.map(triage_redact(it, secrets))
 	}
 
 	mut team_steps := []string{}
@@ -633,7 +633,7 @@ fn triage_audience_statuses(filter string, sandbox TriageSandboxReport, harnesse
 		} else {
 			'Self-hosted team prerequisites pending (${team_steps.len} item(s))'
 		}, secrets)
-		next_steps: team_steps
+		next_steps: team_steps.map(triage_redact(it, secrets))
 	}
 
 	mut home_steps := []string{}
@@ -667,7 +667,7 @@ fn triage_audience_statuses(filter string, sandbox TriageSandboxReport, harnesse
 		} else {
 			'Home Lab host requires sandbox or SQLite WAL remediation'
 		}, secrets)
-		next_steps: home_steps
+		next_steps: home_steps.map(triage_redact(it, secrets))
 	}
 
 	all := [ind, team, homelab]

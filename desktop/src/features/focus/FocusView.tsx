@@ -1076,13 +1076,16 @@ export default function FocusView() {
       const repos = (proj.repositories ?? [])
         .filter((repo) => Boolean(repo?.path?.trim()))
         .map((repo) => ({ id: repo.id, name: repo.name || repo.id, path: repo.path }));
-      const target = proj.target || proj.directories?.[0] || repos[0]?.path || workspaceScope;
+      const wsRoot = proj.workspace_root?.trim() || undefined;
+      const target =
+        (repos.length > 1 && wsRoot) || proj.target || proj.directories?.[0] || repos[0]?.path || workspaceScope;
       if (!target) continue;
       seenTargets.add(target);
       merged.push({
         id: proj.id || proj.name,
         name: proj.name || proj.id,
         target,
+        workspaceRoot: wsRoot,
         status: !proj.status || proj.status === 'active' ? 'ok' : proj.status,
         kind: proj.kind,
         repositories: repos,
@@ -1516,7 +1519,12 @@ export default function FocusView() {
     if (!active) return null;
     const normCwd = active.cwd.replaceAll('\\', '/').replace(/\/+$/, '');
     for (const proj of universalProjectsQuery.data?.projects ?? []) {
-      const targets = [proj.target, ...(proj.directories ?? []), ...(proj.repositories ?? []).map((r) => r.path)];
+      const targets = [
+        proj.workspace_root,
+        proj.target,
+        ...(proj.directories ?? []),
+        ...(proj.repositories ?? []).map((r) => r.path),
+      ];
       if (
         targets.some((t) => {
           if (!t) return false;

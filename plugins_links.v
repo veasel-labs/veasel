@@ -402,7 +402,11 @@ fn resolve_directory_scope(store &Store, directory string) ResolvedDirectoryScop
 	mut best_len := -1
 	mut best_project := UniversalProject{}
 	for proj in projects {
-		mut candidates := []string{cap: 2 + proj.repositories.len + proj.directories.len}
+		mut candidates := []string{cap: 3 + proj.repositories.len + proj.directories.len}
+		ws_root := project_expected_workspace_root(store, proj)
+		if ws_root.len > 0 {
+			candidates << ws_root
+		}
 		if proj.target.trim_space().len > 0 {
 			candidates << proj.target.trim_space()
 		}

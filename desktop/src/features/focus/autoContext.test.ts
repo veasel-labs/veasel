@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { matchesStartProject, resolveAutoContext, type StartProject } from './autoContext';
+import {
+  effectiveStartProjectDirectory,
+  matchesStartProject,
+  resolveAutoContext,
+  type StartProject,
+} from './autoContext';
 
 const veaselProject: StartProject = {
   id: 'veasel',
@@ -100,5 +105,36 @@ describe('autoContext', () => {
     expect(resolved.mode).toBe('auto-matched-repo');
     expect(resolved.matchedRepoName).toBe('veasel-labs/website');
     expect(resolved.targetProject?.target).toBe('/home/user/.local/share/veasel/repos/github.com/veasel-labs/website');
+  });
+
+  it('launches multi-repo projects with workspaceRoot in the shared workspace root instead of trapping in one repo', () => {
+    const multiWithWorkspaceRoot: StartProject = {
+      ...veaselProject,
+      workspaceRoot: '/home/user/.local/share/veasel/workspaces/veasel',
+      target: '/home/user/.local/share/veasel/workspaces/veasel',
+    };
+    expect(effectiveStartProjectDirectory(multiWithWorkspaceRoot)).toBe(
+      '/home/user/.local/share/veasel/workspaces/veasel',
+    );
+    expect(effectiveStartProjectDirectory(toolkitProject)).toBe(toolkitProject.target);
+
+    const scoped = resolveAutoContext({
+      task: 'Update the hero section on website and sync backend API in veasel',
+      projects: [multiWithWorkspaceRoot, toolkitProject],
+      scopedProject: multiWithWorkspaceRoot,
+      workspaceFallback,
+    });
+    expect(scoped.mode).toBe('auto-project-scope');
+    expect(scoped.targetProject?.target).toBe('/home/user/.local/share/veasel/workspaces/veasel');
+    expect(scoped.matchedRepoName).toBe('veasel-labs/website');
+
+    const globalAuto = resolveAutoContext({
+      task: 'Update the hero section on website',
+      projects: [multiWithWorkspaceRoot, toolkitProject],
+      workspaceFallback,
+    });
+    expect(globalAuto.mode).toBe('auto-matched-project');
+    expect(globalAuto.targetProject?.target).toBe('/home/user/.local/share/veasel/workspaces/veasel');
+    expect(globalAuto.matchedRepoName).toBe('veasel-labs/website');
   });
 });

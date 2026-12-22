@@ -392,6 +392,21 @@ pub fn (mut s ProjectsGitHTTPServer) init_server(server &veb.Server) {
 	s.server_ready <- server
 }
 
+@['/v1/projects'; get]
+pub fn (mut s ProjectsGitHTTPServer) list_projects(mut ctx Context) veb.Result {
+	return s.app.list_projects_route(mut ctx)
+}
+
+@['/v1/projects/:id'; get]
+pub fn (mut s ProjectsGitHTTPServer) get_project(mut ctx Context, id string) veb.Result {
+	return s.app.get_project_route(mut ctx, id)
+}
+
+@['/v1/sessions'; post]
+pub fn (mut s ProjectsGitHTTPServer) create_session_route(mut ctx Context) veb.Result {
+	return s.app.create_session(mut ctx)
+}
+
 @['/v1/projects/:id/git/status'; get]
 pub fn (mut s ProjectsGitHTTPServer) git_status(mut ctx Context, id string) veb.Result {
 	return s.app.project_git_status_route(mut ctx, id)
@@ -877,4 +892,253 @@ fn test_universal_project_context_helpers_and_person_session_fallback() {
 	cli_prompt := cli_transcript_prompt(msgs)
 	assert cli_prompt.contains('<veasel_project_context>')
 	assert cli_prompt.contains('repo-b')
+}
+
+fn test_project_workspace_root_materialization_and_safety() {
+	tmp := projects_test_temp_dir('veasel-wsroot-unit')
+	defer { os.rmdir_all(tmp) or {} }
+
+	data_dir := os.join_path(tmp, 'data')
+	os.mkdir_all(data_dir, mode: 0o700) or { panic(err) }
+
+	// Fail-closed slug validation rejects traversal and invalid slugs.
+	for bad_slug in ['', '.', '..', '../escape', 'a/b', '.hidden', 'bad slug', 'a\\b'] {
+		if _ := project_workspace_root_path(data_dir, bad_slug) {
+			assert false, 'expected bad slug "${bad_slug}" to fail'
+		}
+	}
+	valid_path := project_workspace_root_path(data_dir, 'Vulpi-Suite_1.0') or { panic(err) }
+	assert valid_path == os.join_path(data_dir, 'workspaces', 'vulpi-suite_1.0')
+
+	// Single-repo project keeps project.target directly with zero workspace dir created.
+	single_repo := os.join_path(tmp, 'org-a', 'solo')
+	init_projects_git_repo(single_repo)
+	solo_proj := UniversalProject{
+		id:           'solo-proj'
+		name:         'Solo'
+		kind:         'engineering'
+		target:       single_repo
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'solo'
+				path: single_repo
+			},
+		]
+	}
+	solo_root := ensure_project_workspace_root(data_dir, solo_proj) or { panic(err) }
+	assert solo_root == single_repo
+	assert !os.exists(os.join_path(data_dir, 'workspaces', 'solo-proj'))
+
+	// Multi-repo project with name collision disambiguation and missing path skipping.
+	repo_a := os.join_path(tmp, 'org-a', 'app')
+	repo_b := os.join_path(tmp, 'org-b', 'app')
+	repo_c := os.join_path(tmp, 'org-a', 'docs')
+	missing_repo := os.join_path(tmp, 'org-a', 'does-not-exist')
+	init_projects_git_repo(repo_a)
+	init_projects_git_repo(repo_b)
+	init_projects_git_repo(repo_c)
+
+	multi_proj := UniversalProject{
+		id:           'multi-suite'
+		name:         'Multi Suite'
+		kind:         'engineering'
+		target:       repo_a
+		repositories: [
+			ProjectRepositorySpec{
+				name:  'app'
+				owner: 'org-a'
+				path:  repo_a
+			},
+			ProjectRepositorySpec{
+				name:  'app'
+				owner: 'org-b'
+				path:  repo_b
+			},
+			ProjectRepositorySpec{
+				name:  'docs'
+				owner: 'org-a'
+				path:  repo_c
+			},
+			ProjectRepositorySpec{
+				name:  'missing'
+				owner: 'org-a'
+				path:  missing_repo
+			},
+		]
+	}
+	ws_root := ensure_project_workspace_root(data_dir, multi_proj) or { panic(err) }
+	assert os.is_dir(ws_root)
+	assert os.is_link(os.join_path(ws_root, 'org-a-app'))
+	assert os.real_path(os.join_path(ws_root, 'org-a-app')) == os.real_path(repo_a)
+	assert os.is_link(os.join_path(ws_root, 'org-b-app'))
+	assert os.real_path(os.join_path(ws_root, 'org-b-app')) == os.real_path(repo_b)
+	assert os.is_link(os.join_path(ws_root, 'docs'))
+	assert os.real_path(os.join_path(ws_root, 'docs')) == os.real_path(repo_c)
+	assert !os.exists(os.join_path(ws_root, 'missing'))
+
+	// Non-symlink real file/directory inside ws_root is NEVER overwritten or removed.
+	real_note := os.join_path(ws_root, 'NOTES.md')
+	os.write_file(real_note, 'keep me\n') or { panic(err) }
+	real_dir := os.join_path(ws_root, 'custom-dir')
+	os.mkdir_all(real_dir, mode: 0o755) or { panic(err) }
+
+	// Removing repo_c cleans up its stale symlink while keeping remaining repos and real files.
+	updated_proj := UniversalProject{
+		...multi_proj
+		repositories: [
+			ProjectRepositorySpec{
+				name:  'app'
+				owner: 'org-a'
+				path:  repo_a
+			},
+			ProjectRepositorySpec{
+				name:  'app'
+				owner: 'org-b'
+				path:  repo_b
+			},
+		]
+	}
+	ws_root_2 := ensure_project_workspace_root(data_dir, updated_proj) or { panic(err) }
+	assert ws_root_2 == ws_root
+	assert !os.exists(os.join_path(ws_root, 'docs')) && !os.is_link(os.join_path(ws_root, 'docs'))
+	assert os.is_link(os.join_path(ws_root, 'org-a-app'))
+	assert os.is_link(os.join_path(ws_root, 'org-b-app'))
+	assert (os.read_file(real_note) or { '' }) == 'keep me\n'
+	assert os.is_dir(real_dir) && !os.is_link(real_dir)
+}
+
+fn test_project_workspace_root_resolution_git_and_session_api() {
+	tmp := projects_test_temp_dir('veasel-wsroot-api')
+	defer { os.rmdir_all(tmp) or {} }
+
+	data_dir := os.join_path(tmp, 'data')
+	os.mkdir_all(data_dir, mode: 0o700) or { panic(err) }
+
+	repo_a := os.join_path(tmp, 'repos', 'veasel-labs', 'veasel')
+	repo_b := os.join_path(tmp, 'repos', 'veasel-labs', 'website')
+	repo_denied := os.join_path(tmp, 'repos', 'veasel-labs', 'secrets-vault')
+	outside := os.join_path(tmp, 'outside')
+	init_projects_git_repo(repo_a)
+	init_projects_git_repo(repo_b)
+	init_projects_git_repo(repo_denied)
+	os.mkdir_all(outside, mode: 0o755) or { panic(err) }
+
+	mut store := open_store(os.join_path(data_dir, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+
+	saved := store.upsert_universal_project(UniversalProject{
+		id:              'veasel-suite'
+		name:            'Veasel Suite'
+		kind:            'engineering'
+		target:          repo_a
+		denied_patterns: ['secrets-vault']
+		repositories:    [
+			ProjectRepositorySpec{
+				name:  'veasel'
+				owner: 'veasel-labs'
+				path:  repo_a
+			},
+			ProjectRepositorySpec{
+				name:  'website'
+				owner: 'veasel-labs'
+				path:  repo_b
+			},
+			ProjectRepositorySpec{
+				name:  'secrets-vault'
+				owner: 'veasel-labs'
+				path:  repo_denied
+			},
+		]
+	}) or { panic(err) }
+	assert saved.workspace_root.len > 0
+	assert os.is_dir(saved.workspace_root)
+	assert os.is_link(os.join_path(saved.workspace_root, 'veasel'))
+	assert os.is_link(os.join_path(saved.workspace_root, 'website'))
+	// Denied repository is never symlinked into workspace_root.
+	assert !os.is_link(os.join_path(saved.workspace_root, 'secrets-vault'))
+
+	// Directory scope resolves workspace_root back to the UniversalProject.
+	scope := resolve_directory_scope(store, saved.workspace_root)
+	assert scope.matched
+	assert scope.project_id == 'veasel-suite'
+
+	// verify_project_path_access allows workspace_root and sibling repos, denies denied_patterns and outside.
+	ws_ok := store.verify_project_path_access('veasel-suite', saved.workspace_root, false) or {
+		panic(err)
+	}
+	assert os.real_path(ws_ok) == os.real_path(saved.workspace_root)
+	sib_ok := store.verify_project_path_access('veasel-suite', repo_b, false) or { panic(err) }
+	assert os.real_path(sib_ok) == os.real_path(repo_b)
+	if _ := store.verify_project_path_access('veasel-suite', repo_denied, false) {
+		assert false, 'expected denied_patterns repo to be rejected'
+	}
+	if _ := store.verify_project_path_access('veasel-suite', outside, false) {
+		assert false, 'expected outside path to be rejected'
+	}
+
+	// Session running in workspace_root resolves project context and git directory cleanly.
+	sess := store.create_session(SessionInput{
+		title:     'Workspace root session'
+		directory: saved.workspace_root
+	}) or { panic(err) }
+	ctx_block := resolve_session_project_context_for_session_in_store(store, sess)
+	assert ctx_block.contains('Veasel Suite')
+	assert ctx_block.contains('veasel')
+	assert ctx_block.contains('website')
+	assert !ctx_block.contains('secrets-vault')
+
+	// Default git dir (empty override) resolves to first repo (repo_a) since workspace_root is not a git repo.
+	default_git := resolve_session_git_directory_in_store(store, sess, '') or { panic(err) }
+	assert os.real_path(default_git) == os.real_path(repo_a)
+	// Explicit sibling override resolves to repo_b.
+	explicit_git := resolve_session_git_directory_in_store(store, sess, repo_b) or { panic(err) }
+	assert os.real_path(explicit_git) == os.real_path(repo_b)
+	// Denied pattern and outside paths are rejected.
+	if _ := resolve_session_git_directory_in_store(store, sess, repo_denied) {
+		assert false, 'expected denied repo override to fail'
+	}
+	if _ := resolve_session_git_directory_in_store(store, sess, outside) {
+		assert false, 'expected outside override to fail'
+	}
+
+	// Also test HTTP routes: GET /v1/projects/:id exposes workspace_root, and POST /v1/sessions with project_id defaults to workspace_root.
+	plugin_dir := os.join_path(tmp, 'plugins')
+	os.mkdir_all(plugin_dir, mode: 0o755) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	port := listener.addr() or { panic(err) }.port() or { panic(err) }
+	listener.close() or {}
+	mut srv := &ProjectsGitHTTPServer{
+		app:          app
+		port:         port
+		server_ready: chan &veb.Server{cap: 1}
+	}
+	srv_thread := spawn run_projects_git_http_server(mut srv)
+	server := <-srv.server_ready
+	server.wait_till_running() or { panic(err) }
+	defer {
+		server.shutdown(timeout: 5 * time.second) or {}
+		srv_thread.wait()
+	}
+
+	base := 'http://127.0.0.1:${port}'
+	hdr := projects_http_test_auth_header()
+	get_resp := http.fetch(url: '${base}/v1/projects/veasel-suite', header: hdr) or { panic(err) }
+	assert get_resp.status_code == 200
+	proj_resp := json2.decode[ProjectResponse](get_resp.body) or { panic(err) }
+	assert proj_resp.ok
+	assert os.real_path(proj_resp.project.workspace_root) == os.real_path(saved.workspace_root)
+
+	mut post_hdr := projects_http_test_auth_header()
+	post_hdr.add(.content_type, 'application/json')
+	create_resp := http.fetch(
+		url:    '${base}/v1/sessions'
+		method: .post
+		header: post_hdr
+		data:   '{"title":"Multi-repo API session","project_id":"veasel-suite"}'
+	) or { panic(err) }
+	assert create_resp.status_code == 201
+	created_sess := json2.decode[Session](create_resp.body) or { panic(err) }
+	assert os.real_path(created_sess.directory) == os.real_path(saved.workspace_root)
 }

@@ -100,6 +100,7 @@ export function NewSession({
   const ready = useMemo(() => providers.filter((provider) => providerBlocker(provider) === null), [providers]);
   // Default to Auto (Veasel decides) unless a specific project was deep-linked.
   const [project, setProject] = useState(defaults?.project ?? AUTO_CONTEXT_VALUE);
+  const [pinnedRepoPath, setPinnedRepoPath] = useState<string | null>(null);
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
@@ -116,13 +117,17 @@ export function NewSession({
 
   const isAutoMode = project === AUTO_CONTEXT_VALUE || project === '';
   const pinnedProject = isAutoMode ? undefined : selectStartProject(usable, project);
+  const pinnedRepo = useMemo(() => {
+    if (!pinnedRepoPath || !pinnedProject?.repositories?.length) return undefined;
+    return pinnedProject.repositories.find((repo) => repo.path === pinnedRepoPath);
+  }, [pinnedProject, pinnedRepoPath]);
   const autoResolution = useMemo(
     () =>
       resolveAutoContext({
         task,
         projects: usable,
         // If the user came from a multi-repo Universal Project, still allow
-        // smart repo-level routing inside that project when they stay on it.
+        // smart repo-level routing or workspace-root scoping inside that project.
         scopedProject: pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? pinnedProject : undefined,
         workspaceFallback,
       }),
@@ -130,9 +135,16 @@ export function NewSession({
   );
   const activeProject = isAutoMode
     ? autoResolution.targetProject
-    : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1
-      ? autoResolution.targetProject
-      : pinnedProject;
+    : pinnedRepo
+      ? {
+          id: pinnedRepo.id ?? pinnedRepo.name,
+          name: pinnedRepo.name,
+          target: pinnedRepo.path,
+          status: 'ok',
+        }
+      : pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1
+        ? autoResolution.targetProject
+        : pinnedProject;
   const activeDirectory = activeProject?.target?.trim() ?? '';
   const activeProvider = ready.find((entry) => entry.id === providerId) ?? ready[0];
 
@@ -262,7 +274,10 @@ export function NewSession({
   }, [activeProvider, mode]);
 
   useEffect(() => {
-    if (defaults?.project) setProject(defaults.project);
+    if (defaults?.project) {
+      setProject(defaults.project);
+      setPinnedRepoPath(null);
+    }
   }, [defaults?.project]);
 
   // The task is the reason this form exists: typing starts there.
@@ -540,7 +555,10 @@ export function NewSession({
             <select
               id="focus-start-project"
               value={selectValue}
-              onChange={(event) => setProject(event.target.value || AUTO_CONTEXT_VALUE)}
+              onChange={(event) => {
+                setProject(event.target.value || AUTO_CONTEXT_VALUE);
+                setPinnedRepoPath(null);
+              }}
             >
               <option value={AUTO_CONTEXT_VALUE}>✦ Auto - Veasel decides</option>
               {selectableProjects.map((entry) => {
@@ -581,27 +599,48 @@ export function NewSession({
               }
             >
               <p className={styles.autoContextLabel}>
-                {isAutoMode || (pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1)
-                  ? autoResolution.label
-                  : `Pinned · ${activeProject.name}`}
+                {pinnedRepo
+                  ? `Pinned repo · ${pinnedRepo.name}`
+                  : isAutoMode || (pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1)
+                    ? autoResolution.label
+                    : `Pinned · ${activeProject.name}`}
               </p>
               <p className={styles.autoContextDetail}>
-                {isAutoMode || (pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1)
-                  ? autoResolution.detail
-                  : 'Veasel will start directly inside this folder.'}
+                {pinnedRepo
+                  ? `Scoped to ${pinnedRepo.name} inside ${pinnedProject?.name}. Click "All ${pinnedProject?.repositories?.length} repos" to return to the full project workspace.`
+                  : isAutoMode || (pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1)
+                    ? autoResolution.detail
+                    : 'Veasel will start directly inside this folder.'}
               </p>
               {pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? (
-                <div className={styles.startRepoPills} aria-label="Linked project repositories">
-                  {pinnedProject.repositories!.slice(0, 6).map((repo) => (
-                    <span
-                      key={repo.path}
-                      className={styles.startRepoPill}
-                      data-active={autoResolution.matchedRepoName === repo.name || undefined}
-                      title={repo.path}
-                    >
-                      {repo.name}
-                    </span>
-                  ))}
+                <div className={styles.startRepoPills} role="group" aria-label="Linked project repositories">
+                  <button
+                    type="button"
+                    className={styles.startRepoPill}
+                    data-active={pinnedRepoPath === null || undefined}
+                    aria-pressed={pinnedRepoPath === null}
+                    title={pinnedProject.workspaceRoot ?? pinnedProject.target}
+                    onClick={() => setPinnedRepoPath(null)}
+                  >
+                    All {pinnedProject.repositories!.length} repos
+                  </button>
+                  {pinnedProject.repositories!.slice(0, 6).map((repo) => {
+                    const isPinned = pinnedRepoPath === repo.path;
+                    const isHighlighted = isPinned || (!pinnedRepoPath && autoResolution.matchedRepoName === repo.name);
+                    return (
+                      <button
+                        key={repo.path}
+                        type="button"
+                        className={styles.startRepoPill}
+                        data-active={isHighlighted || undefined}
+                        aria-pressed={isPinned}
+                        title={`Pin session to ${repo.name} (${repo.path})`}
+                        onClick={() => setPinnedRepoPath((current) => (current === repo.path ? null : repo.path))}
+                      >
+                        {repo.name}
+                      </button>
+                    );
+                  })}
                   {pinnedProject.repositories!.length > 6 ? (
                     <span className={styles.startRepoPill}>+{pinnedProject.repositories!.length - 6} more</span>
                   ) : null}

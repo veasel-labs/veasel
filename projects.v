@@ -21,6 +21,7 @@ pub:
 	id                string
 	name              string
 	target            string
+	workspace_root    string @[json: 'workspace_root'; omitempty]
 	status            string // active | missing | archived
 	kind              string // engineering | creative | research | product | multidisciplinary
 	parent_project_id string @[json: 'parent_project_id'; omitempty]
@@ -541,8 +542,273 @@ fn persist_workspace_project_json(workspace string, p UniversalProject) ! {
 	write_private_file_atomic(target, encoded + '\n')!
 }
 
+fn is_valid_workspace_project_slug(slug string) bool {
+	if slug.len == 0 || slug.len > 128 {
+		return false
+	}
+	if slug == '.' || slug == '..' || slug.contains('..') {
+		return false
+	}
+	first := slug[0]
+	if !((first >= `a` && first <= `z`) || (first >= `0` && first <= `9`)) {
+		return false
+	}
+	for ch in slug {
+		ok := (ch >= `a` && ch <= `z`) || (ch >= `0` && ch <= `9`) || ch == `.` || ch == `_`
+			|| ch == `-`
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+fn project_needs_workspace_root(project UniversalProject) bool {
+	return project.repositories.len > 1
+		|| (project.repositories.len >= 1 && project.directories.len >= 1)
+}
+
+fn store_data_dir(store &Store) string {
+	if store == unsafe { nil } {
+		return ''
+	}
+	clean_path := store.path.trim_space()
+	if clean_path.len == 0 || clean_path == ':memory:' {
+		return ''
+	}
+	return os.dir(clean_path)
+}
+
+fn project_workspace_root_path(data_dir string, project_id string) !string {
+	clean_data := data_dir.trim_space()
+	if clean_data.len == 0 || clean_data.contains('\0') {
+		return error('data_dir is required for project workspace root')
+	}
+	slug := project_id.trim_space().to_lower()
+	if !is_valid_workspace_project_slug(slug) {
+		return error('invalid project workspace slug: "${project_id}"')
+	}
+	workspaces_dir := os.join_path(clean_data, 'workspaces')
+	ws_root := os.join_path(workspaces_dir, slug)
+	norm_parent := workspaces_dir.replace('\\', '/').trim_right('/')
+	norm_root := ws_root.replace('\\', '/').trim_right('/')
+	if !norm_root.starts_with(norm_parent + '/') || os.file_name(ws_root) != slug {
+		return error('project workspace root escapes workspaces directory')
+	}
+	return ws_root
+}
+
+fn sanitize_workspace_link_name(raw string) string {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 {
+		return ''
+	}
+	mut leaf := trimmed
+	if leaf.contains('/') || leaf.contains('\\') {
+		parts := leaf.replace('\\', '/').split('/').filter(it.trim_space().len > 0)
+		if parts.len == 0 {
+			return ''
+		}
+		leaf = parts[parts.len - 1].trim_space()
+	}
+	mut buf := []u8{cap: leaf.len}
+	for ch in leaf {
+		if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) || (ch >= `0` && ch <= `9`)
+			|| ch == `.` || ch == `_` || ch == `-` {
+			buf << ch
+		} else {
+			buf << `-`
+		}
+	}
+	cleaned := buf.bytestr().trim('.-')
+	if cleaned.len == 0 || cleaned == '.' || cleaned == '..' || cleaned.contains('..') {
+		return ''
+	}
+	return cleaned
+}
+
+struct WorkspaceLinkCandidate {
+	base      string
+	owner     string
+	real_path string
+}
+
+fn ensure_project_workspace_root(data_dir string, project UniversalProject) !string {
+	if !project_needs_workspace_root(project) {
+		return project.target
+	}
+	ws_root := project_workspace_root_path(data_dir, project.id)!
+	workspaces_dir := os.dir(ws_root)
+	if os.is_link(workspaces_dir) {
+		return error('workspaces directory must not be a symlink')
+	}
+	ensure_directory(workspaces_dir)!
+	if os.is_link(ws_root) || (os.exists(ws_root) && !os.is_dir(ws_root)) {
+		return error('project workspace root must be a regular directory')
+	}
+	ensure_directory(ws_root)!
+	canonical_ws_root := os.real_path(ws_root)
+
+	mut candidates := []WorkspaceLinkCandidate{}
+	mut seen_real_paths := map[string]bool{}
+	mut base_counts := map[string]int{}
+
+	for repo in project.repositories {
+		rp := repo.path.trim_space()
+		if rp.len == 0 || !os.exists(rp) || !os.is_dir(rp) {
+			continue
+		}
+		real_rp := os.real_path(rp)
+		if real_rp == canonical_ws_root || real_rp in seen_real_paths
+			|| project_path_matches_denied_pattern(real_rp, project.denied_patterns) {
+			continue
+		}
+		seen_real_paths[real_rp] = true
+		mut raw_base := repo.name.trim_space()
+		mut raw_owner := repo.owner.trim_space()
+		if raw_base.contains('/') {
+			parts := raw_base.split('/').filter(it.trim_space().len > 0)
+			if parts.len >= 2 {
+				if raw_owner.len == 0 {
+					raw_owner = parts[0]
+				}
+				raw_base = parts[parts.len - 1]
+			}
+		}
+		if raw_base.len == 0 {
+			raw_base = os.file_name(real_rp)
+		}
+		if raw_owner.len == 0 {
+			raw_owner = os.file_name(os.dir(real_rp))
+		}
+		mut base := sanitize_workspace_link_name(raw_base)
+		if base.len == 0 {
+			base = sanitize_workspace_link_name(os.file_name(real_rp))
+		}
+		if base.len == 0 {
+			continue
+		}
+		owner := sanitize_workspace_link_name(raw_owner)
+		candidates << WorkspaceLinkCandidate{
+			base:      base
+			owner:     owner
+			real_path: real_rp
+		}
+		base_counts[base.to_lower()] = (base_counts[base.to_lower()] or { 0 }) + 1
+	}
+
+	for raw_dir in project.directories {
+		dp := raw_dir.trim_space()
+		if dp.len == 0 || !os.exists(dp) || !os.is_dir(dp) {
+			continue
+		}
+		real_dp := os.real_path(dp)
+		if real_dp == canonical_ws_root || real_dp in seen_real_paths
+			|| project_path_matches_denied_pattern(real_dp, project.denied_patterns) {
+			continue
+		}
+		seen_real_paths[real_dp] = true
+		base := sanitize_workspace_link_name(os.file_name(real_dp))
+		if base.len == 0 {
+			continue
+		}
+		owner := sanitize_workspace_link_name(os.file_name(os.dir(real_dp)))
+		candidates << WorkspaceLinkCandidate{
+			base:      base
+			owner:     owner
+			real_path: real_dp
+		}
+		base_counts[base.to_lower()] = (base_counts[base.to_lower()] or { 0 }) + 1
+	}
+
+	mut desired_links := map[string]string{}
+	mut used_lower := map[string]bool{}
+	for cand in candidates {
+		mut name := if (base_counts[cand.base.to_lower()] or { 0 }) > 1 && cand.owner.len > 0 {
+			'${cand.owner}-${cand.base}'
+		} else {
+			cand.base
+		}
+		if name.to_lower() in used_lower {
+			mut idx := 2
+			for '${name}-${idx}'.to_lower() in used_lower {
+				idx++
+			}
+			name = '${name}-${idx}'
+		}
+		used_lower[name.to_lower()] = true
+		desired_links[name] = cand.real_path
+	}
+
+	existing_entries := os.ls(canonical_ws_root) or { []string{} }
+	for entry in existing_entries {
+		entry_path := os.join_path(canonical_ws_root, entry)
+		if !os.is_link(entry_path) {
+			// Never overwrite or remove a real non-symlink file or directory.
+			continue
+		}
+		desired_target := desired_links[entry] or { '' }
+		if desired_target.len == 0 {
+			os.rm(entry_path) or {}
+			continue
+		}
+		if os.exists(entry_path) && os.real_path(entry_path) == desired_target {
+			continue
+		}
+		os.rm(entry_path) or {}
+		os.symlink(desired_target, entry_path)!
+	}
+
+	for link_name, target_path in desired_links {
+		entry_path := os.join_path(canonical_ws_root, link_name)
+		if os.is_link(entry_path) || os.exists(entry_path) {
+			// Either already synced above or a non-symlink file/dir exists; never overwrite.
+			continue
+		}
+		os.symlink(target_path, entry_path)!
+	}
+
+	return canonical_ws_root
+}
+
+fn project_expected_workspace_root(store &Store, project UniversalProject) string {
+	if !project_needs_workspace_root(project) {
+		return ''
+	}
+	if project.workspace_root.trim_space().len > 0 {
+		return project.workspace_root.trim_space()
+	}
+	data_dir := store_data_dir(store)
+	if data_dir.len == 0 {
+		return ''
+	}
+	return project_workspace_root_path(data_dir, project.id) or { '' }
+}
+
+fn materialize_project_workspace_root(store &Store, project UniversalProject) UniversalProject {
+	if !project_needs_workspace_root(project) {
+		if project.workspace_root.len == 0 {
+			return project
+		}
+		return UniversalProject{
+			...project
+			workspace_root: ''
+		}
+	}
+	data_dir := store_data_dir(store)
+	if data_dir.len == 0 {
+		return project
+	}
+	ws_root := ensure_project_workspace_root(data_dir, project) or { return project }
+	return UniversalProject{
+		...project
+		workspace_root: ws_root
+	}
+}
+
 fn (mut store Store) upsert_universal_project(raw_p UniversalProject) !UniversalProject {
-	p := sanitize_universal_project(raw_p)!
+	sanitized := sanitize_universal_project(raw_p)!
+	p := materialize_project_workspace_root(store, sanitized)
 	cfg := json2.encode(p)
 	soc_int := if p.social_enabled { '1' } else { '0' }
 	mem_int := if p.memory_enabled { '1' } else { '0' }
@@ -947,6 +1213,13 @@ fn (mut store Store) verify_project_path_access(project_id string, candidate_pat
 			allowed_roots << t
 		}
 	}
+	ws_root := project_expected_workspace_root(store, proj)
+	if ws_root.len > 0 && os.exists(ws_root) {
+		real_ws := os.real_path(ws_root)
+		if real_ws !in allowed_roots {
+			allowed_roots << real_ws
+		}
+	}
 	if allowed_roots.len == 0 {
 		return error('project "${proj.id}" has no authorized filesystem roots')
 	}
@@ -975,15 +1248,17 @@ fn (mut store Store) enforce_session_project_and_goal_boundary(root string, sess
 	}
 	store.mu.unlock()
 
+	is_public_scope := pub_rows.len > 0
+		|| resolve_directory_scope(store, clean_root).public_social
 	if target_arg.trim_space().len > 0 {
-		if pub_rows.len > 0 && is_private_project_pattern(target_arg) {
+		if is_public_scope && is_private_project_pattern(target_arg) {
 			return error('access denied: private repository or directory blocked inside public/social project context')
 		}
 		if clean_root.len > 0 && !os.is_abs_path(target_arg) {
 			joined := os.join_path(clean_root, target_arg)
 			if os.exists(joined) {
 				resolved := os.real_path(joined)
-				if pub_rows.len > 0 && is_private_project_pattern(resolved) {
+				if is_public_scope && is_private_project_pattern(resolved) {
 					return error('access denied: private path blocked inside public/social project context')
 				}
 			}
@@ -1237,6 +1512,24 @@ fn inject_universal_project_context_into_messages(mut messages []ChatMessage, pr
 fn resolve_session_git_directory_in_store(store &Store, session Session, raw_requested string) !string {
 	trimmed := raw_requested.trim_space()
 	if trimmed.len == 0 {
+		if os.exists(os.join_path(session.directory, '.git')) {
+			return session.directory
+		}
+		scope := resolve_directory_scope(store, session.directory)
+		if scope.matched && scope.project_id.len > 0 {
+			mut mutable_store := unsafe { store }
+			if proj := mutable_store.get_universal_project(scope.project_id) {
+				for repo in proj.repositories {
+					rp := repo.path.trim_space()
+					if rp.len == 0 || !os.exists(rp) {
+						continue
+					}
+					if verified := mutable_store.verify_project_path_access(proj.id, rp, false) {
+						return verified
+					}
+				}
+			}
+		}
 		return session.directory
 	}
 	if trimmed.len > 4096 || trimmed.contains('\0') {

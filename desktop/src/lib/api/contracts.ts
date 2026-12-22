@@ -528,6 +528,7 @@ export interface ProjectListEntry {
   workspace?: string;
   repositories?: ProjectRepositorySpec[];
   directories?: string[];
+  workspace_root?: string;
   websites?: string[];
   brand_id?: string;
   social_accounts?: string[];

@@ -781,6 +781,12 @@ fn is_safe_accept_edits_gh_api_get(args []string) bool {
 			}
 			return false
 		}
+		ep := low.trim_left('/')
+		if ep == 'user' || ep.starts_with('user/') {
+			if ep !in ['user', 'user/orgs', 'user/repos'] {
+				return false
+			}
+		}
 		has_endpoint = true
 	}
 	return has_endpoint
@@ -1646,7 +1652,7 @@ fn is_safe_shell_gh_clause(tokens []SafeShellAtom, loop_vars map[string]bool, al
 	return is_safe_plan_gh_triage_command(reconstructed)
 }
 
-fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool, depth int) bool {
+fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool, depth int, gh_only_mode bool) bool {
 	mut tokens := []SafeShellAtom{cap: raw_tokens.len}
 	for tok in raw_tokens {
 		if tok.kind == 'redir' {
@@ -1672,6 +1678,9 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 		return false
 	}
 	bin := os.file_name(cmd_raw)
+	if gh_only_mode && bin !in ['gh', 'echo', 'printf', 'true', 'false', ':'] {
+		return false
+	}
 	mut has_substs := false
 	for tok in tokens {
 		if tok.substs.len > 0 {
@@ -1680,7 +1689,7 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 		}
 	}
 	if has_substs {
-		if copilot_tmp_only || depth >= 3 || bin in ['gh', 'sed', 'awk'] {
+		if copilot_tmp_only || gh_only_mode || depth >= 3 || bin in ['gh', 'sed', 'awk'] {
 			return false
 		}
 		for tok in tokens {
@@ -1690,7 +1699,7 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 					return false
 				}
 				if !validate_safe_shell_atoms(sub_atoms, loop_vars, session_dir, project_roots,
-					false, false, in_loop, depth + 1) {
+					false, false, in_loop, depth + 1, false) {
 					return false
 				}
 			}
@@ -2012,7 +2021,7 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 	}
 }
 
-fn validate_safe_if_clause(atoms []SafeShellAtom, start_idx int, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, in_loop bool, depth int) ?int {
+fn validate_safe_if_clause(atoms []SafeShellAtom, start_idx int, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, in_loop bool, depth int, gh_only_mode bool) ?int {
 	// Parses `if <cond>; then <body>; [elif <cond>; then <body>;]* [else <body>;] fi`
 	// returning the index of the matching `fi` token.
 	mut if_depth := 1
@@ -2047,7 +2056,7 @@ fn validate_safe_if_clause(atoms []SafeShellAtom, start_idx int, loop_vars map[s
 	// Validate initial `if <cond>` up to first `then`.
 	cond_slice := atoms[start_idx + 1..branch_starts[0]]
 	if !validate_safe_shell_atoms(cond_slice, loop_vars, session_dir, project_roots,
-		allow_gh_mutations, false, in_loop, depth + 1) {
+		allow_gh_mutations, false, in_loop, depth + 1, gh_only_mode) {
 		return none
 	}
 	mut bi := 0
@@ -2062,7 +2071,7 @@ fn validate_safe_if_clause(atoms []SafeShellAtom, start_idx int, loop_vars map[s
 		}
 		body_slice := atoms[bstart..bend]
 		if !validate_safe_shell_atoms(body_slice, loop_vars, session_dir, project_roots,
-			allow_gh_mutations, false, in_loop, depth + 1) {
+			allow_gh_mutations, false, in_loop, depth + 1, gh_only_mode) {
 			return none
 		}
 		bi++
@@ -2070,10 +2079,11 @@ fn validate_safe_if_clause(atoms []SafeShellAtom, start_idx int, loop_vars map[s
 	return fi_idx
 }
 
-fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool, depth int) bool {
+fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool, depth int, initial_gh_only bool) bool {
 	if depth > 4 {
 		return false
 	}
+	mut gh_only_mode := initial_gh_only
 	mut i := 0
 	for i < atoms.len {
 		// Skip empty separators.
@@ -2092,7 +2102,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 				return false
 			}
 			fi_idx := validate_safe_if_clause(atoms, i, loop_vars, session_dir, project_roots,
-				allow_gh_mutations, in_loop, depth) or { return false }
+				allow_gh_mutations, in_loop, depth, gh_only_mode) or { return false }
 			i = fi_idx + 1
 			if i < atoms.len && atoms[i].kind !in ['sep', 'pipe', 'and', 'or'] {
 				return false
@@ -2162,7 +2172,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			mut inner_vars := loop_vars.clone()
 			inner_vars[var_atom.text] = true
 			if !validate_safe_shell_atoms(atoms[body_start..done_idx], inner_vars, session_dir,
-				project_roots, allow_gh_mutations, false, true, depth + 1) {
+				project_roots, allow_gh_mutations, false, true, depth + 1, gh_only_mode) {
 				return false
 			}
 			i = done_idx + 1
@@ -2182,8 +2192,31 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			}
 			end++
 		}
-		if !is_safe_shell_simple_command(atoms[i..end], loop_vars, session_dir, project_roots,
-			allow_gh_mutations, copilot_tmp_only, in_loop, depth) {
+		clause := atoms[i..end]
+		if clause.len >= 1 && clause[0].kind == 'word' && !clause[0].quoted
+			&& clause[0].text == 'cd' {
+			if copilot_tmp_only || in_loop || depth > 0 || clause.len != 2
+				|| clause[1].kind != 'word' || clause[1].vars.len > 0
+				|| clause[1].substs.len > 0 || end >= atoms.len
+				|| atoms[end].kind !in ['sep', 'and'] {
+				return false
+			}
+			target_dir := clause[1].text.trim_right('/')
+			tmp_dir := os.temp_dir().trim_right('/')
+			if target_dir == '/tmp' || (tmp_dir.len > 0 && target_dir == tmp_dir) {
+				gh_only_mode = true
+			} else if !cli_approval_path_within_roots(clause[1].text, session_dir,
+				project_roots) {
+				return false
+			}
+			i = end + 1
+			if i >= atoms.len {
+				return false
+			}
+			continue
+		}
+		if !is_safe_shell_simple_command(clause, loop_vars, session_dir, project_roots,
+			allow_gh_mutations, copilot_tmp_only, in_loop, depth, gh_only_mode) {
 			return false
 		}
 		if end < atoms.len {
@@ -2210,7 +2243,7 @@ fn is_safe_readonly_or_triage_shell_command(raw_cmd string, session_dir string, 
 		return false
 	}
 	return validate_safe_shell_atoms(atoms, map[string]bool{}, session_dir, project_roots,
-		allow_gh_mutations, false, false, 0)
+		allow_gh_mutations, false, false, 0, false)
 }
 
 fn is_safe_copilot_tmp_read_request(tool_name string, input_json string) bool {
@@ -2241,7 +2274,7 @@ fn is_safe_copilot_tmp_read_request(tool_name string, input_json string) bool {
 				return false
 			}
 			if !validate_safe_shell_atoms(atoms, map[string]bool{}, '', []string{}, false,
-				true, false, 0) {
+				true, false, 0, false) {
 				return false
 			}
 		}

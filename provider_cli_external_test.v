@@ -624,4 +624,13 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert decide_plan('75', 'Bash', '{"command":"git -C repo-link ls-remote origin"}')
 	assert !decide('76', 'Bash', '{"command":"git -C repo-link fetch origin"}')
 	assert !decide('77', 'Bash', '{"command":"git -C repo-link fetch --dry-run --prune origin"}')
+
+	// cd /tmp; gh api user ... + safe gh loops vs rejecting non-gh / sensitive user endpoints
+	cd_gh_cmd := 'cd /tmp; gh api user -q .login; for r in vulpi website; do gh api repos/vulpi-apps/\$r -q \'[.name,.has_issues]|@tsv\' || echo "FAIL \$r"; done'
+	assert decide('78', 'cd /tmp; ...', '{"_acp_kind":"execute","command":' + json2.encode(cd_gh_cmd) + '}')
+	assert decide_plan('79', 'cd /tmp; ...', '{"_acp_kind":"execute","command":' + json2.encode(cd_gh_cmd) + '}')
+	assert decide('80', 'Bash', '{"command":"gh api orgs/vulpi-apps"}')
+	assert !decide('81', 'Bash', '{"command":"cd /tmp; cat foo"}')
+	assert !decide('82', 'Bash', '{"command":"gh api user/keys"}')
+	assert !decide('83', 'Bash', '{"command":"gh api user/emails"}')
 }

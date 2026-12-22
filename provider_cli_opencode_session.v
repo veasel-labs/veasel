@@ -51,6 +51,7 @@ fn opencode_frame_id_json(frame map[string]json2.Any) string {
 
 fn acp_permission_input_json(tool_call map[string]json2.Any) string {
 	raw_input := opencode_cli_map(tool_call, 'rawInput')
+	args_map := opencode_cli_map(tool_call, 'args')
 	kind := opencode_cli_string(tool_call, 'kind').trim_space()
 	title := opencode_cli_string(tool_call, 'title').trim_space()
 	has_locations := if locs := tool_call['locations'] {
@@ -58,10 +59,15 @@ fn acp_permission_input_json(tool_call map[string]json2.Any) string {
 	} else {
 		false
 	}
-	if kind.len == 0 && !has_locations {
+	if kind.len == 0 && !has_locations && args_map.len == 0 {
 		return json2.encode(raw_input)
 	}
 	mut enriched := raw_input.clone()
+	for k, v in args_map {
+		if k !in enriched {
+			enriched[k] = v
+		}
+	}
 	if kind.len > 0 && '_acp_kind' !in enriched {
 		enriched['_acp_kind'] = json2.Any(kind)
 	}

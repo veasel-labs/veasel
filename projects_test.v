@@ -754,6 +754,22 @@ fn test_format_universal_project_context_multirepo_and_single_repo() {
 	large_ctx := format_universal_project_context(large_proj, '/tmp/large-suite')
 	assert large_ctx.contains('repo-24: /tmp/large-suite/packages/repo-24 (branch: main)')
 	assert !large_ctx.contains('\n...\n</veasel_project_context>')
+
+	// Mentioning <veasel_project_context> in user text must NOT suppress real block injection.
+	mut msgs := [
+		ChatMessage{
+			role:    'system'
+			content: 'Base system instructions'
+		},
+		ChatMessage{
+			role:    'user'
+			content: 'Confirm whether you received a <veasel_project_context> block.'
+		},
+	]
+	assert !has_veasel_project_context_block(msgs[1].content)
+	inject_universal_project_context_into_messages(mut msgs, ctx)
+	assert has_veasel_project_context_block(msgs[0].content)
+	assert msgs[0].content.contains('Platform Suite')
 }
 
 fn test_session_git_directory_override_multirepo_project_boundary() {

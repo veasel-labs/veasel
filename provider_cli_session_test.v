@@ -575,4 +575,31 @@ rl.on("line", (line) => {
 	assert prompt_lines[0].contains('<veasel_project_context>')
 	assert prompt_lines[1].contains('<veasel_project_context>')
 	assert prompt_lines[1].contains('Follow up')
+
+	// Resumed turn asking about <veasel_project_context> by tag name still receives the full block.
+	turn3 := complete_cli_provider_turn_with_resume_and_context(mut store, sess.id, [
+		ChatMessage{
+			role:    'user'
+			content: 'Confirm whether you received a <veasel_project_context> block.'
+		},
+	], ModelConfig{
+		provider:        'agy'
+		harness:         'agy'
+		permission_mode: 'accept-edits'
+	}, tmp_dir, ignore_provider_text_delta, deny_all_cli_approvals, CliAssistantContext{
+		project_context: proj_ctx
+	}) or { panic(err) }
+	assert turn3.content.contains('AGY_ACP_MODE_OK')
+	recorded_after_turn3 := (os.read_file(prompt_log) or { panic(err) }).split_into_lines().filter(it.contains('"prompt":'))
+	assert recorded_after_turn3.len == 3
+	assert recorded_after_turn3[2].contains('</veasel_project_context>')
+
+	// acp_permission_input_json merges toolCall.args (used by agy read_file) with kind/title/locations.
+	raw_tc := json2.decode[map[string]json2.Any]('{"toolCallId":"c1","name":"read_file","kind":"read","title":"File README.md","args":{"Path":"/tmp/repo/README.md","StartLine":1},"locations":[{"path":"/tmp/repo/README.md"}]}') or {
+		panic(err)
+	}
+	merged_json := acp_permission_input_json(raw_tc)
+	merged := json2.decode[map[string]json2.Any](merged_json) or { panic(err) }
+	assert (merged['Path'] or { json2.Any('') }) as string == '/tmp/repo/README.md'
+	assert (merged['_acp_kind'] or { json2.Any('') }) as string == 'read'
 }

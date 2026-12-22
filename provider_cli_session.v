@@ -684,7 +684,7 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	} else {
 		cli_transcript_prompt(messages)
 	}
-	if !assistant_ctx.assistant_mode && !prompt.contains('<veasel_project_context>') {
+	if !assistant_ctx.assistant_mode && !has_veasel_project_context_block(prompt) {
 		resolved_proj_ctx := if assistant_ctx.project_context.trim_space().len > 0 {
 			assistant_ctx.project_context.trim_space()
 		} else {

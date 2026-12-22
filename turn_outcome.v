@@ -824,6 +824,9 @@ fn is_safe_accept_edits_gh_triage_command(raw_cmd string) bool {
 	if sub == 'repo' && action in ['list', 'view'] {
 		return true
 	}
+	if sub == 'release' && action in ['list', 'view'] {
+		return true
+	}
 	if sub == 'label' && action in ['list'] {
 		return true
 	}
@@ -856,6 +859,9 @@ fn is_safe_plan_gh_triage_command(raw_cmd string) bool {
 	if sub == 'repo' && action in ['list', 'view'] {
 		return true
 	}
+	if sub == 'release' && action in ['list', 'view'] {
+		return true
+	}
 	if sub == 'label' && action in ['list'] {
 		return true
 	}
@@ -874,6 +880,7 @@ struct SafeShellAtom {
 	quoted        bool
 	single_quoted bool
 	vars          []string
+	substs        []string
 }
 
 fn is_shell_ident_start(ch u8) bool {
@@ -922,6 +929,75 @@ fn consume_safe_shell_param_expansion(cmd string, dollar_pos int) !(string, int)
 	return vname, end + 1
 }
 
+fn consume_safe_cmd_subst(cmd string, dollar_pos int) !(string, int) {
+	// Expects non-nested `$(...)`; rejects `$((...))`, backticks, nested `$(`, and unclosed parens.
+	if dollar_pos + 2 >= cmd.len || cmd[dollar_pos + 1] != `(` {
+		return error('expected command substitution')
+	}
+	if cmd[dollar_pos + 2] == `(` {
+		return error('arithmetic expansion is disallowed')
+	}
+	backtick := u8(0x60)
+	mut k := dollar_pos + 2
+	mut depth := 1
+	mut q := u8(0)
+	for k < cmd.len {
+		ch := cmd[k]
+		if ch == `\0` {
+			return error('nul byte in command substitution')
+		}
+		if q == `'` {
+			if ch == `'` {
+				q = 0
+			}
+			k++
+			continue
+		}
+		if q == `"` {
+			if ch == `"` {
+				q = 0
+				k++
+				continue
+			}
+			if ch == `\\` && k + 1 < cmd.len {
+				k += 2
+				continue
+			}
+			if ch == backtick || (ch == `$` && k + 1 < cmd.len && cmd[k + 1] == `(`) {
+				return error('nested command substitution is disallowed')
+			}
+			k++
+			continue
+		}
+		if ch == backtick || (ch == `$` && k + 1 < cmd.len && cmd[k + 1] == `(`) {
+			return error('nested command substitution is disallowed')
+		}
+		if ch == `'` || ch == `"` {
+			q = ch
+			k++
+			continue
+		}
+		if ch == `\\` && k + 1 < cmd.len {
+			k += 2
+			continue
+		}
+		if ch == `(` {
+			depth++
+		} else if ch == `)` {
+			depth--
+			if depth == 0 {
+				inner := cmd[dollar_pos + 2..k].trim_space()
+				if inner.len == 0 {
+					return error('empty command substitution')
+				}
+				return inner, k + 1
+			}
+		}
+		k++
+	}
+	return error('unclosed command substitution')
+}
+
 fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 	cmd := raw_cmd.trim_space()
 	if cmd.len == 0 || cmd.len > 8192 || cmd.contains('\0') {
@@ -931,6 +1007,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 	mut atoms := []SafeShellAtom{}
 	mut cur := []u8{}
 	mut vars := []string{}
+	mut substs := []string{}
 	mut has_word := false
 	mut quoted := false
 	mut single_quoted := false
@@ -985,6 +1062,13 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					i = next_i
 					continue
 				}
+				if cmd[i + 1] == `(` {
+					inner, next_i := consume_safe_cmd_subst(cmd, i)!
+					substs << inner
+					cur << cmd[i..next_i].bytes()
+					i = next_i
+					continue
+				}
 				if !is_shell_ident_start(cmd[i + 1]) {
 					return error('command substitution or special variable is disallowed')
 				}
@@ -1013,9 +1097,11 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					quoted:        quoted
 					single_quoted: single_quoted
 					vars:          vars.clone()
+					substs:        substs.clone()
 				}
 				cur.clear()
 				vars.clear()
+				substs.clear()
 				has_word = false
 				quoted = false
 				single_quoted = false
@@ -1031,9 +1117,11 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					quoted:        quoted
 					single_quoted: single_quoted
 					vars:          vars.clone()
+					substs:        substs.clone()
 				}
 				cur.clear()
 				vars.clear()
+				substs.clear()
 				has_word = false
 				quoted = false
 				single_quoted = false
@@ -1053,9 +1141,11 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					quoted:        quoted
 					single_quoted: single_quoted
 					vars:          vars.clone()
+					substs:        substs.clone()
 				}
 				cur.clear()
 				vars.clear()
+				substs.clear()
 				has_word = false
 				quoted = false
 				single_quoted = false
@@ -1091,9 +1181,11 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 					quoted:        quoted
 					single_quoted: single_quoted
 					vars:          vars.clone()
+					substs:        substs.clone()
 				}
 				cur.clear()
 				vars.clear()
+				substs.clear()
 				has_word = false
 				quoted = false
 				single_quoted = false
@@ -1119,6 +1211,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			if prefix in ['', '1', '2'] && cmd[i..].starts_with('>/dev/null') {
 				cur.clear()
 				vars.clear()
+				substs.clear()
 				has_word = false
 				quoted = false
 				single_quoted = false
@@ -1132,6 +1225,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			if prefix == '2' && cmd[i..].starts_with('>&1') {
 				cur.clear()
 				vars.clear()
+				substs.clear()
 				has_word = false
 				quoted = false
 				single_quoted = false
@@ -1145,6 +1239,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			if prefix == '1' && cmd[i..].starts_with('>&2') {
 				cur.clear()
 				vars.clear()
+				substs.clear()
 				has_word = false
 				quoted = false
 				single_quoted = false
@@ -1169,6 +1264,14 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 				if vname !in vars {
 					vars << vname
 				}
+				cur << cmd[i..next_i].bytes()
+				has_word = true
+				i = next_i
+				continue
+			}
+			if cmd[i + 1] == `(` {
+				inner, next_i := consume_safe_cmd_subst(cmd, i)!
+				substs << inner
 				cur << cmd[i..next_i].bytes()
 				has_word = true
 				i = next_i
@@ -1228,6 +1331,7 @@ fn tokenize_safe_shell_stream(raw_cmd string) ![]SafeShellAtom {
 			quoted:        quoted
 			single_quoted: single_quoted
 			vars:          vars.clone()
+			substs:        substs.clone()
 		}
 	}
 	return atoms
@@ -1246,7 +1350,7 @@ fn is_safe_shell_loop_var_name(name string) bool {
 }
 
 fn is_safe_for_loop_item_word(atom SafeShellAtom, session_dir string, project_roots []string) bool {
-	if atom.vars.len > 0 {
+	if atom.vars.len > 0 || atom.substs.len > 0 {
 		return false
 	}
 	w := atom.text.trim_space()
@@ -1525,7 +1629,7 @@ fn is_safe_shell_gh_clause(tokens []SafeShellAtom, loop_vars map[string]bool, al
 	return is_safe_plan_gh_triage_command(reconstructed)
 }
 
-fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool) bool {
+fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string]bool, session_dir string, project_roots []string, allow_gh_mutations bool, copilot_tmp_only bool, in_loop bool, depth int) bool {
 	mut tokens := []SafeShellAtom{cap: raw_tokens.len}
 	for tok in raw_tokens {
 		if tok.kind == 'redir' {
@@ -1544,13 +1648,37 @@ fn is_safe_shell_simple_command(raw_tokens []SafeShellAtom, loop_vars map[string
 		}
 	}
 	cmd_raw := tokens[0].text
-	if cmd_raw.contains('=') || tokens[0].vars.len > 0 {
+	if cmd_raw.contains('=') || tokens[0].vars.len > 0 || tokens[0].substs.len > 0 {
 		return false
 	}
 	if cmd_raw.contains('/') && !cmd_raw.starts_with('/bin/') && !cmd_raw.starts_with('/usr/bin/') {
 		return false
 	}
 	bin := os.file_name(cmd_raw)
+	mut has_substs := false
+	for tok in tokens {
+		if tok.substs.len > 0 {
+			has_substs = true
+			break
+		}
+	}
+	if has_substs {
+		if copilot_tmp_only || depth >= 3 || bin in ['gh', 'sed', 'awk'] {
+			return false
+		}
+		for tok in tokens {
+			for sub_cmd in tok.substs {
+				sub_atoms := tokenize_safe_shell_stream(sub_cmd) or { return false }
+				if sub_atoms.len == 0 || sub_atoms.any(it.substs.len > 0) {
+					return false
+				}
+				if !validate_safe_shell_atoms(sub_atoms, loop_vars, session_dir, project_roots,
+					false, false, in_loop, depth + 1) {
+					return false
+				}
+			}
+		}
+	}
 	if copilot_tmp_only {
 		if bin !in ['cat', 'head', 'tail', 'jq', 'grep', 'rg', 'wc'] {
 			return false
@@ -2038,7 +2166,7 @@ fn validate_safe_shell_atoms(atoms []SafeShellAtom, loop_vars map[string]bool, s
 			end++
 		}
 		if !is_safe_shell_simple_command(atoms[i..end], loop_vars, session_dir, project_roots,
-			allow_gh_mutations, copilot_tmp_only, in_loop) {
+			allow_gh_mutations, copilot_tmp_only, in_loop, depth) {
 			return false
 		}
 		if end < atoms.len {
@@ -2114,7 +2242,8 @@ fn cli_approval_append_unique_path(mut out []string, raw string) {
 
 fn cli_approval_extract_paths_from_map(decoded map[string]json2.Any) []string {
 	mut paths := []string{}
-	for key in ['file_path', 'path', 'target_file', 'notebook_path', 'directory'] {
+	for key in ['file_path', 'path', 'target_file', 'notebook_path', 'directory', 'Path', 'FilePath',
+		'TargetFile', 'Directory', 'AbsolutePath', 'SearchPath', 'SearchDirectory'] {
 		if val := decoded[key] {
 			if val is string {
 				cli_approval_append_unique_path(mut paths, val as string)
@@ -2276,7 +2405,8 @@ fn cli_approval_extract_commands_from_map(decoded map[string]json2.Any) []string
 		}
 	}
 	if cmds.len == 0 {
-		fallback := assistant_cli_map_string(decoded, ['cmd', 'script'])
+		fallback := assistant_cli_map_string(decoded, ['cmd', 'Cmd', 'Command', 'CommandLine',
+			'script', 'Script'])
 		if fallback.len > 0 {
 			cmds << cli_unwrap_shell_launcher_string(fallback)
 		}

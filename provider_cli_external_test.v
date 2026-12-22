@@ -598,4 +598,24 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	assert decide('58', 'Bash', '{"commandActions":[{"command":"gh issue list --repo vulpi-apps/vulpi"}]}')
 	assert decide('59', 'Bash', '{"parsedCmd":[{"cmd":"gh repo list vulpi-apps"}]}')
 	assert !decide('60', 'Bash', '{"command":["/bin/bash","-lc","rm -rf /tmp/x"]}')
+
+	// Defect 2: agy read_file CamelCase Path / _acp_locations
+	assert decide('61', 'read_file', '{"Path":"repo-link/README.md","StartLine":1,"EndLine":3,"_acp_kind":"read","_acp_locations":[{"path":"repo-link/README.md"}]}')
+	assert decide_plan('62', 'read_file', '{"Path":"${os.join_path(repo, 'README.md')}","_acp_kind":"read"}')
+	assert !decide('63', 'read_file', '{"Path":"${os.join_path(outside, 'secret.txt')}","_acp_kind":"read"}')
+
+	// Defect 3: gh release list/view allowed, gh release delete denied
+	assert decide('64', 'Bash', '{"command":"gh release list --repo vulpi-apps/vulpi --limit 10"}')
+	assert decide_plan('65', 'Bash', '{"command":"gh release view v1.0.0 --repo vulpi-apps/vulpi"}')
+	assert !decide('66', 'Bash', '{"command":"gh release delete v1.0.0 --repo vulpi-apps/vulpi"}')
+
+	// Defect 4: safe bounded read-only $(...) inside for loops, rejecting unsafe/nested substitutions
+	cmd_subst := 'ls -la && for r in repo-link; do if [ -d "\$r" ]; then printf "%-25s %-8s %s\\n" "\$r" "\$([ -r "\$r" ] && echo yes || echo no)" "\$(ls -A "\$r" | wc -l)"; fi; done'
+	assert decide('67', 'ls -la && ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd_subst) + '}')
+	assert decide_plan('68', 'ls -la && ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd_subst) + '}')
+	assert decide('69', 'Bash', '{"command":"for d in repo-link; do echo \$(git -C \\"\$d\\" branch --show-current); done"}')
+	assert !decide('70', 'Bash', '{"command":"for r in repo-link; do echo \$(rm -rf \\"\$r\\"); done"}')
+	assert !decide('71', 'Bash', '{"command":"echo \$(echo \$(pwd))"}')
+	assert !decide('72', 'Bash', '{"command":"echo \$(gh auth token)"}')
+	assert !decide('73', 'Bash', '{"command":"echo \$(cat repo-link/.env)"}')
 }

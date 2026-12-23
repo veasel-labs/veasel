@@ -1778,6 +1778,7 @@ export default function FocusView() {
                 projects={startProjects}
                 threads={threads}
                 people={peopleQuery.data ?? []}
+                teamworkSnapshot={teamwork.snapshot}
                 onError={showError}
                 onTeamworkCommand={(cmd) => void handleTeamworkCommand(cmd)}
                 onSelectThread={select}

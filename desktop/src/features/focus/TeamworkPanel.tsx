@@ -23,6 +23,7 @@ import {
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus, FocusThread } from '../../types/focus';
 import { Button, Dialog, PixelIcon } from '../../ui';
 import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
+import { Markdown } from './Markdown';
 import { AUTO_CONTEXT_VALUE, resolveAutoContext } from './autoContext';
 import { selectStartProject, titleFromTask, type StartProject } from './NewSession';
 import { usePermissionModeGuard } from './PermissionModeGuard';
@@ -948,7 +949,9 @@ export function TeamworkPanel({
       setIntegrateNotice(
         response.total_conflicts > 0
           ? `Proposed ${response.total_proposals} change(s) with ${response.total_conflicts} conflict(s).`
-          : `Proposed ${response.total_proposals} change(s) for review.`,
+          : response.total_proposals === 0
+            ? 'No isolated worktree changes to integrate (changes in multi-repo workspaces apply directly in place).'
+            : `Proposed ${response.total_proposals} change(s) for review.`,
       );
       await queryClient.invalidateQueries({ queryKey: ['workspace-edits', threadId] });
       onIntegrated(response);
@@ -1051,7 +1054,7 @@ export function TeamworkPanel({
         {terminal ? (
           <div className={styles.teamworkTerminalBanner} data-status={run.status} role="status">
             <strong>{statusLabel(run.status)}</strong>
-            {run.summary ? <p>{run.summary}</p> : null}
+            {run.summary ? <Markdown source={run.summary} /> : null}
             {run.error ? <p>{run.error}</p> : null}
           </div>
         ) : null}
@@ -1130,8 +1133,15 @@ export function TeamworkPanel({
                 {member.owned_paths.length > 0 ? (
                   <p className={styles.teamworkPaths}>{member.owned_paths.join(', ')}</p>
                 ) : null}
-                {member.activity || member.result_summary || member.error ? (
-                  <p className={styles.teamworkNote}>{member.error || member.result_summary || member.activity}</p>
+                {member.error ? (
+                  <p className={styles.teamworkNote}>{member.error}</p>
+                ) : member.result_summary ? (
+                  <details className={styles.teamworkDetails}>
+                    <summary>{member.activity || 'View worker output'}</summary>
+                    <Markdown source={member.result_summary} />
+                  </details>
+                ) : member.activity ? (
+                  <p className={styles.teamworkNote}>{member.activity}</p>
                 ) : null}
               </li>
             ))}

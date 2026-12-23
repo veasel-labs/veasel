@@ -472,14 +472,18 @@ export class TeamworkApiError extends Error {
 async function requestJson<T>(path: string, init?: RequestInit, options?: TeamworkRequestOptions): Promise<T> {
   const base = await resolveBaseUrl(options?.baseUrl);
   const doFetch: TeamworkFetchLike = options?.fetch ?? ((input, reqInit) => fetch(input, reqInit));
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const body = init?.body !== undefined ? init.body : method === 'POST' ? '{}' : undefined;
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
   const response = await doFetch(`${base}${path}`, {
     ...init,
+    ...(body !== undefined ? { body } : {}),
     credentials: init?.credentials ?? 'same-origin',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
   const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
   if (!response.ok) {

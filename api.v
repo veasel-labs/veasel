@@ -4308,7 +4308,8 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 @['/v1/sessions'; get]
 pub fn (app &App) list_sessions(mut ctx Context) veb.Result {
 	kind := ctx.query['kind'] or { 'workspace' }
-	sessions := app.store.list_sessions_filtered(kind) or {
+	include_children := (ctx.query['include_children'] or { '' }) in ['1', 'true']
+	sessions := app.store.list_sessions_by_kind_with_options(kind, include_children) or {
 		if err.msg().starts_with('invalid session kind') {
 			return json_request_error(mut ctx, err.msg())
 		}

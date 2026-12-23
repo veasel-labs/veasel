@@ -175,7 +175,7 @@ describe('FocusView M2 rail, search, hotkeys, and Subagents tab', () => {
     );
     expect(await screen.findByRole('link', { name: 'Open in Project Workbench' })).toHaveAttribute(
       'href',
-      '/projects/proj-alpha',
+      '/projects/proj-alpha?workspace=%2Fws&project=proj-alpha',
     );
 
     const tablist = screen.getByRole('tablist', { name: 'Inspector' });

@@ -830,6 +830,7 @@ export function SessionChanges({
   threadId,
   threadCwd,
   projectId,
+  projectHref,
   projectRepos = [],
   activeRepoPath,
   onSelectRepo,
@@ -840,6 +841,7 @@ export function SessionChanges({
   threadId: string;
   threadCwd?: string;
   projectId?: string | null;
+  projectHref?: string;
   projectRepos?: readonly FocusProjectRepo[];
   activeRepoPath?: string;
   onSelectRepo?: (path: string) => void;
@@ -1453,7 +1455,7 @@ export function SessionChanges({
   const hiddenTestCount = allGitChanges.length - gitChanges.length;
   const workbenchHeader = projectId ? (
     <div className={styles.changesWorkbenchBar}>
-      <Link className={styles.worldToggleLink} to={`/projects/${encodeURIComponent(projectId)}`}>
+      <Link className={styles.worldToggleLink} to={projectHref ?? `/projects/${encodeURIComponent(projectId)}`}>
         Open in Project Workbench
       </Link>
     </div>

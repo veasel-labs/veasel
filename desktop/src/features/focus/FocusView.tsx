@@ -41,6 +41,7 @@ import {
   type FocusParityActionDetail,
 } from '../../shell/events';
 import { openCommandPalette } from '../../shell/CommandPalette';
+import { useSessionContext } from '../../shell/useSessionContext';
 import type { FocusPermissionMode, FocusProjectRepo, FocusProviderStatus, FocusThread } from '../../types/focus';
 import {
   AgentPortrait,
@@ -110,6 +111,8 @@ function ThreadList({
   collapsed,
   activeId,
   attentionByThreadId,
+  activeProjectLabel,
+  onClearProjectFilter,
   onSelect,
   onNew,
   onToggleRail,
@@ -120,6 +123,8 @@ function ThreadList({
   collapsed: boolean;
   activeId: string | null;
   attentionByThreadId: ReadonlyMap<string, FleetAttentionSummary>;
+  activeProjectLabel?: string | null;
+  onClearProjectFilter?: () => void;
   onSelect: (id: string) => void;
   onNew: () => void;
   onToggleRail: () => void;
@@ -290,6 +295,18 @@ function ThreadList({
           <PixelIcon name="chevron" size={12} />
         </button>
       </div>
+      {activeProjectLabel ? (
+        <div className={styles.triageFilters} role="status" aria-label="Active project filter">
+          <span className={styles.triageFilter} data-filter="all" aria-pressed="true">
+            <span>Project: {activeProjectLabel}</span>
+          </span>
+          {onClearProjectFilter ? (
+            <button type="button" className={styles.triageFilter} onClick={onClearProjectFilter}>
+              All projects
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {threads.length > 0 ? (
         <>
           <div className={styles.threadSearchWrap}>
@@ -602,6 +619,7 @@ function Header({
   };
 
   // Switching an existing session to bypass needs explicit confirmation
+  const { href: sessionHref } = useSessionContext();
   // (#1799 port); the select stays on the current mode until confirmed.
   const permissionGuard = usePermissionModeGuard(
     thread.permissionMode,
@@ -833,7 +851,7 @@ function Header({
         >
           ?
         </Button>
-        <Link className={styles.worldToggleLink} to="/world" title="Switch to Cozy Pixel World (Alt+W)">
+        <Link className={styles.worldToggleLink} to={sessionHref('/world')} title="Switch to Cozy Pixel World (Alt+W)">
           World
         </Link>
         <ConfirmAction
@@ -928,6 +946,7 @@ function Inspector({
     else subagentsTabRef.current?.focus();
   };
 
+  const { href: inspectorHref } = useSessionContext();
   // The working tree changes when a tool finishes or a turn ends: re-read Git then, not on a timer.
   useEffect(() => {
     if (lastType !== 'tool.finished' && lastType !== 'turn.finished') return;
@@ -1009,6 +1028,11 @@ function Inspector({
             threadId={thread.id}
             threadCwd={thread.cwd}
             projectId={projectId}
+            projectHref={
+              projectId
+                ? inspectorHref(`/projects/${encodeURIComponent(projectId)}`, { project: projectId })
+                : undefined
+            }
             projectRepos={projectRepos}
             activeRepoPath={activeRepoPath}
             onSelectRepo={onSelectRepo}
@@ -1051,6 +1075,7 @@ export default function FocusView() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const { context, setContext, href } = useSessionContext();
   const { backend, client } = useBackend();
   const { threads, loaded } = useFocusThreads();
   const backendDown = useFocusBackendDown();
@@ -1609,6 +1634,47 @@ export default function FocusView() {
     [active],
   );
 
+  const scopedProjectId = context.project?.trim() ?? '';
+  const scopedUniversalProject = useMemo(() => {
+    if (!scopedProjectId) return null;
+    const low = scopedProjectId.toLowerCase();
+    return (
+      (universalProjectsQuery.data?.projects ?? []).find(
+        (proj) =>
+          proj.id === scopedProjectId ||
+          proj.name === scopedProjectId ||
+          proj.id.toLowerCase() === low ||
+          proj.name.toLowerCase() === low,
+      ) ?? null
+    );
+  }, [scopedProjectId, universalProjectsQuery.data?.projects]);
+
+  const railThreads = useMemo(() => {
+    if (!scopedProjectId) return threads;
+    const lowScope = scopedProjectId.toLowerCase();
+    const targetPaths = scopedUniversalProject
+      ? [
+          scopedUniversalProject.workspace_root,
+          scopedUniversalProject.target,
+          ...(scopedUniversalProject.directories ?? []),
+          ...(scopedUniversalProject.repositories ?? []).map((r) => r.path),
+        ]
+          .filter((p): p is string => Boolean(p && p.trim()))
+          .map((p) => p.replaceAll('\\', '/').replace(/\/+$/, ''))
+      : [];
+    return threads.filter((thread) => {
+      const normCwd = thread.cwd.replaceAll('\\', '/').replace(/\/+$/, '');
+      if (targetPaths.some((t) => normCwd === t || normCwd.startsWith(`${t}/`))) {
+        return true;
+      }
+      const pName = (thread.projectName ?? '').trim().toLowerCase();
+      if (pName && (pName === lowScope || pName === (scopedUniversalProject?.name ?? '').toLowerCase())) {
+        return true;
+      }
+      return normCwd.toLowerCase().endsWith(`/${lowScope}`);
+    });
+  }, [scopedProjectId, scopedUniversalProject, threads]);
+
   return (
     <div
       className={styles.focus}
@@ -1618,11 +1684,13 @@ export default function FocusView() {
       data-diff-layout={active && inspectorOpen && inspectorTab === 'changes' ? diffLayout : 'unified'}
     >
       <ThreadList
-        threads={threads}
+        threads={railThreads}
         loaded={loaded}
         collapsed={railCollapsed}
         activeId={active?.id ?? null}
         attentionByThreadId={attentionByThreadId}
+        activeProjectLabel={scopedProjectId ? (scopedUniversalProject?.name ?? scopedProjectId) : null}
+        onClearProjectFilter={scopedProjectId ? () => setContext({ project: '' }) : undefined}
         onSelect={select}
         onNew={() => select(null)}
         onToggleRail={() => setRailCollapsed((c) => !c)}
@@ -1720,8 +1788,11 @@ export default function FocusView() {
                 }}
                 onNavigate={(path, search) => {
                   const sp = new URLSearchParams(search);
-                  const qs = sp.toString();
-                  navigate(`${path}${qs ? `?${qs}` : ''}`);
+                  const extra: Record<string, string | undefined> = {};
+                  sp.forEach((value, key) => {
+                    extra[key] = value;
+                  });
+                  navigate(href(path, extra));
                 }}
                 onOpenModal={openModal}
                 onNewSession={() => select(null)}

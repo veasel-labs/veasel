@@ -167,10 +167,22 @@ export default function CodeView() {
       setSelectedSessionId(requestedSession);
       return;
     }
+    if (requestedProject) {
+      const low = requestedProject.trim().toLowerCase();
+      const matching = threads.find(
+        (t) =>
+          (t.projectName ?? '').trim().toLowerCase() === low ||
+          t.cwd.replaceAll('\\', '/').toLowerCase().endsWith(`/${low}`),
+      );
+      if (matching) {
+        setSelectedSessionId(matching.id);
+        return;
+      }
+    }
     if (!selectedSessionId || !threads.some((t) => t.id === selectedSessionId)) {
       setSelectedSessionId(threads[0]?.id ?? null);
     }
-  }, [requestedSession, selectedSessionId, threads]);
+  }, [requestedProject, requestedSession, selectedSessionId, threads]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === selectedSessionId) ?? null,

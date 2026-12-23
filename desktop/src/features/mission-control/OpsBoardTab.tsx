@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useBackend } from '../../data/backend';
 import {
@@ -133,7 +133,13 @@ export function OpsBoardTab() {
   const { push: pushReceipt } = useReceipts();
 
   const [viewMode, setViewMode] = useState<BoardLayoutMode>('board');
-  const [projectFilter, setProjectFilter] = useState<string>('');
+  const [projectFilter, setProjectFilter] = useState<string>(() => context.project?.trim() ?? '');
+  const prevContextProjectRef = useRef<string | undefined>(context.project);
+  useEffect(() => {
+    if (context.project === prevContextProjectRef.current) return;
+    prevContextProjectRef.current = context.project;
+    setProjectFilter(context.project?.trim() ?? '');
+  }, [context.project]);
   const [showCancelled, setShowCancelled] = useState(false);
   const [showAnalytics, setShowAnalytics] = useState(false);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);

@@ -1466,7 +1466,19 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 			app.enqueue_verified_teamwork_branches(session.id, initial_run.id)
 		}
 	}
-	summary := build_teamwork_final_summary(initial_run, current_tasks)
+	mut has_worktree_changes := false
+	for t in current_tasks {
+		if t.role == 'implementer' && t.subagent_run_id.len > 0 {
+			if sub := store.get_subagent_run(t.subagent_run_id) {
+				if sub.workspace_ready && sub.workspace_base_commit.len > 0 {
+					has_worktree_changes = true
+					break
+				}
+			}
+		}
+	}
+	summary := build_teamwork_final_summary_with_options(initial_run, current_tasks,
+		has_worktree_changes)
 	store.finish_teamwork_run(initial_run.id, session.id, final_status, final_phase, summary,
 		final_err) or {}
 }
@@ -2185,25 +2197,47 @@ fn build_teamwork_worker_brief_with_project_context(refined_brief string, task T
 	return truncate_utf8_bytes(parts.join('\n\n'), 8000)
 }
 
+fn truncate_summary_clean(raw string, max_bytes int) string {
+	trimmed := raw.trim_space()
+	if trimmed.len <= max_bytes {
+		return trimmed
+	}
+	cut := truncate_utf8_bytes(trimmed, max_bytes)
+	if sp := cut.last_index(' ') {
+		if sp > max_bytes / 2 {
+			return cut[..sp].trim_space() + '...'
+		}
+	}
+	return cut.trim_space() + '...'
+}
+
 fn build_teamwork_final_summary(run TeamworkRun, tasks []TeamworkTask) string {
-	mut lines := ['Teamwork Summary for: ${truncate_utf8_bytes(run.goal, 200)}', '']
-	mut has_implementer := false
+	has_impl := tasks.any(it.role == 'implementer' && it.subagent_run_id.len > 0)
+	return build_teamwork_final_summary_with_options(run, tasks, has_impl)
+}
+
+fn build_teamwork_final_summary_with_options(run TeamworkRun, tasks []TeamworkTask,
+	has_worktree_changes bool) string {
+	mut lines := ['### Teamwork Summary', '', '**Goal:** ${truncate_summary_clean(run.goal, 240)}',
+		'']
 	for t in tasks {
-		if t.role == 'implementer' && t.subagent_run_id.len > 0 {
-			has_implementer = true
+		icon := match t.status {
+			'completed' { '✓' }
+			'failed' { '✗' }
+			'cancelled', 'skipped' { '○' }
+			else { '•' }
 		}
-		note_preview := if t.note.len > 0 {
-			': ${truncate_utf8_bytes(t.note.replace('\n', ' '), 240)}'
-		} else {
-			''
+		lines << '#### ${icon} #${t.seq} ${t.title} (${t.assigned_member} · ${t.status})'
+		clean_note := t.note.trim_space()
+		if clean_note.len > 0 {
+			lines << truncate_summary_clean(clean_note, 1400)
 		}
-		lines << '- #${t.seq} [${t.status}] ${t.title} (${t.assigned_member})${note_preview}'
-	}
-	if has_implementer {
 		lines << ''
-		lines << 'Implementer changes remain isolated in child worktrees until integrated for review via POST /v1/sessions/${run.session_id}/teamwork/${run.id}/integrate.'
 	}
-	return truncate_utf8_bytes(lines.join('\n'), 16 * 1024)
+	if has_worktree_changes {
+		lines << '_Implementer changes are isolated in child worktrees. Use **Integrate Changes** in the Teamwork panel to review and apply them._'
+	}
+	return truncate_utf8_bytes(lines.join('\n').trim_space(), 16 * 1024)
 }
 
 fn parse_runner_target_labels(raw string) []string {

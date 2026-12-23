@@ -900,7 +900,10 @@ fn test_subagent_child_prompt_matches_tool_plane() {
 	assert cli_prompt.contains('your own native read-only')
 	assert !cli_prompt.contains('provided list, read')
 	implementer := builtin_subagent_profile('implementer') or { panic(err) }
-	assert subagent_child_prompt(implementer, true).contains('your own native tools only inside this isolated child workspace')
+	cli_impl := subagent_child_prompt(implementer, true)
+	assert cli_impl.contains('your own native tools only inside this isolated child workspace')
+	assert !cli_impl.contains('Use workspace_propose_file_edit')
+	assert !cli_impl.contains('sealed snapshot of this workspace, no network')
 	assert subagent_child_prompt(implementer, false).contains('You may edit only this isolated child workspace')
 }
 

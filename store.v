@@ -2586,14 +2586,18 @@ fn (mut store Store) fork_session(source_id string) !Session {
 }
 
 fn (mut store Store) list_sessions() ![]Session {
-	return store.list_sessions_by_kind('all')
+	return store.list_sessions_by_kind_with_options('all', true)
 }
 
 fn (mut store Store) list_sessions_filtered(kind string) ![]Session {
-	return store.list_sessions_by_kind(kind)
+	return store.list_sessions_by_kind_with_options(kind, true)
 }
 
 fn (mut store Store) list_sessions_by_kind(kind string) ![]Session {
+	return store.list_sessions_by_kind_with_options(kind, true)
+}
+
+fn (mut store Store) list_sessions_by_kind_with_options(kind string, include_children bool) ![]Session {
 	norm := kind.trim_space().to_lower()
 	filter_kind := if norm.len == 0 { session_kind_workspace } else { norm }
 	if filter_kind !in ['workspace', 'veasel_assistant', 'all'] {
@@ -2604,9 +2608,16 @@ fn (mut store Store) list_sessions_by_kind(kind string) ![]Session {
 		store.mu.unlock()
 	}
 	rows := if filter_kind == 'all' {
-		store.db.exec('SELECT ${session_columns} FROM sessions ORDER BY created_at DESC, id DESC')!
-	} else {
+		if include_children {
+			store.db.exec('SELECT ${session_columns} FROM sessions ORDER BY created_at DESC, id DESC')!
+		} else {
+			store.db.exec('SELECT ${session_columns} FROM sessions WHERE id NOT IN (SELECT child_session_id FROM subagent_runs) ORDER BY created_at DESC, id DESC')!
+		}
+	} else if include_children {
 		store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE session_kind = ? ORDER BY created_at DESC, id DESC',
+			filter_kind)!
+	} else {
+		store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE session_kind = ? AND id NOT IN (SELECT child_session_id FROM subagent_runs) ORDER BY created_at DESC, id DESC',
 			filter_kind)!
 	}
 	mut sessions := []Session{cap: rows.len}

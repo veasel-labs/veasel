@@ -511,6 +511,19 @@ function Turn({
       {groupedItems.map((entry) =>
         entry.kind === 'work-group' ? (
           <WorkGroupRow key={entry.key} group={entry} hasActiveApproval={hasActiveApproval} />
+        ) : entry.kind === 'teamwork-activity' ? (
+          <details key={entry.key} className={styles.notice} data-level={entry.hasError ? 'error' : 'info'}>
+            <summary>
+              Teamwork activity ({entry.items.length} updates) · {entry.latestText}
+            </summary>
+            <div>
+              {entry.items.map((notice) => (
+                <p key={notice.key} className={styles.notice} data-level={notice.level}>
+                  {notice.text}
+                </p>
+              ))}
+            </div>
+          </details>
         ) : (
           <Item key={entry.key} item={entry} providerLabel={providerLabel} turnNumber={turn.turn} />
         ),
@@ -579,6 +592,7 @@ export function Conversation({
   projects = [],
   threads = [],
   people = [],
+  teamworkSnapshot = null,
   onError,
   onTeamworkCommand,
   onSelectThread,
@@ -598,6 +612,7 @@ export function Conversation({
   projects?: readonly StartProject[];
   threads?: readonly FocusThread[];
   people?: readonly { id: string; name: string; role?: string }[];
+  teamworkSnapshot?: TeamworkRunSnapshot | null;
   onError: (message: string) => void;
   onTeamworkCommand?: (command: TeamworkParsedCommand) => void;
   onSelectThread?: (threadId: string) => void;
@@ -2006,7 +2021,7 @@ export function Conversation({
                 <Skeleton variant="card" height={64} />
               </div>
             ) : null}
-            {timeline.loaded && turns.length === 0 ? (
+            {timeline.loaded && turns.length === 0 && !teamworkSnapshot ? (
               <p className={styles.quiet}>
                 Nothing here yet. Say what you want done in {thread.projectName ?? 'this folder'}.
               </p>
@@ -2034,6 +2049,13 @@ export function Conversation({
                 registerRef={registerTurnRef}
               />
             ))}
+            {teamworkSnapshot?.run.summary ? (
+              <section className={styles.turn} aria-label="Teamwork summary report">
+                <div className={styles.assistantMessage}>
+                  <Markdown source={teamworkSnapshot.run.summary} />
+                </div>
+              </section>
+            ) : null}
             {queuedFollowUps.length > 0 ? (
               <div className={styles.steerReceipts} aria-label="Queued follow-ups">
                 {queuedFollowUps.map((item) => (

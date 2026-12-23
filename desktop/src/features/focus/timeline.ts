@@ -302,16 +302,48 @@ export function pendingUserInput(turns: readonly TimelineTurn[]): Extract<Timeli
   );
 }
 
-export type GroupedTimelineEntry = TimelineItem | WorkGroupData;
+export interface TeamworkActivityGroupData {
+  kind: 'teamwork-activity';
+  key: string;
+  items: Array<Extract<TimelineItem, { kind: 'notice' }>>;
+  latestText: string;
+  hasError: boolean;
+}
+
+export type GroupedTimelineEntry = TimelineItem | WorkGroupData | TeamworkActivityGroupData;
+
+function isTeamworkActivityNotice(item: TimelineItem): item is Extract<TimelineItem, { kind: 'notice' }> {
+  if (item.kind !== 'notice') return false;
+  return item.text.startsWith('Teamwork ') || item.text.startsWith('Subagent ');
+}
 
 /**
  * Collapse 2+ consecutive reasoning/tool steps into a compact expandable
- * Work Group bar so multi-step turns keep assistant prose front-and-center.
- * Single reasoning/tool calls stay ungrouped for instant visibility.
+ * Work Group bar, and collapse 2+ consecutive Teamwork/Subagent status notices
+ * into a single expandable activity strip so assistant prose stays front-and-center.
  */
 export function groupTurnTimelineItems(items: readonly TimelineItem[]): GroupedTimelineEntry[] {
   const result: GroupedTimelineEntry[] = [];
   let buffer: Array<Extract<TimelineItem, { kind: 'reasoning' | 'tool' }>> = [];
+  let activityBuffer: Array<Extract<TimelineItem, { kind: 'notice' }>> = [];
+
+  const flushActivity = () => {
+    if (activityBuffer.length === 0) return;
+    if (activityBuffer.length === 1) {
+      result.push(activityBuffer[0]!);
+      activityBuffer = [];
+      return;
+    }
+    const latest = activityBuffer[activityBuffer.length - 1]!;
+    result.push({
+      kind: 'teamwork-activity',
+      key: `twa:${activityBuffer[0]!.key}:${activityBuffer.length}`,
+      items: activityBuffer,
+      latestText: latest.text,
+      hasError: activityBuffer.some((n) => n.level === 'error'),
+    });
+    activityBuffer = [];
+  };
 
   const flush = () => {
     if (buffer.length === 0) return;
@@ -363,13 +395,19 @@ export function groupTurnTimelineItems(items: readonly TimelineItem[]): GroupedT
 
   for (const item of items) {
     if (item.kind === 'reasoning' || item.kind === 'tool') {
+      flushActivity();
       buffer.push(item);
+    } else if (isTeamworkActivityNotice(item)) {
+      flush();
+      activityBuffer.push(item);
     } else {
       flush();
+      flushActivity();
       result.push(item);
     }
   }
   flush();
+  flushActivity();
   return result;
 }
 

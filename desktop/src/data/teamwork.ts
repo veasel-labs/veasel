@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import type { RunnerNodeRecord } from './enterprise';
 import type { FocusPermissionMode } from '../types/focus';
 import { resolveVeaselBackendUrl } from './veasel-focus';
 
@@ -140,6 +141,7 @@ export interface TeamworkRun {
   phase_total: number;
   skip_interview: boolean;
   execution_policy: string;
+  runner_target?: string;
   target_provider?: string;
   target_model?: string;
   summary?: string;
@@ -260,6 +262,7 @@ export interface TeamworkCreateInput {
   prompt: string;
   skip_interview?: boolean;
   execution_policy?: '' | 'ask' | 'auto-edit' | 'sandbox-auto';
+  runner_target?: string;
   target?: {
     provider?: string;
     model?: string;
@@ -336,13 +339,35 @@ export const TEAMWORK_SSE_EVENT_TYPES = [
 export type TeamworkSseEventType = (typeof TEAMWORK_SSE_EVENT_TYPES)[number];
 
 export type TeamworkParsedCommand =
-  { kind: 'status' } | { kind: 'cancel' } | { kind: 'launch'; prompt: string; skipInterview: boolean };
+  | { kind: 'status' }
+  | { kind: 'cancel' }
+  | { kind: 'launch'; prompt: string; skipInterview: boolean; runnerTarget?: string };
 
 const SKIP_FLAGS = new Set(['--skip-interview', '--fast', '--no-interview']);
+const RUNNER_FLAGS = new Set(['--runner', '--node']);
+const PREFERRED_RUNNER_STORAGE_KEY = 'veasel.focus.preferredRunnerTarget';
+
+export function loadPreferredRunnerTarget(): string {
+  try {
+    const raw = window.localStorage.getItem(PREFERRED_RUNNER_STORAGE_KEY)?.trim();
+    return raw || 'local';
+  } catch {
+    return 'local';
+  }
+}
+
+export function savePreferredRunnerTarget(target: string): void {
+  try {
+    const clean = target.trim() || 'local';
+    window.localStorage.setItem(PREFERRED_RUNNER_STORAGE_KEY, clean);
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
 
 /**
  * Shared slash-command parser matching SPEC.md Section 2.5:
- *   /teamwork [--skip-interview | --fast | --no-interview] [prompt]
+ *   /teamwork [--skip-interview | --fast | --no-interview] [--runner <name|auto|local>] [prompt]
  *   /teamwork status
  *   /teamwork cancel | /teamwork stop
  */
@@ -356,20 +381,41 @@ export function parseTeamworkCommand(input: string): TeamworkParsedCommand | nul
   if (restLower === 'cancel' || restLower === 'stop') return { kind: 'cancel' };
 
   let skipInterview = false;
+  let runnerTarget: string | undefined;
   let remaining = rest;
   while (remaining.length > 0) {
     const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(remaining);
     if (!match) break;
     const token = match[1];
-    if (!token || !SKIP_FLAGS.has(token.toLowerCase())) break;
-    skipInterview = true;
-    remaining = (match[2] ?? '').trim();
+    if (!token) break;
+    const lower = token.toLowerCase();
+    if (SKIP_FLAGS.has(lower)) {
+      skipInterview = true;
+      remaining = (match[2] ?? '').trim();
+      continue;
+    }
+    if (RUNNER_FLAGS.has(lower)) {
+      const next = (match[2] ?? '').trim();
+      const valMatch = /^(\S+)(?:\s+([\s\S]*))?$/.exec(next);
+      if (!valMatch?.[1]) break;
+      runnerTarget = valMatch[1];
+      remaining = (valMatch[2] ?? '').trim();
+      continue;
+    }
+    if (lower.startsWith('--runner=') || lower.startsWith('--node=')) {
+      const val = token.slice(token.indexOf('=') + 1).trim();
+      if (val) runnerTarget = val;
+      remaining = (match[2] ?? '').trim();
+      continue;
+    }
+    break;
   }
 
   return {
     kind: 'launch',
     prompt: remaining,
     skipInterview,
+    ...(runnerTarget ? { runnerTarget } : {}),
   };
 }
 
@@ -383,7 +429,11 @@ export function isTeamworkActive(status: string | undefined | null): boolean {
 
 export function mapPermissionModeToExecutionPolicy(
   mode: FocusPermissionMode | string | undefined,
-): 'ask' | 'auto-edit' {
+  options?: { allowAutonomous?: boolean },
+): 'ask' | 'auto-edit' | 'sandbox-auto' {
+  if (mode === 'bypass') {
+    return options?.allowAutonomous ? 'sandbox-auto' : 'auto-edit';
+  }
   return mode === 'accept-edits' ? 'auto-edit' : 'ask';
 }
 
@@ -437,6 +487,12 @@ async function requestJson<T>(path: string, init?: RequestInit, options?: Teamwo
     throw new TeamworkApiError(message, response.status);
   }
   return payload as T;
+}
+
+export async function listTeamworkRunnerNodes(
+  options?: TeamworkRequestOptions,
+): Promise<{ nodes: RunnerNodeRecord[] }> {
+  return requestJson<{ nodes: RunnerNodeRecord[] }>('/v1/nodes', undefined, options);
 }
 
 export async function listTeamworkRuns(

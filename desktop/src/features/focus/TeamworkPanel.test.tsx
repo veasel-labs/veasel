@@ -267,6 +267,12 @@ describe('TeamworkModal', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/v1/nodes')) {
+        return new Response(JSON.stringify({ ok: true, nodes: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       postCall += 1;
       if (postCall === 1) {
         return new Response(
@@ -679,7 +685,7 @@ describe('TeamworkModal', () => {
     await user.click(screen.getByRole('button', { name: 'Skip Interview & Launch' }));
 
     await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(1));
-    expect(callOrder).toEqual([
+    expect(callOrder.filter((entry) => !entry.endsWith('/v1/nodes'))).toEqual([
       'GET http://127.0.0.1:4097/v1/config/execution-policy',
       'POST http://127.0.0.1:4097/v1/config/execution-policy',
       'POST http://127.0.0.1:4097/v1/sessions/th_team00001/teamwork',

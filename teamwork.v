@@ -253,6 +253,7 @@ pub:
 pub struct TeamworkNodeTaskResult {
 pub:
 	summary       string   @[omitempty]
+	response      string   @[omitempty]
 	branch        string   @[omitempty]
 	worktree_path string   @[omitempty]
 	artifacts     []string @[omitempty]
@@ -374,14 +375,55 @@ fn teamwork_cli_permission_mode(spec ProviderCliSpec) string {
 	return if 'plan' in spec.permission_modes { 'plan' } else { 'ask' }
 }
 
+fn teamwork_direct_cli_permission_mode(spec ProviderCliSpec, execution_policy string,
+	session_permission_mode string) string {
+	if execution_policy == 'sandbox-auto' || session_permission_mode == 'bypass' {
+		if 'bypass' in spec.permission_modes {
+			return 'bypass'
+		}
+		if 'accept-edits' in spec.permission_modes {
+			return 'accept-edits'
+		}
+		return 'ask'
+	}
+	if execution_policy == 'auto-edit' || session_permission_mode == 'accept-edits' {
+		if 'accept-edits' in spec.permission_modes {
+			return 'accept-edits'
+		}
+		return 'ask'
+	}
+	if session_permission_mode == 'plan' && 'plan' in spec.permission_modes {
+		return 'plan'
+	}
+	return 'ask'
+}
+
 fn (app &App) complete_teamwork_json_prompt(mut turn_ctx vcontext.Context, config ModelConfig,
 	cwd string, messages []ChatMessage, request_deadline time.Time) !CompletionOutput {
+	return app.complete_teamwork_prompt_with_mode(mut turn_ctx, config, cwd, messages,
+		request_deadline, '', '', true)
+}
+
+fn (app &App) complete_teamwork_direct_turn(mut turn_ctx vcontext.Context, config ModelConfig,
+	cwd string, messages []ChatMessage, request_deadline time.Time, execution_policy string,
+	session_permission_mode string) !CompletionOutput {
+	return app.complete_teamwork_prompt_with_mode(mut turn_ctx, config, cwd, messages,
+		request_deadline, execution_policy, session_permission_mode, false)
+}
+
+fn (app &App) complete_teamwork_prompt_with_mode(mut turn_ctx vcontext.Context, config ModelConfig,
+	cwd string, messages []ChatMessage, request_deadline time.Time, execution_policy string,
+	session_permission_mode string, readonly_json_only bool) !CompletionOutput {
 	if context_error := turn_context_error(mut turn_ctx) {
 		return error(context_error)
 	}
 	if spec := provider_cli_by_id(config.provider) {
 		mut cli_config := config
-		cli_config.permission_mode = teamwork_cli_permission_mode(spec)
+		cli_config.permission_mode = if readonly_json_only {
+			teamwork_cli_permission_mode(spec)
+		} else {
+			teamwork_direct_cli_permission_mode(spec, execution_policy, session_permission_mode)
+		}
 		cli_config.request_deadline = request_deadline
 		cli_config.cli_cancel = fn [mut turn_ctx] () ?string {
 			return turn_context_error(mut turn_ctx)
@@ -744,7 +786,9 @@ fn select_teamwork_topology(goal string, is_git bool, has_bound_people bool) str
 	simple_direct_markers := ['convert ', 'resize ', 'loudnorm', 'normalize audio', 'extract frame',
 		'check status', 'inspect ', 'format ', 'single-step', 'one-shot']
 	multi_markers := [' and ', ' then ', 'pipeline', 'refactor', 'implement ', 'build ', 'multiple ',
-		'parallel', 'end-to-end']
+		'parallel', 'end-to-end', 'todos los', 'todas las', 'issues', 'prs', 'pull request', 'triage',
+		'merge', ' y ', 'luego', 'despues', 'después', 'paralel', 'múltiple', 'repos', 'arregl',
+		'correg', 'ci ']
 	if simple_direct_markers.any(low.contains(it)) && !multi_markers.any(low.contains(it))
 		&& low.len < 220 {
 		return 'single_direct'
@@ -761,10 +805,22 @@ fn select_teamwork_topology(goal string, is_git bool, has_bound_people bool) str
 		|| low.contains('render') {
 		return 'sequential_pipeline'
 	}
-	if !has_bound_people && (low.contains('parallel') || low.contains('disjoint') || low.contains('across ')) {
+	if !has_bound_people
+		&& (low.contains('parallel') || low.contains('paralel') || low.contains('disjoint')
+			|| low.contains('across ') || low.contains('todos los') || low.contains('todas las')) {
 		return 'parallel_specialists'
 	}
 	return 'dynamic_team'
+}
+
+fn (app &App) session_is_multi_repo_project(session Session) bool {
+	scope := resolve_directory_scope(app.store, session.directory)
+	if !scope.matched || scope.project_id.len == 0 {
+		return false
+	}
+	mut store := app.store
+	proj := store.get_universal_project(scope.project_id) or { return false }
+	return proj.repositories.len > 1
 }
 
 fn enforce_parent_permission_ceiling(parent_ceiling []string, requested []string) ! {
@@ -781,10 +837,17 @@ fn enforce_parent_permission_ceiling(parent_ceiling []string, requested []string
 fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session Session,
 	initial_run TeamworkRun) {
 	mut store := app.store
-	topology := if initial_run.topology.len > 0 && initial_run.topology != 'auto' {
+	explicit_remote_runner := initial_run.runner_target.trim_space().len > 0
+		&& initial_run.runner_target.trim_space().to_lower() != 'local'
+	is_code_or_multirepo := os_is_git_repo(session.directory)
+		|| app.session_is_multi_repo_project(session)
+	mut topology := if initial_run.topology.len > 0 && initial_run.topology != 'auto' {
 		initial_run.topology
 	} else {
-		select_teamwork_topology(initial_run.goal, os_is_git_repo(session.directory), false)
+		select_teamwork_topology(initial_run.goal, is_code_or_multirepo, false)
+	}
+	if explicit_remote_runner && topology in ['single_direct', 'single_with_skills'] {
+		topology = 'dynamic_team'
 	}
 	store.set_teamwork_run_topology(initial_run.id, topology, initial_run.parent_permission_ceiling) or {}
 	config := app.resolve_teamwork_model_config(session, initial_run.target_provider,
@@ -795,19 +858,25 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 	project_context := app.resolve_session_project_context_for_session(session)
 	if topology in ['single_direct', 'single_with_skills'] {
 		// Execute simple deterministic / single-step task directly with 1 turn:
-		// zero worktrees, zero subagents, zero mandatory reviewer child task.
+		// zero worktrees, zero subagents, zero mandatory reviewer child task,
+		// while preserving the caller's execution_policy and session permission_mode.
 		store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
 			'', 'working', 'Executing direct single-agent topology', []string{}, config.provider,
 			config.model) or { TeamworkMember{} }
 		direct_messages := build_teamwork_direct_messages(session.directory, initial_run.goal,
 			project_context)
-		result := app.complete_teamwork_json_prompt(mut turn_ctx, config, session.directory,
-			direct_messages, time.now().add(120 * time.second)) or {
+		result := app.complete_teamwork_direct_turn(mut turn_ctx, config, session.directory,
+			direct_messages, time.now().add(20 * time.minute), initial_run.execution_policy,
+			session.permission_mode) or {
 			store.finish_teamwork_run(initial_run.id, session.id, 'failed', 'Failed', '',
 				err.msg()) or {}
 			return
 		}
-		summary := truncate_utf8_bytes(result.content.trim_space(), 2048)
+		summary := truncate_utf8_bytes(result.content.trim_space(), 8192)
+		if summary.len > 0 {
+			_ = store.append_exchange(session.id, '', initial_run.goal, summary, result.provider,
+				result.model, '', ProviderUsage{}) or { []ChatTurn{} }
+		}
 		store.upsert_teamwork_member(initial_run.id, session.id, 'coordinator', 'coordinator',
 			'', 'completed', 'Completed single_direct task', []string{}, config.provider,
 			config.model) or { TeamworkMember{} }
@@ -1157,8 +1226,15 @@ fn (app &App) run_teamwork_orchestrator(mut turn_ctx vcontext.Context, session S
 				if matched_node := select_teamwork_runner_node(nodes, target_task) {
 					brief := build_teamwork_worker_brief_with_project_context(initial_run.refined_brief,
 						t, current_tasks, task_summaries, project_context)
-					lease := enqueue_teamwork_task_runner_lease(mut store, initial_run, target_task,
-						matched_node, matched_node.org_id, brief) or {
+					scope := resolve_directory_scope(app.store, session.directory)
+					project_slug := if scope.matched && scope.project_id.len > 0 {
+						scope.project_id
+					} else {
+						os.base(session.directory)
+					}
+					lease := enqueue_teamwork_task_runner_lease_with_context(mut store, initial_run,
+						target_task, matched_node, matched_node.org_id, brief, scope.project_id,
+						project_slug, config.provider, config.model) or {
 						failed_count++
 						err_text := truncate_utf8_bytes(err.msg(), 1024)
 						store.update_teamwork_task_state(initial_run.id, session.id, t.id, 'failed',
@@ -2209,19 +2285,55 @@ fn teamwork_target_required_labels(target string, node RunnerNode) []string {
 
 fn enqueue_teamwork_task_runner_lease(mut store Store, run TeamworkRun, task TeamworkTask,
 	node RunnerNode, org_id string, brief string) !NodeDispatchLease {
+	return enqueue_teamwork_task_runner_lease_with_context(mut store, run, task, node, org_id,
+		brief, '', run.id, run.target_provider, run.target_model)
+}
+
+fn enqueue_teamwork_task_runner_lease_with_context(mut store Store, run TeamworkRun,
+	task TeamworkTask, node RunnerNode, org_id string, brief string, project_id string,
+	project_slug string, provider string, model string) !NodeDispatchLease {
 	eff_org := if org_id.trim_space().len > 0 { org_id.trim_space() } else { node.org_id }
 	if eff_org.len == 0 {
 		return error('runner node organization is required to enqueue dispatch lease')
 	}
 	required_labels := teamwork_target_required_labels(task.runner_target, node)
+	eff_slug := if project_slug.trim_space().len > 0 {
+		project_slug.trim_space()
+	} else {
+		run.id
+	}
+	member_name := if task.assigned_member.trim_space().len > 0 {
+		task.assigned_member.trim_space()
+	} else {
+		'worker-${task.seq}'
+	}
 	payload := NodeDispatchPayload{
-		project_slug:     run.id
+		project_slug:     eff_slug
 		branch:           'veasel/teamwork/${run.id}/${task.id}'
+		fleet_spec:       PortableFleetBundle{
+			schema_version:   1
+			kind:             'veasel.fleet.json'
+			slug:             'teamwork-${run.id[..if run.id.len > 8 { 8 } else { run.id.len }]}'
+			name:             'Teamwork: ${truncate_utf8_bytes(task.title, 80)}'
+			description:      truncate_utf8_bytes(run.goal, 240)
+			handoff_mode:     'direct'
+			execution_policy: run.execution_policy
+			members:          [
+				SharedFleetMember{
+					name:             member_name
+					role:             task.role
+					specialty:        task.title
+					provider:         provider
+					model:            model
+					execution_policy: run.execution_policy
+				},
+			]
+		}
 		prompt:           brief
 		execution_policy: run.execution_policy
 		node_labels:      required_labels
 	}
-	lease := store.enqueue_node_dispatch_lease(eff_org, node.id, '', run.id, run.session_id,
+	lease := store.enqueue_node_dispatch_lease(eff_org, node.id, project_id, run.id, run.session_id,
 		'teamwork_task', payload, 'teamwork:${run.id}')!
 	task_state := if task.role == 'reviewer' { 'verifying' } else { 'running' }
 	note := 'Dispatched to runner node ${node.name} (${node.id}) via lease ${lease.id}'
@@ -2229,7 +2341,7 @@ fn enqueue_teamwork_task_runner_lease(mut store Store, run TeamworkRun, task Tea
 		note, task.assigned_member)!
 	if task.assigned_member.len > 0 {
 		store.update_teamwork_member_state(run.id, run.session_id, task.assigned_member, 'working',
-			'Running on node ${node.name}', '', task.id, '', '', '', '') or {}
+			'Running on node ${node.name}', '', task.id, provider, model, '', '') or {}
 	}
 	return lease
 }
@@ -2256,8 +2368,13 @@ fn reconcile_teamwork_node_lease(mut store Store, run TeamworkRun, task Teamwork
 			}
 		}
 		mut note_parts := []string{}
-		if res.summary.trim_space().len > 0 {
-			note_parts << res.summary.trim_space()
+		primary_summary := if res.summary.trim_space().len > 0 {
+			res.summary.trim_space()
+		} else {
+			res.response.trim_space()
+		}
+		if primary_summary.len > 0 {
+			note_parts << primary_summary
 		}
 		if branch.len > 0 {
 			note_parts << 'branch: ${branch}'

@@ -307,10 +307,17 @@ fn (app &App) prepare_subagent_task_with_attribution(parent_session_id string,
 			app.model_config_for_session(parent_session_id)!
 		}
 	}
-	// Reviewer CLI runs must never inherit a user's permissive CLI mode. The
-	// ask mode blocks unapproved actions, including on durable retries.
-	if profile.id == 'reviewer' && provider_cli_by_id(config.provider) != none {
-		config.permission_mode = 'ask'
+	// Reviewer and read-only explorer CLI runs must never inherit a user's
+	// permissive CLI mode. Writable implementer runs inherit the caller's
+	// execution policy and parent session permission mode so CLI harnesses
+	// do not silently fall back to read-only.
+	if spec := provider_cli_by_id(config.provider) {
+		if profile.id in ['reviewer', 'explorer'] {
+			config.permission_mode = 'ask'
+		} else {
+			config.permission_mode = teamwork_direct_cli_permission_mode(spec,
+				execution_policy_mode_label(parent_policy.mode), parent_session.permission_mode)
+		}
 	}
 	// Installed-CLI providers are supported model adapters too: they are
 	// not in the HTTP provider catalog, so model_provider_route cannot
@@ -339,8 +346,13 @@ fn (app &App) prepare_subagent_task_with_attribution(parent_session_id string,
 	// including when an omitted target inherited a now-changed parent model.
 	if run.provider != config.provider || run.model != config.model {
 		config = app.provider_model_config_for_target(run.provider, run.model)!
-		if profile.id == 'reviewer' && provider_cli_by_id(config.provider) != none {
-			config.permission_mode = 'ask'
+		if spec := provider_cli_by_id(config.provider) {
+			if profile.id in ['reviewer', 'explorer'] {
+				config.permission_mode = 'ask'
+			} else {
+				config.permission_mode = teamwork_direct_cli_permission_mode(spec,
+					execution_policy_mode_label(parent_policy.mode), parent_session.permission_mode)
+			}
 		}
 	}
 	mut allowed_mcp := []string{}

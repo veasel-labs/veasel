@@ -1569,7 +1569,7 @@ fn (app &App) enqueue_verified_teamwork_branches(session_id string, team_id stri
 			continue
 		}
 		sub := store.get_subagent_run(member.subagent_run_id) or { continue }
-		if !sub.workspace_ready {
+		if !sub.workspace_ready || sub.workspace_base_commit.len == 0 {
 			continue
 		}
 		wt_path := store_worktree_path(store.path, sub.id)

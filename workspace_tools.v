@@ -167,43 +167,371 @@ fn (mut walker WorkspaceWalker) visit(path string, entry os.WalkDirEntry) os.Wal
 	return .proceed
 }
 
+fn resolve_authorized_project_roots(store &Store, root string) []string {
+	canonical_root := canonical_workspace_root(root) or { return []string{} }
+	mut roots := [canonical_root]
+	if store == unsafe { nil } {
+		return roots
+	}
+	scope := resolve_directory_scope(store, canonical_root)
+	if !scope.matched || scope.project_id.len == 0 {
+		return roots
+	}
+	mut mutable_store := unsafe { store }
+	proj := mutable_store.get_universal_project(scope.project_id) or { return roots }
+	for r in proj.repositories {
+		if r.path.trim_space().len == 0
+			|| project_path_matches_denied_pattern(r.path, proj.denied_patterns) {
+			continue
+		}
+		verified := mutable_store.verify_project_path_access(proj.id, r.path, false) or { continue }
+		if os.is_dir(verified) && !os.is_link(verified) && verified !in roots {
+			roots << verified
+		}
+	}
+	for raw_dir in proj.directories {
+		cand_d := if !os.is_abs_path(raw_dir) && proj.workspace.len > 0 {
+			os.join_path(proj.workspace, raw_dir)
+		} else {
+			raw_dir
+		}
+		if cand_d.trim_space().len == 0
+			|| project_path_matches_denied_pattern(cand_d, proj.denied_patterns) {
+			continue
+		}
+		verified := mutable_store.verify_project_path_access(proj.id, cand_d, false) or { continue }
+		if os.is_dir(verified) && !os.is_link(verified) && verified !in roots {
+			roots << verified
+		}
+	}
+	if proj.target.trim_space().len > 0
+		&& !project_path_matches_denied_pattern(proj.target, proj.denied_patterns) {
+		if verified := mutable_store.verify_project_path_access(proj.id, proj.target, false) {
+			if os.is_dir(verified) && !os.is_link(verified) && verified !in roots {
+				roots << verified
+			}
+		}
+	}
+	return roots
+}
+
+fn workspace_matching_authorized_root(resolved_path string, allowed_roots []string) ?string {
+	for root in allowed_roots {
+		clean_root := root.trim_right('/')
+		if resolved_path == clean_root || resolved_path.starts_with(clean_root + '/') {
+			return clean_root
+		}
+	}
+	return none
+}
+
+fn workspace_resolve_target_in_roots(root string, requested_path string, allowed_roots []string, must_exist bool) !(string, string, string) {
+	canonical_root := canonical_workspace_root(root)!
+	if requested_path.len == 0 || requested_path.len > 4_096 || requested_path.contains('\x00') {
+		return error('workspace path must be a non-empty valid path')
+	}
+	norm_req := requested_path.replace('\\', '/')
+	if os.is_abs_path(norm_req) {
+		if allowed_roots.len <= 1 {
+			return error('workspace path must be a non-empty relative path')
+		}
+		for seg in norm_req.split('/') {
+			if seg == '..' {
+				return error('workspace path must not leave the selected root')
+			}
+			if seg in ignored_workspace_directories {
+				return error('workspace path is ignored')
+			}
+		}
+		// Match against an authorized root first so we can walk segments cleanly without symlinks.
+		mut matched_root := ''
+		for r in allowed_roots {
+			clean_r := r.trim_right('/')
+			if norm_req == clean_r || norm_req.starts_with(clean_r + '/') {
+				matched_root = clean_r
+				break
+			}
+		}
+		if matched_root.len == 0 {
+			return error('workspace path escapes the selected root')
+		}
+		rel := if norm_req == matched_root {
+			'.'
+		} else {
+			norm_req[matched_root.len..].trim_left('/')
+		}
+		mut cur := matched_root
+		for seg in rel.split('/') {
+			if seg == '' || seg == '.' {
+				continue
+			}
+			if seg == '..' || seg in ignored_workspace_directories {
+				return error('workspace path is invalid or ignored')
+			}
+			cur = os.join_path(cur, seg)
+			if os.is_link(cur) {
+				return error('workspace path must not traverse symbolic links')
+			}
+		}
+		if must_exist && !os.exists(cur) {
+			return error('workspace file does not exist')
+		}
+		if os.exists(cur) {
+			resolved := os.real_path(cur)
+			if !path_is_within_or_equal(matched_root, resolved) {
+				return error('workspace path escapes the selected root')
+			}
+		}
+		return matched_root, rel, norm_req
+	}
+	mut clean_segs := []string{}
+	for seg in norm_req.split('/') {
+		if seg == '..' {
+			return error('workspace path must not leave the selected root')
+		}
+		if seg == '' || seg == '.' {
+			continue
+		}
+		if seg in ignored_workspace_directories {
+			return error('workspace path is ignored')
+		}
+		clean_segs << seg
+	}
+	if clean_segs.len == 0 {
+		return canonical_root, '.', '.'
+	}
+	first_path := os.join_path(canonical_root, clean_segs[0])
+	if allowed_roots.len > 1 && os.is_link(first_path) {
+		if !os.exists(first_path) {
+			return error('workspace path does not exist')
+		}
+		link_target := os.real_path(first_path)
+		matched_root := workspace_matching_authorized_root(link_target, allowed_roots) or {
+			return error('workspace path escapes the selected root')
+		}
+		if matched_root == canonical_root {
+			return error('workspace path must not traverse symbolic links')
+		}
+		mut cur := link_target
+		for seg in clean_segs[1..] {
+			cur = os.join_path(cur, seg)
+			if os.is_link(cur) {
+				return error('workspace path must not traverse symbolic links')
+			}
+		}
+		if must_exist && !os.exists(cur) {
+			return error('workspace file does not exist')
+		}
+		if os.exists(cur) {
+			resolved := os.real_path(cur)
+			if !path_is_within_or_equal(matched_root, resolved) {
+				return error('workspace path escapes the selected root')
+			}
+		}
+		rel_in_target := os.path_rel(matched_root, cur) or {
+			return error('workspace path is invalid')
+		}
+		return matched_root, rel_in_target.replace('\\', '/'), clean_segs.join('/')
+	}
+	mut cur := canonical_root
+	for seg in clean_segs {
+		cur = os.join_path(cur, seg)
+		if os.is_link(cur) {
+			if os.exists(cur) && !path_is_within_or_equal(canonical_root, os.real_path(cur)) {
+				return error('workspace file escapes the selected root')
+			}
+			return error('workspace path must not traverse symbolic links')
+		}
+	}
+	if must_exist && !os.exists(cur) {
+		return error('workspace file does not exist')
+	}
+	if os.exists(cur) {
+		resolved := os.real_path(cur)
+		if !path_is_within_or_equal(canonical_root, resolved) {
+			return error('workspace path escapes the selected root')
+		}
+	}
+	clean_rel := clean_segs.join('/')
+	return canonical_root, clean_rel, clean_rel
+}
+
+fn path_is_within_or_equal(root string, candidate string) bool {
+	clean_root := root.trim_right('/')
+	return candidate == clean_root || path_is_within(clean_root, candidate)
+}
+
 fn workspace_files(root string, limit int) !WorkspaceFileList {
 	return workspace_files_from(root, '.', limit)
 }
 
 fn workspace_files_from(root string, relative_directory string, limit int) !WorkspaceFileList {
+	canonical_root := canonical_workspace_root(root)!
+	return workspace_files_from_in_roots(canonical_root, relative_directory, limit, [canonical_root])
+}
+
+fn workspace_collect_files_in_roots(canonical_root string, relative_directory string, allowed_roots []string, include_sibling_roots bool) !([]string, bool) {
+	eff_root, eff_rel, display_prefix := workspace_resolve_target_in_roots(canonical_root,
+		relative_directory, allowed_roots, true)!
+	start_path := if eff_rel == '.' { eff_root } else { os.join_path(eff_root, eff_rel) }
+	if os.is_file(start_path) {
+		resolved := resolve_workspace_file_path(eff_root, eff_rel)!
+		_ = resolved
+		return [display_prefix], false
+	}
+	if !os.is_dir(start_path) {
+		return error('workspace directory does not exist')
+	}
+	mut walker := WorkspaceWalker{
+		root:      eff_root
+		max_files: max_workspace_file_count + 1
+		files:     []string{cap: 256}
+	}
+	os.walk_dir(start_path, walker.visit)!
+	mut out := []string{cap: walker.files.len}
+	mut truncated := walker.stopped
+	for f in walker.files {
+		if eff_root == canonical_root {
+			out << f
+		} else if os.is_abs_path(display_prefix) {
+			out << os.join_path(eff_root, f)
+		} else {
+			base_prefix := if display_prefix == '.' { '' } else { display_prefix.trim_right('/') }
+			rel_inside := if eff_rel == '.' {
+				f
+			} else if f.starts_with(eff_rel + '/') {
+				f[eff_rel.len + 1..]
+			} else {
+				f
+			}
+			out << if base_prefix.len > 0 { '${base_prefix}/${rel_inside}' } else { rel_inside }
+		}
+	}
+	mut walked_symlink_repo := false
+	if allowed_roots.len > 1 && eff_root == canonical_root && eff_rel == '.'
+		&& out.len < max_workspace_file_count + 1 {
+		entries := os.ls(canonical_root) or { []string{} }
+		mut sorted_entries := entries.clone()
+		sorted_entries.sort()
+		for entry in sorted_entries {
+			if entry == '.' || entry == '..' || entry in ignored_workspace_directories {
+				continue
+			}
+			full := os.join_path(canonical_root, entry)
+			if !os.is_link(full) || !os.is_dir(full) {
+				continue
+			}
+			resolved_dir := os.real_path(full)
+			if resolved_dir == canonical_root || resolved_dir !in allowed_roots {
+				continue
+			}
+			walked_symlink_repo = true
+			remaining := max_workspace_file_count + 1 - out.len
+			if remaining <= 0 {
+				truncated = true
+				break
+			}
+			mut sub_walker := WorkspaceWalker{
+				root:      resolved_dir
+				max_files: remaining
+				files:     []string{cap: 128}
+			}
+			os.walk_dir(resolved_dir, sub_walker.visit) or { continue }
+			if sub_walker.stopped {
+				truncated = true
+			}
+			for sf in sub_walker.files {
+				out << '${entry}/${sf}'
+			}
+			if out.len >= max_workspace_file_count + 1 {
+				truncated = true
+				break
+			}
+		}
+	}
+	if include_sibling_roots && allowed_roots.len > 1 && !walked_symlink_repo
+		&& eff_root == canonical_root && eff_rel == '.'
+		&& out.len < max_workspace_file_count + 1 {
+		for extra_root in allowed_roots {
+			if extra_root == canonical_root || !os.is_dir(extra_root) {
+				continue
+			}
+			remaining := max_workspace_file_count + 1 - out.len
+			if remaining <= 0 {
+				truncated = true
+				break
+			}
+			mut sub_walker := WorkspaceWalker{
+				root:      extra_root
+				max_files: remaining
+				files:     []string{cap: 128}
+			}
+			os.walk_dir(extra_root, sub_walker.visit) or { continue }
+			if sub_walker.stopped {
+				truncated = true
+			}
+			for sf in sub_walker.files {
+				out << os.join_path(extra_root, sf)
+			}
+			if out.len >= max_workspace_file_count + 1 {
+				truncated = true
+				break
+			}
+		}
+	}
+	out.sort()
+	if out.len > max_workspace_file_count {
+		out = out[..max_workspace_file_count]
+		truncated = true
+	}
+	return out, truncated
+}
+
+fn workspace_files_from_in_roots(root string, relative_directory string, limit int, allowed_roots []string) !WorkspaceFileList {
 	if limit < 1 || limit > max_workspace_list_results {
 		return error('file listing limit must be from 1 to ${max_workspace_list_results}')
 	}
 	canonical_root := canonical_workspace_root(root)!
-	file_candidate := os.join_path(canonical_root, relative_directory)
-	if os.is_file(file_candidate) {
-		file_path := resolve_workspace_listing_file(canonical_root, relative_directory)!
-		return WorkspaceFileList{
-			files: [file_path]
+	if allowed_roots.len <= 1 && !os.is_abs_path(relative_directory) {
+		file_candidate := os.join_path(canonical_root, relative_directory)
+		if os.is_file(file_candidate) {
+			file_path := resolve_workspace_listing_file(canonical_root, relative_directory)!
+			return WorkspaceFileList{
+				files: [file_path]
+			}
 		}
-	}
-	start_directory := resolve_workspace_directory_path(canonical_root, relative_directory)!
-	mut walker := WorkspaceWalker{
-		root:      canonical_root
-		max_files: max_workspace_file_count + 1
-		files:     []string{cap: 256}
-	}
-	os.walk_dir(start_directory, walker.visit)!
-	walker.files.sort()
-	truncated := walker.stopped || walker.files.len > max_workspace_file_count
-	if walker.files.len > max_workspace_file_count {
-		walker.files = walker.files[..max_workspace_file_count]
-	}
-	if walker.files.len > limit {
-		walker.files = walker.files[..limit]
+		start_directory := resolve_workspace_directory_path(canonical_root, relative_directory)!
+		mut walker := WorkspaceWalker{
+			root:      canonical_root
+			max_files: max_workspace_file_count + 1
+			files:     []string{cap: 256}
+		}
+		os.walk_dir(start_directory, walker.visit)!
+		walker.files.sort()
+		truncated := walker.stopped || walker.files.len > max_workspace_file_count
+		if walker.files.len > max_workspace_file_count {
+			walker.files = walker.files[..max_workspace_file_count]
+		}
+		if walker.files.len > limit {
+			walker.files = walker.files[..limit]
+			return WorkspaceFileList{
+				files:     walker.files
+				truncated: true
+			}
+		}
 		return WorkspaceFileList{
 			files:     walker.files
-			truncated: true
+			truncated: truncated
 		}
 	}
+	mut files, mut truncated := workspace_collect_files_in_roots(canonical_root, relative_directory,
+		allowed_roots, false)!
+	if files.len > limit {
+		files = files[..limit]
+		truncated = true
+	}
 	return WorkspaceFileList{
-		files:     walker.files
+		files:     files
 		truncated: truncated
 	}
 }
@@ -276,7 +604,14 @@ fn workspace_file(root string, relative_path string) !WorkspaceFileContent {
 
 fn workspace_file_with_options(root string, relative_path string, hash_anchors bool) !WorkspaceFileContent {
 	resolved_root := canonical_workspace_root(root)!
-	path := resolve_workspace_file_path(resolved_root, relative_path)!
+	return workspace_file_with_options_in_roots(resolved_root, relative_path, hash_anchors, [resolved_root])
+}
+
+fn workspace_file_with_options_in_roots(root string, relative_path string, hash_anchors bool, allowed_roots []string) !WorkspaceFileContent {
+	resolved_root := canonical_workspace_root(root)!
+	eff_root, eff_rel, display_path := workspace_resolve_target_in_roots(resolved_root,
+		relative_path, allowed_roots, true)!
+	path := resolve_workspace_file_path(eff_root, eff_rel)!
 	raw_content := read_workspace_text_file(path)!
 	content := if hash_anchors {
 		hashline_annotate_content(raw_content, 1)
@@ -284,7 +619,7 @@ fn workspace_file_with_options(root string, relative_path string, hash_anchors b
 		raw_content
 	}
 	return WorkspaceFileContent{
-		path:    relative_path.replace('\\', '/')
+		path:    display_path.replace('\\', '/')
 		content: content
 	}
 }
@@ -295,11 +630,20 @@ fn workspace_file_range(root string, relative_path string, start_line int, line_
 
 fn workspace_file_range_with_options(root string, relative_path string, start_line int, line_count int,
 	hash_anchors bool) !WorkspaceFileRange {
+	resolved_root := canonical_workspace_root(root)!
+	return workspace_file_range_with_options_in_roots(resolved_root, relative_path, start_line,
+		line_count, hash_anchors, [resolved_root])
+}
+
+fn workspace_file_range_with_options_in_roots(root string, relative_path string, start_line int, line_count int,
+	hash_anchors bool, allowed_roots []string) !WorkspaceFileRange {
 	if start_line < 1 || line_count < 1 || line_count > max_workspace_read_range_lines {
 		return error('line range must start at 1 or greater and contain 1 to ${max_workspace_read_range_lines} lines')
 	}
 	resolved_root := canonical_workspace_root(root)!
-	path := resolve_workspace_file_path(resolved_root, relative_path)!
+	eff_root, eff_rel, display_path := workspace_resolve_target_in_roots(resolved_root,
+		relative_path, allowed_roots, true)!
+	path := resolve_workspace_file_path(eff_root, eff_rel)!
 	content := read_workspace_text_file(path)!
 	mut output := strings.new_builder(4_096)
 	mut line_start := 0
@@ -342,7 +686,7 @@ fn workspace_file_range_with_options(root string, relative_path string, start_li
 		return error('start_line exceeds the file line count')
 	}
 	return WorkspaceFileRange{
-		path:        relative_path.replace('\\', '/')
+		path:        display_path.replace('\\', '/')
 		start_line:  start_line
 		end_line:    start_line + included_lines - 1
 		total_lines: total_lines
@@ -388,6 +732,11 @@ fn append_workspace_range_line(mut output strings.Builder, line string, line_num
 }
 
 fn workspace_read_batch(root string, requests []WorkspaceBatchReadRequest) !WorkspaceBatchReadResult {
+	canonical_root := canonical_workspace_root(root)!
+	return workspace_read_batch_in_roots(canonical_root, requests, [canonical_root])
+}
+
+fn workspace_read_batch_in_roots(root string, requests []WorkspaceBatchReadRequest, allowed_roots []string) !WorkspaceBatchReadResult {
 	if requests.len == 0 || requests.len > max_workspace_read_batch_items {
 		return error('batch read requires 1 to ${max_workspace_read_batch_items} items')
 	}
@@ -410,8 +759,8 @@ fn workspace_read_batch(root string, requests []WorkspaceBatchReadRequest) !Work
 			} else {
 				req.line_count
 			}
-			ranged := workspace_file_range_with_options(root, req.path, req.start_line,
-				count, req.hash_anchors) or {
+			ranged := workspace_file_range_with_options_in_roots(root, req.path, req.start_line,
+				count, req.hash_anchors, allowed_roots) or {
 				entries << WorkspaceBatchReadEntry{
 					path:  req.path.replace('\\', '/')
 					error: err.msg()
@@ -437,7 +786,8 @@ fn workspace_read_batch(root string, requests []WorkspaceBatchReadRequest) !Work
 				truncated:   item_truncated
 			}
 		} else {
-			file := workspace_file_with_options(root, req.path, req.hash_anchors) or {
+			file := workspace_file_with_options_in_roots(root, req.path, req.hash_anchors,
+				allowed_roots) or {
 				entries << WorkspaceBatchReadEntry{
 					path:  req.path.replace('\\', '/')
 					error: err.msg()
@@ -468,13 +818,65 @@ fn workspace_read_batch(root string, requests []WorkspaceBatchReadRequest) !Work
 }
 
 fn workspace_search(root string, query string) !WorkspaceSearchResult {
+	canonical_root := canonical_workspace_root(root)!
+	return workspace_search_in_roots(canonical_root, query, [canonical_root])
+}
+
+fn workspace_search_in_roots(root string, query string, allowed_roots []string) !WorkspaceSearchResult {
 	if query.trim_space().len == 0 || query.len > max_workspace_query_bytes {
 		return error('search query must contain 1 to ${max_workspace_query_bytes} bytes')
 	}
 	canonical_root := canonical_workspace_root(root)!
-	result := workspace_search_literal(canonical_root, query)!
-	if result.matches.len > 0 {
-		return result
+	if allowed_roots.len <= 1 {
+		result := workspace_search_literal(canonical_root, query)!
+		if result.matches.len > 0 {
+			return result
+		}
+		mut terms := []string{}
+		mut seen_terms := map[string]bool{}
+		for term in query.split_any(agent_search_term_separators) {
+			if term.len < 4 || term in seen_terms {
+				continue
+			}
+			seen_terms[term] = true
+			terms << term
+		}
+		terms.sort(a.len > b.len)
+		if terms.len > 4 {
+			terms = terms[..4]
+		}
+		if terms.len == 0 {
+			return result
+		}
+		return workspace_search_terms(canonical_root, terms)
+	}
+	files, stopped := workspace_collect_files_in_roots(canonical_root, '.', allowed_roots, true)!
+	mut literal_res := WorkspaceSearchResult{
+		matches: []WorkspaceSearchMatch{cap: 32}
+	}
+	mut bytes_scanned := 0
+	for display_path in files {
+		eff_root, eff_rel, _ := workspace_resolve_target_in_roots(canonical_root, display_path,
+			allowed_roots, true) or { continue }
+		path := resolve_workspace_file_path(eff_root, eff_rel) or { continue }
+		if os.file_size(path) > max_workspace_file_bytes {
+			continue
+		}
+		content := read_workspace_text_file(path) or { continue }
+		bytes_scanned += content.len
+		if bytes_scanned > max_workspace_search_bytes {
+			literal_res.truncated = true
+			break
+		}
+		if workspace_search_content(mut literal_res, display_path, content, query) {
+			return literal_res
+		}
+	}
+	if stopped {
+		literal_res.truncated = true
+	}
+	if literal_res.matches.len > 0 {
+		return literal_res
 	}
 	mut terms := []string{}
 	mut seen_terms := map[string]bool{}
@@ -490,9 +892,43 @@ fn workspace_search(root string, query string) !WorkspaceSearchResult {
 		terms = terms[..4]
 	}
 	if terms.len == 0 {
-		return result
+		return literal_res
 	}
-	return workspace_search_terms(canonical_root, terms)
+	mut ranked_matches := []WorkspaceRankedSearchMatch{cap: 32}
+	mut match_indexes := map[string]int{}
+	mut term_match_counts := map[string]int{}
+	mut term_truncated := stopped
+	bytes_scanned = 0
+	for display_path in files {
+		eff_root, eff_rel, _ := workspace_resolve_target_in_roots(canonical_root, display_path,
+			allowed_roots, true) or { continue }
+		path := resolve_workspace_file_path(eff_root, eff_rel) or { continue }
+		if os.file_size(path) > max_workspace_file_bytes {
+			continue
+		}
+		content := read_workspace_text_file(path) or { continue }
+		bytes_scanned += content.len
+		if bytes_scanned > max_workspace_search_bytes {
+			term_truncated = true
+			break
+		}
+		term_truncated = workspace_search_content_terms(mut ranked_matches, mut match_indexes,
+			mut term_match_counts, display_path, content, terms, term_truncated)
+	}
+	if ranked_matches.len == 0 {
+		return WorkspaceSearchResult{
+			truncated: term_truncated
+		}
+	}
+	ranked_matches.sort(a.score > b.score)
+	if ranked_matches.len > max_workspace_search_results {
+		ranked_matches = ranked_matches[..max_workspace_search_results]
+		term_truncated = true
+	}
+	return WorkspaceSearchResult{
+		matches:   ranked_matches.map(it.match)
+		truncated: term_truncated
+	}
 }
 
 fn is_workspace_word_byte(b u8) bool {

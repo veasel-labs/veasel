@@ -366,7 +366,9 @@ fn (app &App) run_session_shell_command(mut turn_ctx vcontext.Context, session_i
 		}
 	}
 	if run_id.len == 0 {
-		return run_approved_shell_command_with_context(mut turn_ctx, root, command, sanitize_environment)
+		extra_roots := resolve_authorized_project_roots(app.store, root)
+		return run_approved_shell_command_with_context_and_roots(mut turn_ctx, root, command,
+			sanitize_environment, extra_roots)
 	}
 	expected := os.join_path(os.dir(os.real_path(store.path)), 'subagent-worktrees', run_id)
 	if !os.is_dir(expected) || os.real_path(root) != os.real_path(expected) {

@@ -235,6 +235,10 @@ struct LinuxShellSandboxOptions {
 	// writable_root narrows the writable bind for delegated work. Empty keeps
 	// the reviewed workspace-root behavior used by ordinary shell approvals.
 	writable_root string
+	// extra_bind_roots binds authorized sibling/target directories for a
+	// Universal Project (e.g. managed symlinks under $VEASEL_DATA_DIR/workspaces/<id>).
+	// Ignored for delegated child sessions (writable_root != '').
+	extra_bind_roots []string
 	// limit_resources applies the delegated-child resource limits (process
 	// count, open files, per-file size, no core dumps) even without a narrowed
 	// writable_root. Delegated scopes always apply them.
@@ -475,6 +479,12 @@ fn run_approved_shell_command_with_policy(root string, command ShellCommandSumma
 // the operation already reported itself cancelled.
 fn run_approved_shell_command_with_context(mut turn_ctx vcontext.Context, root string,
 	command ShellCommandSummary, sanitize_environment bool) ShellCommandResult {
+	return run_approved_shell_command_with_context_and_roots(mut turn_ctx, root, command,
+		sanitize_environment, []string{})
+}
+
+fn run_approved_shell_command_with_context_and_roots(mut turn_ctx vcontext.Context, root string,
+	command ShellCommandSummary, sanitize_environment bool, extra_bind_roots []string) ShellCommandResult {
 	if _ := turn_context_error(mut turn_ctx) {
 		return ShellCommandResult{
 			status:    'cancelled'
@@ -530,6 +540,7 @@ fn run_approved_shell_command_with_context(mut turn_ctx vcontext.Context, root s
 					fail_closed:        true
 					filter_environment: true
 					allow_network:      false
+					extra_bind_roots:   extra_bind_roots
 				})
 		} $else $if macos {
 			return run_macos_sandboxed_shell_command(mut turn_ctx, canonical_root, verified.cwd, command,
@@ -575,6 +586,7 @@ fn run_approved_shell_command_with_context(mut turn_ctx vcontext.Context, root s
 					fail_closed:        true
 					filter_environment: false
 					allow_network:      approved_shell_sandbox_network_allowed()
+					extra_bind_roots:   extra_bind_roots
 				})
 		} $else $if macos {
 			return run_macos_sandboxed_shell_command(mut turn_ctx, canonical_root, verified.cwd, command,
@@ -742,14 +754,18 @@ fn run_linux_sandboxed_shell_command_with_write_scope(mut turn_ctx vcontext.Cont
 	args << '/proc'
 	args << '--dev'
 	args << '/dev'
+	mut created_dirs := map[string]bool{}
 	mut parent := ''
 	for component in canonical_root.split('/') {
 		if component.len == 0 {
 			continue
 		}
 		parent = if parent.len == 0 { '/${component}' } else { '${parent}/${component}' }
-		args << '--dir'
-		args << parent
+		if parent !in created_dirs {
+			created_dirs[parent] = true
+			args << '--dir'
+			args << parent
+		}
 	}
 	args << '--bind'
 	args << canonical_writable_root
@@ -759,6 +775,52 @@ fn run_linux_sandboxed_shell_command_with_write_scope(mut turn_ctx vcontext.Cont
 		args << '--ro-bind'
 		args << dot_git
 		args << dot_git
+	}
+	if !delegated && options.extra_bind_roots.len > 0 {
+		mut bound_extras := map[string]bool{}
+		bound_extras[canonical_writable_root] = true
+		for raw_extra in options.extra_bind_roots {
+			trimmed_extra := raw_extra.trim_space()
+			if trimmed_extra.len == 0 || !os.is_abs_path(trimmed_extra)
+				|| os.is_link(trimmed_extra) || !os.is_dir(trimmed_extra) {
+				continue
+			}
+			canonical_extra := os.real_path(trimmed_extra)
+			if canonical_extra != trimmed_extra || canonical_extra in bound_extras {
+				continue
+			}
+			if canonical_extra in ['/', '/home', '/root', '/tmp', '/mnt', '/media', '/var', '/usr',
+				'/etc', '/opt', '/boot', '/sys', '/proc', '/dev', '/run', '/bin', '/sbin', '/lib',
+				'/lib64'] {
+				continue
+			}
+			bound_extras[canonical_extra] = true
+			mut extra_parent := ''
+			for component in canonical_extra.split('/') {
+				if component.len == 0 {
+					continue
+				}
+				extra_parent = if extra_parent.len == 0 {
+					'/${component}'
+				} else {
+					'${extra_parent}/${component}'
+				}
+				if extra_parent !in created_dirs {
+					created_dirs[extra_parent] = true
+					args << '--dir'
+					args << extra_parent
+				}
+			}
+			args << '--bind'
+			args << canonical_extra
+			args << canonical_extra
+			extra_dot_git := os.join_path(canonical_extra, '.git')
+			if os.exists(extra_dot_git) && !os.is_link(extra_dot_git) {
+				args << '--ro-bind'
+				args << extra_dot_git
+				args << extra_dot_git
+			}
+		}
 	}
 	args << '--chdir'
 	args << os.join_path(canonical_root, cwd)

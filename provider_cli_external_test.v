@@ -1,5 +1,9 @@
 module main
 
+import os
+import time
+import x.json2
+
 fn test_external_harness_registry_descriptors_and_capabilities() {
 	expected := {
 		'pi':        ['pi']
@@ -49,7 +53,7 @@ fn test_external_harness_registry_descriptors_and_capabilities() {
 	assert copilot.acp_args == ['--acp']
 	assert copilot.supports_mcp
 	assert copilot.supports_approvals
-	assert copilot.permission_modes == ['ask', 'bypass']
+	assert copilot.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
 
 	cursor := provider_cli_by_id('cursor-agent') or { panic('missing cursor-agent') }
 	assert cursor.protocol == 'cursor-stream-json'
@@ -140,23 +144,21 @@ fn test_external_harness_discovery_and_status_capability_reporting() {
 }
 
 fn test_external_harness_argv_construction_and_fail_closed_modes() {
-	// Antigravity CLI (agy) — never emits --approval-mode default
+	// Antigravity CLI (agy) - never emits --approval-mode default, omits --input-format stream-json when -p is passed
 	a_ask := agy_cli_args('Fix the bug', 'ask', 'gemini-3-pro', 'sess_123') or { panic(err) }
-	assert a_ask == ['-p', 'Fix the bug', '--output-format', 'stream-json', '--input-format',
-		'stream-json', '--model', 'gemini-3-pro', '--resume', 'sess_123']
+	assert a_ask == ['-p', 'Fix the bug', '--output-format', 'stream-json', '--model', 'gemini-3-pro',
+		'--resume', 'sess_123']
 	assert '--approval-mode' !in a_ask
+	assert '--input-format' !in a_ask
 	a_edit := agy_cli_args('Fix', 'accept-edits', 'default', '') or { panic(err) }
-	assert a_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--input-format', 'stream-json',
-		'--mode', 'accept-edits']
+	assert a_edit == ['-p', 'Fix', '--output-format', 'stream-json', '--mode', 'accept-edits']
 	a_plan := agy_cli_args('Plan it', 'plan', '', '') or { panic(err) }
-	assert a_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--input-format', 'stream-json',
-		'--mode', 'plan']
+	assert a_plan == ['-p', 'Plan it', '--output-format', 'stream-json', '--mode', 'plan']
 	a_yolo := agy_cli_args('Ship it', 'bypass', '', '') or { panic(err) }
-	assert a_yolo == ['-p', 'Ship it', '--output-format', 'stream-json', '--input-format', 'stream-json',
+	assert a_yolo == ['-p', 'Ship it', '--output-format', 'stream-json',
 		'--dangerously-skip-permissions']
 	a_unknown := agy_cli_args('Check', 'totally-unknown', '', '') or { panic(err) }
-	assert a_unknown == ['-p', 'Check', '--output-format', 'stream-json', '--input-format',
-		'stream-json']
+	assert a_unknown == ['-p', 'Check', '--output-format', 'stream-json']
 
 	// Cursor Agent
 	cur_ask := cursor_cli_args('Inspect', 'ask', 'sonnet-4', '') or { panic(err) }
@@ -222,8 +224,7 @@ fn test_external_harness_argv_construction_and_fail_closed_modes() {
 	dispatched := external_harness_args('agy', 'agy', 'Hello', 'plan', '', '') or {
 		panic(err)
 	}
-	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--input-format',
-		'stream-json', '--mode', 'plan']
+	assert dispatched == ['-p', 'Hello', '--output-format', 'stream-json', '--mode', 'plan']
 	cur_dispatched := external_harness_args('cursor-agent', 'cursor-agent', 'Hello', 'ask', '', '') or {
 		panic(err)
 	}
@@ -249,7 +250,7 @@ fn test_external_harness_shell_injection_safety() {
 	g_args := agy_cli_args(hostile_prompt, 'ask', '', '') or { panic(err) }
 	assert g_args[0] == '-p'
 	assert g_args[1] == hostile_prompt
-	assert g_args.len == 6
+	assert g_args.len == 4
 
 	a_args := aider_cli_args(hostile_prompt, 'ask', '') or { panic(err) }
 	assert a_args[0] == '--message'
@@ -434,4 +435,221 @@ fn test_external_harness_output_parsing_copilot_and_aider() {
 	aider_fail := reduce_external_harness_output('aider', '', 'API key missing\n', 2)
 	assert aider_fail.outcome == 'failed'
 	assert aider_fail.text == 'API key missing'
+}
+
+fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
+	// copilot_cli_args_with_options emits --add-dir and scoped --allow-tool/--deny-tool without bypass.
+	args := copilot_cli_args_with_options('copilot', 'Triage project issues', 'accept-edits',
+		'claude-sonnet-5.6', ['/tmp/repo-a', '/tmp/repo-b'], ['shell(gh issue:*)', '*'],
+		['write(.secret*)']) or { panic(err) }
+	assert '--allow-all-tools' !in args
+	assert '--add-dir' in args
+	assert '/tmp/repo-a' in args
+	assert '/tmp/repo-b' in args
+	assert 'write(.env*)' in args
+	assert 'write(.git/**)' in args
+	assert 'shell(gh issue:*)' in args
+	assert '*' !in args // wildcard escalation is dropped
+
+	plan_args := copilot_cli_args_with_options('copilot', 'Inspect only', 'plan', '',
+		['/tmp/repo-a'], [], []) or { panic(err) }
+	assert '--deny-tool' in plan_args
+	assert 'write' in plan_args
+	assert 'shell' in plan_args
+
+	// cli_approval_decider_for_turn non-interactive approval behavior
+	tmp := os.join_path(os.temp_dir(), 'veasel-cli-decider-${time.now().unix_nano()}')
+	ws := os.join_path(tmp, 'ws')
+	repo := os.join_path(tmp, 'repo')
+	outside := os.join_path(tmp, 'outside')
+	os.mkdir_all(ws) or { panic(err) }
+	os.mkdir_all(repo) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.join_path(tmp, 'plugins'))
+	defer { app.close() }
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'cli-proj'
+		name:         'CLI Project'
+		target:       ws
+		directories:  [ws]
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo'
+				path: repo
+			},
+		]
+	}) or { panic(err) }
+
+	sess := store.create_session(SessionInput{
+		title:           'Accept edits CLI'
+		directory:       ws
+		permission_mode: 'accept-edits'
+		permissions:     PersonPermissions{
+			allow_tools: ['shell(git status:*)']
+			deny_tools:  ['shell(rm:*)']
+		}
+	}) or { panic(err) }
+
+	facts := new_turn_facts(true)
+	decide := app.cli_approval_decider_for_turn(sess.id, 'accept-edits', time.now().add(30 * time.second),
+		facts, unsafe { nil })
+	assert decide('1', 'Read', '{"file_path":"${os.join_path(repo, 'README.md')}"}')
+	assert decide('2', 'Edit', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
+	assert !decide('3', 'Edit', '{"file_path":"${os.join_path(ws, '.env')}"}')
+	assert !decide('4', 'Edit', '{"file_path":"${os.join_path(outside, 'evil.txt')}"}')
+	assert decide('5', 'Bash', '{"command":"gh issue list --repo veasel-labs/veasel"}')
+	assert decide('6', 'Bash', '{"command":"gh issue comment 1 --repo veasel-labs/veasel --body hi"}')
+	assert decide('7', 'Bash', '{"command":"git status -sb"}')
+	assert !decide('8', 'Bash', '{"command":"rm -rf /tmp/x"}')
+	assert !decide('9', 'Bash', '{"command":"gh issue list; rm -rf /"}')
+	assert decide('10', 'mcp__veasel-assistant__veasel_list_projects', '{}')
+
+	// Plan mode permits workspace reads, read-only shell/git/gh inspection, and readonly veasel_* MCP;
+	// denies edits, gh mutations, unsafe shells, and write MCP calls.
+	decide_plan := app.cli_approval_decider_for_turn(sess.id, 'plan', time.now().add(30 * time.second),
+		facts, unsafe { nil })
+	assert decide_plan('11', 'Read', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
+	assert !decide_plan('12', 'Edit', '{"file_path":"${os.join_path(ws, 'note.md')}"}')
+	assert decide_plan('13', 'Bash', '{"command":"gh issue list"}')
+	assert !decide_plan('13b', 'Bash', '{"command":"gh issue comment 1 --repo veasel-labs/veasel --body hi"}')
+	assert decide_plan('14', 'mcp__veasel-assistant__veasel_overview', '{}')
+	assert !decide_plan('15', 'mcp__veasel-assistant__veasel_manage_automation', '{}')
+	assert decide_plan('15b', 'mcp__veasel-assistant__veasel_manage_automation', '{"action":"list"}')
+
+	// Managed symlink inside workspace pointing to authorized project repo.
+	repo_link := os.join_path(ws, 'repo-link')
+	os.symlink(repo, repo_link) or { panic(err) }
+	os.write_file(os.join_path(repo, 'README.md'), 'hello\n') or { panic(err) }
+
+	// Copilot ACP path-trust requests ("Access paths outside trusted directories")
+	assert decide('16', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","_acp_locations":[{"path":"repo-link/README.md"}]}')
+	assert decide_plan('17', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md","_acp_locations":[{"path":"repo-link/README.md"}]}')
+	assert !decide_plan('18', 'Access paths outside trusted directories', '{"_acp_kind":"edit","_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md"}')
+	assert decide('19', 'Access paths outside trusted directories', '{"_acp_kind":"edit","_acp_title":"Access paths outside trusted directories","path":"repo-link/new-subdir/file.txt"}')
+	assert !decide('20', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","_acp_locations":[{"path":"repo-link/README.md"},{"path":"${os.join_path(outside, 'secret.txt')}"}]}')
+	assert !decide('21', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories"}')
+	assert !decide('22', 'Access paths outside trusted directories', '{"_acp_kind":"read","_acp_title":"Access paths outside trusted directories","path":"repo-link/.env"}')
+	assert !decide_plan('23', 'Access paths outside trusted directories', '{"_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md"}')
+	assert decide('24', 'Access paths outside trusted directories', '{"_acp_title":"Access paths outside trusted directories","path":"repo-link/README.md"}')
+
+	// Copilot ACP execute requests + quoted gh triage comments + gh api GET vs mutations
+	assert decide('25', 'gh issue list --repo veasel-labs/veasel', '{"_acp_kind":"execute","command":"gh issue list --repo veasel-labs/veasel","commands":["gh issue list --repo veasel-labs/veasel"]}')
+	assert decide_plan('26', 'gh issue list --repo veasel-labs/veasel', '{"_acp_kind":"execute","command":"gh issue list --repo veasel-labs/veasel"}')
+	assert !decide_plan('26b', 'gh issue comment 42 --repo veasel-labs/veasel --body hi', '{"_acp_kind":"execute","command":"gh issue comment 42 --repo veasel-labs/veasel --body hi"}')
+	assert decide('27', 'Bash', '{"command":"gh issue comment 42 --repo veasel-labs/veasel --body \\"Summary:\\n- Score > 0; details: see docs.\\""}')
+	assert decide('28', 'Bash', '{"command":"gh issue comment 42 --repo veasel-labs/veasel --body \'Checked `turn_outcome.v`; > 1 case\'" }')
+	assert decide('29', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues --jq \'.[].title\'" }')
+	assert !decide('30', 'Bash', '{"command":"gh issue comment 42 --body \\"$(id)\\""}')
+	assert !decide('31', 'Bash', '{"command":"gh issue comment 42 --body \\"`whoami`\\""}')
+	assert !decide('32', 'Bash', '{"command":"gh issue comment 42 --body-file /etc/passwd"}')
+	assert !decide('33', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues -X DELETE"}')
+	assert !decide('34', 'Bash', '{"command":"gh api repos/veasel-labs/veasel/issues -f title=evil"}')
+	assert !decide('35', 'Bash', '{"command":"gh issue list > /tmp/out"}')
+
+	// Read-only multi-repo shell/git/gh inspection loops and /tmp/copilot-* spill reads
+	copilot_tmp := os.join_path('/tmp', 'copilot-test-${time.now().unix_nano()}.json')
+	os.write_file(copilot_tmp, '{"ok":true}\n') or { panic(err) }
+	defer { os.rm(copilot_tmp) or {} }
+
+	assert decide('36', 'Bash', '{"command":"ls -la repo-link && git -C repo-link status -sb 2>/dev/null"}')
+	assert decide('37', 'Bash', '{"command":"for d in */; do [ -d \\"$d/.git\\" ] && echo \\"=== $d ===\\" && git -C \\"$d\\" log -n 3 --oneline; done"}')
+	assert decide_plan('38', 'Bash', '{"command":"for d in */; do echo \\"$d\\"; git -C \\"$d\\" status -sb; done"}')
+	assert decide('39', 'Bash', '{"command":"for r in repo-a repo-b; do echo \\"=== $r ===\\"; gh issue list --repo \\"org/$r\\" --limit 10; done"}')
+	assert decide_plan('40', 'Bash', '{"command":"for r in repo-a repo-b; do gh issue list --repo \\"org/$r\\" --limit 5; done"}')
+	assert decide('41', 'Bash', '{"command":"cat ${copilot_tmp} | jq \'.ok\'"}')
+	assert decide_plan('42', 'Bash', '{"command":"head -n 5 ${copilot_tmp}"}')
+	assert !decide('43', 'Bash', '{"command":"for d in */; do rm -rf \\"$d\\"; done"}')
+	assert !decide('44', 'Bash', '{"command":"for d in */; do git -C \\"$d\\" push origin main; done"}')
+	assert !decide('45', 'Bash', '{"command":"for r in repo-a; do gh pr merge 1 --repo \\"org/$r\\"; done"}')
+	assert !decide('46', 'Bash', '{"command":"for d in */; do cat \\"$d/.env\\"; done"}')
+	assert !decide('47', 'Bash', '{"command":"cat /etc/passwd"}')
+	assert !decide('48', 'Bash', '{"command":"sed -n \'1e id\' repo-link/README.md"}')
+	assert !decide('49', 'Bash', '{"command":"awk \'BEGIN{system(\\"id\\")}\' repo-link/README.md"}')
+
+	// agy 1.6.x stream-json event lines parse cleanly.
+	agy_out := reduce_external_harness_output('agy', '{"event":"init","conversation_id":"conv-1"}\n{"event":"step_update","step_update":{"conversation_id":"conv-1","step_type":"agent_response","text_delta":"PONG"}}\n{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"PONG","usage":{"input_tokens":10,"output_tokens":2,"cache_read_tokens":4}}}\n',
+		'', 0)
+	assert agy_out.outcome == 'completed'
+	assert agy_out.session_id == 'conv-1'
+	assert agy_out.text == 'PONG'
+	assert agy_out.usage_reported
+	assert agy_out.usage.input_tokens == 10
+	assert agy_out.usage.output_tokens == 2
+	assert agy_out.usage.cache_read_tokens == 4
+
+	// Exact Copilot multi-repo triage idioms (if/then/else/fi, continue, ${d%/}, gh repo list, gh auth status)
+	cmd1 := 'for r in action aur-package benchmarks conformance dez examples .github homebrew-tap js vulpi vulpi-apps.github.io website; do echo "== \$r"; gh issue list --repo vulpi-apps/\$r --state open --limit 500 --json number,title,labels,url 2>&1; done; echo; gh repo list vulpi-apps --limit 100 --json name,hasIssuesEnabled,visibility,isArchived'
+	cmd2 := 'ls -la; echo ---; for d in */ .github/; do [ -e "\$d" ] || continue; echo "== \${d%/}"; if [ -e "\$d/.git" ]; then git -C "\$d" --no-pager status -sb | head -5; git -C "\$d" remote get-url origin; git -C "\$d" --no-pager log -1 --format=\'%h %cs %s\'; else echo "not a git repo"; fi; done; echo; gh auth status 2>&1 | grep -v -i token'
+	assert decide('50', 'for r in ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd1) + ',"commands":["echo == \$r","gh issue list --repo vulpi-apps/\$r"]}')
+	assert decide_plan('51', 'for r in ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd1) + '}')
+	assert decide('52', 'ls -la ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd2) + '}')
+	assert decide_plan('53', 'ls -la ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd2) + '}')
+	assert !decide('54', 'Bash', '{"command":"gh auth token"}')
+	assert !decide('55', 'Bash', '{"command":"if true; then rm -rf /tmp/x; fi"}')
+
+	// Codex Bash approval payloads (command array, shell -lc wrapper, commandActions, parsedCmd)
+	assert decide('56', 'Bash', '{"command":["/bin/bash","-lc","gh issue list --repo vulpi-apps/vulpi --limit 10"],"reason":"network access"}')
+	assert decide('57', 'Bash', '{"command":"/usr/bin/zsh -lc \'gh issue list --repo vulpi-apps/vulpi\'"}')
+	assert decide('58', 'Bash', '{"commandActions":[{"command":"gh issue list --repo vulpi-apps/vulpi"}]}')
+	assert decide('59', 'Bash', '{"parsedCmd":[{"cmd":"gh repo list vulpi-apps"}]}')
+	assert !decide('60', 'Bash', '{"command":["/bin/bash","-lc","rm -rf /tmp/x"]}')
+
+	// Defect 2: agy read_file CamelCase Path / _acp_locations
+	assert decide('61', 'read_file', '{"Path":"repo-link/README.md","StartLine":1,"EndLine":3,"_acp_kind":"read","_acp_locations":[{"path":"repo-link/README.md"}]}')
+	assert decide_plan('62', 'read_file', '{"Path":"${os.join_path(repo, 'README.md')}","_acp_kind":"read"}')
+	assert !decide('63', 'read_file', '{"Path":"${os.join_path(outside, 'secret.txt')}","_acp_kind":"read"}')
+
+	// Defect 3: gh release list/view allowed, gh release delete denied
+	assert decide('64', 'Bash', '{"command":"gh release list --repo vulpi-apps/vulpi --limit 10"}')
+	assert decide_plan('65', 'Bash', '{"command":"gh release view v1.0.0 --repo vulpi-apps/vulpi"}')
+	assert !decide('66', 'Bash', '{"command":"gh release delete v1.0.0 --repo vulpi-apps/vulpi"}')
+
+	// Defect 4: safe bounded read-only $(...) inside for loops, rejecting unsafe/nested substitutions
+	cmd_subst := 'ls -la && for r in repo-link; do if [ -d "\$r" ]; then printf "%-25s %-8s %s\\n" "\$r" "\$([ -r "\$r" ] && echo yes || echo no)" "\$(ls -A "\$r" | wc -l)"; fi; done'
+	assert decide('67', 'ls -la && ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd_subst) + '}')
+	assert decide_plan('68', 'ls -la && ...', '{"_acp_kind":"execute","command":' + json2.encode(cmd_subst) + '}')
+	assert decide('69', 'Bash', '{"command":"for d in repo-link; do echo \$(git -C \\"\$d\\" branch --show-current); done"}')
+	assert !decide('70', 'Bash', '{"command":"for r in repo-link; do echo \$(rm -rf \\"\$r\\"); done"}')
+	assert !decide('71', 'Bash', '{"command":"echo \$(echo \$(pwd))"}')
+	assert !decide('72', 'Bash', '{"command":"echo \$(gh auth token)"}')
+	assert !decide('73', 'Bash', '{"command":"echo \$(cat repo-link/.env)"}')
+
+	// git fetch --dry-run & git ls-remote allowed in read-only inspection; mutating git fetch denied
+	assert decide('74', 'Bash', '{"command":"git -C repo-link fetch --dry-run 2>&1 | head -3"}')
+	assert decide_plan('75', 'Bash', '{"command":"git -C repo-link ls-remote origin"}')
+	assert !decide('76', 'Bash', '{"command":"git -C repo-link fetch origin"}')
+	assert !decide('77', 'Bash', '{"command":"git -C repo-link fetch --dry-run --prune origin"}')
+
+	// cd /tmp; gh api user ... + safe gh loops vs rejecting non-gh / sensitive user endpoints
+	cd_gh_cmd := 'cd /tmp; gh api user -q .login; for r in vulpi website; do gh api repos/vulpi-apps/\$r -q \'[.name,.has_issues]|@tsv\' || echo "FAIL \$r"; done'
+	assert decide('78', 'cd /tmp; ...', '{"_acp_kind":"execute","command":' + json2.encode(cd_gh_cmd) + '}')
+	assert decide_plan('79', 'cd /tmp; ...', '{"_acp_kind":"execute","command":' + json2.encode(cd_gh_cmd) + '}')
+	assert decide('80', 'Bash', '{"command":"gh api orgs/vulpi-apps"}')
+	assert !decide('81', 'Bash', '{"command":"cd /tmp; cat foo"}')
+	assert !decide('82', 'Bash', '{"command":"gh api user/keys"}')
+	assert !decide('83', 'Bash', '{"command":"gh api user/emails"}')
+
+	// Hardening: reject for-loop flag/endpoint/predicate injection & split-path concatenation bypasses
+	assert !decide('84', 'Bash', '{"command":"for x in --method=POST -Fbody=pwn; do gh api \\"\$x\\" repos/owner/repo/issues/1/comments; done"}')
+	assert !decide('85', 'Bash', '{"command":"for x in user/keys; do gh api \\"\$x\\"; done"}')
+	assert !decide('86', 'Bash', '{"command":"for x in --upload-pack=id; do git ls-remote \\"\$x\\" .; done"}')
+	assert !decide('87', 'Bash', '{"command":"for x in -exec; do find . \\"\$x\\" sh -c id \\\\; ; done"}')
+	assert !decide('88', 'Bash', '{"command":"for r in .en; do cat \\"\${r}v\\"; done"}')
+	assert !decide('89', 'Bash', '{"command":"for r in env; do cat \\".\$r\\"; done"}')
+	assert !decide('90', 'Bash', '{"command":"for r in foo.env; do cat \\"\${r#foo}\\"; done"}')
+	assert !decide('91', 'Bash', '{"command":"for x in foo; do find . -name \\"\$x\\"; done"}')
+
+	// cd <project_root> updates effective cwd for relative path checks (allows valid repo file, denies escaping symlink)
+	os.write_file(os.join_path(repo, 'local.txt'), 'ok\n') or { panic(err) }
+	os.write_file(os.join_path(outside, 'secret.txt'), 'nope\n') or { panic(err) }
+	os.symlink(os.join_path(outside, 'secret.txt'), os.join_path(repo, 'escape_link')) or {
+		panic(err)
+	}
+	assert decide('92', 'Bash', '{"command":' + json2.encode('cd ${repo} && cat local.txt') + '}')
+	assert !decide('93', 'Bash', '{"command":' + json2.encode('cd ${repo} && cat escape_link') + '}')
 }

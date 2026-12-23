@@ -202,6 +202,40 @@ fn test_studios_configured_mcp_creative_root_resolution() {
 		panic(err)
 	}
 	assert parsed.env['KDENLIVE_MCP_ALLOWED_ROOTS'] == real_ws
+
+	// Symlinked executable path (e.g. ~/.local/bin/kdenlive-mcp -> uv tool bin) must be accepted
+	// when its resolved target is an existing regular file, while dangling symlinks fail closed.
+	bin_dir := os.join_path(ws, 'bin')
+	tool_dir := os.join_path(ws, 'uv-tools', 'bin')
+	os.mkdir_all(bin_dir, mode: 0o755) or { panic(err) }
+	os.mkdir_all(tool_dir, mode: 0o755) or { panic(err) }
+	real_bin := os.join_path(tool_dir, 'kdenlive-mcp')
+	link_bin := os.join_path(bin_dir, 'kdenlive-mcp')
+	dangling_bin := os.join_path(bin_dir, 'dangling-mcp')
+	os.write_file(real_bin, '#!/bin/sh\necho ok\n') or { panic(err) }
+	os.chmod(real_bin, 0o755) or { panic(err) }
+	os.symlink(real_bin, link_bin) or { panic(err) }
+	os.symlink(os.join_path(tool_dir, 'missing-target'), dangling_bin) or { panic(err) }
+
+	symlinked := parse_configured_mcp_input(ConfiguredMCPServerInput{
+		name:      'kdenlive-mcp'
+		transport: 'stdio'
+		command:   link_bin
+		enabled:   true
+	}) or {
+		assert false, 'expected symlinked stdio executable to succeed: ${err.msg()}'
+		panic(err)
+	}
+	assert symlinked.command == link_bin
+
+	if _ := parse_configured_mcp_input(ConfiguredMCPServerInput{
+		name:      'dangling-mcp'
+		transport: 'stdio'
+		command:   dangling_bin
+		enabled:   true
+	}) {
+		assert false, 'expected dangling symlink stdio executable to be rejected'
+	}
 }
 
 fn test_studios_doctor_pxl_semver_and_probes() {

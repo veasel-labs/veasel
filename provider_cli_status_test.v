@@ -197,3 +197,26 @@ fn test_muse_auth_probe_verifies_oauth_and_subscription_without_reading_secrets(
 	assert malformed.state == ''
 	assert malformed.error == 'unrecognized-status-response'
 }
+
+fn test_claude_expired_oauth_and_nonzero_logged_out_gate_launchable() {
+	spec := provider_cli_by_id('claude-code') or { panic('missing Claude CLI spec') }
+	// Real `claude auth status --json` exits 1 when loggedIn is false.
+	logged_out := provider_cli_auth_result(spec, 1, '{"loggedIn":false,"authMethod":"none"}')
+	assert logged_out.state == 'signed-out'
+	assert logged_out.error == ''
+
+	status_out := provider_cli_status_with_auth(spec, '/usr/bin/claude', '2.1.355', true,
+		logged_out)
+	assert status_out.auth_state == 'signed-out'
+	assert !status_out.launchable
+	assert status_out.launch_reason.contains('claude auth login')
+	assert !provider_cli_is_ready(status_out)
+
+	// Expired ~/.claude/.credentials.json OAuth must be detected cleanly without reading tokens.
+	now_ms := i64(1_766_000_000_000)
+	assert claude_credentials_oauth_expired('{"claudeAiOauth":{"accessToken":"secret","expiresAt":1765999999000}}',
+		now_ms)
+	assert !claude_credentials_oauth_expired('{"claudeAiOauth":{"accessToken":"secret","expiresAt":1766000060000}}',
+		now_ms)
+	assert !claude_credentials_oauth_expired('{}', now_ms)
+}

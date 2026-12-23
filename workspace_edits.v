@@ -332,8 +332,18 @@ fn workspace_content_hash(content string) string {
 }
 
 fn apply_workspace_edit(root string, edit StoredWorkspaceEdit) ! {
-	refuse_workspace_edit_while_git_locked(root)!
-	path := resolve_workspace_edit_target(root, edit.path)!
+	canonical_root := canonical_workspace_root(root)!
+	apply_workspace_edit_in_roots(canonical_root, edit, [canonical_root])!
+}
+
+fn apply_workspace_edit_in_roots(root string, edit StoredWorkspaceEdit, allowed_roots []string) ! {
+	eff_root, eff_rel, _ := if allowed_roots.len > 1 {
+		workspace_resolve_target_in_roots(root, edit.path, allowed_roots, false)!
+	} else {
+		canonical_workspace_root(root)!, edit.path, edit.path
+	}
+	refuse_workspace_edit_while_git_locked(eff_root)!
+	path := resolve_workspace_edit_target(eff_root, eff_rel)!
 	create_file := !os.exists(path)
 	if create_file != edit.create_file {
 		return error('workspace edit target changed after review')
@@ -354,8 +364,8 @@ fn apply_workspace_edit(root string, edit StoredWorkspaceEdit) ! {
 	$if !windows {
 		// POSIX: replace through descriptors pinned with O_NOFOLLOW, verify the
 		// result and roll back on a detected swap (see workspace_confinement_nix.c.v).
-		canonical_root := canonical_workspace_root(root)!
-		segments := edit.path.replace('\\', '/').split('/')
+		canonical_root := canonical_workspace_root(eff_root)!
+		segments := eff_rel.replace('\\', '/').split('/')
 		confined_replace_file(canonical_root, segments, ConfinedReplace{
 			root:          canonical_root
 			leaf:          segments[segments.len - 1]

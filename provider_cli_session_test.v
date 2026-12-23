@@ -2,6 +2,7 @@ module main
 
 import os
 import time
+import json2
 
 struct StreamedSink {
 pub mut:
@@ -390,4 +391,262 @@ process.exit(2);
 		harness:  'copilot-cli'
 	}, os.getwd(), ignore_provider_text_delta) or { panic(err) }
 	assert copilot_turn.content.contains('Copilot headless fallback ok')
+}
+
+fn test_acp_permission_preserves_tool_kind_and_locations() {
+	if !node_available() {
+		return
+	}
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-acp-perm-test-${os.getpid()}')
+	os.mkdir_all(tmp_dir, mode: 0o700) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+	fake_acp := os.join_path(tmp_dir, 'copilot')
+	os.write_file(fake_acp, '#!/usr/bin/env node
+const readline = require("readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "cop-sess-1" } }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "session/request_permission",
+      params: {
+        sessionId: "cop-sess-1",
+        toolCall: {
+          toolCallId: "tc-1",
+          title: "Access paths outside trusted directories",
+          kind: "read",
+          rawInput: { path: "repo-a/README.md" },
+          locations: [{ path: "repo-a/README.md" }]
+        },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Deny" }
+        ]
+      }
+    }));
+  } else if (msg.id === 99) {
+    const approved = msg.result && msg.result.outcome && msg.result.outcome.optionId === "allow_once";
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "cop-sess-1",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: approved ? "APPROVED_WITH_LOCATIONS" : "DENIED" } }
+      }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } }));
+  }
+});
+') or {
+		panic(err)
+	}
+	os.chmod(fake_acp, 0o755) or { panic(err) }
+
+	turn := run_acp_cli_turn(fake_acp, ['--acp'], tmp_dir, []AcpSessionConfig{}, '', 'read readme',
+		15_000, ignore_provider_text_delta, fn (_ string, tool_name string, input_json string) bool {
+			assert tool_name == 'Access paths outside trusted directories'
+			decoded := json2.decode[map[string]json2.Any](input_json) or { panic(err) }
+			assert (decoded['_acp_kind'] or { json2.Any('') }) as string == 'read'
+			assert (decoded['_acp_title'] or { json2.Any('') }) as string == 'Access paths outside trusted directories'
+			assert (decoded['path'] or { json2.Any('') }) as string == 'repo-a/README.md'
+			locs := decoded['_acp_locations'] or { json2.Any([]json2.Any{}) }
+			assert locs is []json2.Any && locs.len == 1
+			return true
+		}) or { panic(err) }
+	assert turn.outcome == 'completed'
+	assert turn.approvals_approved == 1
+	assert turn.text == 'APPROVED_WITH_LOCATIONS'
+}
+
+fn test_acp_agy_accept_edits_and_project_context_delivery() {
+	if !node_available() {
+		return
+	}
+	tmp_dir := os.join_path(os.temp_dir(), 'veasel-agy-acp-ctx-test-${os.getpid()}')
+	os.mkdir_all(tmp_dir, mode: 0o700) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+	args_log := os.join_path(tmp_dir, 'agy-args.json')
+	prompt_log := os.join_path(tmp_dir, 'agy-prompts.jsonl')
+	fake_agy := os.join_path(tmp_dir, 'agy')
+	os.write_file(fake_agy, '#!/usr/bin/env node
+const fs = require("fs");
+const readline = require("readline");
+fs.writeFileSync("${args_log}", JSON.stringify(process.argv.slice(2)));
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new" || msg.method === "session/load") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-ctx-1" } }));
+  } else if (msg.method === "session/set_config_option") {
+    fs.appendFileSync("${prompt_log}", JSON.stringify({ config: msg.params }) + "\\n");
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } }));
+  } else if (msg.method === "session/prompt") {
+    fs.appendFileSync("${prompt_log}", JSON.stringify({ prompt: msg.params.prompt[0].text }) + "\\n");
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "agy-ctx-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "AGY_ACP_MODE_OK" } } }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+  }
+});
+') or {
+		panic(err)
+	}
+	os.chmod(fake_agy, 0o755) or { panic(err) }
+
+	old_path := os.getenv('PATH')
+	os.setenv('PATH', '${tmp_dir}:${old_path}', true)
+	defer {
+		os.setenv('PATH', old_path, true)
+	}
+
+	mut store := open_store(os.join_path(tmp_dir, 'store.db')) or { panic(err) }
+	defer {
+		store.close() or {}
+	}
+	sess := store.create_session(SessionInput{
+		title:           'Agy ACP test'
+		directory:       tmp_dir
+		permission_mode: 'accept-edits'
+	}) or { panic(err) }
+
+	proj_ctx := '<veasel_project_context>\nProject: Demo\n</veasel_project_context>'
+	turn1 := complete_cli_provider_turn_with_resume_and_context(mut store, sess.id, [
+		ChatMessage{
+			role:    'system'
+			content: 'Base instructions\n\n' + proj_ctx
+		},
+		ChatMessage{
+			role:    'user'
+			content: 'Inspect repos'
+		},
+	], ModelConfig{
+		provider:        'agy'
+		harness:         'agy'
+		permission_mode: 'accept-edits'
+	}, tmp_dir, ignore_provider_text_delta, deny_all_cli_approvals, CliAssistantContext{
+		project_context:  proj_ctx
+		project_add_dirs: ['/tmp/repo-one']
+	}) or { panic(err) }
+	assert turn1.content.contains('AGY_ACP_MODE_OK')
+	args_recorded := os.read_file(args_log) or { panic(err) }
+	assert args_recorded.contains('"acp"'), args_recorded
+	assert args_recorded.contains('"--add-dir","/tmp/repo-one"'), args_recorded
+
+	// Resumed turn must still deliver <veasel_project_context> even though cli_resume_prompt selects only latest user text.
+	turn2 := complete_cli_provider_turn_with_resume_and_context(mut store, sess.id, [
+		ChatMessage{
+			role:    'system'
+			content: 'Base instructions\n\n' + proj_ctx
+		},
+		ChatMessage{
+			role:    'user'
+			content: 'Follow up'
+		},
+	], ModelConfig{
+		provider:        'agy'
+		harness:         'agy'
+		permission_mode: 'plan'
+	}, tmp_dir, ignore_provider_text_delta, deny_all_cli_approvals, CliAssistantContext{
+		project_context: proj_ctx
+	}) or { panic(err) }
+	assert turn2.content.contains('AGY_ACP_MODE_OK')
+
+	recorded_lines := (os.read_file(prompt_log) or { panic(err) }).split_into_lines().filter(it.trim_space().len > 0)
+	assert recorded_lines.any(it.contains('"configId":"mode","value":"accept-edits"'))
+	assert recorded_lines.any(it.contains('"configId":"mode","value":"plan"'))
+	prompt_lines := recorded_lines.filter(it.contains('"prompt":'))
+	assert prompt_lines.len == 2
+	assert prompt_lines[0].contains('<veasel_project_context>')
+	assert prompt_lines[1].contains('<veasel_project_context>')
+	assert prompt_lines[1].contains('Follow up')
+
+	// Resumed turn asking about <veasel_project_context> by tag name still receives the full block.
+	turn3 := complete_cli_provider_turn_with_resume_and_context(mut store, sess.id, [
+		ChatMessage{
+			role:    'user'
+			content: 'Confirm whether you received a <veasel_project_context> block.'
+		},
+	], ModelConfig{
+		provider:        'agy'
+		harness:         'agy'
+		permission_mode: 'accept-edits'
+	}, tmp_dir, ignore_provider_text_delta, deny_all_cli_approvals, CliAssistantContext{
+		project_context: proj_ctx
+	}) or { panic(err) }
+	assert turn3.content.contains('AGY_ACP_MODE_OK')
+	recorded_after_turn3 := (os.read_file(prompt_log) or { panic(err) }).split_into_lines().filter(it.contains('"prompt":'))
+	assert recorded_after_turn3.len == 3
+	assert recorded_after_turn3[2].contains('</veasel_project_context>')
+
+	// acp_permission_input_json merges toolCall.args (used by agy read_file) with kind/title/locations.
+	raw_tc := json2.decode[map[string]json2.Any]('{"toolCallId":"c1","name":"read_file","kind":"read","title":"File README.md","args":{"Path":"/tmp/repo/README.md","StartLine":1},"locations":[{"path":"/tmp/repo/README.md"}]}') or {
+		panic(err)
+	}
+	merged_json := acp_permission_input_json(raw_tc)
+	merged := json2.decode[map[string]json2.Any](merged_json) or { panic(err) }
+	assert (merged['Path'] or { json2.Any('') }) as string == '/tmp/repo/README.md'
+	assert (merged['_acp_kind'] or { json2.Any('') }) as string == 'read'
+
+	// Empty toolCall.name and toolCall.title fall back to toolCall.kind so deciders never see "".
+	fake_muse := os.join_path(tmp_dir, 'muse-empty-name')
+	os.write_file(fake_muse, '#!/usr/bin/env node
+const readline = require("readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "muse-s1" } }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 77,
+      method: "session/request_permission",
+      params: {
+        sessionId: "muse-s1",
+        toolCall: { toolCallId: "tc-empty", kind: "read", rawInput: { path: "README.md" } },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Deny" }
+        ]
+      }
+    }));
+  } else if (msg.id === 77) {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } }));
+  }
+});
+') or {
+		panic(err)
+	}
+	os.chmod(fake_muse, 0o755) or { panic(err) }
+	mut seen_tool_ref := &StreamedFlag{}
+	muse_turn := run_acp_cli_turn(fake_muse, ['acp'], tmp_dir, []AcpSessionConfig{},
+		'', 'inspect', 15_000, ignore_provider_text_delta, fn [mut seen_tool_ref] (_ string, tool_name string, _ string) bool {
+			if tool_name == 'read' {
+				seen_tool_ref.value = true
+				return true
+			}
+			return false
+		}) or { panic(err) }
+	assert muse_turn.outcome == 'completed'
+	assert muse_turn.approvals_approved == 1
+	assert seen_tool_ref.value
 }

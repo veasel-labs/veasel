@@ -66,7 +66,9 @@ pub fn agy_permission_mode_args(permission_mode string) []string {
 }
 
 // agy_cli_args builds argv (without the binary name) for Antigravity CLI headless
-// stream-json mode (`agy -p <prompt> --output-format stream-json --input-format stream-json ...`).
+// stream-json mode (`agy -p <prompt> --output-format stream-json ...`).
+// Prompt is passed on argv using default text input format (`--input-format stream-json`
+// reads prompts from stdin and rejects `-p`).
 pub fn agy_cli_args(prompt string, permission_mode string, model string,
 	resume_session_id string) ![]string {
 	if !is_safe_cli_prompt(prompt) {
@@ -76,8 +78,6 @@ pub fn agy_cli_args(prompt string, permission_mode string, model string,
 		'-p',
 		prompt,
 		'--output-format',
-		'stream-json',
-		'--input-format',
 		'stream-json',
 	]
 	args << agy_permission_mode_args(permission_mode)
@@ -146,6 +146,54 @@ pub fn cursor_cli_args(prompt string, permission_mode string, model string,
 // fail closed without granting tool bypass.
 pub fn copilot_cli_args(binary string, prompt string, permission_mode string,
 	model string) ![]string {
+	return copilot_cli_args_with_options(binary, prompt, permission_mode, model, []string{},
+		[]string{}, []string{})
+}
+
+fn copilot_is_safe_scoped_rule(raw string) bool {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed.len > 256 || trimmed.contains('\0') {
+		return false
+	}
+	lower := trimmed.to_lower()
+	// Never allow bare wildcard or broad unscoped shell/url/path bypasses via scoped rule forwarding.
+	if lower in ['*', 'shell', 'shell(*)', 'shell(*:*)', 'url', 'url(*)', 'write(*)'] {
+		return false
+	}
+	return true
+}
+
+fn copilot_scoped_permission_flags(permission_mode string, add_dirs []string, allow_tools []string, deny_tools []string) []string {
+	mut args := []string{}
+	for raw_dir in add_dirs {
+		dir := raw_dir.trim_space()
+		if dir.len > 0 && !dir.contains('\0') {
+			args << '--add-dir'
+			args << dir
+		}
+	}
+	if permission_mode == 'plan' {
+		args << ['--allow-tool', 'read', '--deny-tool', 'write', '--deny-tool', 'shell']
+	} else if permission_mode == 'accept-edits' {
+		args << ['--allow-tool', 'write', '--allow-tool', 'read', '--deny-tool', 'write(.env*)',
+			'--deny-tool', 'write(.git/**)']
+	}
+	for raw_allow in allow_tools {
+		if copilot_is_safe_scoped_rule(raw_allow) {
+			args << ['--allow-tool', raw_allow.trim_space()]
+		}
+	}
+	for raw_deny in deny_tools {
+		trimmed := raw_deny.trim_space()
+		if trimmed.len > 0 && trimmed.len <= 256 && !trimmed.contains('\0') {
+			args << ['--deny-tool', trimmed]
+		}
+	}
+	return args
+}
+
+pub fn copilot_cli_args_with_options(binary string, prompt string, permission_mode string,
+	model string, add_dirs []string, allow_tools []string, deny_tools []string) ![]string {
 	if !is_safe_cli_prompt(prompt) {
 		return error('copilot-cli requires a non-empty prompt without NUL bytes')
 	}
@@ -157,6 +205,9 @@ pub fn copilot_cli_args(binary string, prompt string, permission_mode string,
 	args << prompt
 	if permission_mode == 'bypass' {
 		args << '--allow-all-tools'
+	} else if binary != 'gh' {
+		args << copilot_scoped_permission_flags(permission_mode, add_dirs, allow_tools,
+			deny_tools)
 	}
 	if model.len > 0 && model != 'default' {
 		if !is_safe_cli_model_id(model) {
@@ -355,6 +406,67 @@ pub fn parse_agy_cli_line(line string) ExternalHarnessEvent {
 	frame := json2.decode[map[string]json2.Any](trimmed) or {
 		return ExternalHarnessEvent{
 			kind: 'other'
+		}
+	}
+	ev_name := external_json_string(frame, 'event')
+	if ev_name.len > 0 {
+		match ev_name {
+			'init' {
+				return ExternalHarnessEvent{
+					kind:       'init'
+					session_id: external_json_string(frame, 'conversation_id')
+				}
+			}
+			'step_update' {
+				su := external_json_map(frame, 'step_update')
+				if external_json_string(su, 'step_type') == 'agent_response' {
+					delta := external_json_string(su, 'text_delta')
+					if delta.len > 0 {
+						return ExternalHarnessEvent{
+							kind:       'text_delta'
+							session_id: external_json_string(su, 'conversation_id')
+							text:       delta
+						}
+					}
+				}
+				return ExternalHarnessEvent{
+					kind: 'other'
+				}
+			}
+			'result' {
+				res := external_json_map(frame, 'result')
+				status := external_json_string(res, 'status').to_lower()
+				failed := status.len > 0 && status !in ['success', 'completed', 'ok']
+				mut event := ExternalHarnessEvent{
+					kind:       'result'
+					session_id: external_json_string(res, 'conversation_id')
+					outcome:    if failed { 'failed' } else { 'completed' }
+					text:       external_json_string(res, 'response')
+				}
+				if _ := res['usage'] {
+					usage := external_json_map(res, 'usage')
+					event = ExternalHarnessEvent{
+						...event
+						usage_reported: true
+						usage:          ProviderUsage{
+							input_tokens:      external_json_i64(usage, 'input_tokens')
+							output_tokens:     external_json_i64(usage, 'output_tokens')
+							cache_read_tokens: external_json_i64(usage, 'cache_read_tokens')
+							cache_reported:    'cache_read_tokens' in usage
+							reported:          true
+						}
+					}
+				}
+				return event
+			}
+			'error' {
+				return ExternalHarnessEvent{
+					kind:    'error'
+					outcome: 'failed'
+					text:    external_json_string(frame, 'message')
+				}
+			}
+			else {}
 		}
 	}
 	match external_json_string(frame, 'type') {

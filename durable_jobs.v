@@ -220,8 +220,11 @@ fn (app &App) schedule_durable_session_operation(operation_id string, cancel vco
 		_ = app.run_session_message_locked(mut bounded_turn_ctx, id, session, input, operation_id,
 			request_deadline) or {
 			app.record_session_turn_failure(id, operation_id, err.msg(), input.content)
+			store.finish_running_autopilot_runs_for_session(id, 'failed')
 			return
 		}
+		final_ap_status := store.derive_autopilot_run_status_for_session_turn(id, operation_id)
+		store.finish_running_autopilot_runs_for_session(id, final_ap_status)
 	}(app, operation_id, cancel, turn_done, id, session, input)
 }
 

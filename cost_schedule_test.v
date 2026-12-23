@@ -175,6 +175,16 @@ fn test_embedded_schedule_matches_checked_in_json() {
 	}
 	assert sonnet.input == 3.0
 	assert sonnet.output == 15.0
+	opus56 := lookup_cost_schedule_entry(embedded, 'anthropic', 'claude-opus-5-6') or {
+		panic('missing claude-opus-5-6')
+	}
+	assert opus56.input == 5.0
+	assert opus56.output == 25.0
+	sonnet56 := lookup_cost_schedule_entry(embedded, 'anthropic', 'claude-sonnet-5-6') or {
+		panic('missing claude-sonnet-5-6')
+	}
+	assert sonnet56.input == 2.0
+	assert sonnet56.output == 10.0
 	spark := lookup_cost_schedule_entry(embedded, 'meta', 'muse-spark-1.3') or {
 		panic('missing muse-spark')
 	}

@@ -171,7 +171,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			acp_args:                ['--acp']
 			protocol:                'acp' // `copilot --acp` with `copilot -p` fallback
 			auth_probe_path:         '~/.config/gh/hosts.yml'
-			permission_modes:        ['ask', 'bypass']
+			permission_modes:        ['ask', 'accept-edits', 'plan', 'bypass']
 			session_resume_verified: false
 			supports_streaming_json: false
 			supports_session_resume: false

@@ -3,6 +3,8 @@ module main
 import os
 
 fn test_model_context_tokens_known_rows() {
+	assert model_context_tokens('anthropic', 'claude-opus-5-6') or { 0 } == 1_000_000
+	assert model_context_tokens('anthropic', 'claude-sonnet-5-6') or { 0 } == 1_000_000
 	assert model_context_tokens('anthropic', 'claude-sonnet-4-6') or { 0 } == 1_000_000
 	assert model_context_tokens('anthropic', 'claude-haiku-4-5') or { 0 } == 200_000
 	assert model_context_tokens('gemini', 'gemini-2.5-pro') or { 0 } == 1_048_576

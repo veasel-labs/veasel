@@ -1553,4 +1553,97 @@ fn test_assistant_manage_person_work_plugins_attention_and_dispatch() {
 	}
 	msgs2 := st.messages_for_session(dispatched_sid, 10) or { panic(err) }
 	assert msgs2.any(it.content.contains('Dispatched focus turn 2 completed'))
+
+	// 6. workspace_control_plane bridges prompt-first management from workspace sessions while keeping plan/isolation guards.
+	ws_ctrl_sess := st.create_session(SessionInput{
+		title:           'Prompt-first Workspace'
+		directory:       ws_dir
+		permission_mode: 'accept-edits'
+	}) or { panic(err) }
+	ctrl_ov := execute_workspace_control_plane_tool(env.app, '{"tool":"veasel_overview","arguments":{}}',
+		ws_ctrl_sess, ExecutionPolicyTurn{
+			mode: .auto_edit
+		})
+	assert ctrl_ov.contains('"ok":true'), ctrl_ov
+
+	ctrl_auto := execute_workspace_control_plane_tool(env.app, json2.encode({
+		'tool':      json2.Any('veasel_manage_automation')
+		'arguments': json2.Any({
+			'action':          json2.Any('upsert')
+			'id':              json2.Any('prompt-loop')
+			'project_id':      json2.Any('ctrl-proj')
+			'name':            json2.Any('Prompt Loop')
+			'schedule':        json2.Any('0 10 * * *')
+			'trigger_kind':    json2.Any('cron')
+			'mode':            json2.Any('spawn_session')
+			'permission_mode': json2.Any('accept-edits')
+			'timezone':        json2.Any('UTC')
+			'prompt':          json2.Any('Check project status')
+			'enabled':         json2.Any(true)
+		})
+	}), ws_ctrl_sess, ExecutionPolicyTurn{
+		mode: .auto_edit
+	})
+	assert ctrl_auto.contains('"mode":"spawn_session"'), ctrl_auto
+
+	// Triggering via veasel_manage_automation executes the autopilot and spawns a session.
+	trig_res, trig_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_automation',
+		'{"action":"trigger","id":"prompt-loop"}', sess)
+	assert trig_ok, trig_res
+	assert trig_res.contains('session='), trig_res
+
+	// Plan mode blocks write control-plane tools while permitting read-only ones.
+	plan_denied := execute_workspace_control_plane_tool(env.app, '{"tool":"veasel_manage_automation","arguments":{"action":"delete","id":"prompt-loop"}}',
+		ws_ctrl_sess, ExecutionPolicyTurn{
+			mode:      .ask
+			plan_mode: true
+		})
+	assert plan_denied.contains('plan mode'), plan_denied
+
+	// github_triage refuses private patterns.
+	priv_triage := execute_workspace_control_plane_tool(env.app, '{"tool":"github_triage","arguments":{"repo":"private-org/.audit-private","issue_number":1,"comment":"test"}}',
+		ws_ctrl_sess, ExecutionPolicyTurn{
+			mode: .auto_edit
+		})
+	assert priv_triage.contains('blocked/private'), priv_triage
+
+	// veasel_list_projects is compact by default and full only when include_repositories=true.
+	compact_list, compact_ok := execute_veasel_assistant_tool(env.app, 'veasel_list_projects',
+		'{}', sess)
+	assert compact_ok, compact_list
+	assert compact_list.contains('"repository_count":'), compact_list
+	assert compact_list.contains('"repository_names":'), compact_list
+	assert !compact_list.contains('"denied_patterns":'), compact_list
+
+	full_list, full_ok := execute_veasel_assistant_tool(env.app, 'veasel_list_projects',
+		'{"include_repositories":true}', sess)
+	assert full_ok, full_list
+	assert full_list.contains('"repositories":'), full_list
+
+	// veasel_manage_automation supports action="list" even in plan mode.
+	list_res, list_ok := execute_veasel_assistant_tool(env.app, 'veasel_manage_automation',
+		'{"action":"list"}', sess)
+	assert list_ok, list_res
+	assert list_res.contains('"prompt-loop"'), list_res
+	plan_list := execute_workspace_control_plane_tool(env.app, '{"tool":"veasel_manage_automation","arguments":{"action":"list"}}',
+		ws_ctrl_sess, ExecutionPolicyTurn{
+			mode:      .ask
+			plan_mode: true
+		})
+	assert plan_list.contains('"prompt-loop"'), plan_list
+
+	// assistant_cli_approval_decider allows /tmp/copilot-* spill reads and automation list in plan mode,
+	// while still failing closed on arbitrary files/commands.
+	copilot_tmp := os.join_path('/tmp', 'copilot-asst-spill-${time.now().unix_nano()}.json')
+	os.write_file(copilot_tmp, '{"projects":[]}\n') or { panic(err) }
+	defer { os.rm(copilot_tmp) or {} }
+
+	asst_facts := new_turn_facts(true)
+	asst_plan_decider := env.app.assistant_cli_approval_decider(true, asst_facts)
+	assert asst_plan_decider('spill-1', 'Read', '{"path":"${copilot_tmp}"}')
+	assert asst_plan_decider('spill-2', 'Bash', '{"command":"cat ${copilot_tmp} | jq \'.projects\'" }')
+	assert asst_plan_decider('asst-list', 'mcp__veasel-assistant__veasel_manage_automation',
+		'{"action":"list"}')
+	assert !asst_plan_decider('bad-read', 'Read', '{"path":"/etc/passwd"}')
+	assert !asst_plan_decider('bad-shell', 'Bash', '{"command":"cat /etc/passwd"}')
 }

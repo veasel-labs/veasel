@@ -1294,7 +1294,7 @@ fn (mut store Store) enforce_session_project_and_goal_boundary(root string, sess
 	}
 }
 
-const max_project_context_prompt_bytes = 4096
+const max_project_context_prompt_bytes = 16384
 
 fn project_path_matches_denied_pattern(path string, denied_patterns []string) bool {
 	if denied_patterns.len == 0 {
@@ -1467,6 +1467,12 @@ fn (app &App) resolve_session_project_context_for_session(session Session) strin
 	return resolve_session_project_context_for_session_in_store(app.store, session)
 }
 
+fn has_veasel_project_context_block(text string) bool {
+	start := text.index('<veasel_project_context>') or { return false }
+	end := text.index_after('</veasel_project_context>', start) or { return false }
+	return end > start
+}
+
 // append_universal_project_context appends a formatted <veasel_project_context>
 // block to a prompt string unless it is empty or already present.
 fn append_universal_project_context(prompt string, project_context string) string {
@@ -1474,7 +1480,7 @@ fn append_universal_project_context(prompt string, project_context string) strin
 	if clean_ctx.len == 0 {
 		return prompt
 	}
-	if prompt.contains('<veasel_project_context>') {
+	if has_veasel_project_context_block(prompt) {
 		return prompt
 	}
 	if prompt.trim_space().len == 0 {
@@ -1492,7 +1498,7 @@ fn inject_universal_project_context_into_messages(mut messages []ChatMessage, pr
 		return
 	}
 	for msg in messages {
-		if msg.content.contains('<veasel_project_context>') {
+		if has_veasel_project_context_block(msg.content) {
 			return
 		}
 	}

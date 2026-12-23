@@ -3,6 +3,7 @@ module main
 import os
 import uuid
 import encoding.utf8
+import json2
 
 fn test_workspace_file_tools_bound_paths_and_skip_symlinks() {
 	root := os.join_path(os.temp_dir(), 'veasel-workspace-${uuid.new_v4().str()}')
@@ -772,4 +773,107 @@ fn test_workspace_fs_raw_image_and_project_git_delegation() {
 	}) {
 		assert false, 'expected empty title refusal'
 	}
+}
+
+fn test_multirepo_managed_symlink_workspace_root_and_escape_guards() {
+	$if windows {
+		return
+	}
+	base_tmp := os.join_path(os.temp_dir(), 'veasel-ws-symlink-${uuid.new_v4().str()}')
+	ws_root := os.join_path(base_tmp, 'workspaces', 'multi-proj')
+	repo_a := os.join_path(base_tmp, 'repos', 'repo-a')
+	repo_b := os.join_path(base_tmp, 'repos', 'repo-b')
+	outside := os.join_path(base_tmp, 'outside-secret')
+	os.mkdir_all(ws_root) or { panic(err) }
+	os.mkdir_all(os.join_path(repo_a, 'src')) or { panic(err) }
+	os.mkdir_all(os.join_path(repo_b, 'docs')) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+	defer { os.rmdir_all(base_tmp) or {} }
+
+	os.write_file(os.join_path(repo_a, 'src', 'app.v'), 'module main\n// sentinel-alpha\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(repo_b, 'docs', 'guide.md'), '# Guide\nsentinel-beta\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(outside, 'secret.txt'), 'top-secret\n') or { panic(err) }
+
+	// Managed symlinks inside project workspace root + one escaping symlink.
+	os.symlink(repo_a, os.join_path(ws_root, 'repo-a')) or { panic(err) }
+	os.symlink(repo_b, os.join_path(ws_root, 'repo-b')) or { panic(err) }
+	os.symlink(outside, os.join_path(ws_root, 'evil-link')) or { panic(err) }
+	os.symlink(os.join_path(outside, 'secret.txt'), os.join_path(repo_a, 'leak.txt')) or {
+		panic(err)
+	}
+
+	mut store := open_store(os.join_path(base_tmp, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	_ = store.upsert_universal_project(UniversalProject{
+		id:           'multi-proj'
+		name:         'Multi Project'
+		target:       repo_a
+		workspace:    ws_root
+		directories:  [ws_root]
+		repositories: [
+			ProjectRepositorySpec{
+				name: 'repo-a'
+				path: repo_a
+			},
+			ProjectRepositorySpec{
+				name: 'repo-b'
+				path: repo_b
+			},
+		]
+	}) or { panic(err) }
+
+	allowed := resolve_authorized_project_roots(store, ws_root)
+	assert os.real_path(repo_a) in allowed
+	assert os.real_path(repo_b) in allowed
+	assert os.real_path(outside) !in allowed
+
+	// Listing via managed symlinks includes both repos and excludes evil-link / leak.txt.
+	listed := workspace_files_from_in_roots(ws_root, '.', 100, allowed) or { panic(err) }
+	assert 'repo-a/src/app.v' in listed.files
+	assert 'repo-b/docs/guide.md' in listed.files
+	assert !listed.files.any(it.contains('evil-link') || it.contains('secret.txt')
+		|| it.contains('leak.txt'))
+
+	// Reading via managed symlink and direct sibling absolute path succeeds.
+	read_a := workspace_file_with_options_in_roots(ws_root, 'repo-a/src/app.v', false, allowed) or {
+		panic(err)
+	}
+	assert read_a.content.contains('sentinel-alpha')
+	read_b_abs := workspace_file_with_options_in_roots(repo_a, os.join_path(repo_b, 'docs',
+		'guide.md'), false, allowed) or { panic(err) }
+	assert read_b_abs.content.contains('sentinel-beta')
+
+	// Escaping symlink and in-repo symlink to outside must fail closed.
+	if _ := workspace_file_with_options_in_roots(ws_root, 'evil-link/secret.txt', false, allowed) {
+		assert false, 'expected escaping symlink refusal'
+	}
+	if _ := workspace_file_with_options_in_roots(ws_root, 'repo-a/leak.txt', false, allowed) {
+		assert false, 'expected in-repo escaping symlink refusal'
+	}
+
+	// Search across managed symlinks finds matches in both repos.
+	srch := workspace_search_in_roots(ws_root, 'sentinel-beta', allowed) or { panic(err) }
+	assert srch.matches.len == 1
+	assert srch.matches[0].path == 'repo-b/docs/guide.md'
+
+	// Edit proposal & apply via managed symlink updates target repo safely.
+	draft := prepare_agent_workspace_edit_for_tool_in_roots(ws_root, 'workspace_propose_file_edit',
+		{
+			'path':     json2.Any('repo-b/docs/guide.md')
+			'old_text': json2.Any('sentinel-beta')
+			'new_text': json2.Any('sentinel-beta-updated')
+		}, allowed) or { panic(err) }
+	sess := store.create_session(SessionInput{
+		title:     'Multi-repo edit'
+		directory: ws_root
+	}) or { panic(err) }
+	prop := store.create_workspace_edit(sess.id, draft) or { panic(err) }
+	store.review_workspace_edit(sess.id, prop.id) or { panic(err) }
+	edit := store.begin_workspace_edit(sess.id, prop.id) or { panic(err) }
+	apply_workspace_edit_in_roots(ws_root, edit, allowed) or { panic(err) }
+	assert os.read_file(os.join_path(repo_b, 'docs', 'guide.md')) or { '' }.contains('sentinel-beta-updated')
 }

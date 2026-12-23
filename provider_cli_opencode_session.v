@@ -49,6 +49,39 @@ fn opencode_frame_id_json(frame map[string]json2.Any) string {
 	return 'null'
 }
 
+fn acp_permission_input_json(tool_call map[string]json2.Any) string {
+	raw_input := opencode_cli_map(tool_call, 'rawInput')
+	args_map := opencode_cli_map(tool_call, 'args')
+	kind := opencode_cli_string(tool_call, 'kind').trim_space()
+	title := opencode_cli_string(tool_call, 'title').trim_space()
+	has_locations := if locs := tool_call['locations'] {
+		locs is []json2.Any && locs.len > 0
+	} else {
+		false
+	}
+	if kind.len == 0 && !has_locations && args_map.len == 0 {
+		return json2.encode(raw_input)
+	}
+	mut enriched := raw_input.clone()
+	for k, v in args_map {
+		if k !in enriched {
+			enriched[k] = v
+		}
+	}
+	if kind.len > 0 && '_acp_kind' !in enriched {
+		enriched['_acp_kind'] = json2.Any(kind)
+	}
+	if title.len > 0 && '_acp_title' !in enriched {
+		enriched['_acp_title'] = json2.Any(title)
+	}
+	if locs := tool_call['locations'] {
+		if locs is []json2.Any && locs.len > 0 && '_acp_locations' !in enriched {
+			enriched['_acp_locations'] = json2.Any(locs)
+		}
+	}
+	return json2.encode(enriched)
+}
+
 fn opencode_rpc(id int, method string, params string) string {
 	return '{"jsonrpc":"2.0","id":${id},"method":"${method}","params":${params}}'
 }
@@ -79,6 +112,12 @@ pub fn acp_session_configs_for_mode(provider_id string, model string, permission
 		configs << AcpSessionConfig{
 			config_id: 'mode'
 			value:     muse_mode
+		}
+	}
+	if provider_id == 'agy' && permission_mode in ['accept-edits', 'plan'] {
+		configs << AcpSessionConfig{
+			config_id: 'mode'
+			value:     permission_mode
 		}
 	}
 	if model.len > 0 {
@@ -437,7 +476,10 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 						if tool_name.len == 0 {
 							tool_name = opencode_cli_string(tool_call, 'title')
 						}
-						input_json := json2.encode(opencode_cli_map(tool_call, 'rawInput'))
+						if tool_name.len == 0 {
+							tool_name = opencode_cli_string(tool_call, 'kind')
+						}
+						input_json := acp_permission_input_json(tool_call)
 						request_id := 'opencode-${event.request_id}'
 						last_activity = time.now()
 						emit_cli_activity(hooks)

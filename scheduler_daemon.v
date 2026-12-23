@@ -103,14 +103,10 @@ fn latest_due_autopilot_cron_slot_unix(def AutopilotDefinition, now_unix i64) ?i
 	last_triggered_unix := parse_scheduler_timestamp_unix(def.last_triggered_at) or { i64(0) }
 	mut best_slot := i64(0)
 	for spec in specs {
-		runs, _ := compute_autopilot_next_runs_from(spec.cron_expr, spec.timezone,
-			time.unix(lookback_start), 10, def.id) or { continue }
-		for run_iso in runs {
-			parsed := time.parse_rfc3339(run_iso) or { continue }
-			ts := parsed.unix()
-			if ts <= now_unix && ts > best_slot {
-				best_slot = ts
-			}
+		ts := latest_cron_match_in_window(spec.cron_expr, spec.timezone, lookback_start,
+			now_unix, def.id) or { continue }
+		if ts > best_slot {
+			best_slot = ts
 		}
 	}
 	if best_slot <= 0 {

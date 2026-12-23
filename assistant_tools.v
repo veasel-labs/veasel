@@ -82,6 +82,37 @@ pub fn is_veasel_assistant_write_tool(name string) bool {
 	return name in veasel_assistant_write_tool_names()
 }
 
+pub fn is_veasel_assistant_write_call(name string, input_json string) bool {
+	if !is_veasel_assistant_write_tool(name) {
+		return false
+	}
+	if name == 'veasel_manage_automation' {
+		trimmed := input_json.trim_space()
+		if trimmed.len > 0 {
+			decoded := json2.decode[map[string]json2.Any](trimmed) or {
+				map[string]json2.Any{}
+			}
+			mut action := assistant_cli_map_string(decoded, ['action']).to_lower()
+			if action.len == 0 {
+				for wrapper_key in ['arguments', 'rawInput', 'raw_input', 'input'] {
+					if inner := decoded[wrapper_key] {
+						if inner is map[string]json2.Any {
+							action = assistant_cli_map_string(inner, ['action']).to_lower()
+							if action.len > 0 {
+								break
+							}
+						}
+					}
+				}
+			}
+			if action == 'list' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 pub fn is_veasel_assistant_tool(name string) bool {
 	return is_veasel_assistant_readonly_tool(name) || is_veasel_assistant_write_tool(name)
 }
@@ -99,24 +130,28 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'veasel_list_projects'
-			description: 'List Veasel projects from SQLite, optionally filtered by kind, visibility, group_id, or search query.'
+			description: 'List Veasel projects from SQLite (compact summary by default; pass include_repositories=true or use veasel_get_project for full repo details).'
 			parameters:  ToolParameters{
 				properties: {
-					'kind':       ToolParameter{
+					'kind':                 ToolParameter{
 						type:        'string'
 						description: 'Filter by kind: engineering, creative, research, product, or multidisciplinary.'
 					}
-					'visibility': ToolParameter{
+					'visibility':           ToolParameter{
 						type:        'string'
 						description: 'Filter by public_visibility: private, public, internal, or unlisted.'
 					}
-					'group_id':   ToolParameter{
+					'group_id':             ToolParameter{
 						type:        'string'
 						description: 'Filter by project group ID.'
 					}
-					'query':      ToolParameter{
+					'query':                ToolParameter{
 						type:        'string'
 						description: 'Case-insensitive substring filter over project ID, name, target, repositories, or directories.'
+					}
+					'include_repositories': ToolParameter{
+						type:        'boolean'
+						description: 'Include full repository objects instead of compact repository_names and repository_count.'
 					}
 				}
 				required:   []string{}
@@ -339,24 +374,33 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'veasel_manage_automation'
-			description: 'Create, update, delete, or trigger an automation in Veasel SQLite.'
+			description: 'List, create, update, delete, or trigger an automation in Veasel SQLite.'
 			parameters:  ToolParameters{
 				properties: {
-					'action':       ToolParameter{
+					'action':          ToolParameter{
 						type:        'string'
-						enum_values: ['upsert', 'delete', 'trigger']
+						enum_values: ['list', 'upsert', 'delete', 'trigger']
 					}
-					'id':           ToolParameter{ type: 'string' }
-					'project_id':   ToolParameter{ type: 'string' }
-					'name':         ToolParameter{ type: 'string' }
-					'schedule':     ToolParameter{ type: 'string' }
-					'trigger_kind': ToolParameter{
+					'id':              ToolParameter{ type: 'string' }
+					'project_id':      ToolParameter{ type: 'string' }
+					'name':            ToolParameter{ type: 'string' }
+					'schedule':        ToolParameter{ type: 'string' }
+					'trigger_kind':    ToolParameter{
 						type:        'string'
 						enum_values: ['manual', 'cron', 'git', 'ci', 'pr', 'webhook']
 					}
-					'prompt':       ToolParameter{ type: 'string' }
-					'preset_id':    ToolParameter{ type: 'string' }
-					'enabled':      ToolParameter{ type: 'boolean' }
+					'mode':            ToolParameter{
+						type:        'string'
+						enum_values: ['spawn_session', 'run_only', 'create_issue']
+					}
+					'permission_mode': ToolParameter{
+						type:        'string'
+						enum_values: ['ask', 'accept-edits', 'plan']
+					}
+					'timezone':        ToolParameter{ type: 'string' }
+					'prompt':          ToolParameter{ type: 'string' }
+					'preset_id':       ToolParameter{ type: 'string' }
+					'enabled':         ToolParameter{ type: 'boolean' }
 				}
 				required:   ['action']
 			}
@@ -454,7 +498,7 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 		},
 		AgentToolDefinition{
 			name:        'veasel_dispatch_session'
-			description: 'Delegate work to a /focus workspace session: creates a workspace session scoped to project_id or a linked directory (or reuses session_id) and enqueues a durable turn. permission_mode is limited to ask, accept-edits, or plan (never bypass).'
+			description: 'Delegate work to a /focus workspace session: creates a workspace session scoped to project_id or a linked directory (or reuses session_id) and enqueues a durable turn. Supports optional person_id or preset_id hydration. permission_mode is limited to ask, accept-edits, or plan (never bypass).'
 			parameters:  ToolParameters{
 				properties: {
 					'prompt':          ToolParameter{ type: 'string' }
@@ -464,6 +508,8 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 					'title':           ToolParameter{ type: 'string' }
 					'provider':        ToolParameter{ type: 'string' }
 					'model':           ToolParameter{ type: 'string' }
+					'person_id':       ToolParameter{ type: 'string' }
+					'preset_id':       ToolParameter{ type: 'string' }
 					'permission_mode': ToolParameter{
 						type:        'string'
 						enum_values: ['ask', 'accept-edits', 'plan']
@@ -813,12 +859,51 @@ fn execute_veasel_list_projects(app &App, args map[string]json2.Any) (string, bo
 		}
 		filtered << p
 	}
+	include_repos := if val := assistant_arg_opt_bool(args, 'include_repositories') {
+		val
+	} else {
+		false
+	}
+	if include_repos {
+		payload := {
+			'ok':       json2.Any(true)
+			'count':    json2.Any(filtered.len)
+			'projects': json2.decode[json2.Any](json2.encode(filtered)) or {
+				json2.Any([]json2.Any{})
+			}
+		}
+		return json2.encode(payload), true
+	}
+	mut compact := []json2.Any{cap: filtered.len}
+	for p in filtered {
+		mut repo_names := []json2.Any{cap: p.repositories.len}
+		for r in p.repositories {
+			repo_names << json2.Any(if r.name.trim_space().len > 0 {
+				r.name.trim_space()
+			} else {
+				os.file_name(r.path.trim_right('/\\'))
+			})
+		}
+		compact << json2.Any({
+			'id':                json2.Any(p.id)
+			'name':              json2.Any(p.name)
+			'kind':              json2.Any(p.kind)
+			'status':            json2.Any(p.status)
+			'public_visibility': json2.Any(p.public_visibility)
+			'social_enabled':    json2.Any(p.social_enabled)
+			'group_id':          json2.Any(p.group_id)
+			'target':            json2.Any(p.target)
+			'workspace':         json2.Any(p.workspace)
+			'workspace_root':    json2.Any(p.workspace_root)
+			'repository_count':  json2.Any(p.repositories.len)
+			'repository_names':  json2.Any(repo_names)
+			'directory_count':   json2.Any(p.directories.len)
+		})
+	}
 	payload := {
 		'ok':       json2.Any(true)
 		'count':    json2.Any(filtered.len)
-		'projects': json2.decode[json2.Any](json2.encode(filtered)) or {
-			json2.Any([]json2.Any{})
-		}
+		'projects': json2.Any(compact)
 	}
 	return json2.encode(payload), true
 }
@@ -2027,6 +2112,19 @@ fn execute_veasel_manage_automation(app &App, args map[string]json2.Any) (string
 	action := assistant_arg_string(args, 'action').to_lower()
 	mut store := app.store
 	match action {
+		'list' {
+			project_filter := assistant_arg_string(args, 'project_id')
+			rows := store.list_automations(project_filter) or {
+				return encode_agent_tool_error('Unable to list automations: ${err.msg()}'), false
+			}
+			return json2.encode({
+				'ok':          json2.Any(true)
+				'count':       json2.Any(rows.len)
+				'automations': json2.decode[json2.Any](json2.encode(rows)) or {
+					json2.Any([]json2.Any{})
+				}
+			}), true
+		}
 		'upsert' {
 			raw_id := assistant_arg_string(args, 'id')
 			mut has_existing := false
@@ -2052,44 +2150,65 @@ fn execute_veasel_manage_automation(app &App, args map[string]json2.Any) (string
 				?bool(none)
 			}
 			input := AutomationInput{
-				id:           raw_id
-				project_id:   if 'project_id' in args {
+				id:              raw_id
+				project_id:      if 'project_id' in args {
 					assistant_arg_string(args, 'project_id')
 				} else if has_existing {
 					existing.project_id
 				} else {
 					''
 				}
-				name:         name
-				schedule:     if 'schedule' in args {
+				name:            name
+				schedule:        if 'schedule' in args {
 					assistant_arg_string(args, 'schedule')
 				} else if has_existing {
 					existing.schedule
 				} else {
 					''
 				}
-				trigger_kind: if 'trigger_kind' in args {
+				trigger_kind:    if 'trigger_kind' in args {
 					assistant_arg_string(args, 'trigger_kind')
 				} else if has_existing {
 					existing.trigger_kind
 				} else {
 					''
 				}
-				prompt:       if 'prompt' in args {
+				mode:            if 'mode' in args {
+					assistant_arg_string(args, 'mode')
+				} else if has_existing {
+					existing.mode
+				} else {
+					'spawn_session'
+				}
+				permission_mode: if 'permission_mode' in args {
+					assistant_arg_string(args, 'permission_mode')
+				} else if has_existing {
+					existing.permission_mode
+				} else {
+					'ask'
+				}
+				timezone:        if 'timezone' in args {
+					assistant_arg_string(args, 'timezone')
+				} else if has_existing {
+					existing.timezone
+				} else {
+					'UTC'
+				}
+				prompt:          if 'prompt' in args {
 					assistant_arg_string(args, 'prompt')
 				} else if has_existing {
 					existing.prompt
 				} else {
 					''
 				}
-				preset_id:    if 'preset_id' in args {
+				preset_id:       if 'preset_id' in args {
 					assistant_arg_string(args, 'preset_id')
 				} else if has_existing {
 					existing.preset_id
 				} else {
 					''
 				}
-				enabled:      enabled
+				enabled:         enabled
 			}
 			saved := store.upsert_automation(input, raw_id) or {
 				return encode_agent_tool_error(err.msg()), false
@@ -2120,7 +2239,7 @@ fn execute_veasel_manage_automation(app &App, args map[string]json2.Any) (string
 			if id.len == 0 {
 				return encode_agent_tool_error('id is required to trigger an automation'), false
 			}
-			auto, run := store.trigger_automation_run(id) or {
+			auto, run := app.trigger_automation_run(id) or {
 				return encode_agent_tool_error(err.msg()), false
 			}
 			return json2.encode({
@@ -2130,7 +2249,7 @@ fn execute_veasel_manage_automation(app &App, args map[string]json2.Any) (string
 			}), true
 		}
 		else {
-			return encode_agent_tool_error('action must be upsert, delete, or trigger'), false
+			return encode_agent_tool_error('action must be list, upsert, delete, or trigger'), false
 		}
 	}
 }
@@ -3304,6 +3423,8 @@ fn execute_veasel_dispatch_session(app &App, args map[string]json2.Any) (string,
 	directory_arg := assistant_arg_string(args, 'directory')
 	provider := assistant_arg_string(args, 'provider')
 	model := assistant_arg_string(args, 'model')
+	person_id := assistant_arg_string(args, 'person_id')
+	preset_id := assistant_arg_string(args, 'preset_id')
 	title_arg := assistant_arg_string(args, 'title')
 
 	mut store := app.store
@@ -3360,13 +3481,102 @@ fn execute_veasel_dispatch_session(app &App, args map[string]json2.Any) (string,
 			return encode_agent_tool_error('title must contain 1 to 200 printable characters'), false
 		}
 		eff_create_mode := if raw_perm.len > 0 { raw_perm } else { 'ask' }
+		mut sess_harness := ''
+		mut sess_provider := provider
+		mut sess_model := model
+		mut sess_cli_flags := []string{}
+		mut sess_system_prompt := ''
+		mut sess_skills := []string{}
+		mut sess_mcp_servers := []string{}
+		mut sess_person_id := ''
+		mut sess_permissions := ?PersonPermissions(none)
+		mut sess_budget := ?PersonBudget(none)
+		if preset_id.len > 0 {
+			preset := store.get_preset(preset_id) or {
+				return encode_agent_tool_error('preset "${preset_id}" not found'), false
+			}
+			sess_harness = preset.harness
+			if sess_provider.len == 0 {
+				sess_provider = preset.preferred_provider
+			}
+			if sess_model.len == 0 {
+				sess_model = preset.preferred_model
+			}
+			sess_cli_flags = preset.cli_flags.clone()
+			sess_system_prompt = preset.system_prompt
+			sess_skills = preset.skills.clone()
+			sess_mcp_servers = preset.mcp_servers.clone()
+		}
+		if person_id.len > 0 {
+			mut resolved_person := ?Person(none)
+			mut ws_candidates := [target_dir]
+			default_ai_ws := os.join_path(os.home_dir(), '.ai-workspace')
+			if os.is_dir(default_ai_ws) && default_ai_ws !in ws_candidates {
+				ws_candidates << default_ai_ws
+			}
+			for ws in ws_candidates {
+				if p := get_workspace_person_with_store(mut store, ws, person_id) {
+					resolved_person = p
+					break
+				}
+			}
+			person := resolved_person or {
+				return encode_agent_tool_error('person "${person_id}" not found'), false
+			}
+			sess_person_id = person.id
+			if person.harness.len > 0 {
+				sess_harness = person.harness
+			}
+			if provider.len == 0 && person.preferred_provider.len > 0 {
+				sess_provider = person.preferred_provider
+			}
+			if model.len == 0 && person.preferred_model.len > 0 {
+				sess_model = person.preferred_model
+			}
+			if person.cli_flags.len > 0 {
+				sess_cli_flags = person.cli_flags.clone()
+			}
+			if person.system_prompt.len > 0 {
+				sess_system_prompt = person.system_prompt
+			}
+			if person.skills.len > 0 {
+				sess_skills = person.skills.clone()
+			}
+			if person.mcp_servers.len > 0 {
+				sess_mcp_servers = person.mcp_servers.clone()
+			}
+			sess_permissions = person.permissions
+			sess_budget = person.budget
+		}
+		if eff_create_mode == 'accept-edits' {
+			sess_permissions = if existing_perm := sess_permissions {
+				PersonPermissions{
+					...existing_perm
+					allow_auto_edit:  true
+					allow_autonomous: false
+				}
+			} else {
+				PersonPermissions{
+					allow_auto_edit:  true
+					allow_autonomous: false
+				}
+			}
+		}
 		prefs := app.validate_session_create_preferences(SessionInput{
 			title:              eff_title
 			directory:          target_dir
-			preferred_provider: provider
-			preferred_model:    model
+			preferred_provider: sess_provider
+			preferred_model:    sess_model
 			permission_mode:    eff_create_mode
 			confirm_bypass:     false
+			person_id:          sess_person_id
+			harness:            sess_harness
+			cli_flags:          sess_cli_flags
+			system_prompt:      sess_system_prompt
+			permissions:        sess_permissions
+			skills:             sess_skills
+			mcp_servers:        sess_mcp_servers
+			budget:             sess_budget
 		}) or { return encode_agent_tool_error(err.msg()), false }
 		// Pre-validate policy and model before persisting a new session row.
 		preview_sess := Session{
@@ -3374,6 +3584,9 @@ fn execute_veasel_dispatch_session(app &App, args map[string]json2.Any) (string,
 			preferred_provider: prefs.preferred_provider
 			preferred_model:    prefs.preferred_model
 			permission_mode:    prefs.permission_mode
+			harness:            prefs.harness
+			cli_flags:          prefs.cli_flags
+			permissions:        prefs.permissions
 			session_kind:       session_kind_workspace
 		}
 		raw_preview := ChatMessageInput{
@@ -3472,4 +3685,184 @@ fn execute_veasel_dispatch_session(app &App, args map[string]json2.Any) (string,
 		'directory':       json2.Any(target_sess.directory)
 		'permission_mode': json2.Any(input.permission_mode)
 	}), true
+}
+
+const workspace_control_plane_allowed_tools = [
+	'veasel_overview',
+	'veasel_list_projects',
+	'veasel_get_project',
+	'veasel_list_project_groups',
+	'veasel_list_sessions',
+	'veasel_get_session',
+	'veasel_get_config',
+	'veasel_list_attention',
+	'veasel_discover_local_repos',
+	'veasel_github_inspect',
+	'veasel_upsert_project',
+	'veasel_update_project_links',
+	'veasel_manage_project_group',
+	'veasel_update_config',
+	'veasel_manage_preset',
+	'veasel_manage_automation',
+	'veasel_manage_project_memory',
+	'veasel_sync_manifest',
+	'veasel_manage_person',
+	'veasel_manage_work',
+	'veasel_manage_plugins',
+	'veasel_dispatch_session',
+	'github_triage',
+]
+
+pub fn workspace_control_plane_tool_definition() AgentToolDefinition {
+	return AgentToolDefinition{
+		name:           'workspace_control_plane'
+		description:    'Inspect or manage Veasel projects, scheduled loops/automations (create/update/trigger), presets, people, non-secret model/runtime config, manifest sync, GitHub issue/PR inspection and safe non-private triage (labels/comments), or multi-repo session dispatch directly from a workspace prompt.'
+		raw_parameters: '{"type":"object","properties":{"tool":{"type":"string","enum":["veasel_overview","veasel_list_projects","veasel_get_project","veasel_list_project_groups","veasel_list_sessions","veasel_get_session","veasel_get_config","veasel_list_attention","veasel_discover_local_repos","veasel_github_inspect","veasel_upsert_project","veasel_update_project_links","veasel_manage_project_group","veasel_update_config","veasel_manage_preset","veasel_manage_automation","veasel_manage_project_memory","veasel_sync_manifest","veasel_manage_person","veasel_manage_work","veasel_manage_plugins","veasel_dispatch_session","github_triage"],"description":"Control-plane action to run."},"arguments":{"type":"object","description":"JSON arguments for the chosen control-plane tool. For github_triage: {repo, issue_number, comment?, add_labels?, remove_labels?}."}},"required":["tool"]}'
+	}
+}
+
+fn is_valid_github_repo_slug(raw string) bool {
+	trimmed := raw.trim_space()
+	parts := trimmed.split('/')
+	if parts.len != 2 || parts[0].len == 0 || parts[1].len == 0 {
+		return false
+	}
+	for part in parts {
+		for ch in part {
+			if !(ch.is_alnum() || ch in [`-`, `_`, `.`]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+fn execute_workspace_github_triage(app &App, args map[string]json2.Any) (string, bool) {
+	repo := assistant_arg_string(args, 'repo')
+	if !is_valid_github_repo_slug(repo) {
+		return encode_agent_tool_error('repo must be in owner/name format'), false
+	}
+	if is_private_project_pattern(repo) {
+		return encode_agent_tool_error('refusing GitHub triage on blocked/private repository pattern'), false
+	}
+	mut store := app.store
+	policy := store.get_social_policy() or {
+		SocialPolicy{
+			blocked_patterns: mandatory_social_blocked_patterns.clone()
+		}
+	}
+	low_repo := repo.to_lower()
+	for pat in policy.blocked_patterns {
+		clean_pat := pat.trim_space().trim_right('*').to_lower()
+		if clean_pat.len > 0 && low_repo.contains(clean_pat) {
+			return encode_agent_tool_error('refusing GitHub triage on policy-blocked repository'), false
+		}
+	}
+	issue_num := assistant_arg_int(args, 'issue_number', 0)
+	if issue_num <= 0 {
+		return encode_agent_tool_error('issue_number must be a positive integer'), false
+	}
+	comment := assistant_arg_string(args, 'comment')
+	add_labels := assistant_arg_string_list(args, 'add_labels')
+	remove_labels := assistant_arg_string_list(args, 'remove_labels')
+	if comment.len == 0 && add_labels.len == 0 && remove_labels.len == 0 {
+		return encode_agent_tool_error('provide at least one of comment, add_labels, or remove_labels'), false
+	}
+	gh_bin := os.find_abs_path_of_executable('gh') or {
+		return encode_agent_tool_error('gh CLI is missing or not in PATH'), false
+	}
+	mut actions_done := []string{}
+	if add_labels.len > 0 || remove_labels.len > 0 {
+		mut edit_args := ['issue', 'edit', issue_num.str(), '--repo', repo]
+		for lbl in add_labels {
+			if lbl.len > 0 && !lbl.contains('\0') {
+				edit_args << '--add-label'
+				edit_args << lbl
+			}
+		}
+		for lbl in remove_labels {
+			if lbl.len > 0 && !lbl.contains('\0') {
+				edit_args << '--remove-label'
+				edit_args << lbl
+			}
+		}
+		mut p := os.new_process(gh_bin)
+		p.set_args(edit_args)
+		p.set_redirect_stdio()
+		p.run()
+		p.wait()
+		code := p.code
+		err_out := p.stderr_slurp()
+		p.close()
+		if code != 0 {
+			return encode_agent_tool_error('gh issue edit failed: ${err_out.trim_space()}'), false
+		}
+		actions_done << 'labels_updated'
+	}
+	if comment.len > 0 {
+		if comment.contains('\0') || comment.len > 16384 {
+			return encode_agent_tool_error('comment is invalid or exceeds 16 KiB'), false
+		}
+		mut p := os.new_process(gh_bin)
+		p.set_args(['issue', 'comment', issue_num.str(), '--repo', repo, '--body', comment])
+		p.set_redirect_stdio()
+		p.run()
+		p.wait()
+		code := p.code
+		err_out := p.stderr_slurp()
+		p.close()
+		if code != 0 {
+			return encode_agent_tool_error('gh issue comment failed: ${err_out.trim_space()}'), false
+		}
+		actions_done << 'comment_posted'
+	}
+	return json2.encode({
+		'ok':           json2.Any(true)
+		'repo':         json2.Any(repo)
+		'issue_number': json2.Any(issue_num)
+		'actions':      json2.Any(actions_done.map(json2.Any(it)))
+	}), true
+}
+
+fn execute_workspace_control_plane_tool(app &App, args_json string, sess Session, policy ExecutionPolicyTurn) string {
+	if policy.isolated {
+		return encode_agent_tool_error('workspace_control_plane is disabled in isolated execution mode.')
+	}
+	args := decode_assistant_tool_args(args_json) or {
+		return encode_agent_tool_error(err.msg())
+	}
+	tool := assistant_arg_string(args, 'tool')
+	if tool !in workspace_control_plane_allowed_tools {
+		return encode_agent_tool_error('Unsupported workspace_control_plane tool "${tool}".')
+	}
+	if rule_deny := evaluate_execution_tool_rules([], policy.deny_rules, tool, '') {
+		if rule_deny == .deny {
+			return encode_agent_tool_error('`${tool}` is denied by execution policy rules.')
+		}
+	}
+	mut sub_args_json := '{}'
+	mut sub_args_map := map[string]json2.Any{}
+	if raw_sub := args['arguments'] {
+		if raw_sub !is map[string]json2.Any {
+			return encode_agent_tool_error('arguments must be a JSON object')
+		}
+		sub_args_map = raw_sub as map[string]json2.Any
+		sub_args_json = json2.encode(raw_sub)
+	}
+	if tool == 'github_triage' {
+		if policy.plan_mode {
+			return encode_agent_tool_error('github_triage is disabled while session is in plan mode.')
+		}
+		if policy.mode != .auto_edit && sess.permission_mode != 'accept-edits'
+			&& decide_execution_permission_with_rules(policy, 'github_triage', '', false) != .allow {
+			return encode_agent_tool_error('github_triage requires accept-edits mode or explicit allow rule.')
+		}
+		res, _ := execute_workspace_github_triage(app, sub_args_map)
+		return res
+	}
+	if is_veasel_assistant_write_call(tool, sub_args_json) && policy.plan_mode {
+		return encode_agent_tool_error('Write tool `${tool}` is disabled while session is in plan mode.')
+	}
+	res, _ := execute_veasel_assistant_tool(app, tool, sub_args_json, sess)
+	return res
 }

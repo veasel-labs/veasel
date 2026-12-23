@@ -318,11 +318,12 @@ export function NewSession({
     if (activeProvider && !permissionModeSupported(activeProvider, mode)) setMode('ask');
   }, [activeProvider, mode]);
 
+  const prevDefaultProjectRef = useRef<string | undefined>(defaults?.project);
   useEffect(() => {
-    if (defaults?.project) {
-      setProject(defaults.project);
-      setPinnedRepoPath(null);
-    }
+    if (defaults?.project === prevDefaultProjectRef.current) return;
+    prevDefaultProjectRef.current = defaults?.project;
+    setProject(defaults?.project || AUTO_CONTEXT_VALUE);
+    setPinnedRepoPath(null);
   }, [defaults?.project]);
 
   // The task is the reason this form exists: typing starts there.

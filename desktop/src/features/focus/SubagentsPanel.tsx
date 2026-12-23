@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
+import { useSessionContext } from '../../shell/useSessionContext';
 import { useFocusBridge, useFocusProviders } from '../../data/focus';
 import type { FocusSubagentRun } from '../../types/focus';
 import { Button, EmptyState, PixelIcon, StatusBadge, type Tone } from '../../ui';
@@ -41,6 +42,7 @@ export function SubagentsPanel({
   const bridge = useFocusBridge();
   const providersQuery = useFocusProviders();
   const queryClient = useQueryClient();
+  const { href } = useSessionContext();
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [delegateOpen, setDelegateOpen] = useState(Boolean(initialDelegateTask));
@@ -313,10 +315,7 @@ export function SubagentsPanel({
                   </span>
                   <div className={styles.subagentActions}>
                     {run.child_session_id ? (
-                      <Link
-                        className={styles.worldToggleLink}
-                        to={`/focus?thread=${encodeURIComponent(run.child_session_id)}`}
-                      >
+                      <Link className={styles.worldToggleLink} to={href('/focus', { thread: run.child_session_id })}>
                         Open session
                       </Link>
                     ) : null}

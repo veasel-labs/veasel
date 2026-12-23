@@ -125,6 +125,22 @@ function NavBadge({ path }: { path: string }) {
   );
 }
 
+const PROJECT_SCOPED_ROOTS = new Set([
+  '/focus',
+  '/projects',
+  '/code',
+  '/world',
+  '/mission-control',
+  '/people',
+  '/creative',
+  '/social',
+]);
+
+function isProjectScopedRoute(pathname: string): boolean {
+  if (PROJECT_SCOPED_ROOTS.has(pathname)) return true;
+  return pathname.startsWith('/projects/');
+}
+
 function TopBarProjectSwitcher({
   workspace,
   selectedProject,
@@ -139,11 +155,22 @@ function TopBarProjectSwitcher({
   const projectsQuery = useProjects(workspace, { enabled: hasProjectsClient && workspace.trim().length > 0 });
   const projects = projectsQuery.data?.projects ?? [];
   if (projects.length === 0) return null;
+  const trimmedSelected = selectedProject.trim();
+  const matchedOption = trimmedSelected
+    ? projects.find(
+        (proj) =>
+          (proj.id || proj.name) === trimmedSelected ||
+          proj.name === trimmedSelected ||
+          (proj.id || '').toLowerCase() === trimmedSelected.toLowerCase() ||
+          proj.name.toLowerCase() === trimmedSelected.toLowerCase(),
+      )
+    : undefined;
+  const normalizedValue = matchedOption ? matchedOption.id || matchedOption.name : '';
   return (
     <select
       aria-label="Switch active project"
       className={styles.contextSelect}
-      value={selectedProject}
+      value={normalizedValue}
       onChange={(event) => onSelect(event.target.value)}
       title="Switch active project context"
     >
@@ -334,10 +361,18 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
     (location.pathname.startsWith('/projects/') ? DESTINATIONS.find((d) => d.path === '/projects') : undefined);
   const isDark = isDarkTheme(resolvedTheme);
 
+  const showProjectSwitcher = isProjectScopedRoute(location.pathname);
+
   const handleProjectSelect = (projectId: string) => {
     setContext({ project: projectId });
-    if (location.pathname.startsWith('/projects/') && projectId) {
+    if (location.pathname === '/projects' && projectId) {
       navigate(href(`/projects/${encodeURIComponent(projectId)}`, { project: projectId }));
+    } else if (location.pathname.startsWith('/projects/')) {
+      if (projectId) {
+        navigate(href(`/projects/${encodeURIComponent(projectId)}`, { project: projectId }));
+      } else {
+        navigate(href('/projects', { project: undefined }));
+      }
     }
   };
 
@@ -377,7 +412,7 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
             </>
           ) : null}
         </div>
-        {queryClient ? (
+        {queryClient && showProjectSwitcher ? (
           <TopBarProjectSwitcher
             workspace={workspacePath}
             selectedProject={context.project ?? ''}

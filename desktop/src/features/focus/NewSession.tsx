@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useBackend } from '../../data/backend';
 import type { RunnerNodeRecord } from '../../data/enterprise';
@@ -116,28 +115,41 @@ export function NewSession({
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
   const [runnerTarget, setRunnerTarget] = useState<string>(() => loadPreferredRunnerTarget());
+  const [runnerNodes, setRunnerNodes] = useState<RunnerNodeRecord[]>([]);
+  const [allowAutonomous, setAllowAutonomous] = useState(false);
   const [task, setTask] = useState('');
 
-  const runnerNodesQuery = useQuery({
-    queryKey: ['veasel', 'runner-nodes', backendUrl],
-    queryFn: () => listTeamworkRunnerNodes(backendUrl ? { baseUrl: backendUrl } : undefined),
-    enabled: Boolean(backendUrl),
-    staleTime: 15_000,
-    retry: false,
-  });
-  const runnerNodes: RunnerNodeRecord[] = Array.isArray(runnerNodesQuery.data?.nodes)
-    ? runnerNodesQuery.data.nodes
-    : [];
-  const onlineRunnerNodes = runnerNodes.filter((n) => n.status === 'online');
+  useEffect(() => {
+    if (!backendUrl) {
+      setRunnerNodes([]);
+      setAllowAutonomous(false);
+      return;
+    }
+    let cancelled = false;
+    void listTeamworkRunnerNodes({ baseUrl: backendUrl })
+      .then((res) => {
+        if (!cancelled) {
+          setRunnerNodes(Array.isArray(res?.nodes) ? res.nodes : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRunnerNodes([]);
+      });
+    void getExecutionPolicy({ baseUrl: backendUrl })
+      .then((res) => {
+        if (!cancelled) {
+          setAllowAutonomous(Boolean(res?.effective_allow_autonomous));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAllowAutonomous(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [backendUrl]);
 
-  const executionPolicyQuery = useQuery({
-    queryKey: ['veasel', 'execution-policy'],
-    queryFn: () => getExecutionPolicy(backendUrl ? { baseUrl: backendUrl } : undefined),
-    enabled: Boolean(backendUrl),
-    staleTime: 30_000,
-    retry: false,
-  });
-  const allowAutonomous = Boolean(executionPolicyQuery.data?.effective_allow_autonomous);
+  const onlineRunnerNodes = runnerNodes.filter((n) => n.status === 'online');
   const [presets, setPresets] = useState<Preset[]>([]);
   const [pluginAgents, setPluginAgents] = useState<PluginAgentView[]>([]);
   const [loadedAgentsDir, setLoadedAgentsDir] = useState<string | null>(null);

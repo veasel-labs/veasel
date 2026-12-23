@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useBackend } from '../../data/backend';
+import type { RunnerNodeRecord } from '../../data/enterprise';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
-import { createTeamworkRun, mapPermissionModeToExecutionPolicy, parseTeamworkCommand } from '../../data/teamwork';
+import {
+  createTeamworkRun,
+  listTeamworkRunnerNodes,
+  loadPreferredRunnerTarget,
+  mapPermissionModeToExecutionPolicy,
+  parseTeamworkCommand,
+  savePreferredRunnerTarget,
+} from '../../data/teamwork';
+import { getExecutionPolicy } from '../../data/workspace-capabilities';
 import type { PluginAgentCatalog, PluginAgentView, Preset, PresetListResponse } from '../../lib/api';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
 import { BrandMark, Button, PixelIcon } from '../../ui';
@@ -89,6 +98,7 @@ export function NewSession({
     providerId?: FocusProviderId | '';
     model?: string;
     mode?: FocusPermissionMode;
+    runnerTarget?: string;
   }) => void;
 }) {
   const { client, backendUrl } = useBackend();
@@ -104,7 +114,42 @@ export function NewSession({
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
+  const [runnerTarget, setRunnerTarget] = useState<string>(() => loadPreferredRunnerTarget());
+  const [runnerNodes, setRunnerNodes] = useState<RunnerNodeRecord[]>([]);
+  const [allowAutonomous, setAllowAutonomous] = useState(false);
   const [task, setTask] = useState('');
+
+  useEffect(() => {
+    if (!backendUrl) {
+      setRunnerNodes([]);
+      setAllowAutonomous(false);
+      return;
+    }
+    let cancelled = false;
+    void listTeamworkRunnerNodes({ baseUrl: backendUrl })
+      .then((res) => {
+        if (!cancelled) {
+          setRunnerNodes(Array.isArray(res?.nodes) ? res.nodes : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRunnerNodes([]);
+      });
+    void getExecutionPolicy({ baseUrl: backendUrl })
+      .then((res) => {
+        if (!cancelled) {
+          setAllowAutonomous(Boolean(res?.effective_allow_autonomous));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAllowAutonomous(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [backendUrl]);
+
+  const onlineRunnerNodes = runnerNodes.filter((n) => n.status === 'online');
   const [presets, setPresets] = useState<Preset[]>([]);
   const [pluginAgents, setPluginAgents] = useState<PluginAgentView[]>([]);
   const [loadedAgentsDir, setLoadedAgentsDir] = useState<string | null>(null);
@@ -387,6 +432,7 @@ export function NewSession({
           providerId: activeProvider?.id ?? '',
           model,
           mode,
+          runnerTarget: parsedTeamwork.runnerTarget ?? runnerTarget,
         });
         return;
       }
@@ -417,12 +463,14 @@ export function NewSession({
       }
       if (parsedTeamwork && parsedTeamwork.kind === 'launch' && parsedTeamwork.skipInterview && parsedTeamwork.prompt) {
         try {
+          const effectiveRunner = (parsedTeamwork.runnerTarget ?? runnerTarget).trim() || 'local';
           await createTeamworkRun(
             created.value.id,
             {
               prompt: parsedTeamwork.prompt,
               skip_interview: true,
-              execution_policy: mapPermissionModeToExecutionPolicy(mode),
+              execution_policy: mapPermissionModeToExecutionPolicy(mode, { allowAutonomous }),
+              ...(effectiveRunner !== 'local' ? { runner_target: effectiveRunner } : {}),
             },
             backendUrl ? { baseUrl: backendUrl } : undefined,
           );
@@ -705,42 +753,80 @@ export function NewSession({
         </div>
       </div>
 
-      <div className={styles.startField}>
-        <label htmlFor="focus-start-specialist">Specialist / Preset</label>
-        <select
-          id="focus-start-specialist"
-          value={specialistKey}
-          onChange={(event) => setSpecialistKey(event.target.value)}
-        >
-          <option value="">Default general agent</option>
-          {visiblePluginAgents.length > 0 ? (
-            <optgroup label="Plugin Specialist Agents">
-              {visiblePluginAgents.map((agent) => {
-                const scopeTag = agent.scope?.scope && agent.scope.scope !== 'global' ? ` · ${agent.scope.scope}` : '';
-                return (
-                  <option key={agent.id} value={`plugin:${agent.id}`}>
-                    {agent.name} ({agent.plugin_name}
-                    {scopeTag})
+      <div className={styles.startRow}>
+        <div className={styles.startField}>
+          <label htmlFor="focus-start-specialist">Specialist / Preset</label>
+          <select
+            id="focus-start-specialist"
+            value={specialistKey}
+            onChange={(event) => setSpecialistKey(event.target.value)}
+          >
+            <option value="">Default general agent</option>
+            {visiblePluginAgents.length > 0 ? (
+              <optgroup label="Plugin Specialist Agents">
+                {visiblePluginAgents.map((agent) => {
+                  const scopeTag =
+                    agent.scope?.scope && agent.scope.scope !== 'global' ? ` · ${agent.scope.scope}` : '';
+                  return (
+                    <option key={agent.id} value={`plugin:${agent.id}`}>
+                      {agent.name} ({agent.plugin_name}
+                      {scopeTag})
+                    </option>
+                  );
+                })}
+              </optgroup>
+            ) : null}
+            {presets.length > 0 ? (
+              <optgroup label="Presets">
+                {presets.map((preset) => (
+                  <option key={preset.id} value={`preset:${preset.id}`}>
+                    {preset.role ? `${preset.name} (${preset.role})` : preset.name}
                   </option>
-                );
-              })}
-            </optgroup>
+                ))}
+              </optgroup>
+            ) : null}
+          </select>
+          {selectedPluginAgent?.description ? (
+            <p className={styles.startHint}>{selectedPluginAgent.description}</p>
+          ) : selectedPreset?.goal ? (
+            <p className={styles.startHint}>{selectedPreset.goal}</p>
           ) : null}
-          {presets.length > 0 ? (
-            <optgroup label="Presets">
-              {presets.map((preset) => (
-                <option key={preset.id} value={`preset:${preset.id}`}>
-                  {preset.role ? `${preset.name} (${preset.role})` : preset.name}
+        </div>
+
+        <div className={styles.startField}>
+          <label htmlFor="focus-start-runner">Runner</label>
+          <select
+            id="focus-start-runner"
+            value={runnerTarget}
+            onChange={(event) => {
+              const next = event.target.value || 'local';
+              setRunnerTarget(next);
+              savePreferredRunnerTarget(next);
+            }}
+          >
+            <option value="local">Local (this host)</option>
+            {onlineRunnerNodes.length > 0 ? (
+              <option value="auto">Auto (best online runner · {onlineRunnerNodes.length} online)</option>
+            ) : null}
+            {runnerNodes.map((node) => {
+              const isOnline = node.status === 'online';
+              const labelSuffix = node.labels?.length ? ` · ${node.labels.slice(0, 3).join(', ')}` : '';
+              return (
+                <option key={node.id} value={node.name} disabled={!isOnline}>
+                  {node.name} ({node.status} · {node.active_runs}/{node.max_concurrent_runs}
+                  {labelSuffix})
                 </option>
-              ))}
-            </optgroup>
-          ) : null}
-        </select>
-        {selectedPluginAgent?.description ? (
-          <p className={styles.startHint}>{selectedPluginAgent.description}</p>
-        ) : selectedPreset?.goal ? (
-          <p className={styles.startHint}>{selectedPreset.goal}</p>
-        ) : null}
+              );
+            })}
+          </select>
+          <p className={styles.startHint}>
+            {runnerTarget === 'local'
+              ? 'Runs locally on this Veasel host.'
+              : runnerTarget === 'auto'
+                ? 'Dispatches Teamwork tasks to the least-busy online runner.'
+                : `Targets runner node "${runnerTarget}" for Teamwork execution.`}
+          </p>
+        </div>
       </div>
 
       <fieldset className={styles.providers}>
@@ -925,6 +1011,7 @@ export function NewSession({
               providerId: activeProvider?.id ?? '',
               model,
               mode,
+              runnerTarget,
             })
           }
         >

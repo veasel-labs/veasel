@@ -20,14 +20,17 @@ import {
   getTeamworkRun,
   isTeamworkActive,
   listTeamworkRuns,
+  loadPreferredRunnerTarget,
   mapPermissionModeToExecutionPolicy,
   OPEN_TEAMWORK_EVENT,
+  savePreferredRunnerTarget,
   useTeamworkSession,
   type OpenTeamworkDetail,
   type TeamworkIntegrateResponse,
   type TeamworkParsedCommand,
   type TeamworkRunSnapshot,
 } from '../../data/teamwork';
+import { getExecutionPolicy } from '../../data/workspace-capabilities';
 import { useTerminalSessions } from '../../data/terminal';
 import {
   consumePendingFocusParityAction,
@@ -1485,16 +1488,41 @@ export default function FocusView() {
         return;
       }
       if (!command.prompt) {
-        openTeamworkLauncher({ initialPrompt: '', skipInterview: command.skipInterview }, true);
+        openTeamworkLauncher(
+          {
+            initialPrompt: '',
+            skipInterview: command.skipInterview,
+            ...(command.runnerTarget ? { runnerTarget: command.runnerTarget } : {}),
+          },
+          true,
+        );
         return;
       }
       try {
+        const effectiveRunner = (command.runnerTarget ?? loadPreferredRunnerTarget()).trim() || 'local';
+        if (command.runnerTarget) {
+          savePreferredRunnerTarget(effectiveRunner);
+        }
+        let allowAutonomous = false;
+        try {
+          const ep = await queryClient.fetchQuery({
+            queryKey: ['veasel', 'execution-policy'],
+            queryFn: () => getExecutionPolicy({ baseUrl: teamwork.baseUrl }),
+            staleTime: 30_000,
+          });
+          allowAutonomous = Boolean(ep?.effective_allow_autonomous);
+        } catch {
+          allowAutonomous = false;
+        }
         const created = await createTeamworkRun(
           active.id,
           {
             prompt: command.prompt,
             skip_interview: command.skipInterview,
-            execution_policy: mapPermissionModeToExecutionPolicy(active.permissionMode),
+            execution_policy: mapPermissionModeToExecutionPolicy(active.permissionMode, {
+              allowAutonomous,
+            }),
+            ...(effectiveRunner !== 'local' ? { runner_target: effectiveRunner } : {}),
           },
           { baseUrl: teamwork.baseUrl },
         );

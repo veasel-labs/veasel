@@ -72,6 +72,18 @@ describe('parseTeamworkCommand', () => {
       prompt: 'Add auth\nwith tests',
       skipInterview: true,
     });
+    expect(parseTeamworkCommand('/teamwork --runner colibri Triage all PRs')).toEqual({
+      kind: 'launch',
+      prompt: 'Triage all PRs',
+      skipInterview: false,
+      runnerTarget: 'colibri',
+    });
+    expect(parseTeamworkCommand('/teamwork --fast --node=pelicano Render trailer')).toEqual({
+      kind: 'launch',
+      prompt: 'Render trailer',
+      skipInterview: true,
+      runnerTarget: 'pelicano',
+    });
   });
 });
 
@@ -80,7 +92,8 @@ describe('mapPermissionModeToExecutionPolicy', () => {
     expect(mapPermissionModeToExecutionPolicy('ask')).toBe('ask');
     expect(mapPermissionModeToExecutionPolicy('accept-edits')).toBe('auto-edit');
     expect(mapPermissionModeToExecutionPolicy('plan')).toBe('ask');
-    expect(mapPermissionModeToExecutionPolicy('bypass')).toBe('ask');
+    expect(mapPermissionModeToExecutionPolicy('bypass')).toBe('auto-edit');
+    expect(mapPermissionModeToExecutionPolicy('bypass', { allowAutonomous: true })).toBe('sandbox-auto');
   });
 });
 
@@ -105,12 +118,12 @@ describe('teamwork and workspace edits HTTP helpers', () => {
       expect.anything(),
     );
 
-    await createTeamworkRun('sess-1', { prompt: 'Ship it', skip_interview: false }, opts);
+    await createTeamworkRun('sess-1', { prompt: 'Ship it', skip_interview: false, runner_target: 'colibri' }, opts);
     expect(fetchMock).toHaveBeenLastCalledWith(
       'http://127.0.0.1:4097/v1/sessions/sess-1/teamwork',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ prompt: 'Ship it', skip_interview: false }),
+        body: JSON.stringify({ prompt: 'Ship it', skip_interview: false, runner_target: 'colibri' }),
       }),
     );
 

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { RunnerNodeRecord } from '../../data/enterprise';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import { getExecutionPolicy, updateExecutionPolicy } from '../../data/workspace-capabilities';
 import {
@@ -9,8 +10,11 @@ import {
   integrateTeamworkRun,
   isTeamworkActive,
   isTeamworkTerminal,
+  listTeamworkRunnerNodes,
+  loadPreferredRunnerTarget,
   mapPermissionModeToExecutionPolicy,
   releaseTeamworkTask,
+  savePreferredRunnerTarget,
   submitTeamworkInterview,
   type TeamworkIntegrateResponse,
   type TeamworkInterviewAnswer,
@@ -100,6 +104,7 @@ export interface TeamworkModalDefaults {
   providerId?: FocusProviderId | '';
   model?: string;
   mode?: FocusPermissionMode;
+  runnerTarget?: string;
 }
 
 export function TeamworkModal({
@@ -148,6 +153,7 @@ export function TeamworkModal({
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
+  const [runnerTarget, setRunnerTarget] = useState<string>(() => loadPreferredRunnerTarget());
   const [enableAutoEditOnLaunch, setEnableAutoEditOnLaunch] = useState(true);
   const [lastSkipInterview, setLastSkipInterview] = useState(false);
   const [enablingPolicy, setEnablingPolicy] = useState(false);
@@ -176,6 +182,7 @@ export function TeamworkModal({
     setProviderId(defaults?.providerId ?? '');
     setModel(defaults?.model ?? '');
     setMode(defaults?.mode ?? 'ask');
+    setRunnerTarget(defaults?.runnerTarget ?? loadPreferredRunnerTarget());
     setEnableAutoEditOnLaunch(true);
     setLastSkipInterview(Boolean(defaults?.skipInterview));
     setEnablingPolicy(false);
@@ -232,6 +239,18 @@ export function TeamworkModal({
     typeof executionPolicyQuery.data.effective_allow_auto_edit === 'boolean'
       ? executionPolicyQuery.data
       : null;
+
+  const runnerNodesQuery = useQuery({
+    queryKey: ['veasel', 'runner-nodes', baseUrl],
+    queryFn: () => listTeamworkRunnerNodes({ baseUrl }),
+    enabled: open && showGoalForm && Boolean(baseUrl),
+    staleTime: 15_000,
+    retry: false,
+  });
+  const runnerNodes: RunnerNodeRecord[] = Array.isArray(runnerNodesQuery.data?.nodes)
+    ? runnerNodesQuery.data.nodes
+    : [];
+  const onlineRunnerNodes = runnerNodes.filter((n) => n.status === 'online');
 
   const isAutoMode = project === AUTO_CONTEXT_VALUE || project === '';
   const pinnedProject = isAutoMode ? undefined : selectStartProject(usableProjects, project);
@@ -332,12 +351,20 @@ export function TeamworkModal({
         onThreadCreated?.(created.value.id);
       }
 
+      const effectiveAllowAutonomous =
+        forceEnablePolicy === 'autonomous' || Boolean(executionPolicyData?.effective_allow_autonomous);
+      const effectiveRunner = runnerTarget.trim() || 'local';
+      savePreferredRunnerTarget(effectiveRunner);
+
       const createdRun = await createTeamworkRun(
         targetThreadId,
         {
           prompt: trimmed,
           skip_interview: skipInterview,
-          execution_policy: mapPermissionModeToExecutionPolicy(policyMode),
+          execution_policy: mapPermissionModeToExecutionPolicy(policyMode, {
+            allowAutonomous: effectiveAllowAutonomous,
+          }),
+          ...(effectiveRunner && effectiveRunner !== 'local' ? { runner_target: effectiveRunner } : {}),
         },
         { baseUrl },
       );
@@ -728,6 +755,41 @@ export function TeamworkModal({
             </div>
           ) : null}
 
+          <div className={styles.startField}>
+            <label htmlFor="teamwork-start-runner">Runner</label>
+            <select
+              id="teamwork-start-runner"
+              value={runnerTarget}
+              onChange={(event) => {
+                const next = event.target.value || 'local';
+                setRunnerTarget(next);
+                savePreferredRunnerTarget(next);
+              }}
+            >
+              <option value="local">Local (this host)</option>
+              {onlineRunnerNodes.length > 0 ? (
+                <option value="auto">Auto (best online runner · {onlineRunnerNodes.length} online)</option>
+              ) : null}
+              {runnerNodes.map((node) => {
+                const isOnline = node.status === 'online';
+                const labelSuffix = node.labels?.length ? ` · ${node.labels.slice(0, 3).join(', ')}` : '';
+                return (
+                  <option key={node.id} value={node.name} disabled={!isOnline}>
+                    {node.name} ({node.status} · {node.active_runs}/{node.max_concurrent_runs}
+                    {labelSuffix})
+                  </option>
+                );
+              })}
+            </select>
+            <p className={styles.startHint}>
+              {runnerTarget === 'local'
+                ? 'Workers run locally on this Veasel host.'
+                : runnerTarget === 'auto'
+                  ? 'Tasks dispatch automatically to the least-busy online runner node.'
+                  : `Tasks dispatch directly to runner node "${runnerTarget}".`}
+            </p>
+          </div>
+
           <label className={styles.teamworkNotesField} htmlFor="teamwork-goal-input">
             <span>Teamwork goal</span>
             <textarea
@@ -963,6 +1025,12 @@ export function TeamworkPanel({
             {statusLabel(run.status)}
           </span>
         </div>
+        {run.runner_target || run.topology ? (
+          <p className={styles.quiet}>
+            {run.runner_target ? `Runner: ${run.runner_target}` : 'Runner: local'}
+            {run.topology ? ` · Topology: ${run.topology}` : ''}
+          </p>
+        ) : null}
 
         <ol className={styles.teamworkStepper} aria-label="Teamwork phases">
           {TEAMWORK_PHASES.map((phase) => {

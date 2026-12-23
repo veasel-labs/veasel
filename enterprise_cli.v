@@ -689,6 +689,22 @@ fn resolve_confined_node_lease_dir(workspace_root string, lease NodeDispatchLeas
 			return os.real_path(mapped)
 		}
 	}
+	mut project_slug := lease.project_id.trim_space()
+	if project_slug.len == 0 && lease.payload_json.len > 0 {
+		if parsed := json2.decode[NodeDispatchPayload](lease.payload_json) {
+			project_slug = parsed.project_slug.trim_space()
+		}
+	}
+	if project_slug.len > 0 {
+		safe_slug := person_slugify(project_slug)
+		if safe_slug.len > 0 {
+			candidate := os.join_path(workspace_root, safe_slug)
+			if os.is_dir(candidate) && !os.is_link(candidate)
+				&& path_is_within(workspace_root, candidate) {
+				return os.real_path(candidate)
+			}
+		}
+	}
 	safe_id := person_slugify(lease.id)
 	if safe_id.len == 0 {
 		return error('invalid lease id')
@@ -784,7 +800,8 @@ fn execute_confined_node_lease(server_url string, node_token string, node_id str
 	result_obj['execution_policy'] = json2.Any(payload.execution_policy)
 	result_obj['members'] = json2.Any(member_names.map(json2.Any(it)))
 	result_obj['workspace'] = json2.Any(lease_dir)
-	if model_cfg := resolve_node_lease_model_config(runner_app, payload) {
+	if raw_model_cfg := resolve_node_lease_model_config(runner_app, payload) {
+		mut model_cfg := raw_model_cfg
 		sess := runner_store.create_session(SessionInput{
 			title:     'Runner: ${payload.fleet_spec.name}'
 			directory: lease_dir
@@ -793,6 +810,9 @@ fn execute_confined_node_lease(server_url string, node_token string, node_id str
 			payload.execution_policy
 		} else {
 			'ask'
+		}
+		if spec := provider_cli_by_id(model_cfg.provider) {
+			model_cfg.permission_mode = teamwork_direct_cli_permission_mode(spec, eff_policy, '')
 		}
 		policy := execution_policy_turn_from_input(eff_policy, eff_policy == 'sandbox-auto',
 			true)
@@ -810,7 +830,7 @@ fn execute_confined_node_lease(server_url string, node_token string, node_id str
 			runner_app.resolve_session_project_context(lease_dir))
 		op_id := uuid.new_v4().str()
 		mut bg := vcontext.background()
-		mut turn_ctx, cancel := vcontext.with_timeout(mut bg, 5 * time.minute)
+		mut turn_ctx, cancel := vcontext.with_timeout(mut bg, 20 * time.minute)
 		defer {
 			cancel()
 		}
@@ -818,12 +838,14 @@ fn execute_confined_node_lease(server_url string, node_token string, node_id str
 		mut trace_steps := []ATIFStep{}
 		on_delta := fn (_ string) ! {}
 		turn_res := runner_app.run_workspace_agent_turn_with_model_override(mut turn_ctx, mut messages,
-			lease_dir, sess.id, op_id, time.now().add(5 * time.minute), mut skill_ctx,
+			lease_dir, sess.id, op_id, time.now().add(20 * time.minute), mut skill_ctx,
 			on_delta, mut trace_steps, false, policy, .regular, model_cfg)!
 		result_obj['execution_mode'] = json2.Any('agent-turn')
 		result_obj['provider'] = json2.Any(turn_res.output.provider)
 		result_obj['model'] = json2.Any(turn_res.output.model)
 		result_obj['response'] = json2.Any(turn_res.output.content)
+		result_obj['summary'] = json2.Any(truncate_utf8_bytes(turn_res.output.content.trim_space(),
+			4096))
 		result_obj['input_tokens'] = json2.Any(turn_res.usage.input_tokens)
 		result_obj['output_tokens'] = json2.Any(turn_res.usage.output_tokens)
 	} else {

@@ -26,14 +26,6 @@ pub fn (app &App) create_session_teamwork(mut ctx Context, id string) veb.Result
 	if raw_policy !in ['', 'ask', 'auto-edit', 'sandbox-auto'] {
 		return json_request_error(mut ctx, 'Teamwork execution_policy must be ask, auto-edit, or sandbox-auto')
 	}
-	effective_policy := if raw_policy.len == 0 { 'ask' } else { raw_policy }
-	policy := execution_policy_turn_from_input(effective_policy, false, false)
-	if err_msg := app.execution_policy_forbidden_reason(policy) {
-		ctx.res.set_status(.forbidden)
-		return ctx.json(APIError{
-			error: err_msg
-		})
-	}
 	mut target_provider := ''
 	mut target_model := ''
 	if target := input.target {
@@ -48,6 +40,22 @@ pub fn (app &App) create_session_teamwork(mut ctx Context, id string) veb.Result
 		ctx.res.set_status(.not_found)
 		return ctx.json(APIError{
 			error: 'session not found'
+		})
+	}
+	effective_policy := if raw_policy.len > 0 {
+		raw_policy
+	} else if session.permission_mode == 'bypass' && app.autonomous_allowed() {
+		'sandbox-auto'
+	} else if session.permission_mode in ['accept-edits', 'bypass'] && app.auto_edit_allowed() {
+		'auto-edit'
+	} else {
+		'ask'
+	}
+	policy := execution_policy_turn_from_input(effective_policy, false, false)
+	if err_msg := app.execution_policy_forbidden_reason(policy) {
+		ctx.res.set_status(.forbidden)
+		return ctx.json(APIError{
+			error: err_msg
 		})
 	}
 	resolved_config := app.resolve_teamwork_model_config(session, target_provider, target_model) or {

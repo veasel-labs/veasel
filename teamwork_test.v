@@ -1077,3 +1077,66 @@ fn test_classify_teamwork_interview_provider_error() {
 	assert classify_teamwork_interview_provider_error('Here are three clarifying questions about your project.') == ''
 	assert classify_teamwork_interview_provider_error('') == ''
 }
+
+fn test_select_teamwork_topology_spanish_and_multirepo_never_single_direct() {
+	spanish_goal := 'quiero que analices tooooodas las issues abiertas, todos los PRs, y te hagas cargo de todo!!! no pares hasta dejar todo en main! con el CI 100% verde en todo!'
+	assert select_teamwork_topology(spanish_goal, false, false) == 'parallel_specialists'
+	assert select_teamwork_topology(spanish_goal, true, false) == 'parallel_specialists'
+	assert select_teamwork_topology('triage open issues and PRs', false, false) == 'dynamic_team'
+	// Simple deterministic non-git tasks keep single_direct.
+	assert select_teamwork_topology('convert thumbnail.png to webp', false, false) == 'single_direct'
+}
+
+fn test_teamwork_direct_cli_permission_mode_preserves_writable_modes() {
+	codex_spec := provider_cli_by_id('codex') or { panic('expected codex spec') }
+	assert teamwork_direct_cli_permission_mode(codex_spec, 'sandbox-auto', 'ask') == 'bypass'
+	assert teamwork_direct_cli_permission_mode(codex_spec, 'ask', 'bypass') == 'bypass'
+	assert teamwork_direct_cli_permission_mode(codex_spec, 'auto-edit', 'ask') == 'accept-edits'
+	assert teamwork_direct_cli_permission_mode(codex_spec, 'ask', 'accept-edits') == 'accept-edits'
+	assert teamwork_direct_cli_permission_mode(codex_spec, 'ask', 'ask') == 'ask'
+	assert teamwork_direct_cli_permission_mode(codex_spec, 'ask', 'plan') == 'plan'
+}
+
+fn test_teamwork_runner_lease_populates_fleet_spec_and_resolves_project_slug_dir() {
+	root := os.join_path(os.temp_dir(), 'veasel-tw-runner-lease-${uuid.new_v4().str()}')
+	ws_root := os.join_path(root, 'workspaces')
+	proj_ws := os.join_path(ws_root, 'create-awesome-app')
+	os.mkdir_all(proj_ws) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(':memory:') or { panic(err) }
+	defer { store.close() or {} }
+	org, _, _ := store.create_organization('Test Org', 'test-org', 'token', '', '', true,
+		'owner-1', 'owner@example.com', 'Owner') or { panic(err) }
+	node, _ := store.register_runner_node(org.id, 'colibri', 'colibri', 'linux', 'x86_64',
+		['hub', 'colibri'], [], [], 4) or { panic(err) }
+	sess := store.create_session(SessionInput{
+		title:     'Multi-repo session'
+		directory: proj_ws
+	}) or { panic(err) }
+	snap, _ := store.create_teamwork_run_with_options(sess.id, 'req-runner-1',
+		'Triage all PRs across repos', true, 'auto-edit', 'codex', 'gpt-6-sol', 'dynamic_team', 4,
+		'colibri') or { panic(err) }
+	task := TeamworkTask{
+		id:              'task-1'
+		team_id:         snap.run.id
+		seq:             1
+		title:           'Triage Create-Node-App'
+		role:            'implementer'
+		assigned_member: 'implementer-1'
+		runner_target:   'colibri'
+	}
+	lease := enqueue_teamwork_task_runner_lease_with_context(mut store, snap.run, task, node,
+		org.id, 'Triage PRs', 'create-awesome-app', 'create-awesome-app', 'codex', 'gpt-6-sol') or {
+		panic(err)
+	}
+	payload := json2.decode[NodeDispatchPayload](lease.payload_json) or { panic(err) }
+	assert payload.project_slug == 'create-awesome-app'
+	assert payload.fleet_spec.members.len == 1
+	assert payload.fleet_spec.members[0].provider == 'codex'
+	assert payload.fleet_spec.members[0].model == 'gpt-6-sol'
+	resolved_dir := resolve_confined_node_lease_dir(ws_root, lease, map[string]string{}) or {
+		panic(err)
+	}
+	assert os.real_path(resolved_dir) == os.real_path(proj_ws)
+}

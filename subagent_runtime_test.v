@@ -1014,3 +1014,45 @@ fn test_subagent_child_messages_and_parent_project_context_resolution() {
 	assert !msgs_dedup[0].content.contains('<veasel_project_context>')
 	assert msgs_dedup[1].content.contains('<veasel_project_context>')
 }
+
+fn test_subagent_non_git_multirepo_workspace_runs_without_worktree() {
+	root := os.join_path(os.temp_dir(), 'veasel-subagent-nongit-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	ws_root := os.join_path(root, 'workspaces', 'multi-project')
+	os.mkdir_all(ws_root) or { panic(err) }
+	os.write_file(os.join_path(ws_root, 'README.md'), 'multi-repo workspace\n') or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'data')) or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'plugins')) or { panic(err) }
+
+	mut store := open_store(os.join_path(root, 'data', 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	parent := store.create_session(SessionInput{
+		title:     'Multi-repo workspace parent'
+		directory: ws_root
+	}) or { panic(err) }
+	operation_id := uuid.new_v4().str()
+	_ = store.create_session_operation(parent.id, operation_id) or { panic(err) }
+
+	run := store.create_subagent_run_with_task(parent.id, operation_id, 'nongit-req-1',
+		'implementer', 1, 'Triage Org A', ws_root, 'Triage PRs across all sibling repos.') or {
+		panic(err)
+	}
+	assert run.workspace_ready
+	assert run.workspace_base_commit == ''
+	req_dir := store.subagent_requested_directory(run.id) or { panic(err) }
+	assert req_dir == ws_root
+
+	child := store.get_session(run.child_session_id) or { panic(err) }
+	assert os.real_path(child.directory) == os.real_path(ws_root)
+	worktree_dir := os.join_path(root, 'data', 'subagent-worktrees', run.id)
+	assert !os.exists(worktree_dir)
+
+	// Completing and cleaning up a non-git child run must preserve the workspace directory.
+	_ = store.begin_subagent_run(run.id) or { panic(err) }
+	_ = store.finish_subagent_run(run.id, 'completed', 'Triage complete', '') or { panic(err) }
+	_ = store.claim_subagent_outcome(run.id) or { panic(err) }
+	store.cleanup_delivered_subagent_workspace(run.id)
+	assert os.is_dir(ws_root)
+	assert os.is_file(os.join_path(ws_root, 'README.md'))
+}

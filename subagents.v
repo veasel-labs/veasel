@@ -274,7 +274,17 @@ fn (mut store Store) create_subagent_run_with_cancel_reason(parent_session_id st
 	}
 	child_session_id := uuid.new_v4().str()
 	child_operation_id := uuid.new_v4().str()
-	child_directory := os.join_path(os.dir(os.real_path(store.path)), 'subagent-worktrees', run_id)
+	is_git_checkout := if _ := workspace_git_main_checkout(directory) { true } else { false }
+	if !is_git_checkout && !os.is_dir(directory) {
+		store.db.rollback() or {}
+		return error('unable to prepare child agent workspace: workspace directory does not exist')
+	}
+	child_directory := if is_git_checkout {
+		os.join_path(os.dir(os.real_path(store.path)), 'subagent-worktrees', run_id)
+	} else {
+		os.real_path(directory)
+	}
+	initial_workspace_ready := if is_git_checkout { '0' } else { '1' }
 	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory) VALUES (?, ?, ?)', [
 		child_session_id,
 		title,
@@ -288,10 +298,10 @@ fn (mut store Store) create_subagent_run_with_cancel_reason(parent_session_id st
 		store.db.rollback() or {}
 		return error('unable to record child agent session')
 	}
-	_ = store.db.exec_param_many("INSERT INTO subagent_runs (id, request_id, parent_session_id, parent_operation_id, child_session_id, child_operation_id, agent_id, requested_title, requested_directory, depth, status, target_provider, target_model, provider, model, task, workspace_ready, workspace_started) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, 0, 0)",
+	_ = store.db.exec_param_many("INSERT INTO subagent_runs (id, request_id, parent_session_id, parent_operation_id, child_session_id, child_operation_id, agent_id, requested_title, requested_directory, depth, status, target_provider, target_model, provider, model, task, workspace_ready, workspace_started) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0)",
 		[run_id, request_id, parent_session_id, parent_operation_id, child_session_id,
 			child_operation_id, agent_id, title, directory, depth.str(), target_provider, target_model,
-			provider, model, task]) or {
+			provider, model, task, initial_workspace_ready]) or {
 		store.db.rollback() or {}
 		return error('unable to persist child agent ownership')
 	}
@@ -311,7 +321,7 @@ fn (mut store Store) create_subagent_run_with_cancel_reason(parent_session_id st
 		return error('unable to commit child agent run')
 	}
 	store.notify_events_published()
-	if initial_cancel_reason.len > 0 {
+	if initial_cancel_reason.len > 0 || !is_git_checkout {
 		return store.get_subagent_run_unlocked(run_id)
 	}
 	// Keep in-process cleanup from mistaking a live workspace preparation for
@@ -545,6 +555,17 @@ fn (mut store Store) prior_subagent_run_id(parent_session_id string, parent_oper
 		[parent_session_id, parent_operation_id, request_id])!
 	if rows.len == 0 {
 		return ''
+	}
+	return rows[0].val(0)
+}
+
+fn (mut store Store) subagent_requested_directory(run_id string) !string {
+	store.mu.lock()
+	defer { store.mu.unlock() }
+	rows := store.db.exec_param_many('SELECT requested_directory FROM subagent_runs WHERE id = ?',
+		[run_id])!
+	if rows.len != 1 {
+		return error('child agent run not found')
 	}
 	return rows[0].val(0)
 }

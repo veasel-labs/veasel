@@ -49,7 +49,7 @@ fn (app &App) propose_subagent_integration(parent_session_id string,
 	mut inspected_paths := 0
 	mut hooks_prefix := ''
 
-	if run.workspace_ready {
+	if run.workspace_ready && run.workspace_base_commit.len > 0 {
 		worktree := os.join_path(os.dir(os.real_path(store.path)), 'subagent-worktrees', run.id)
 		hooks_prefix = subagent_hooks_path_prefix(worktree)
 		if !os.is_dir(worktree) || os.real_path(child.directory) != os.real_path(worktree) {

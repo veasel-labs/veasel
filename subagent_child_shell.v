@@ -371,12 +371,23 @@ fn (app &App) run_session_shell_command(mut turn_ctx vcontext.Context, session_i
 			sanitize_environment, extra_roots)
 	}
 	expected := os.join_path(os.dir(os.real_path(store.path)), 'subagent-worktrees', run_id)
-	if !os.is_dir(expected) || os.real_path(root) != os.real_path(expected) {
-		return ShellCommandResult{
-			status:    'failed'
-			exit_code: -1
-			output:    'The child workspace is unavailable or no longer matches its durable run; no process was started.'
+	if os.is_dir(expected) && os.real_path(root) == os.real_path(expected) {
+		return run_delegated_child_shell_command(mut turn_ctx, os.real_path(expected), command)
+	}
+	if run := store.get_subagent_run(run_id) {
+		if run.workspace_base_commit.len == 0 {
+			requested_dir := store.subagent_requested_directory(run_id) or { '' }
+			if requested_dir.len > 0 && os.is_dir(requested_dir)
+				&& os.real_path(root) == os.real_path(requested_dir) {
+				extra_roots := resolve_authorized_project_roots(app.store, root)
+				return run_approved_shell_command_with_context_and_roots(mut turn_ctx, os.real_path(root),
+					command, sanitize_environment, extra_roots)
+			}
 		}
 	}
-	return run_delegated_child_shell_command(mut turn_ctx, os.real_path(expected), command)
+	return ShellCommandResult{
+		status:    'failed'
+		exit_code: -1
+		output:    'The child workspace is unavailable or no longer matches its durable run; no process was started.'
+	}
 }

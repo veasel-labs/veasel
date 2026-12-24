@@ -8,7 +8,13 @@ import { useRunnerNodes } from '../../data/enterprise';
 import { useFocusThreads } from '../../data/focus';
 import { useGovernanceBreakers } from '../../data/governance';
 import { useContinuousLoops } from '../../data/studios';
-import { useAttentionFeed, useMobileDevices } from '../../data/unified';
+import {
+  pathMatchesProject,
+  projectIdMatches,
+  resolveScopedProject,
+  threadMatchesProject,
+} from '../../data/projectScope';
+import { useAttentionFeed, useMobileDevices, useUniversalProjects } from '../../data/unified';
 import type {
   ContinuousLoopRecord,
   MobilePairCreateResponse,
@@ -186,8 +192,18 @@ export default function MissionControlView() {
   const fleet = useOptionalFleetAttention();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { context, href } = useSessionContext();
+  const { context, setContext, href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
+
+  const scopedProjectId = context.project?.trim() ?? '';
+  const universalProjectsQuery = useUniversalProjects(context.workspace, {
+    enabled: typeof client?.projects === 'function',
+  });
+  const scopedProject = useMemo(
+    () => resolveScopedProject(universalProjectsQuery.data?.projects ?? [], scopedProjectId),
+    [scopedProjectId, universalProjectsQuery.data?.projects],
+  );
+  const scopedProjectLabel = scopedProject?.name ?? scopedProjectId;
 
   const activeTab = parseMissionTab(searchParams.get('tab') ?? searchParams.get('panel') ?? searchParams.get('modal'));
   const [inspectGoalId, setInspectGoalId] = useState<string>('');
@@ -207,8 +223,14 @@ export default function MissionControlView() {
     [searchParams, setSearchParams],
   );
 
-  const boardIssuesSummary = useBoardIssues();
+  const boardIssuesSummary = useBoardIssues({ project_id: scopedProjectId || undefined });
   const automationsSummary = useAutomations();
+  const scopedAutomationsCount = useMemo(() => {
+    const all = Array.isArray(automationsSummary.data?.automations) ? automationsSummary.data.automations : null;
+    if (!all) return undefined;
+    if (!scopedProjectId) return all.length;
+    return all.filter((auto) => projectIdMatches(auto.project_id, scopedProjectId, scopedProject)).length;
+  }, [automationsSummary.data?.automations, scopedProject, scopedProjectId]);
   const breakersSummary = useGovernanceBreakers({ include_resolved: false });
   const runnerNodesQuery = useRunnerNodes(undefined, { enabled: Boolean(queryClient) });
   const runnerNodes = Array.isArray(runnerNodesQuery.data?.nodes) ? runnerNodesQuery.data.nodes : [];
@@ -316,10 +338,20 @@ export default function MissionControlView() {
     pushReceipt({ tone: 'warn', title: 'Revoked mobile companion device', detail: deviceId });
   };
 
+  const scopedFleetItems = useMemo(() => {
+    if (!scopedProjectId) return fleet.items;
+    return fleet.items.filter((item) => threadMatchesProject(item.thread, scopedProjectId, scopedProject));
+  }, [fleet.items, scopedProject, scopedProjectId]);
+
+  const scopedSessionIds = useMemo(() => {
+    if (!scopedProjectId) return null;
+    return new Set(scopedFleetItems.map((item) => item.thread.id));
+  }, [scopedFleetItems, scopedProjectId]);
+
   const filteredSessions = useMemo(() => {
-    if (sessionFilter === 'all') return fleet.items;
-    return fleet.items.filter((item) => item.summary.state === sessionFilter);
-  }, [fleet.items, sessionFilter]);
+    if (sessionFilter === 'all') return scopedFleetItems;
+    return scopedFleetItems.filter((item) => item.summary.state === sessionFilter);
+  }, [scopedFleetItems, sessionFilter]);
 
   const readyCliCount = useMemo(
     () =>
@@ -333,10 +365,22 @@ export default function MissionControlView() {
     [snapshot],
   );
 
-  const pendingApprovals = Array.isArray(snapshot?.approvals) ? snapshot.approvals : [];
-  const activeTeamwork = Array.isArray(snapshot?.teamwork) ? snapshot.teamwork : [];
+  const pendingApprovals = useMemo(() => {
+    const all = Array.isArray(snapshot?.approvals) ? snapshot.approvals : [];
+    if (!scopedSessionIds) return all;
+    return all.filter((item) => scopedSessionIds.has(item.sessionId));
+  }, [scopedSessionIds, snapshot?.approvals]);
+  const activeTeamwork = useMemo(() => {
+    const all = Array.isArray(snapshot?.teamwork) ? snapshot.teamwork : [];
+    if (!scopedSessionIds) return all;
+    return all.filter((item) => scopedSessionIds.has(item.sessionId));
+  }, [scopedSessionIds, snapshot?.teamwork]);
   const goals = Array.isArray(snapshot?.goals) ? snapshot.goals : [];
-  const worktrees = Array.isArray(snapshot?.worktrees) ? snapshot.worktrees : [];
+  const worktrees = useMemo(() => {
+    const all = Array.isArray(snapshot?.worktrees) ? snapshot.worktrees : [];
+    if (!scopedProjectId) return all;
+    return all.filter((wt) => pathMatchesProject(wt.path, scopedProjectId, scopedProject));
+  }, [scopedProject, scopedProjectId, snapshot?.worktrees]);
   const cliProviders = Array.isArray(snapshot?.cliProviders) ? snapshot.cliProviders : [];
   const directProviders = Array.isArray(snapshot?.directProviders) ? snapshot.directProviders : [];
 
@@ -396,6 +440,16 @@ export default function MissionControlView() {
             }
           />
           <StatusBadge tone="info" label="SSE Live" />
+          {scopedProjectId ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setContext({ project: '' })}
+              title="Clear active project filter and show all projects"
+            >
+              Project: {scopedProjectLabel} ×
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" onClick={() => navigate(href('/projects'))}>
             Projects
           </Button>
@@ -428,9 +482,7 @@ export default function MissionControlView() {
                 ? boardIssuesSummary.data.issues.length
                 : undefined
               : tabDef.id === 'autopilots'
-                ? Array.isArray(automationsSummary.data?.automations)
-                  ? automationsSummary.data.automations.length
-                  : undefined
+                ? scopedAutomationsCount
                 : tabDef.id === 'governance'
                   ? Array.isArray(breakersSummary.data?.events)
                     ? breakersSummary.data.events.filter((e) => !e.resolved).length

@@ -13,10 +13,11 @@
   height: 100%;
   background-color: var(--surface-canvas);
   background-image:
-    radial-gradient(ellipse 75% 38% at 50% 0%, rgba(245, 166, 35, 0.085), transparent 72%),
-    var(--surface-grain);
+    radial-gradient(ellipse 75% 38% at 50% 0%, rgba(245, 166, 35, 0.085), transparent 72%), var(--surface-grain);
   background-repeat: no-repeat, repeat;
-  background-size: 100% 100%, var(--surface-grain-size);
+  background-size:
+    100% 100%,
+    var(--surface-grain-size);
   color: var(--text-primary);
 }
 
@@ -488,7 +489,9 @@
   background: var(--surface-sunken);
   border: 1.5px solid var(--hearth-border-strong);
   color: var(--accent-amber);
-  box-shadow: var(--slot-frame-shadow), 0 0 8px rgba(245, 166, 35, 0.22);
+  box-shadow:
+    var(--slot-frame-shadow),
+    0 0 8px rgba(245, 166, 35, 0.22);
 }
 
 .railLink:global(.active)::before {
@@ -796,6 +799,13 @@
 .contextSelect:focus {
   border-color: var(--border-default);
   background: var(--surface-chrome-selected);
+}
+
+.contextSelect[data-scoped='true'] {
+  border-color: var(--accent-amber-border, var(--hearth-border));
+  background: color-mix(in srgb, var(--accent-amber) 14%, var(--surface-chrome-selected));
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .contextMeta {

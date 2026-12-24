@@ -25,6 +25,7 @@ import { threadTitle } from '../focus/labels';
 import { useMemoryFile, useMemoryList } from '../../data/memory';
 import { useBackend } from '../../data/backend';
 import { useSessionContext } from '../../shell/useSessionContext';
+import { resolveScopedProject, threadMatchesProject } from '../../data/projectScope';
 import {
   decideMissionApproval,
   fetchMissionControlSnapshot,
@@ -279,9 +280,19 @@ export default function WorldView() {
   const { queryClient: attentionClient, tick: attentionTick } = useAttentionCacheTick();
   const rootQueryClient = useContext(QueryClientContext);
 
+  const scopedProjectId = (focusProject ?? context.project ?? '').trim();
+  const scopedWorldProject = useMemo(
+    () => resolveScopedProject(studioPresence.projects, scopedProjectId),
+    [scopedProjectId, studioPresence.projects],
+  );
+  const scopedThreads = useMemo(() => {
+    if (!scopedProjectId) return threads;
+    return threads.filter((thread) => threadMatchesProject(thread, scopedProjectId, scopedWorldProject));
+  }, [scopedProjectId, scopedWorldProject, threads]);
+
   const threadAttention = useMemo(() => {
     void attentionTick;
-    return threads.map((thread) => {
+    return scopedThreads.map((thread) => {
       const opStatus = operationsBySession.latest.get(thread.id);
       const signals = getCachedSessionSignals(attentionClient, thread.id);
       const summary = classifySessionAttention({
@@ -293,7 +304,7 @@ export default function WorldView() {
       });
       return { thread, opStatus, summary };
     });
-  }, [attentionTick, operationsBySession.latest, attentionClient, threads]);
+  }, [attentionTick, operationsBySession.latest, attentionClient, scopedThreads]);
 
   const fleetSummary = useMemo(
     () => summarizeFleetAttention(threadAttention.map((item) => item.summary)),

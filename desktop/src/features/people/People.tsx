@@ -12,6 +12,7 @@ import {
 import { useProjects } from '../../data/projects';
 import { useStudios } from '../../data/studios';
 import { useUniversalProjects } from '../../data/unified';
+import { personMatchesProject, resolveScopedProject } from '../../data/projectScope';
 import { requireClient, useBackend } from '../../data/backend';
 import { PERSON_HARNESS_CATALOG, isReadyLocalCli } from '../../data/workspace-capabilities';
 import {
@@ -844,32 +845,35 @@ function PersonForm({
 
 export default function People() {
   const { backend, client } = useBackend();
-  const { context, href } = useSessionContext();
+  const { context, setContext, href } = useSessionContext();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const terminals = useTerminalSessions();
   const { push: pushReceipt } = useReceipts();
   const rawWorkspace = context.workspace || backend?.harness?.path || '';
   const shouldFallbackToProject = isFallbackHarnessWorkspace(rawWorkspace, backend?.harness);
+  const scopedProjectId = context.project?.trim() ?? '';
   const fallbackProjectsQuery = useUniversalProjects(rawWorkspace, {
-    enabled: shouldFallbackToProject && client !== null && typeof client.projects === 'function',
+    enabled:
+      (shouldFallbackToProject || Boolean(scopedProjectId)) && client !== null && typeof client.projects === 'function',
   });
+  const scopedProject = useMemo(
+    () => resolveScopedProject(fallbackProjectsQuery.data?.projects ?? [], scopedProjectId),
+    [fallbackProjectsQuery.data?.projects, scopedProjectId],
+  );
+  const scopedProjectLabel = scopedProject?.name ?? scopedProjectId;
   const workspace = useMemo(() => {
     if (!shouldFallbackToProject) return rawWorkspace;
     const projects = Array.isArray(fallbackProjectsQuery.data?.projects) ? fallbackProjectsQuery.data.projects : [];
     if (projects.length === 0) return rawWorkspace;
-    const selectedProjectId = context.project?.trim();
-    const selectedProject = selectedProjectId
-      ? projects.find((proj) => proj.id === selectedProjectId || proj.name === selectedProjectId)
-      : undefined;
-    const selectedTarget = selectedProject ? projectTargetPath(selectedProject) : '';
+    const selectedTarget = scopedProject ? projectTargetPath(scopedProject) : '';
     if (selectedTarget) return selectedTarget;
     const activeProject =
       projects.find(
         (proj) => proj.status !== 'missing' && proj.status !== 'error' && Boolean(projectTargetPath(proj)),
       ) ?? projects.find((proj) => Boolean(projectTargetPath(proj)));
     return (activeProject ? projectTargetPath(activeProject) : '') || rawWorkspace;
-  }, [context.project, fallbackProjectsQuery.data, rawWorkspace, shouldFallbackToProject]);
+  }, [fallbackProjectsQuery.data, rawWorkspace, scopedProject, shouldFallbackToProject]);
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<Person | null>(null);
   const [importDraft, setImportDraft] = useState<Person | null>(null);
@@ -1129,7 +1133,11 @@ export default function People() {
   });
 
   const people = useMemo(() => (Array.isArray(list.data?.people) ? list.data.people : []), [list.data]);
-  const selected = people.find((person) => person.id === selectedId) ?? people[0];
+  const visiblePeople = useMemo(() => {
+    if (!scopedProjectId) return people;
+    return people.filter((person) => personMatchesProject(person, scopedProjectId, scopedProject));
+  }, [people, scopedProject, scopedProjectId]);
+  const selected = visiblePeople.find((person) => person.id === selectedId) ?? visiblePeople[0];
   const requestedSessionId = params.get('session');
   const workspacePersonSessions = useMemo(
     () => activePersonSessionsForWorkspace(terminals.sessions, workspace),
@@ -1215,6 +1223,16 @@ export default function People() {
         lede="Durable collaborators in this workspace. Configuration alone stays idle and never fabricates runtime presence or world characters."
         actions={
           <ButtonRow>
+            {scopedProjectId ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setContext({ project: '' })}
+                title="Clear active project filter and show all people"
+              >
+                Project: {scopedProjectLabel} ×
+              </Button>
+            ) : null}
             <input
               ref={importInput}
               className={styles.fileInput}
@@ -1408,7 +1426,13 @@ export default function People() {
             <div className={styles.layout}>
               <Panel
                 title="Roster"
-                meta={list.isSuccess ? `${people.length} configured · ${activePersonIds.size} active` : undefined}
+                meta={
+                  list.isSuccess
+                    ? scopedProjectId
+                      ? `${visiblePeople.length} of ${people.length} in ${scopedProjectLabel} · ${activePersonIds.size} active`
+                      : `${people.length} configured · ${activePersonIds.size} active`
+                    : undefined
+                }
               >
                 {list.isPending ? (
                   <div className={styles.roster}>
@@ -1418,14 +1442,25 @@ export default function People() {
                   </div>
                 ) : list.isError ? (
                   <ErrorState title="Could not load People" error={list.error} onRetry={() => void list.refetch()} />
-                ) : people.length === 0 ? (
-                  <EmptyState icon="people" title="No People yet.">
-                    Create a reusable collaborator or add the Creative & Social Team template. Idle People do not appear
-                    as active workers in the World.
+                ) : visiblePeople.length === 0 ? (
+                  <EmptyState
+                    icon="people"
+                    title={scopedProjectId ? `No People bound to ${scopedProjectLabel}.` : 'No People yet.'}
+                    action={
+                      scopedProjectId ? (
+                        <Button size="sm" variant="secondary" onClick={() => setContext({ project: '' })}>
+                          Show all projects
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    {scopedProjectId
+                      ? `${people.length} total People configured across all projects. Bind a person to ${scopedProjectLabel} or switch to All projects.`
+                      : 'Create a reusable collaborator or add the Creative & Social Team template. Idle People do not appear as active workers in the World.'}
                   </EmptyState>
                 ) : (
                   <div className={styles.roster}>
-                    {people.map((person) => {
+                    {visiblePeople.map((person) => {
                       const isActive = activePersonIds.has(person.id);
                       return (
                         <button

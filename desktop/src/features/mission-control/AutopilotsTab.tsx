@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useBackend } from '../../data/backend';
+import { projectIdMatches, resolveScopedProject } from '../../data/projectScope';
+import { useUniversalProjects } from '../../data/unified';
+import { useSessionContext } from '../../shell/useSessionContext';
 import {
   useAutopilotNextRuns,
   useAutomationRuns,
@@ -76,13 +79,27 @@ function triggerTone(kind: string): Tone {
 
 export function AutopilotsTab() {
   const { client } = useBackend();
+  const { context, setContext } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
+  const scopedProjectId = context.project?.trim() ?? '';
+  const projectsQuery = useUniversalProjects(context.workspace, {
+    enabled: typeof client?.projects === 'function',
+  });
+  const scopedProject = useMemo(
+    () => resolveScopedProject(projectsQuery.data?.projects ?? [], scopedProjectId),
+    [projectsQuery.data?.projects, scopedProjectId],
+  );
+
   const automationsQuery = useAutomations();
-  const automations = useMemo(
+  const allAutomations = useMemo(
     () => (Array.isArray(automationsQuery.data?.automations) ? automationsQuery.data.automations : []),
     [automationsQuery.data],
   );
+  const automations = useMemo(() => {
+    if (!scopedProjectId) return allAutomations;
+    return allAutomations.filter((auto) => projectIdMatches(auto.project_id, scopedProjectId, scopedProject));
+  }, [allAutomations, scopedProject, scopedProjectId]);
 
   const [selectedId, setSelectedId] = useState<string>('');
   const effectiveSelectedId = useMemo(() => {
@@ -258,7 +275,15 @@ export function AutopilotsTab() {
           <StatusBadge tone="ok" label={`${automations.filter((a) => a.enabled).length} enabled`} />
         </div>
         <div className={styles.toolbarRight}>
-          <Button size="sm" variant="primary" disabled={!client} onClick={() => setCreateOpen(true)}>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!client}
+            onClick={() => {
+              if (scopedProjectId) setNewProjectId(scopedProject?.id ?? scopedProjectId);
+              setCreateOpen(true);
+            }}
+          >
             + New Autopilot
           </Button>
         </div>
@@ -279,15 +304,35 @@ export function AutopilotsTab() {
             />
           ) : automations.length === 0 ? (
             <EmptyState
-              title="No autopilots configured yet."
+              title={
+                scopedProjectId
+                  ? `No autopilots for ${scopedProject?.name ?? scopedProjectId}.`
+                  : 'No autopilots configured yet.'
+              }
               icon="mission"
               action={
-                <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-                  + New Autopilot
-                </Button>
+                <ButtonRow>
+                  {scopedProjectId ? (
+                    <Button size="sm" variant="secondary" onClick={() => setContext({ project: '' })}>
+                      Show all projects
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      if (scopedProjectId) setNewProjectId(scopedProject?.id ?? scopedProjectId);
+                      setCreateOpen(true);
+                    }}
+                  >
+                    + New Autopilot
+                  </Button>
+                </ButtonRow>
               }
             >
-              Create manual, cron, git, CI, PR, or webhook autopilots to run autonomous workflows.
+              {scopedProjectId
+                ? `Showing autopilots scoped to ${scopedProject?.name ?? scopedProjectId} (${allAutomations.length} total across all projects).`
+                : 'Create manual, cron, git, CI, PR, or webhook autopilots to run autonomous workflows.'}
             </EmptyState>
           ) : (
             <div className={styles.list}>

@@ -4,6 +4,8 @@ import { useBackend } from '../../data/backend';
 import { useFocusThreads } from '../../data/focus';
 import { useTerminalSessions } from '../../data/terminal';
 import { useSessionContext } from '../../shell/useSessionContext';
+import { resolveScopedProject, threadMatchesProject } from '../../data/projectScope';
+import type { ProjectListEntry } from '../../lib/api';
 import { consumePendingOpenCodeQuickOpen, OPEN_CODE_QUICK_OPEN_EVENT } from '../../shell/events';
 import { Button, PixelIcon, StatusBadge, useReceipts } from '../../ui';
 import { Skeleton, Stack } from '../../ui/primitives';
@@ -149,7 +151,7 @@ export default function CodeView() {
   const { client } = useBackend();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { href } = useSessionContext();
+  const { context, href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
   const terminal = useTerminalSessions();
 
@@ -157,10 +159,32 @@ export default function CodeView() {
   const requestedFile = searchParams.get('file');
   const requestedLine = searchParams.get('line');
   const requestedCol = searchParams.get('col');
-  const requestedProject = searchParams.get('project');
+  const requestedProject = (searchParams.get('project') ?? context.project ?? '').trim();
   const requestedPreviewPng = searchParams.get('preview');
   const autoOpenedFileRef = useRef<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(requestedSession);
+
+  const [workspaceProjects, setWorkspaceProjects] = useState<readonly ProjectListEntry[]>([]);
+  useEffect(() => {
+    if (!requestedProject || !client || typeof client.projects !== 'function') return;
+    let active = true;
+    void client
+      .projects(context.workspace)
+      .then((res) => {
+        if (active && Array.isArray(res?.projects)) {
+          setWorkspaceProjects(res.projects);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [client, context.workspace, requestedProject]);
+
+  const scopedProject = useMemo(
+    () => resolveScopedProject(workspaceProjects, requestedProject),
+    [requestedProject, workspaceProjects],
+  );
 
   useEffect(() => {
     if (requestedSession && threads.some((t) => t.id === requestedSession)) {
@@ -168,12 +192,7 @@ export default function CodeView() {
       return;
     }
     if (requestedProject) {
-      const low = requestedProject.trim().toLowerCase();
-      const matching = threads.find(
-        (t) =>
-          (t.projectName ?? '').trim().toLowerCase() === low ||
-          t.cwd.replaceAll('\\', '/').toLowerCase().endsWith(`/${low}`),
-      );
+      const matching = threads.find((t) => threadMatchesProject(t, requestedProject, scopedProject));
       if (matching) {
         setSelectedSessionId(matching.id);
         return;
@@ -182,7 +201,7 @@ export default function CodeView() {
     if (!selectedSessionId || !threads.some((t) => t.id === selectedSessionId)) {
       setSelectedSessionId(threads[0]?.id ?? null);
     }
-  }, [requestedProject, requestedSession, selectedSessionId, threads]);
+  }, [requestedProject, requestedSession, scopedProject, selectedSessionId, threads]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === selectedSessionId) ?? null,

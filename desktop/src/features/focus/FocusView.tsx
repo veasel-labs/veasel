@@ -13,6 +13,7 @@ import {
 } from '../../data/focus';
 import { useFocusFolders } from '../../data/focus-folders';
 import { useUniversalProjects } from '../../data/unified';
+import { resolveScopedProject, threadMatchesProject } from '../../data/projectScope';
 import {
   cancelTeamworkRun,
   consumePendingOpenTeamwork,
@@ -1635,44 +1636,14 @@ export default function FocusView() {
   );
 
   const scopedProjectId = context.project?.trim() ?? '';
-  const scopedUniversalProject = useMemo(() => {
-    if (!scopedProjectId) return null;
-    const low = scopedProjectId.toLowerCase();
-    return (
-      (universalProjectsQuery.data?.projects ?? []).find(
-        (proj) =>
-          proj.id === scopedProjectId ||
-          proj.name === scopedProjectId ||
-          proj.id.toLowerCase() === low ||
-          proj.name.toLowerCase() === low,
-      ) ?? null
-    );
-  }, [scopedProjectId, universalProjectsQuery.data?.projects]);
+  const scopedUniversalProject = useMemo(
+    () => resolveScopedProject(universalProjectsQuery.data?.projects ?? [], scopedProjectId),
+    [scopedProjectId, universalProjectsQuery.data?.projects],
+  );
 
   const railThreads = useMemo(() => {
     if (!scopedProjectId) return threads;
-    const lowScope = scopedProjectId.toLowerCase();
-    const targetPaths = scopedUniversalProject
-      ? [
-          scopedUniversalProject.workspace_root,
-          scopedUniversalProject.target,
-          ...(scopedUniversalProject.directories ?? []),
-          ...(scopedUniversalProject.repositories ?? []).map((r) => r.path),
-        ]
-          .filter((p): p is string => Boolean(p && p.trim()))
-          .map((p) => p.replaceAll('\\', '/').replace(/\/+$/, ''))
-      : [];
-    return threads.filter((thread) => {
-      const normCwd = thread.cwd.replaceAll('\\', '/').replace(/\/+$/, '');
-      if (targetPaths.some((t) => normCwd === t || normCwd.startsWith(`${t}/`))) {
-        return true;
-      }
-      const pName = (thread.projectName ?? '').trim().toLowerCase();
-      if (pName && (pName === lowScope || pName === (scopedUniversalProject?.name ?? '').toLowerCase())) {
-        return true;
-      }
-      return normCwd.toLowerCase().endsWith(`/${lowScope}`);
-    });
+    return threads.filter((thread) => threadMatchesProject(thread, scopedProjectId, scopedUniversalProject));
   }, [scopedProjectId, scopedUniversalProject, threads]);
 
   return (

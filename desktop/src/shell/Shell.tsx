@@ -11,6 +11,7 @@ import { useOrganizations, useRunnerNodes } from '../data/enterprise';
 import { FocusProvider, useFocusOperations } from '../data/focus';
 import { LiveProvider } from '../data/live';
 import { useProjects } from '../data/projects';
+import { isProjectScopedLocation, resolveScopedProject } from '../data/projectScope';
 import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
@@ -125,22 +126,6 @@ function NavBadge({ path }: { path: string }) {
   );
 }
 
-const PROJECT_SCOPED_ROOTS = new Set([
-  '/focus',
-  '/projects',
-  '/code',
-  '/world',
-  '/mission-control',
-  '/people',
-  '/creative',
-  '/social',
-]);
-
-function isProjectScopedRoute(pathname: string): boolean {
-  if (PROJECT_SCOPED_ROOTS.has(pathname)) return true;
-  return pathname.startsWith('/projects/');
-}
-
 function TopBarProjectSwitcher({
   workspace,
   selectedProject,
@@ -155,24 +140,20 @@ function TopBarProjectSwitcher({
   const projectsQuery = useProjects(workspace, { enabled: hasProjectsClient && workspace.trim().length > 0 });
   const projects = projectsQuery.data?.projects ?? [];
   if (projects.length === 0) return null;
-  const trimmedSelected = selectedProject.trim();
-  const matchedOption = trimmedSelected
-    ? projects.find(
-        (proj) =>
-          (proj.id || proj.name) === trimmedSelected ||
-          proj.name === trimmedSelected ||
-          (proj.id || '').toLowerCase() === trimmedSelected.toLowerCase() ||
-          proj.name.toLowerCase() === trimmedSelected.toLowerCase(),
-      )
-    : undefined;
+  const matchedOption = resolveScopedProject(projects, selectedProject);
   const normalizedValue = matchedOption ? matchedOption.id || matchedOption.name : '';
   return (
     <select
       aria-label="Switch active project"
       className={styles.contextSelect}
+      data-scoped={normalizedValue ? 'true' : undefined}
       value={normalizedValue}
       onChange={(event) => onSelect(event.target.value)}
-      title="Switch active project context"
+      title={
+        matchedOption
+          ? `Scoped to project ${matchedOption.name}. Switch to All projects to widen this view.`
+          : 'Scope this view to a specific project'
+      }
     >
       <option value="">All projects</option>
       {projects.map((proj) => {
@@ -361,7 +342,7 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
     (location.pathname.startsWith('/projects/') ? DESTINATIONS.find((d) => d.path === '/projects') : undefined);
   const isDark = isDarkTheme(resolvedTheme);
 
-  const showProjectSwitcher = isProjectScopedRoute(location.pathname);
+  const showProjectSwitcher = isProjectScopedLocation(location.pathname, location.search);
 
   const handleProjectSelect = (projectId: string) => {
     setContext({ project: projectId });
@@ -395,7 +376,7 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
         <div className={styles.contextPill} title={workspacePath || 'Veasel workspace'}>
           <VectorIcon name="git-branch" size={13} className={styles.contextPillIcon} />
           <span className={styles.contextPillName}>{workspaceLabel}</span>
-          {context.project ? (
+          {context.project && !showProjectSwitcher ? (
             <>
               <span className={styles.contextPillSep} aria-hidden="true">
                 /

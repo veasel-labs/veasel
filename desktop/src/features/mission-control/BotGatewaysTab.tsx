@@ -1,5 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useBackend } from '../../data/backend';
+import { projectIdMatches, resolveScopedProject } from '../../data/projectScope';
+import { useUniversalProjects } from '../../data/unified';
+import { useSessionContext } from '../../shell/useSessionContext';
 import {
   Button,
   ButtonRow,
@@ -20,14 +24,25 @@ import { createBotGateway, deleteBotGateway, getBotGateway, listBotGateways } fr
 import styles from './missionControl.module.css';
 
 export function BotGatewaysTab() {
+  const { client } = useBackend();
+  const { context, setContext } = useSessionContext();
   const qc = useQueryClient();
   const { push: pushReceipt } = useReceipts();
+
+  const scopedProjectId = context.project?.trim() ?? '';
+  const projectsQuery = useUniversalProjects(context.workspace, {
+    enabled: typeof client?.projects === 'function',
+  });
+  const scopedProject = useMemo(
+    () => resolveScopedProject(projectsQuery.data?.projects ?? [], scopedProjectId),
+    [projectsQuery.data?.projects, scopedProjectId],
+  );
 
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string>('');
   const [provider, setProvider] = useState<'slack' | 'discord' | 'telegram'>('slack');
   const [name, setName] = useState('');
-  const [projectId, setProjectId] = useState('');
+  const [projectId, setProjectId] = useState(() => scopedProjectId);
   const [personId, setPersonId] = useState('');
   const [permissionMode, setPermissionMode] = useState('ask');
   const [allowedSenders, setAllowedSenders] = useState('');
@@ -42,7 +57,14 @@ export function BotGatewaysTab() {
     retry: false,
   });
 
-  const gateways = Array.isArray(listQuery.data?.gateways) ? listQuery.data.gateways : [];
+  const allGateways = useMemo(
+    () => (Array.isArray(listQuery.data?.gateways) ? listQuery.data.gateways : []),
+    [listQuery.data],
+  );
+  const gateways = useMemo(() => {
+    if (!scopedProjectId) return allGateways;
+    return allGateways.filter((gw) => projectIdMatches(gw.project_id, scopedProjectId, scopedProject));
+  }, [allGateways, scopedProject, scopedProjectId]);
   const activeId = selectedId && gateways.some((g) => g.id === selectedId) ? selectedId : (gateways[0]?.id ?? '');
 
   const detailQuery = useQuery({
@@ -96,6 +118,11 @@ export function BotGatewaysTab() {
   const activeGateway = detailQuery.data?.gateway ?? gateways.find((g) => g.id === activeId);
   const webhookOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:4097';
 
+  const openCreateDialog = () => {
+    setProjectId(scopedProject?.id ?? scopedProjectId);
+    setCreateOpen(true);
+  };
+
   return (
     <div className={styles.subView}>
       <div className={styles.toolbar}>
@@ -103,7 +130,7 @@ export function BotGatewaysTab() {
           <StatusBadge tone="info" label={`${gateways.length} gateway${gateways.length === 1 ? '' : 's'}`} />
         </div>
         <div className={styles.toolbarRight}>
-          <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+          <Button size="sm" variant="primary" onClick={openCreateDialog}>
             + New Bot Gateway
           </Button>
         </div>
@@ -116,14 +143,27 @@ export function BotGatewaysTab() {
               <ErrorState title="Unable to load bot gateways" error={listQuery.error} />
             ) : gateways.length === 0 ? (
               <EmptyState
-                title="No bot gateways configured yet."
+                title={
+                  scopedProjectId
+                    ? `No bot gateways for ${scopedProject?.name ?? scopedProjectId}.`
+                    : 'No bot gateways configured yet.'
+                }
                 action={
-                  <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-                    + New Bot Gateway
-                  </Button>
+                  <ButtonRow>
+                    {scopedProjectId ? (
+                      <Button size="sm" variant="secondary" onClick={() => setContext({ project: '' })}>
+                        Show all projects
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="primary" onClick={openCreateDialog}>
+                      + New Bot Gateway
+                    </Button>
+                  </ButtonRow>
                 }
               >
-                Connect Slack, Discord, or Telegram inbound webhooks with signature verification and sender allowlists.
+                {scopedProjectId
+                  ? `Showing bot gateways scoped to ${scopedProject?.name ?? scopedProjectId} (${allGateways.length} total across all projects).`
+                  : 'Connect Slack, Discord, or Telegram inbound webhooks with signature verification and sender allowlists.'}
               </EmptyState>
             ) : (
               <div className={styles.list}>

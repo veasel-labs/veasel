@@ -163,7 +163,7 @@ export function PersonStartDialog({
 
   useEffect(() => {
     if (!person) return;
-    setProjectName(previousSession?.project_id || person.project_bindings?.[0] || '');
+    setProjectName(previousSession?.project_id || context.project?.trim() || person.project_bindings?.[0] || '');
     setHarness(person.harness ?? 'veasel');
     setProviderId(previousSession?.provider || person.preferred_provider || '');
     setModelName(previousSession?.model || person.preferred_model || '');
@@ -174,7 +174,7 @@ export function PersonStartDialog({
     setTaskCopyError(null);
     setAcknowledgeUnenforcedPolicy(false);
     setError(null);
-  }, [person, previousSession]);
+  }, [context.project, person, previousSession]);
 
   useEffect(() => {
     if (!person || !projectsQuery.isSuccess) return;

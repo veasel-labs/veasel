@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { useSessionContext } from '../../shell/useSessionContext';
 import type {
   EvalGradeReport,
   EvalOtlpExportResponse,
@@ -24,10 +25,15 @@ import { exportEval, gradeEval, inspectEval, scoreEval } from './missionControlA
 import styles from './missionControl.module.css';
 
 export function EvalInspectorTab() {
+  const { context } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
+  const scopedProjectId = context.project?.trim() ?? '';
   const [sessionId, setSessionId] = useState('');
-  const [projectId, setProjectId] = useState('');
+  const [projectId, setProjectId] = useState(scopedProjectId);
+  useEffect(() => {
+    setProjectId(scopedProjectId);
+  }, [scopedProjectId]);
   const [tracePath, setTracePath] = useState('');
   const [traceJson, setTraceJson] = useState('');
   const [suitePath, setSuitePath] = useState('');

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useBackend } from '../../data/backend';
 import {
@@ -133,13 +133,7 @@ export function OpsBoardTab() {
   const { push: pushReceipt } = useReceipts();
 
   const [viewMode, setViewMode] = useState<BoardLayoutMode>('board');
-  const [projectFilter, setProjectFilter] = useState<string>(() => context.project?.trim() ?? '');
-  const prevContextProjectRef = useRef<string | undefined>(context.project);
-  useEffect(() => {
-    if (context.project === prevContextProjectRef.current) return;
-    prevContextProjectRef.current = context.project;
-    setProjectFilter(context.project?.trim() ?? '');
-  }, [context.project]);
+  const projectFilter = context.project?.trim() ?? '';
   const [showCancelled, setShowCancelled] = useState(false);
   const [showAnalytics, setShowAnalytics] = useState(false);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
@@ -460,7 +454,7 @@ export function OpsBoardTab() {
 
   const applySavedView = (view: SavedBoardView) => {
     setViewMode(view.viewMode);
-    setProjectFilter(view.projectFilter);
+    setContext({ project: view.projectFilter });
     setShowCancelled(view.showCancelled);
   };
 
@@ -551,22 +545,6 @@ export function OpsBoardTab() {
               Timeline
             </button>
           </div>
-          <label className={styles.inlineFilter}>
-            <span className={styles.inlineFilterLabel}>Project</span>
-            <select
-              aria-label="Filter board by project"
-              className={styles.compactSelect}
-              value={projectFilter}
-              onChange={(event) => setProjectFilter(event.target.value)}
-            >
-              <option value="">All projects</option>
-              {projectOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.name}
-                </option>
-              ))}
-            </select>
-          </label>
           <button
             type="button"
             className={styles.filterBtn}

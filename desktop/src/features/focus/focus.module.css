@@ -1273,11 +1273,11 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--hearth-border);
   border-radius: var(--radius-lg);
   background: var(--surface-panel);
   background-image: var(--hearth-surface);
-  box-shadow: var(--shadow-panel), var(--hearth-bevel);
+  box-shadow: var(--shadow-panel), var(--pixel-frame-shadow);
 }
 
 .startHeroHeader {
@@ -1420,13 +1420,16 @@
   letter-spacing: var(--tracking-tight);
 }
 
-.startTitle::before {
-  content: '';
-  flex: none;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 2px;
-  background: var(--accent-amber);
+.startTitleLantern {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--hearth-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--accent-amber);
+  box-shadow: var(--pixel-frame-shadow);
 }
 
 .startTask {

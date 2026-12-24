@@ -1253,4 +1253,16 @@ describe('WorldView HD-2D Isometric Diorama', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders the three twilight workshop critters in Open World and Studio scenes', () => {
+    renderWorld('/world?scene=open-world');
+    expect(screen.getByTestId('world-critter-owl')).toBeInTheDocument();
+    expect(screen.getByTestId('world-critter-cat')).toBeInTheDocument();
+    expect(screen.getByTestId('world-critter-hedgehog')).toBeInTheDocument();
+
+    renderWorld('/world?scene=studio');
+    expect(screen.getAllByTestId('world-critter-owl').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTestId('world-critter-cat').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTestId('world-critter-hedgehog').length).toBeGreaterThanOrEqual(1);
+  });
 });

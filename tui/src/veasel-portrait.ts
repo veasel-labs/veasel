@@ -1,8 +1,8 @@
 import type { Theme } from "./themes"
 
 /**
- * Terminal-palette reduction of the shared v8 Veasel companion artwork.
- * Eye pixels are emphasized for legibility at 32×32; no upstream mascot image
+ * Terminal-palette reduction of the original Cozy Twilight Veasel companion.
+ * Eye pixels are emphasized for legibility at 32x32; no upstream mascot image
  * was used. Source: tui/assets/veasel-companion-pixel-v8.png.
  */
 export const VEASEL_PORTRAIT_WIDTH = 32
@@ -13,35 +13,35 @@ const pixelSprite = [
   "                                ",
   "                                ",
   "                                ",
-  "                     K          ",
-  "                    KNN         ",
-  "                   KRRHR        ",
-  "          KDRD   R DNNRN        ",
-  "          RRKRKKRRRRHHRN        ",
-  "          RRRDRRRRRKKKRR        ",
-  "          RRHKRRNRRKWLK         ",
-  "          KRHRKKKRRKLKRK        ",
-  "           DKRKWLRRRBNNR H      ",
-  "            KRKLKKNNNNNRR       ",
-  "            RNRNNNNKNN          ",
-  "         KK KNHHNNNNH   R       ",
-  "       KLLBB  KBLKHHNK          ",
-  "        BKLBBKKBBLLHNHK         ",
-  "         KLLLLBKRKBLLLK         ",
-  "         RKLLLKRRHNKBLK         ",
-  "       KNNNKBK RRRNNNNR         ",
-  "      KNNHNR KRRRRRNNNR         ",
-  "      HHHDKR RRHRRRHNHK         ",
-  "      HHRK  RRRNHRRKHRR         ",
-  "      KHRDR RRRRNKDRHRNK        ",
-  "       RRKKRRRRRNHDDKDHR        ",
-  "       KRRKKRRRHHHDDDKR         ",
-  "         RRRRRKDDKDDDDDK        ",
-  "             KKKKKKDKKKK        ",
+  "         D            DD        ",
+  "         DD      D   DRR        ",
+  "         HRDD   DH  DRCR        ",
+  "         DCRRDDDHHHDRCCR        ",
+  "         DCCRHHHHHHRRCCR        ",
+  "         DCCHHHHHHRRRRCRD       ",
+  "          HHHHHHHRRRRRRRD       ",
+  "          DHHWLHRRRRWDRR        ",
+  "          DRHLHRRRRRLRRR        ",
+  "    DNNN DRRNNNNRHRNNNRRD       ",
+  "   DNNNNN DNNNNNNHKNNNNR        ",
+  "   DNNNNN DNNNNNNNNNNNND        ",
+  "   DNNNNRD DNNNNNRRNNNN         ",
+  "   HNNNNRRDBLLLRRRRLLBB         ",
+  "   HHRRRRRDBLLLLLLLLBBB  H      ",
+  "   HRRRRLLLLLBBBBBRBBBBD        ",
+  "   DRRRRBBBBBHHHNHHNRRRD        ",
+  "   DHRRRRRRHHHHNNHWHNRRD        ",
+  "   DHHRRRRRHHHHNNRRNNRRD        ",
+  "   DHRRRRRRHHHRNNNNNNRRD        ",
+  "    DRRRRRRHHHRNNNNNNRRD        ",
+  "     DRRRRRRHRRNNNNNNRRR        ",
+  "       DDDD DRRRNNNNRRRD        ",
+  "            DNNNRRRNNND         ",
+  "             NNNDDDNNN          ",
+  "              DD   DD           ",
   "                                ",
   "                                ",
   "                                ",
-  "                                "
 ]
 
 export const VEASEL_PORTRAIT_ROWS = pixelSprite

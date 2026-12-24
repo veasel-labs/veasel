@@ -10,6 +10,18 @@ export interface HeroArchetype {
   readonly accent: string;
   readonly workstationId: string;
   readonly description: string;
+  readonly critterId: 'owl' | 'cat' | 'hedgehog' | 'lantern';
+  readonly critterLabel: string;
+  readonly critterImage?: string;
+}
+
+export interface WorldCritterPlacement {
+  readonly id: 'owl' | 'cat' | 'hedgehog';
+  readonly name: string;
+  readonly image: string;
+  readonly scene: DioramaSceneId;
+  readonly x: number;
+  readonly y: number;
 }
 
 export interface OpenWorldDistrict {
@@ -141,36 +153,90 @@ export const HERO_ARCHETYPES: readonly HeroArchetype[] = [
     name: 'Architect',
     roleTitle: 'Systems & Planning',
     portrait: worldArtUrl('portrait-architect.webp'),
-    accent: '#6CC4F0',
+    accent: '#38BDF8',
     workstationId: 'architecture-table',
     description: 'Plans architecture, decomposes goals, and aligns worktrees before implementation.',
+    critterId: 'owl',
+    critterLabel: 'Lantern Owl',
+    critterImage: worldArtUrl('critter-owl.webp'),
   },
   {
     id: 'implementer',
     name: 'Implementer',
     roleTitle: 'Build & Craft',
     portrait: worldArtUrl('portrait-implementer.webp'),
-    accent: '#F2A949',
+    accent: '#F5A623',
     workstationId: 'code-desk',
     description: 'Writes production code, refactors modules, and executes live workspace edits.',
+    critterId: 'cat',
+    critterLabel: 'Ember Cat',
+    critterImage: worldArtUrl('critter-cat.webp'),
   },
   {
     id: 'reviewer',
     name: 'Reviewer',
     roleTitle: 'Verification & Quality',
     portrait: worldArtUrl('portrait-reviewer.webp'),
-    accent: '#57D19A',
+    accent: '#34D399',
     workstationId: 'alchemy-bench',
     description: 'Runs test suites, verifies diffs, and audits regressions before merge.',
+    critterId: 'hedgehog',
+    critterLabel: 'Mossy Hedgehog',
+    critterImage: worldArtUrl('critter-hedgehog.webp'),
   },
   {
     id: 'security',
     name: 'Security',
     roleTitle: 'Guardrails & Ops',
     portrait: worldArtUrl('portrait-security.webp'),
-    accent: '#E3B06B',
+    accent: '#FBBF49',
     workstationId: 'tinker-bench',
     description: 'Watches approvals, command policies, MCP permissions, and CI gates.',
+    critterId: 'lantern',
+    critterLabel: 'Ward Lantern',
+  },
+] as const;
+
+export const WORLD_CRITTERS: readonly WorldCritterPlacement[] = [
+  { id: 'owl', name: 'Lantern Owl', image: worldArtUrl('critter-owl.webp'), scene: 'open-world', x: 40, y: 24 },
+  { id: 'cat', name: 'Ember Cat', image: worldArtUrl('critter-cat.webp'), scene: 'open-world', x: 58, y: 42 },
+  {
+    id: 'hedgehog',
+    name: 'Mossy Hedgehog',
+    image: worldArtUrl('critter-hedgehog.webp'),
+    scene: 'open-world',
+    x: 64,
+    y: 69,
+  },
+  { id: 'owl', name: 'Lantern Owl', image: worldArtUrl('critter-owl.webp'), scene: 'village', x: 52, y: 28 },
+  { id: 'cat', name: 'Ember Cat', image: worldArtUrl('critter-cat.webp'), scene: 'village', x: 42, y: 63 },
+  {
+    id: 'hedgehog',
+    name: 'Mossy Hedgehog',
+    image: worldArtUrl('critter-hedgehog.webp'),
+    scene: 'village',
+    x: 74,
+    y: 67,
+  },
+  { id: 'owl', name: 'Lantern Owl', image: worldArtUrl('critter-owl.webp'), scene: 'studio', x: 52, y: 37 },
+  { id: 'cat', name: 'Ember Cat', image: worldArtUrl('critter-cat.webp'), scene: 'studio', x: 47, y: 76 },
+  {
+    id: 'hedgehog',
+    name: 'Mossy Hedgehog',
+    image: worldArtUrl('critter-hedgehog.webp'),
+    scene: 'studio',
+    x: 23,
+    y: 58,
+  },
+  { id: 'cat', name: 'Ember Cat', image: worldArtUrl('critter-cat.webp'), scene: 'forge', x: 56, y: 59 },
+  { id: 'owl', name: 'Lantern Owl', image: worldArtUrl('critter-owl.webp'), scene: 'creative-studio', x: 42, y: 64 },
+  {
+    id: 'hedgehog',
+    name: 'Mossy Hedgehog',
+    image: worldArtUrl('critter-hedgehog.webp'),
+    scene: 'creative-studio',
+    x: 67,
+    y: 42,
   },
 ] as const;
 

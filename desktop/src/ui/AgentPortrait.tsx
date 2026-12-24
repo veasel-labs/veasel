@@ -14,6 +14,15 @@ const ARCHETYPE_LABEL: Record<AgentArchetype, string> = {
   security: 'Security',
 };
 
+export type ArchetypeCritterMotif = 'owl' | 'cat' | 'hedgehog' | 'lantern';
+
+export const ARCHETYPE_CRITTER: Record<AgentArchetype, ArchetypeCritterMotif> = {
+  architect: 'owl',
+  implementer: 'cat',
+  reviewer: 'hedgehog',
+  security: 'lantern',
+};
+
 const FALLBACK_EMBLEMS: Record<AgentArchetype, ReactNode> = {
   architect: (
     <>
@@ -105,6 +114,7 @@ export function AgentPortrait({ seed, archetype, size = 28, status = 'idle', lab
     <span
       className={className ? `${styles.agentPortrait} ${className}` : styles.agentPortrait}
       data-archetype={resolved}
+      data-critter={ARCHETYPE_CRITTER[resolved]}
       data-size={size}
       data-status={status}
       aria-hidden={decorative ? 'true' : undefined}

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#0b0e14">
+<meta name="theme-color" content="#0D101D">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,20 +13,25 @@
 <title>Veasel Mobile Triage</title>
 <style>
   :root {
-    --bg: #0b0e14;
-    --surface: #121722;
-    --surface-2: #1a2130;
-    --border: #263044;
-    --text: #e6edf3;
-    --muted: #8b949e;
-    --teal: #2dd4bf;
-    --teal-bg: rgba(45, 212, 191, 0.14);
-    --amber: #f59e0b;
-    --amber-bg: rgba(245, 158, 11, 0.14);
-    --red: #f87171;
-    --red-bg: rgba(248, 113, 113, 0.14);
-    --green: #34d399;
-    --green-bg: rgba(52, 211, 153, 0.14);
+    --bg: #0D101D;
+    --sunken: #080A14;
+    --surface: #14192B;
+    --surface-2: #1C233B;
+    --border: rgba(235, 224, 200, 0.14);
+    --hearth-border: rgba(245, 166, 35, 0.34);
+    --text: #F4EFE6;
+    --muted: #9791AA;
+    --cyan: #38BDF8;
+    --cyan-bg: rgba(56, 189, 248, 0.14);
+    --teal: #34D399;
+    --teal-bg: rgba(52, 211, 153, 0.14);
+    --amber: #F5A623;
+    --amber-bright: #FBBF49;
+    --amber-bg: rgba(245, 166, 35, 0.16);
+    --red: #FB7185;
+    --red-bg: rgba(251, 113, 133, 0.16);
+    --green: #34D399;
+    --green-bg: rgba(52, 211, 153, 0.16);
     --radius: 12px;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
@@ -54,7 +59,8 @@
     gap: 8px;
     padding: 10px 12px;
     background: var(--surface);
-    border: 1px solid var(--border);
+    border: 1px solid var(--hearth-border);
+    box-shadow: inset 0 1px 0 rgba(245, 166, 35, 0.16);
     border-radius: var(--radius);
     margin-bottom: 12px;
   }
@@ -68,10 +74,11 @@
     font-size: 16px;
     margin: 0;
     letter-spacing: -0.01em;
+    color: var(--text);
   }
   .crypto-badge {
     font-size: 11px;
-    color: var(--teal);
+    color: var(--cyan);
     font-family: var(--mono);
   }
   .header-actions {
@@ -91,9 +98,9 @@
     background: var(--surface-2);
     border: 1px solid var(--border);
   }
-  .pill.needs { color: var(--amber); background: var(--amber-bg); border-color: rgba(245,158,11,0.35); }
-  .pill.ok { color: var(--green); background: var(--green-bg); border-color: rgba(52,211,153,0.35); }
-  .pill.err { color: var(--red); background: var(--red-bg); border-color: rgba(248,113,113,0.35); }
+  .pill.needs { color: var(--amber); background: var(--amber-bg); border-color: rgba(245, 166, 35, 0.42); }
+  .pill.ok { color: var(--green); background: var(--green-bg); border-color: rgba(52, 211, 153, 0.42); }
+  .pill.err { color: var(--red); background: var(--red-bg); border-color: rgba(251, 113, 133, 0.42); }
   button {
     appearance: none;
     border: 1px solid var(--border);
@@ -108,9 +115,9 @@
     touch-action: manipulation;
   }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
-  button.primary { background: var(--teal); color: #052e2b; border-color: var(--teal); }
-  button.approve { background: var(--green-bg); color: var(--green); border-color: rgba(52,211,153,0.45); }
-  button.reject { background: var(--red-bg); color: var(--red); border-color: rgba(248,113,113,0.45); }
+  button.primary { background: var(--amber); color: #0D101D; border-color: var(--amber-bright); }
+  button.approve { background: var(--green-bg); color: var(--green); border-color: rgba(52, 211, 153, 0.45); }
+  button.reject { background: var(--red-bg); color: var(--red); border-color: rgba(251, 113, 133, 0.45); }
   button.compact { min-height: 36px; padding: 6px 10px; font-size: 12px; }
   .card {
     background: var(--surface);
@@ -155,7 +162,7 @@
   pre.diff {
     margin: 8px 0;
     padding: 10px;
-    background: #070a0f;
+    background: var(--sunken);
     border: 1px solid var(--border);
     border-radius: 8px;
     font-family: var(--mono);
@@ -184,7 +191,7 @@
     padding: 10px 12px;
     border-radius: 10px;
     border: 1px solid var(--border);
-    background: #070a0f;
+    background: var(--sunken);
     color: var(--text);
     font-size: 14px;
     font-family: var(--sans);
@@ -199,8 +206,8 @@
     display: none;
   }
   .status-banner.show { display: block; }
-  .status-banner.info { background: var(--teal-bg); color: var(--teal); border: 1px solid rgba(45,212,191,0.35); }
-  .status-banner.error { background: var(--red-bg); color: var(--red); border: 1px solid rgba(248,113,113,0.35); }
+  .status-banner.info { background: var(--cyan-bg); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.35); }
+  .status-banner.error { background: var(--red-bg); color: var(--red); border: 1px solid rgba(251, 113, 133, 0.35); }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
   .hidden { display: none !important; }
   .member-chip {

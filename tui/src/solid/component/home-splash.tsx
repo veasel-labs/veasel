@@ -55,7 +55,7 @@ export function homeSplashCompact(width: number, height: number): boolean {
 }
 
 /**
- * Empty-home composition: original pixel companion + Obsidian & Hearth Workshop card.
+ * Empty-home composition: original pixel companion + Cozy Twilight Workshop card.
  */
 export function HomeSplash(props: HomeSplashProps) {
   const colors = useSolidTheme()
@@ -108,12 +108,14 @@ export function HomeSplash(props: HomeSplashProps) {
       <box width="100%" flexDirection="column" alignItems="center" flexShrink={0}>
         <text wrapMode="none">
           <Show when={showCrestFlanks()}>
-            <span style={{ fg: colors.hearthAccent }}>{"── "}</span>
+            <span style={{ fg: colors.hearthBorder }}>{"── "}</span>
+            <span style={{ fg: colors.hearthAccent }}>{"✦ "}</span>
           </Show>
           <span style={{ fg: colors.brand }}><strong>◆</strong></span>
           <span style={{ fg: colors.headerTitle }}><strong> VEASEL</strong></span>
           <Show when={showCrestFlanks()}>
-            <span style={{ fg: colors.hearthAccent }}>{" ──"}</span>
+            <span style={{ fg: colors.hearthAccent }}>{" ✦"}</span>
+            <span style={{ fg: colors.hearthBorder }}>{" ──"}</span>
           </Show>
         </text>
         <text fg={colors.headerMeta}>{visibleDirectory()}</text>
@@ -162,7 +164,7 @@ export function HomeSplash(props: HomeSplashProps) {
           border
           borderStyle="rounded"
           borderColor={colors.hearthBorder}
-          title=" ◈ WORKSHOP "
+          title=" ◈ TWILIGHT WORKSHOP "
           titleColor={colors.hearthAccent}
           backgroundColor={colors.shellBg}
         >
@@ -171,9 +173,11 @@ export function HomeSplash(props: HomeSplashProps) {
             /connect to choose a model · n new session
           </text>
           <text wrapMode="none">
-            <span style={{ fg: colors.hearthBorder }}>────────── </span>
+            <span style={{ fg: colors.hearthBorder }}>──────── </span>
+            <span style={{ fg: colors.localStatus }}>✦ </span>
             <span style={{ fg: colors.hearthAccent }}>◆</span>
-            <span style={{ fg: colors.hearthBorder }}> ──────────</span>
+            <span style={{ fg: colors.localStatus }}> ✦</span>
+            <span style={{ fg: colors.hearthBorder }}> ────────</span>
           </text>
           <text fg={colors.hearthAccent} wrapMode="none">{loadoutLine()}</text>
           <text fg={colors.muted} wrapMode="none">{reviewLine}</text>

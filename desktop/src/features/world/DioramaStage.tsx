@@ -21,6 +21,7 @@ import {
   resolveForgeStationId,
   STUDIO_WORKSTATIONS,
   VILLAGE_HOTSPOTS,
+  WORLD_CRITTERS,
   type CreativeWorkstation,
   type DioramaSceneId,
   type ForgeStation,
@@ -1162,6 +1163,29 @@ export function DioramaStage({
           {/* Subtle warm lantern vignette & ambience lighting overlay */}
           <div className={styles.stageVignette} aria-hidden="true" />
           <div className={styles.stageAmbienceWash} data-ambience={ambience} aria-hidden="true" />
+
+          {/* Ambient twilight workshop critters */}
+          <div className={styles.critterLayer} aria-hidden="true">
+            {WORLD_CRITTERS.filter((critter) => critter.scene === scene).map((critter) => (
+              <span
+                key={`${critter.scene}-${critter.id}`}
+                className={styles.worldCritterPin}
+                data-testid={`world-critter-${critter.id}`}
+                title={critter.name}
+                style={{ left: `${critter.x}%`, top: `${critter.y}%` }}
+              >
+                <span className={styles.worldCritterShadow} />
+                <img
+                  src={critter.image}
+                  alt=""
+                  width={26}
+                  height={26}
+                  className={styles.worldCritterImg}
+                  decoding="async"
+                />
+              </span>
+            ))}
+          </div>
 
           {scene === 'open-world' ? (
             <div

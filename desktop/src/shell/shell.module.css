@@ -418,7 +418,10 @@
   width: 2rem;
   height: 2rem;
   border-radius: var(--radius-md);
+  border: 1px solid var(--hearth-border);
+  background: var(--surface-panel);
   color: var(--text-primary);
+  box-shadow: var(--pixel-frame-shadow);
   margin-bottom: var(--space-1);
 }
 

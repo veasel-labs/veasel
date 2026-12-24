@@ -61,6 +61,7 @@ import {
   PERSON_HATS,
   PERSON_OUTFITS,
   PERSON_SPRITES,
+  personCritterUrl,
   personPortraitUrl,
 } from './avatar';
 import { personSessionStatusLabel } from '../../data/personSessionStatus';
@@ -1438,7 +1439,7 @@ export default function People() {
                             className={styles.avatar}
                             style={
                               {
-                                '--person-accent': person.avatar?.accent ?? '#56a6a0',
+                                '--person-accent': person.avatar?.accent ?? '#f5a623',
                               } as React.CSSProperties
                             }
                             aria-hidden="true"
@@ -1449,6 +1450,15 @@ export default function People() {
                               alt=""
                               width={42}
                               height={42}
+                              loading="eager"
+                              decoding="async"
+                            />
+                            <img
+                              className={styles.critterBadgeImg}
+                              src={personCritterUrl(person)}
+                              alt=""
+                              width={16}
+                              height={16}
                               loading="eager"
                               decoding="async"
                             />
@@ -1508,7 +1518,33 @@ export default function People() {
                   }
                 >
                   <div className={styles.profile}>
-                    <p>{selected.goal}</p>
+                    <div className={styles.profileHero}>
+                      <span
+                        className={styles.profilePortrait}
+                        style={{ '--person-accent': selected.avatar?.accent ?? '#f5a623' } as React.CSSProperties}
+                        aria-hidden="true"
+                      >
+                        <img
+                          className={styles.avatarImg}
+                          src={personPortraitUrl(selected)}
+                          alt=""
+                          width={56}
+                          height={56}
+                          loading="eager"
+                          decoding="async"
+                        />
+                        <img
+                          className={styles.profileCritterImg}
+                          src={personCritterUrl(selected)}
+                          alt=""
+                          width={22}
+                          height={22}
+                          loading="eager"
+                          decoding="async"
+                        />
+                      </span>
+                      <p className={styles.profileGoal}>{selected.goal}</p>
+                    </div>
                     {selectedBackendActiveSession ? (
                       <p role="status">
                         Active runtime session{' '}

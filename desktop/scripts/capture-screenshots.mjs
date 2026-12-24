@@ -1744,12 +1744,28 @@ async function installMockVeaselApi(page) {
       return;
     }
 
-    if (pathname === '/api/v1/automations' || pathname === '/v1/automations') {
-      await fulfillJson(route, { ok: true, automations: fx.automations });
+    if (
+      pathname === '/api/v1/automations' ||
+      pathname === '/v1/automations' ||
+      pathname === '/api/v1/autopilots' ||
+      pathname === '/v1/autopilots'
+    ) {
+      await fulfillJson(route, { ok: true, automations: fx.automations, autopilots: fx.automations });
       return;
     }
-    if (pathname.startsWith('/api/v1/automations/') || pathname.startsWith('/v1/automations/')) {
-      const prefix = pathname.startsWith('/api/v1/') ? '/api/v1/automations/' : '/v1/automations/';
+    if (
+      pathname.startsWith('/api/v1/automations/') ||
+      pathname.startsWith('/v1/automations/') ||
+      pathname.startsWith('/api/v1/autopilots/') ||
+      pathname.startsWith('/v1/autopilots/')
+    ) {
+      const prefix = pathname.startsWith('/api/v1/autopilots/')
+        ? '/api/v1/autopilots/'
+        : pathname.startsWith('/v1/autopilots/')
+          ? '/v1/autopilots/'
+          : pathname.startsWith('/api/v1/')
+            ? '/api/v1/automations/'
+            : '/v1/automations/';
       const rest = pathname.slice(prefix.length);
       const [rawId, ...parts] = rest.split('/');
       const autoId = decodeURIComponent(rawId ?? '');
@@ -1763,6 +1779,7 @@ async function installMockVeaselApi(page) {
         await fulfillJson(route, {
           ok: true,
           automation,
+          autopilot: automation,
           run: fx.automationRuns[autoId]?.[0] ?? {
             id: 'arun-now',
             automation_id: autoId,
@@ -1776,7 +1793,7 @@ async function installMockVeaselApi(page) {
         });
         return;
       }
-      await fulfillJson(route, { ok: true, automation });
+      await fulfillJson(route, { ok: true, automation, autopilot: automation });
       return;
     }
 
@@ -1894,14 +1911,190 @@ async function installMockVeaselApi(page) {
       await fulfillJson(route, { ok: true, intents: [] });
       return;
     }
+    if (pathname === '/api/v1/studios') {
+      await fulfillJson(route, {
+        ok: true,
+        studios: [
+          {
+            id: 'engineering-village',
+            name: 'Engineering Village',
+            enabled: true,
+            surfaces: ['/world', '/mission-control'],
+          },
+          {
+            id: 'guild-studio',
+            name: 'Guild Studio',
+            enabled: true,
+            surfaces: ['/focus', '/code'],
+          },
+          {
+            id: 'refinery-forge',
+            name: 'Refinery Forge',
+            enabled: true,
+            surfaces: ['/mission-control'],
+          },
+          {
+            id: 'creative-studio',
+            name: 'Creative & Social Studio',
+            enabled: true,
+            surfaces: ['/creative', '/world'],
+          },
+          {
+            id: 'social-studio',
+            name: 'Social Studio',
+            enabled: true,
+            surfaces: ['/social'],
+          },
+        ],
+      });
+      return;
+    }
     if (pathname === '/api/v1/people') {
       await fulfillJson(route, {
         ok: true,
         people: [
-          { id: 'reviewer', name: 'Security Reviewer', role: 'reviewer' },
-          { id: 'tester', name: 'QA Verifier', role: 'tester' },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'architect',
+            name: 'Lyra Vance',
+            role: 'Systems Architect',
+            goal: 'Design sandbox boundaries, astrolabe topologies, and spec contracts.',
+            archived: false,
+            harness: 'veasel',
+            preferred_provider: 'claude-code',
+            preferred_model: 'claude-sonnet-4-6',
+            permission_mode: 'ask',
+            studio_bindings: ['engineering-village', 'guild-studio'],
+            avatar: { character: 'scholar', accent: '#38BDF8', sprite: 'architect', outfit: 'hearth-robe', hat: 'hood', accessory: 'crystal' },
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'implementer',
+            name: 'Rowan Hale',
+            role: 'Workshop Artificer',
+            goal: 'Build core V runtime modules, PTY isolation, and desktop features.',
+            archived: false,
+            harness: 'veasel',
+            preferred_provider: 'codex',
+            preferred_model: 'gpt-5.4',
+            permission_mode: 'accept-edits',
+            studio_bindings: ['guild-studio', 'refinery-forge'],
+            avatar: { character: 'maker', accent: '#F5A623', sprite: 'implementer', outfit: 'tinker-apron', hat: 'goggles', accessory: 'wrench' },
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'reviewer',
+            name: 'Sora Lind',
+            role: 'Verification Alchemist',
+            goal: 'Audit diffs, WCAG AA contrast, and Gate 2 verification suites.',
+            archived: false,
+            harness: 'veasel',
+            preferred_provider: 'claude-code',
+            preferred_model: 'claude-sonnet-4-6',
+            permission_mode: 'plan',
+            studio_bindings: ['refinery-forge'],
+            avatar: { character: 'scout', accent: '#34D399', sprite: 'reviewer', outfit: 'hearth-robe', hat: 'none', accessory: 'lantern' },
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'security',
+            name: 'Kael Mercer',
+            role: 'Lantern Sentinel',
+            goal: 'Enforce fail-closed sandboxing, secret redaction, and threat checks.',
+            archived: false,
+            harness: 'veasel',
+            preferred_provider: 'codex',
+            preferred_model: 'gpt-5.4',
+            permission_mode: 'ask',
+            studio_bindings: ['refinery-forge'],
+            avatar: { character: 'keeper', accent: '#FB7185', sprite: 'security', outfit: 'sentinel-plate', hat: 'helm', accessory: 'none' },
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'director',
+            name: 'Mina Solis',
+            role: 'Creative Atelier Director',
+            goal: 'Direct storyboards, pixel-art workshop scenes, and release films.',
+            archived: false,
+            harness: 'veasel',
+            preferred_provider: 'claude-code',
+            preferred_model: 'claude-sonnet-4-6',
+            permission_mode: 'accept-edits',
+            studio_bindings: ['creative-studio'],
+            avatar: { character: 'scout', accent: '#38BDF8', sprite: 'director', outfit: 'studio-jacket', hat: 'beret', accessory: 'mic' },
+          },
+          {
+            spec: 'agent-toolkit/person@1',
+            id: 'curator',
+            name: 'Theo Park',
+            role: 'Guild Chronicler',
+            goal: 'Curate release notes, community showcases, and docs parity.',
+            archived: false,
+            harness: 'veasel',
+            preferred_provider: 'opencode',
+            preferred_model: 'gpt-5.4',
+            permission_mode: 'ask',
+            studio_bindings: ['creative-studio', 'engineering-village'],
+            avatar: { character: 'scholar', accent: '#F5A623', sprite: 'director', outfit: 'studio-jacket', hat: 'none', accessory: 'quill' },
+          },
         ],
       });
+      return;
+    }
+    if (pathname === '/api/v1/people/bindings') {
+      await fulfillJson(route, {
+        ok: true,
+        roles: [
+          { role: 'architect', person_id: 'architect', preferred_people: ['architect'] },
+          { role: 'implementer', person_id: 'implementer', preferred_people: ['implementer'] },
+          { role: 'reviewer', person_id: 'reviewer', preferred_people: ['reviewer'] },
+          { role: 'creative-director', person_id: 'director', preferred_people: ['director'] },
+        ],
+      });
+      return;
+    }
+    if (pathname === '/api/v1/people/sessions') {
+      await fulfillJson(route, {
+        ok: true,
+        sessions: [
+          {
+            id: 'ps-director-1',
+            workspace: '/ws/veasel',
+            person_id: 'director',
+            person: 'Mina Solis',
+            role: 'creative-director',
+            project_id: 'obsidian-launch',
+            cwd: '/ws/obsidian-launch',
+            provider: 'claude-code',
+            model: 'claude-sonnet-4-6',
+            status: 'running',
+            started_at: '2026-12-15T03:00:00.000Z',
+            ended_at: '',
+            exit_code: -1,
+            session_id: SESSION_DOCS,
+          },
+          {
+            id: 'ps-curator-1',
+            workspace: '/ws/veasel',
+            person_id: 'curator',
+            person: 'Theo Park',
+            role: 'community-curator',
+            project_id: 'obsidian-launch',
+            cwd: '/ws/obsidian-launch',
+            provider: 'opencode',
+            model: 'gpt-5.4',
+            status: 'running',
+            started_at: '2026-12-15T03:04:00.000Z',
+            ended_at: '',
+            exit_code: -1,
+            session_id: SESSION_DOCS,
+          },
+        ],
+      });
+      return;
+    }
+    if (pathname === '/api/v1/people/org-chart') {
+      await fulfillJson(route, { ok: true, total: 0, positions: [] });
       return;
     }
     if (pathname === '/api/v1/terminal/sessions') {
@@ -2259,6 +2452,7 @@ async function captureShots(baseUrl, outDir) {
     await page.getByText('Backend online').waitFor({ timeout: 15_000 });
     await page.getByText('Verify Gate 2 M1/M2 & merge Refinery queue').waitFor({ timeout: 10_000 });
     await snap(page, outDir, 'desktop-mission-control-obsidian.png', 'desktop-mission-control-obsidian');
+    await snap(page, outDir, 'desktop-mission-control.png', 'desktop-mission-control');
     await snap(page, outDir, 'mission-control-fleet.png', 'mission-control-fleet');
 
     // Ops Board: 10 unobstructed Dark Kanban, 10b Dark + Issue Detail Drawer, 11 Light + Drawer
@@ -2303,6 +2497,7 @@ async function captureShots(baseUrl, outDir) {
     await page.getByText('evaluate_sandbox_policy').first().waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Terminal / Diagnostics' }).click();
     await snap(page, outDir, 'desktop-code-obsidian.png', 'desktop-code-obsidian');
+    await snap(page, outDir, 'desktop-code.png', 'desktop-code');
     await snap(page, outDir, 'code-workbench.png', 'code-workbench');
 
     await page.keyboard.press('Control+k');
@@ -2314,10 +2509,19 @@ async function captureShots(baseUrl, outDir) {
     await snap(page, outDir, '13-code-palette-dark.png', '13-code-palette-dark');
     await page.keyboard.press('Escape');
 
-    // Legacy World (/world) & Providers (/providers)
+    // People (/people), World (/world & creative-studio), and Providers (/providers)
+    await page.goto(`${baseUrl}/#/people`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { level: 1, name: 'People' }).waitFor({ timeout: 20_000 });
+    await page.getByText('Lyra Vance').first().waitFor({ timeout: 10_000 });
+    await snap(page, outDir, 'desktop-people.png', 'desktop-people');
+
     await page.goto(`${baseUrl}/#/world`, { waitUntil: 'networkidle' });
     await page.getByTestId('diorama-scene-open-world').waitFor({ timeout: 20_000 });
     await snap(page, outDir, 'desktop-world-obsidian.png', 'desktop-world-obsidian');
+
+    await page.goto(`${baseUrl}/#/world?scene=creative-studio`, { waitUntil: 'networkidle' });
+    await page.getByTestId('diorama-scene-creative-studio').waitFor({ timeout: 20_000 });
+    await snap(page, outDir, 'desktop-world-creative.png', 'desktop-world-creative');
 
     await page.goto(`${baseUrl}/#/providers`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { level: 1, name: 'What Veasel can use' }).waitFor({ timeout: 20_000 });

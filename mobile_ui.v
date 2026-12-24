@@ -12,11 +12,11 @@ const mobile_pwa_manifest_json = '{
   "scope": "/mobile",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#0b0e14",
-  "theme_color": "#0b0e14",
+  "background_color": "#0d101d",
+  "theme_color": "#0d101d",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 192 192\'%3E%3Crect width=\'192\' height=\'192\' rx=\'40\' fill=\'%230b0e14\'/%3E%3Cpath d=\'M48 60l48 80 48-80h-24l-24 42-24-42z\' fill=\'%232dd4bf\'/%3E%3C/svg%3E",
+      "src": "data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 192 192\'%3E%3Crect width=\'192\' height=\'192\' rx=\'40\' fill=\'%2314192b\' stroke=\'%23f5a623\' stroke-width=\'8\'/%3E%3Cpath d=\'M48 60l48 80 48-80h-24l-24 42-24-42z\' fill=\'%23f5a623\'/%3E%3Ccircle cx=\'96\' cy=\'52\' r=\'8\' fill=\'%2334d399\'/%3E%3C/svg%3E",
       "sizes": "192x192",
       "type": "image/svg+xml",
       "purpose": "any maskable"

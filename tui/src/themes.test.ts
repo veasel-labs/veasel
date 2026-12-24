@@ -135,8 +135,16 @@ describe("TUI themes", () => {
     expect(failures).toEqual([])
   })
 
-  test("ships the Veasel Obsidian look as the default theme", () => {
-    expect(defaultThemeId).toBe("obsidian")
+  test("ships the Cozy Twilight Workshop look as the default theme and preserves Obsidian", () => {
+    expect(defaultThemeId).toBe("twilight")
+    expect(themes.twilight.shellBg).toBe("#0d101d")
+    expect(themes.twilight.panelBg).toBe("#14192b")
+    expect(themes.twilight.inputFocusBg).toBe("#1c233b")
+    expect(themes.twilight.body).toBe("#f4efe6")
+    expect(themes.twilight.brand).toBe("#f5a623")
+    expect(themes.twilight.localStatus).toBe("#38bdf8")
+    expect(themes.twilight.statusOk).toBe("#34d399")
+    expect(themes.twilight.statusError).toBe("#fb7185")
     expect(themes.obsidian.brand).toBe("#f59e0b")
     expect(themes.obsidian.hearthBorder).toBe("#78481c")
     expect(themes.obsidian.hearthAccent).toBe("#e5a145")
@@ -159,7 +167,9 @@ describe("TUI themes", () => {
       "mono",
       "obsidian",
       "slate",
+      "twilight",
     ])
+    expect(isThemeId("twilight")).toBe(true)
     expect(isThemeId("obsidian")).toBe(true)
     expect(isThemeId("mint")).toBe(true)
     expect(isThemeId("hornero-signal")).toBe(true)
@@ -170,7 +180,7 @@ describe("TUI themes", () => {
     expect(resolveTheme("ember").id).toBe("ember")
     expect(resolveTheme("hornero-signal").id).toBe("hornero-signal")
     expect(resolveTheme("hornero-signal-day").id).toBe("hornero-signal-day")
-    expect(resolveTheme("missing").id).toBe("obsidian")
+    expect(resolveTheme("missing").id).toBe("twilight")
   })
 
   test("ships a light Daylight theme and a high-contrast white theme", () => {
@@ -220,10 +230,10 @@ describe("TUI themes", () => {
     expect(themeConfigPath(env, home)).toBe(`${home}/.config/veasel/tui-theme`)
     expect(loadThemeId(env, home, () => {
       throw new Error("missing")
-    })).toBe("obsidian")
+    })).toBe("twilight")
     expect(loadThemeId({ ...env, VEASEL_TUI_THEME: "slate" }, home, () => "ember")).toBe("slate")
     expect(loadThemeId(env, home, () => "ember\n")).toBe("ember")
-    expect(loadThemeId(env, home, () => "not-a-theme")).toBe("obsidian")
+    expect(loadThemeId(env, home, () => "not-a-theme")).toBe("twilight")
   })
 
   test("persists the chosen theme id", () => {

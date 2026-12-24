@@ -34,7 +34,7 @@ import {
 } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { formatWhen } from '../../lib/format';
-import { Button, Kbd } from '../../ui';
+import { Button, Kbd, PixelIcon } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { Markdown } from '../focus/Markdown';
 import styles from './assistant.module.css';
@@ -1021,7 +1021,7 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
       <header className={styles.cutsceneTopBar}>
         <div className={styles.cutsceneTopLeft}>
           <span className={styles.cutsceneBadge} aria-hidden="true">
-            ✦
+            <PixelIcon name="lantern" size={14} />
           </span>
           <h2 className={styles.srOnly}>Veasel Assistant</h2>
           <AssistantStateChips state={state} compact />

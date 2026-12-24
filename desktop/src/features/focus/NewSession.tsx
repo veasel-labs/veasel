@@ -541,7 +541,10 @@ export function NewSession({
     <form className={styles.start} onSubmit={(event) => void submit(event)} aria-labelledby="focus-start-title">
       <div className={styles.startHeroHeader}>
         <h1 id="focus-start-title" className={styles.startTitle}>
-          What should we work on?
+          <span className={styles.startTitleLantern} aria-hidden="true">
+            <PixelIcon name="lantern" size={16} />
+          </span>
+          <span>What should we work on?</span>
         </h1>
         <p className={styles.startSubtitle}>
           Describe a task or choose a starter. Veasel works across all repositories in your Universal Project

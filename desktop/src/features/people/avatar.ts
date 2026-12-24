@@ -89,28 +89,32 @@ export function personNpcAppearance(person: Person): ResolvedPersonNpcAppearance
 
 const PORTRAIT_BASE = typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : './';
 
-/** Resolves a BASE_URL-safe HD-2D portrait asset (works in Vite dev and embedded Vulpi builds). */
+/** Resolves a BASE_URL-safe HD-2D portrait asset (works in Vite dev and embedded Veasel builds). */
 export function personPortraitUrl(person: Person): string {
   const prefix = PORTRAIT_BASE.endsWith('/') ? PORTRAIT_BASE : `${PORTRAIT_BASE}/`;
   const appearance = personNpcAppearance(person);
   const role = `${person.id} ${person.role} ${person.name}`.toLowerCase();
   let file = 'portrait-implementer.webp';
   if (
-    appearance.sprite === 'architect' ||
+    role.includes('curator') ||
+    role.includes('community') ||
+    role.includes('social') ||
+    role.includes('audio') ||
+    role.includes('chronicler')
+  ) {
+    file = 'portrait-curator.webp';
+  } else if (
     appearance.sprite === 'director' ||
     role.includes('director') ||
-    role.includes('architect') ||
-    role.includes('plan') ||
-    role.includes('audio')
+    role.includes('creative') ||
+    role.includes('motion') ||
+    role.includes('video') ||
+    role.includes('visual')
   ) {
+    file = 'portrait-director.webp';
+  } else if (appearance.sprite === 'architect' || role.includes('architect') || role.includes('plan')) {
     file = 'portrait-architect.webp';
-  } else if (
-    appearance.sprite === 'reviewer' ||
-    role.includes('review') ||
-    role.includes('qa') ||
-    role.includes('community') ||
-    role.includes('social')
-  ) {
+  } else if (appearance.sprite === 'reviewer' || role.includes('review') || role.includes('qa')) {
     file = 'portrait-reviewer.webp';
   } else if (
     appearance.sprite === 'security' ||
@@ -119,6 +123,33 @@ export function personPortraitUrl(person: Person): string {
     role.includes('guard')
   ) {
     file = 'portrait-security.webp';
+  }
+  return `${prefix}world-art/${file}`;
+}
+
+/** Resolves the paired workshop critter sprite for a Person roster card or profile. */
+export function personCritterUrl(person: Person): string {
+  const prefix = PORTRAIT_BASE.endsWith('/') ? PORTRAIT_BASE : `${PORTRAIT_BASE}/`;
+  const appearance = personNpcAppearance(person);
+  const role = `${person.id} ${person.role} ${person.name}`.toLowerCase();
+  let file = 'critter-cat.webp';
+  if (
+    appearance.sprite === 'architect' ||
+    appearance.sprite === 'director' ||
+    role.includes('architect') ||
+    role.includes('director') ||
+    role.includes('plan')
+  ) {
+    file = 'critter-owl.webp';
+  } else if (
+    appearance.sprite === 'reviewer' ||
+    role.includes('review') ||
+    role.includes('qa') ||
+    role.includes('curator') ||
+    role.includes('community') ||
+    role.includes('social')
+  ) {
+    file = 'critter-hedgehog.webp';
   }
   return `${prefix}world-art/${file}`;
 }

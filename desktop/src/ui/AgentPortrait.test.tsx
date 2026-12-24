@@ -31,6 +31,7 @@ describe('AgentPortrait', () => {
     );
     const frame = screen.getByRole('img', { name: 'Security Sentinel' });
     expect(frame).toHaveAttribute('data-archetype', 'security');
+    expect(frame).toHaveAttribute('data-critter', 'lantern');
     expect(frame).toHaveAttribute('data-size', '32');
     expect(frame).toHaveAttribute('data-status', 'needs_you');
 

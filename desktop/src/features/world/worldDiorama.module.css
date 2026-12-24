@@ -1,23 +1,23 @@
 /* ==========================================================================
-   Veasel World — HD-2D Isometric Diorama & RPG-Instrument Command Surface
+   Veasel World - HD-2D Isometric Diorama & RPG-Instrument Command Surface
    ========================================================================== */
 
 .worldShell {
-  --diorama-bg: #0b0e14;
-  --diorama-panel: rgba(17, 20, 27, 0.95);
-  --diorama-panel-solid: #11141b;
-  --diorama-panel-elevated: rgba(24, 29, 39, 0.96);
-  --diorama-gold: #e5a94c;
-  --diorama-gold-bright: #f6ca78;
-  --diorama-gold-dim: rgba(229, 169, 76, 0.38);
-  --diorama-gold-soft: rgba(229, 169, 76, 0.14);
-  --diorama-ink: #f5efe4;
-  --diorama-ink-muted: #c8bda9;
-  --diorama-ink-subtle: #a39988;
-  --diorama-working: #4ade80;
-  --diorama-urgent: #fbbf24;
-  --diorama-review: #60a5fa;
-  --diorama-danger: #f87171;
+  --diorama-bg: #0d101d;
+  --diorama-panel: rgba(20, 25, 43, 0.95);
+  --diorama-panel-solid: #14192b;
+  --diorama-panel-elevated: rgba(28, 35, 59, 0.96);
+  --diorama-gold: #f5a623;
+  --diorama-gold-bright: #fbbf49;
+  --diorama-gold-dim: rgba(245, 166, 35, 0.36);
+  --diorama-gold-soft: rgba(245, 166, 35, 0.14);
+  --diorama-ink: #f4efe6;
+  --diorama-ink-muted: #c2bbd0;
+  --diorama-ink-subtle: #9791aa;
+  --diorama-working: #34d399;
+  --diorama-urgent: #fbbf49;
+  --diorama-review: #38bdf8;
+  --diorama-danger: #fb7185;
   --diorama-font-display: 'Silkscreen', 'IBM Plex Mono', monospace;
 
   position: relative;
@@ -25,7 +25,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: radial-gradient(circle at 50% 35%, #141925 0%, var(--diorama-bg) 72%);
+  background: radial-gradient(circle at 50% 35%, #18203a 0%, var(--diorama-bg) 72%);
   color: var(--diorama-ink);
   overflow: hidden;
   user-select: none;
@@ -259,6 +259,30 @@
   background: var(--diorama-review);
 }
 
+.heroCritterBadge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: rgba(13, 16, 29, 0.92);
+  border: 1px solid rgba(245, 166, 35, 0.48);
+  color: var(--diorama-gold-bright);
+  overflow: hidden;
+}
+
+.heroCritterImg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
 .heroCountBadge {
   position: absolute;
   right: 1px;
@@ -444,6 +468,55 @@
   pointer-events: none;
   z-index: 3;
   background: radial-gradient(ellipse at center, transparent 58%, rgba(8, 10, 15, 0.52) 100%);
+}
+
+.critterLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.worldCritterPin {
+  position: absolute;
+  transform: translate(-50%, -70%);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  animation: critter-bob 2.6s steps(2) infinite;
+}
+
+.worldCritterImg {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 3px 6px rgba(4, 6, 14, 0.72));
+}
+
+.worldCritterShadow {
+  position: absolute;
+  bottom: -1px;
+  width: 18px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(4, 6, 14, 0.55);
+  z-index: 1;
+}
+
+@keyframes critter-bob {
+  0%,
+  100% {
+    transform: translate(-50%, -70%);
+  }
+  50% {
+    transform: translate(-50%, -76%);
+  }
 }
 
 .hotspotLayer {
@@ -1967,6 +2040,7 @@
   .speechDot[data-tone='urgent'],
   .forgeMarker[data-tone='working'] .forgePulse,
   .agentToken,
+  .worldCritterPin,
   .npcSpriteRoot .npcBodyBob,
   .npcSpriteRoot .npcLegLeft,
   .npcSpriteRoot .npcLegRight,
@@ -2001,6 +2075,7 @@
 :global([data-motion='reduced']) .speechDot[data-tone='urgent'],
 :global([data-motion='reduced']) .forgeMarker[data-tone='working'] .forgePulse,
 :global([data-motion='reduced']) .agentToken,
+:global([data-motion='reduced']) .worldCritterPin,
 :global([data-motion='reduced']) .npcSpriteRoot .npcBodyBob,
 :global([data-motion='reduced']) .npcSpriteRoot .npcLegLeft,
 :global([data-motion='reduced']) .npcSpriteRoot .npcLegRight,

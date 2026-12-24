@@ -777,7 +777,7 @@
   border: 1px solid var(--hearth-border);
   background: var(--surface-raised);
   color: var(--accent-amber);
-  box-shadow: var(--hearth-bevel);
+  box-shadow: var(--pixel-frame-shadow);
   transition:
     border-color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard);
@@ -850,6 +850,8 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 
 .agentPortraitFallback {

@@ -16,18 +16,30 @@ export interface WorldNpcCharacterProps {
   className?: string;
 }
 
-const CHARACTER_PALETTES: Record<string, { skin: string; skinShade: string; hair: string; boots: string }> = {
-  scout: { skin: '#f3c6a5', skinShade: '#d89b74', hair: '#5b3a29', boots: '#3f2e26' },
-  maker: { skin: '#eab690', skinShade: '#c88c65', hair: '#b8532a', boots: '#2f292b' },
-  scholar: { skin: '#f5d2b8', skinShade: '#d8a684', hair: '#2e3a59', boots: '#352d42' },
-  keeper: { skin: '#d89e76', skinShade: '#b2754e', hair: '#1e2430', boots: '#242936' },
+const CHARACTER_PALETTES: Record<
+  string,
+  { skin: string; skinShade: string; hair: string; eyes: string; boots: string }
+> = {
+  scout: { skin: '#f6d2b6', skinShade: '#d89b74', hair: '#b8532a', eyes: '#10b981', boots: '#3f2e26' },
+  maker: { skin: '#eec09a', skinShade: '#c88c65', hair: '#7c4324', eyes: '#d97706', boots: '#2f292b' },
+  scholar: { skin: '#f7d8c0', skinShade: '#d8a684', hair: '#b8b5d8', eyes: '#0ea5e9', boots: '#352d42' },
+  keeper: { skin: '#e2ad84', skinShade: '#b87d56', hair: '#1e293b', eyes: '#f59e0b', boots: '#242936' },
 };
 
+const SPRITE_HAIR_OVERRIDES: Record<string, { hair: string; hairHighlight: string; eyes: string; longHair: boolean }> =
+  {
+    architect: { hair: '#b8b5d8', hairHighlight: '#d8d5f2', eyes: '#38bdf8', longHair: true },
+    implementer: { hair: '#8a4b29', hairHighlight: '#ad653b', eyes: '#f59e0b', longHair: false },
+    reviewer: { hair: '#b8532a', hairHighlight: '#d67449', eyes: '#34d399', longHair: true },
+    security: { hair: '#1f2937', hairHighlight: '#374151', eyes: '#fbbf49', longHair: false },
+    director: { hair: '#2a2744', hairHighlight: '#46416b', eyes: '#2dd4bf', longHair: true },
+  };
+
 const OUTFIT_PALETTES: Record<string, { primary: string; secondary: string; trim: string }> = {
-  'hearth-robe': { primary: '#2d4568', secondary: '#1c2b44', trim: '#e5a94c' },
-  'tinker-apron': { primary: '#445063', secondary: '#7a4b2a', trim: '#f2a949' },
-  'sentinel-plate': { primary: '#475569', secondary: '#263244', trim: '#e3b06b' },
-  'studio-jacket': { primary: '#3b3559', secondary: '#231f3a', trim: '#f472b6' },
+  'hearth-robe': { primary: '#283c63', secondary: '#19253f', trim: '#f5a623' },
+  'tinker-apron': { primary: '#3d4a60', secondary: '#6f4224', trim: '#fbbf49' },
+  'sentinel-plate': { primary: '#3a465e', secondary: '#1f273a', trim: '#f5a623' },
+  'studio-jacket': { primary: '#3b3358', secondary: '#221d38', trim: '#2dd4bf' },
 };
 
 function renderHat(hat: string, accent: string) {
@@ -74,30 +86,36 @@ function renderHat(hat: string, accent: string) {
   }
 }
 
-function renderHair(character: string, hairColor: string, hat: string) {
+function renderHair(character: string, sprite: string, hairColor: string, hairHighlight: string, hat: string) {
   if (hat === 'helm' || hat === 'hood') return null;
-  if (character === 'maker') {
+  const spriteOverride = SPRITE_HAIR_OVERRIDES[sprite];
+  const isLong = spriteOverride ? spriteOverride.longHair : character === 'scholar' || character === 'scout';
+  if (isLong) {
     return (
       <g>
         <rect x="10" y="4" width="12" height="3" fill={hairColor} />
+        <rect x="11" y="4" width="6" height="1" fill={hairHighlight} />
+        <rect x="9" y="6" width="2" height="9" fill={hairColor} />
+        <rect x="21" y="6" width="2" height="9" fill={hairColor} />
+        {sprite === 'reviewer' ? <rect x="8" y="11" width="2" height="6" fill={hairColor} /> : null}
+      </g>
+    );
+  }
+  if (character === 'maker' || sprite === 'implementer') {
+    return (
+      <g>
+        <rect x="10" y="4" width="12" height="3" fill={hairColor} />
+        <rect x="11" y="4" width="5" height="1" fill={hairHighlight} />
         <rect x="9" y="6" width="2" height="4" fill={hairColor} />
         <rect x="12" y="3" width="3" height="2" fill={hairColor} />
         <rect x="17" y="3" width="3" height="2" fill={hairColor} />
       </g>
     );
   }
-  if (character === 'scholar') {
-    return (
-      <g>
-        <rect x="10" y="4" width="12" height="3" fill={hairColor} />
-        <rect x="9" y="6" width="2" height="6" fill={hairColor} />
-        <rect x="21" y="6" width="2" height="6" fill={hairColor} />
-      </g>
-    );
-  }
   return (
     <g>
       <rect x="10" y="4" width="12" height="3" fill={hairColor} />
+      <rect x="12" y="4" width="6" height="1" fill={hairHighlight} />
       <rect x="9" y="6" width="2" height="4" fill={hairColor} />
       <rect x="21" y="6" width="2" height="3" fill={hairColor} />
     </g>
@@ -181,7 +199,12 @@ export function WorldNpcCharacter({
   const accessory = appearance.accessory ?? 'wrench';
   const accent = appearance.accent ?? '#56a6a0';
 
+  const sprite = appearance.sprite ?? 'implementer';
   const charPalette = CHARACTER_PALETTES[character] ?? CHARACTER_PALETTES.maker!;
+  const spriteOverride = SPRITE_HAIR_OVERRIDES[sprite];
+  const hairColor = spriteOverride?.hair ?? charPalette.hair;
+  const hairHighlight = spriteOverride?.hairHighlight ?? charPalette.hair;
+  const eyeColor = spriteOverride?.eyes ?? charPalette.eyes;
   const outfitPalette = OUTFIT_PALETTES[outfit] ?? OUTFIT_PALETTES['tinker-apron']!;
   const width = size === 'preview' ? 54 : 44;
   const height = size === 'preview' ? 68 : 56;
@@ -305,12 +328,12 @@ export function WorldNpcCharacter({
               <g className={styles.npcHead}>
                 <rect x="10" y="6" width="12" height="9" fill={charPalette.skin} />
                 <rect x="10" y="13" width="12" height="2" fill={charPalette.skinShade} />
-                {/* Eyes */}
-                <rect x="12" y="10" width="2" height="2" fill="#111827" />
-                <rect x="18" y="10" width="2" height="2" fill="#111827" />
+                {/* Expressive Anime-Inspired Eyes */}
+                <rect x="12" y="10" width="2" height="2" fill={eyeColor} />
+                <rect x="18" y="10" width="2" height="2" fill={eyeColor} />
                 <rect x="12" y="10" width="1" height="1" fill="#f8fafc" />
                 <rect x="18" y="10" width="1" height="1" fill="#f8fafc" />
-                {renderHair(character, charPalette.hair, hat)}
+                {renderHair(character, sprite, hairColor, hairHighlight, hat)}
                 {renderHat(hat, accent)}
               </g>
 

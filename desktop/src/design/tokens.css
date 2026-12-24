@@ -118,90 +118,112 @@
   --z-toast: 60;
 
   /* ---------- Twilight Workshop (Dark - default) ---------- */
-  --surface-canvas: #0d101d;
-  --surface-base: #0d101d;
-  --surface-panel: #14192b;
-  --surface-raised: #1c233b;
-  --surface-sunken: #080a14;
-  --surface-notice: rgba(245, 166, 35, 0.09);
-  --surface-notice-strong: rgba(245, 166, 35, 0.17);
-  --surface-hover: rgba(235, 224, 200, 0.055);
-  --surface-selected: rgba(245, 166, 35, 0.14);
-  --surface-chrome: #101424;
-  --surface-chrome-raised: #161d33;
-  --surface-chrome-selected: #1e2744;
-  --surface-overlay: rgba(13, 16, 29, 0.84);
+  --surface-canvas: #0f152a;
+  --surface-base: #0f152a;
+  --surface-panel: #191626;
+  --surface-raised: #241e33;
+  --surface-sunken: #100d1a;
+  --surface-notice: rgba(245, 166, 35, 0.11);
+  --surface-notice-strong: rgba(245, 166, 35, 0.2);
+  --surface-hover: rgba(246, 232, 198, 0.065);
+  --surface-selected: rgba(245, 166, 35, 0.16);
+  --surface-chrome: #211514;
+  --surface-chrome-raised: #2f1e19;
+  --surface-chrome-selected: #3e271e;
+  --surface-overlay: rgba(12, 15, 29, 0.86);
 
-  --text-primary: #f4efe6;
-  --text-secondary: #c2bbd0;
-  --text-muted: #9791aa;
-  --text-faint: #7d7792;
-  --text-canvas-primary: #f4efe6;
-  --text-canvas-secondary: #c2bbd0;
-  --text-canvas-muted: #9791aa;
-  --text-inverse: #0d101d;
-  --text-on-chrome: #f4efe6;
-  --text-on-chrome-muted: #c2bbd0;
+  /* Carved Oak Timber, Guild Parchment & Crimson Ribbon tokens */
+  --timber-deep: #24140d;
+  --timber-mid: #5e3820;
+  --timber-light: #8b5632;
+  --timber-rim: #c9863b;
+  --ribbon-crimson: #b62925;
+  --ribbon-crimson-deep: #7f1a18;
+  --parchment-bg: #f1d9ab;
+  --parchment-edge: #d8b274;
+  --parchment-ink: #27170e;
+
+  --text-primary: #f6eedc;
+  --text-secondary: #d4c8b8;
+  --text-muted: #b8ac9e;
+  --text-faint: #9e9389;
+  --text-canvas-primary: #f6eedc;
+  --text-canvas-secondary: #d4c8b8;
+  --text-canvas-muted: #b8ac9e;
+  --text-inverse: #140e0b;
+  --text-on-chrome: #f6eedc;
+  --text-on-chrome-muted: #d4c8b8;
   --text-link: #38bdf8;
 
-  --border-subtle: rgba(235, 224, 200, 0.08);
-  --border-default: rgba(235, 224, 200, 0.14);
-  --border-control: rgba(235, 224, 200, 0.16);
-  --border-strong: rgba(235, 224, 200, 0.25);
-  --border-chrome: rgba(235, 224, 200, 0.1);
-  --border-notice: rgba(245, 166, 35, 0.36);
+  --border-subtle: rgba(201, 134, 59, 0.24);
+  --border-default: rgba(201, 134, 59, 0.36);
+  --border-control: rgba(201, 134, 59, 0.44);
+  --border-strong: rgba(245, 166, 35, 0.64);
+  --border-chrome: #653c22;
+  --border-notice: rgba(245, 166, 35, 0.56);
 
-  /* Twilight Hearth & Pixel-Bevel instrument frames */
-  --hearth-border: rgba(245, 166, 35, 0.3);
-  --hearth-border-strong: rgba(245, 166, 35, 0.54);
-  --hearth-glow: 0 0 0 1px rgba(245, 166, 35, 0.18), 0 8px 24px rgba(4, 6, 14, 0.52);
-  --hearth-bevel: inset 0 1px 0 rgba(251, 191, 73, 0.1), inset 0 -1px 0 rgba(4, 6, 14, 0.42);
-  --hearth-surface: linear-gradient(180deg, rgba(245, 166, 35, 0.055) 0%, transparent 54%);
-  --pixel-frame-shadow: 0 0 0 1px rgba(245, 166, 35, 0.28), 0 2px 0 rgba(8, 10, 20, 0.72),
-    inset 0 1px 0 rgba(251, 191, 73, 0.12);
+  /* Cozy RPG Guildhall Timber & Brass frames */
+  --hearth-border: rgba(217, 150, 59, 0.54);
+  --hearth-border-strong: rgba(245, 166, 35, 0.82);
+  --hearth-glow: 0 0 0 1px rgba(245, 166, 35, 0.24), 0 10px 26px rgba(6, 5, 14, 0.58);
+  --hearth-bevel: inset 0 1px 0 rgba(255, 214, 128, 0.18), inset 0 -2px 0 rgba(12, 8, 16, 0.62);
+  --hearth-surface: linear-gradient(180deg, rgba(201, 134, 59, 0.08) 0%, transparent 48%);
+  --pixel-frame-shadow:
+    0 0 0 1px #7d4c2a,
+    0 0 0 3px #2a180f,
+    0 4px 0 #0b0812,
+    inset 0 1px 0 rgba(255, 214, 128, 0.2);
+  --wood-frame-shadow:
+    0 0 0 1px #8b5632,
+    0 0 0 3px #28160e,
+    0 8px 22px rgba(6, 5, 14, 0.64),
+    inset 0 1px 0 rgba(255, 214, 128, 0.18);
+  --slot-frame-shadow:
+    inset 0 2px 6px rgba(6, 5, 14, 0.72),
+    inset 0 0 0 1px rgba(139, 86, 50, 0.44);
 
   --accent-amber: #f5a623;
-  --accent-amber-hover: #fbbf49;
-  --accent-amber-subtle: rgba(245, 166, 35, 0.14);
+  --accent-amber-hover: #ffc04d;
+  --accent-amber-subtle: rgba(245, 166, 35, 0.16);
   --accent-cyan: #38bdf8;
-  --accent-cyan-subtle: rgba(56, 189, 248, 0.13);
+  --accent-cyan-subtle: rgba(56, 189, 248, 0.14);
   --accent-gold: #f5a623;
-  --accent-gold-strong: #fbbf49;
-  --accent-gold-on: #0d101d;
-  --accent-canvas: #fbbf49;
+  --accent-gold-strong: #ffc04d;
+  --accent-gold-on: #140e0b;
+  --accent-canvas: #ffc04d;
   --focus-ring: #f5a623;
-  --focus-halo: rgba(245, 166, 35, 0.26);
+  --focus-halo: rgba(245, 166, 35, 0.28);
 
   --action-primary-bg: #f5a623;
-  --action-primary-bg-hover: #fbbf49;
-  --action-primary-fg: #0d101d;
-  --action-secondary-bg: #1c233b;
-  --action-secondary-bg-hover: #252e4d;
-  --action-secondary-fg: #f4efe6;
-  --action-danger-bg: #be123c;
-  --action-danger-bg-hover: #9f1239;
-  --action-danger-fg: #fff1f2;
+  --action-primary-bg-hover: #ffc04d;
+  --action-primary-fg: #140e0b;
+  --action-secondary-bg: #261f35;
+  --action-secondary-bg-hover: #332946;
+  --action-secondary-fg: #f6eedc;
+  --action-danger-bg: #b62925;
+  --action-danger-bg-hover: #961e1a;
+  --action-danger-fg: #fff4ef;
 
   --status-ok-fg: #34d399;
-  --status-ok-bg: rgba(52, 211, 153, 0.13);
+  --status-ok-bg: rgba(52, 211, 153, 0.14);
   --status-warn-fg: #f5a623;
-  --status-warn-bg: rgba(245, 166, 35, 0.13);
+  --status-warn-bg: rgba(245, 166, 35, 0.15);
   --status-err-fg: #fb7185;
-  --status-err-bg: rgba(251, 113, 133, 0.14);
+  --status-err-bg: rgba(251, 113, 133, 0.15);
   --status-info-fg: #38bdf8;
-  --status-info-bg: rgba(56, 189, 248, 0.13);
-  --status-idle-fg: #c2bbd0;
-  --status-idle-bg: rgba(194, 187, 208, 0.11);
+  --status-info-bg: rgba(56, 189, 248, 0.14);
+  --status-idle-fg: #d4c8b8;
+  --status-idle-bg: rgba(212, 200, 184, 0.12);
 
-  --shadow-menu: 0 6px 20px rgba(4, 6, 14, 0.48);
-  --shadow-chip: 0 1px 2px rgba(4, 6, 14, 0.3);
-  --shadow-panel: 0 2px 4px rgba(4, 6, 14, 0.3);
-  --shadow-raised: 0 14px 36px rgba(4, 6, 14, 0.56), 0 1px 2px rgba(4, 6, 14, 0.36);
+  --shadow-menu: 0 8px 24px rgba(4, 6, 14, 0.58);
+  --shadow-chip: 0 2px 4px rgba(4, 6, 14, 0.4);
+  --shadow-panel: 0 4px 12px rgba(4, 6, 14, 0.42);
+  --shadow-raised: 0 16px 40px rgba(4, 6, 14, 0.64), 0 2px 4px rgba(4, 6, 14, 0.4);
 
-  --surface-terminal: #080a14;
-  --surface-terminal-chrome: #101424;
-  --text-terminal: #f4efe6;
-  --text-terminal-muted: #9791aa;
+  --surface-terminal: #0c0a15;
+  --surface-terminal-chrome: #1e1312;
+  --text-terminal: #f6eedc;
+  --text-terminal-muted: #b8ac9e;
   --text-terminal-err: #fb7185;
   --surface-terminal-hover: rgba(244, 239, 230, 0.06);
   --surface-terminal-err: rgba(251, 113, 133, 0.14);
@@ -268,21 +290,35 @@
   --text-on-chrome-muted: #494d61;
   --text-link: #0369a1;
 
-  --border-subtle: #e5decb;
-  --border-default: #cfc6b2;
-  --border-control: #cfc6b2;
-  --border-strong: #8e8674;
-  --border-chrome: #e5decb;
-  --border-notice: rgba(146, 64, 14, 0.3);
+  --border-subtle: #d9c8a5;
+  --border-default: #be9f6d;
+  --border-control: #be9f6d;
+  --border-strong: #8b5632;
+  --border-chrome: #b58450;
+  --border-notice: rgba(146, 64, 14, 0.4);
 
-  /* Daylight Paper instrument bevels */
-  --hearth-border: rgba(146, 64, 14, 0.24);
-  --hearth-border-strong: rgba(146, 64, 14, 0.46);
-  --hearth-glow: 0 0 0 1px rgba(146, 64, 14, 0.14), 0 6px 18px rgba(24, 26, 36, 0.08);
-  --hearth-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(24, 26, 36, 0.06);
-  --hearth-surface: linear-gradient(180deg, rgba(146, 64, 14, 0.03) 0%, transparent 52%);
-  --pixel-frame-shadow: 0 0 0 1px rgba(146, 64, 14, 0.24), 0 2px 0 rgba(24, 26, 36, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  /* Daylight Parchment & Sunlit Oak bevels */
+  --timber-deep: #6b3f22;
+  --timber-mid: #9a6238;
+  --timber-light: #c48854;
+  --timber-rim: #92400e;
+  --hearth-border: rgba(146, 64, 14, 0.36);
+  --hearth-border-strong: rgba(146, 64, 14, 0.62);
+  --hearth-glow: 0 0 0 1px rgba(146, 64, 14, 0.2), 0 6px 18px rgba(42, 24, 15, 0.1);
+  --hearth-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(42, 24, 15, 0.09);
+  --hearth-surface: linear-gradient(180deg, rgba(146, 64, 14, 0.045) 0%, transparent 52%);
+  --pixel-frame-shadow:
+    0 0 0 1px #b58450,
+    0 2px 0 rgba(42, 24, 15, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --wood-frame-shadow:
+    0 0 0 1px #b58450,
+    0 0 0 2px #e6d3ad,
+    0 6px 16px rgba(42, 24, 15, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --slot-frame-shadow:
+    inset 0 2px 4px rgba(42, 24, 15, 0.08),
+    inset 0 0 0 1px rgba(154, 98, 56, 0.28);
 
   --accent-amber: #92400e;
   --accent-amber-hover: #78350f;
@@ -325,7 +361,7 @@
   --surface-terminal: #080a14;
   --surface-terminal-chrome: #101424;
   --text-terminal: #f4efe6;
-  --text-terminal-muted: #9791aa;
+  --text-terminal-muted: #aea8c0;
   --text-terminal-err: #fb7185;
   --surface-terminal-hover: rgba(244, 239, 230, 0.08);
   --surface-terminal-err: rgba(251, 113, 133, 0.16);

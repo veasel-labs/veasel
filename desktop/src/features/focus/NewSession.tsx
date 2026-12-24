@@ -539,17 +539,31 @@ export function NewSession({
 
   return (
     <form className={styles.start} onSubmit={(event) => void submit(event)} aria-labelledby="focus-start-title">
-      <div className={styles.startHeroHeader}>
-        <h1 id="focus-start-title" className={styles.startTitle}>
-          <span className={styles.startTitleLantern} aria-hidden="true">
-            <PixelIcon name="lantern" size={16} />
+      <div className={styles.startGuildBanner}>
+        <img
+          src="/world-art/guild-lantern.webp"
+          alt=""
+          aria-hidden="true"
+          width={36}
+          height={42}
+          className={styles.startBannerLantern}
+        />
+        <div className={styles.startHeroHeader}>
+          <span className={styles.startGuildRibbon} aria-hidden="true">
+            ✦ GUILD QUEST BOARD ✦
           </span>
-          <span>What should we work on?</span>
-        </h1>
-        <p className={styles.startSubtitle}>
-          Describe a task or choose a starter. Veasel works across all repositories in your Universal Project
-          automatically.
-        </p>
+          <h1 id="focus-start-title" className={styles.startTitle}>
+            <span>What should we work on?</span>
+          </h1>
+          <p className={styles.startSubtitle}>
+            Describe a task or choose a starter. Veasel works across all repositories in your Universal Project
+            automatically.
+          </p>
+        </div>
+        <div className={styles.startBannerCrew} aria-hidden="true">
+          <img src="/veasel-companion.png" alt="" width={56} height={56} className={styles.startBannerMascot} />
+          <img src="/world-art/critter-owl.webp" alt="" width={34} height={34} className={styles.startBannerCritter} />
+        </div>
       </div>
 
       <label className={styles.srOnly} htmlFor="focus-start-task">

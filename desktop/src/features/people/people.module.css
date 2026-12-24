@@ -13,42 +13,109 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  border: 2px solid var(--border-strong);
+  border: 1px solid var(--hearth-border);
+  border-radius: var(--radius-md);
   background: var(--surface-raised);
+  background-image: var(--hearth-surface);
   color: var(--text-primary);
   padding: var(--space-2);
   text-align: left;
   cursor: pointer;
-  box-shadow: var(--shadow-chip);
+  box-shadow: var(--pixel-frame-shadow);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+.personCard:hover {
+  border-color: var(--hearth-border-strong);
 }
 .personCard[data-selected='true'] {
   border-color: var(--accent-gold);
   box-shadow:
     inset 4px 0 0 var(--accent-gold),
-    var(--shadow-chip);
+    var(--hearth-glow);
 }
 .personCard:focus-visible {
   outline: 3px solid var(--accent-gold);
   outline-offset: 2px;
 }
 .avatar {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 42px;
-  width: 42px;
-  height: 42px;
-  border: 2px solid var(--person-accent, var(--border-strong));
-  border-radius: 6px;
-  background-color: var(--person-accent, var(--surface-inset));
-  overflow: hidden;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border: 2px solid var(--person-accent, var(--hearth-border-strong));
+  border-radius: var(--radius-md);
+  background-color: var(--surface-sunken);
+  overflow: visible;
+  box-shadow: var(--pixel-frame-shadow);
 }
 .avatarImg {
   display: block;
   width: 100%;
   height: 100%;
+  border-radius: calc(var(--radius-md) - 2px);
   object-fit: cover;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+.critterBadgeImg {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--hearth-border-strong);
+  background: var(--surface-panel);
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+}
+.profileHero {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--hearth-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  background-image: var(--hearth-surface);
+  box-shadow: var(--pixel-frame-shadow);
+}
+.profilePortrait {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
+  border: 2px solid var(--person-accent, var(--hearth-border-strong));
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  box-shadow: var(--pixel-frame-shadow);
+}
+.profileCritterImg {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--hearth-border-strong);
+  background: var(--surface-panel);
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+.profileGoal {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
 }
 .cardText {
   display: flex;

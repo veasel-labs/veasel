@@ -25,8 +25,13 @@ export interface ThemeMeta {
 }
 
 export const THEME_OPTIONS: readonly ThemeMeta[] = [
-  { id: 'meadow', label: 'Meadow (Daylight)', isDark: false, description: 'Crisp warm paper light theme' },
-  { id: 'dusk', label: 'Dusk (Obsidian)', isDark: true, description: 'Deep obsidian studio dark theme' },
+  { id: 'meadow', label: 'Meadow (Daylight)', isDark: false, description: 'Warm vellum daylight workshop light theme' },
+  {
+    id: 'dusk',
+    label: 'Twilight Workshop (Dusk)',
+    isDark: true,
+    description: 'Cozy twilight indigo workshop with lantern amber',
+  },
   { id: 'grove', label: 'Grove', isDark: true, description: 'Forest moss and emerald accents' },
   { id: 'ember', label: 'Ember', isDark: true, description: 'Terracotta forge with warm amber' },
   { id: 'iris', label: 'Iris', isDark: false, description: 'Cool violet slate light palette' },
@@ -238,13 +243,15 @@ function prefersDarkQuery(): MediaQueryList | null {
 const listeners = new Set<() => void>();
 
 function computeAppearance(): Appearance {
-  const theme = parseThemePreference(readStorage(THEME_KEY));
+  const storedTheme = readStorage(THEME_KEY);
+  const theme = parseThemePreference(storedTheme);
   const motion = parseMotionPreference(readStorage(MOTION_KEY));
   const contrast = parseContrastMode(readStorage(CONTRAST_KEY));
   const diffColorScheme = parseDiffColorScheme(readStorage(DIFF_COLOR_SCHEME_KEY));
   const chatWidth = parseChatWidth(readStorage(CHAT_WIDTH_KEY));
   const density = parseDensityMode(readStorage(DENSITY_KEY));
   const notificationSound = parseNotificationSound(readStorage(SOUND_KEY));
+  const resolvedTheme = storedTheme === null ? 'dusk' : resolveTheme(theme, prefersDarkQuery()?.matches ?? false);
   return {
     theme,
     motion,
@@ -253,7 +260,7 @@ function computeAppearance(): Appearance {
     chatWidth,
     density,
     notificationSound,
-    resolvedTheme: resolveTheme(theme, prefersDarkQuery()?.matches ?? false),
+    resolvedTheme,
   };
 }
 

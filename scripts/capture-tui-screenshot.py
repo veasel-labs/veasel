@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Capture a high-resolution Obsidian TUI screenshot (2400x1360 Retina PNG).
+"""Capture a high-resolution Veasel TUI screenshot (2400x1360 Retina PNG).
 
 Runs the real Veasel TUI (`tui/` SolidJS + OpenTUI renderer or standalone
 `veasel-tui` binary) inside a clean 120x36 Linux PTY against a deterministic
-loopback fixture API, parses the truecolor ANSI terminal buffer, renders an
-Obsidian terminal card HTML frame with JetBrains Mono, and captures a 2x Retina
+loopback fixture API, parses the truecolor ANSI terminal buffer, renders a
+themed terminal card HTML frame with JetBrains Mono, and captures a 2x Retina
 PNG via Playwright Chromium.
 """
 
@@ -39,8 +39,165 @@ DESKTOP_DIR = REPO_ROOT / "desktop"
 
 COLS = 120
 ROWS = 36
-DEFAULT_BG = "#0B0D11"
-DEFAULT_FG = "#E6EDF3"
+DEFAULT_BG = "#0D101D"
+DEFAULT_FG = "#F4EFE6"
+
+THEME_STYLES: dict[str, dict[str, str]] = {
+    "twilight": {
+        "label": "Twilight",
+        "shell_bg": "#0D101D",
+        "titlebar_bg": "#101424",
+        "border": "#2C3552",
+        "hearth_border": "rgba(245, 166, 35, 0.34)",
+        "fg": "#F4EFE6",
+        "title_fg": "#F4EFE6",
+        "muted_fg": "#9791AA",
+        "badge_fg": "#34D399",
+        "badge_bg": "rgba(52, 211, 153, 0.12)",
+        "badge_border": "rgba(52, 211, 153, 0.32)",
+    },
+    "obsidian": {
+        "label": "Obsidian",
+        "shell_bg": "#090A0D",
+        "titlebar_bg": "#101218",
+        "border": "#262C38",
+        "hearth_border": "rgba(120, 72, 28, 0.55)",
+        "fg": "#F1F3F7",
+        "title_fg": "#C9D1D9",
+        "muted_fg": "#8B949E",
+        "badge_fg": "#39FF9B",
+        "badge_bg": "rgba(57, 255, 155, 0.10)",
+        "badge_border": "rgba(57, 255, 155, 0.25)",
+    },
+    "mint": {
+        "label": "Mint",
+        "shell_bg": "#0B0E12",
+        "titlebar_bg": "#11161D",
+        "border": "#242E38",
+        "hearth_border": "rgba(43, 79, 74, 0.6)",
+        "fg": "#B7C0C8",
+        "title_fg": "#9AF7C9",
+        "muted_fg": "#919CA6",
+        "badge_fg": "#9AF7C9",
+        "badge_bg": "rgba(154, 247, 201, 0.10)",
+        "badge_border": "rgba(154, 247, 201, 0.28)",
+    },
+    "ember": {
+        "label": "Ember",
+        "shell_bg": "#100E0C",
+        "titlebar_bg": "#1C1712",
+        "border": "#3A3228",
+        "hearth_border": "rgba(110, 75, 42, 0.6)",
+        "fg": "#CBBFB0",
+        "title_fg": "#F0B56A",
+        "muted_fg": "#9D9181",
+        "badge_fg": "#F0B56A",
+        "badge_bg": "rgba(240, 181, 106, 0.12)",
+        "badge_border": "rgba(240, 181, 106, 0.3)",
+    },
+    "slate": {
+        "label": "Slate",
+        "shell_bg": "#0B0E14",
+        "titlebar_bg": "#141A24",
+        "border": "#2A3444",
+        "hearth_border": "rgba(59, 79, 107, 0.5)",
+        "fg": "#B4BFCC",
+        "title_fg": "#93C5FD",
+        "muted_fg": "#8494A8",
+        "badge_fg": "#93C5FD",
+        "badge_bg": "rgba(147, 197, 253, 0.12)",
+        "badge_border": "rgba(147, 197, 253, 0.3)",
+    },
+    "aurora": {
+        "label": "Aurora",
+        "shell_bg": "#061012",
+        "titlebar_bg": "#0E1C20",
+        "border": "#1F3A3E",
+        "hearth_border": "rgba(31, 89, 94, 0.55)",
+        "fg": "#B4C9CB",
+        "title_fg": "#5EEAD4",
+        "muted_fg": "#7F9A9E",
+        "badge_fg": "#5EEAD4",
+        "badge_bg": "rgba(94, 234, 212, 0.12)",
+        "badge_border": "rgba(94, 234, 212, 0.3)",
+    },
+    "hornero-signal": {
+        "label": "Hornero Signal",
+        "shell_bg": "#11161F",
+        "titlebar_bg": "#171E2B",
+        "border": "#283449",
+        "hearth_border": "rgba(122, 83, 33, 0.55)",
+        "fg": "#E7EDF6",
+        "title_fg": "#E7EDF6",
+        "muted_fg": "#9AA8BF",
+        "badge_fg": "#5BC0BE",
+        "badge_bg": "rgba(91, 192, 190, 0.12)",
+        "badge_border": "rgba(91, 192, 190, 0.3)",
+    },
+    "hornero-signal-day": {
+        "label": "Hornero Signal Day",
+        "shell_bg": "#F4F1EA",
+        "titlebar_bg": "#F4F1EA",
+        "border": "#D5CFC2",
+        "hearth_border": "rgba(154, 90, 7, 0.35)",
+        "fg": "#151B26",
+        "title_fg": "#151B26",
+        "muted_fg": "#4B5568",
+        "badge_fg": "#0D7377",
+        "badge_bg": "rgba(13, 115, 119, 0.10)",
+        "badge_border": "rgba(13, 115, 119, 0.28)",
+    },
+    "day": {
+        "label": "Daylight",
+        "shell_bg": "#F8FAFC",
+        "titlebar_bg": "#F1F5F9",
+        "border": "#CBD5E1",
+        "hearth_border": "rgba(180, 83, 9, 0.35)",
+        "fg": "#0F172A",
+        "title_fg": "#0F172A",
+        "muted_fg": "#475569",
+        "badge_fg": "#047857",
+        "badge_bg": "rgba(4, 120, 87, 0.10)",
+        "badge_border": "rgba(4, 120, 87, 0.28)",
+    },
+    "mono": {
+        "label": "Mono",
+        "shell_bg": "#000000",
+        "titlebar_bg": "#111111",
+        "border": "#333333",
+        "hearth_border": "rgba(85, 85, 85, 0.6)",
+        "fg": "#C8C8C8",
+        "title_fg": "#F5F5F5",
+        "muted_fg": "#9A9A9A",
+        "badge_fg": "#7DFFA0",
+        "badge_bg": "rgba(125, 255, 160, 0.10)",
+        "badge_border": "rgba(125, 255, 160, 0.28)",
+    },
+    "contrast": {
+        "label": "Contrast",
+        "shell_bg": "#FFFFFF",
+        "titlebar_bg": "#FFFFFF",
+        "border": "#000000",
+        "hearth_border": "#000000",
+        "fg": "#000000",
+        "title_fg": "#000000",
+        "muted_fg": "#222222",
+        "badge_fg": "#006600",
+        "badge_bg": "rgba(0, 102, 0, 0.08)",
+        "badge_border": "#006600",
+    },
+}
+
+
+def resolve_theme_style(theme_id: str) -> dict[str, str]:
+    normalized = (theme_id or "twilight").strip().lower()
+    if normalized == "dusk":
+        normalized = "twilight"
+    elif normalized in ("meadow", "daylight", "iris"):
+        normalized = "day"
+    elif normalized == "grove":
+        normalized = "mint"
+    return THEME_STYLES.get(normalized, THEME_STYLES["twilight"])
 
 STANDARD_PALETTE = [
     "#0B0D11",  # 0 black
@@ -112,9 +269,17 @@ class Cell:
 class AnsiTruecolorScreen:
     """120x36 VT terminal model preserving 24-bit truecolor & SGR attributes."""
 
-    def __init__(self, rows: int = ROWS, cols: int = COLS) -> None:
+    def __init__(
+        self,
+        rows: int = ROWS,
+        cols: int = COLS,
+        default_bg: str = DEFAULT_BG,
+        default_fg: str = DEFAULT_FG,
+    ) -> None:
         self.rows = rows
         self.cols = cols
+        self.default_bg = default_bg
+        self.default_fg = default_fg
         self._grid = self._blank_grid()
         self._alt_grid: list[list[Cell]] | None = None
         self._row = 0
@@ -122,8 +287,8 @@ class AnsiTruecolorScreen:
         self._saved = (0, 0)
         self._scroll_top = 0
         self._scroll_bottom = rows - 1
-        self._fg = DEFAULT_FG
-        self._bg = DEFAULT_BG
+        self._fg = default_fg
+        self._bg = default_bg
         self._bold = False
         self._dim = False
         self._italic = False
@@ -134,10 +299,10 @@ class AnsiTruecolorScreen:
         self._params = ""
 
     def _blank_cell(self) -> Cell:
-        return Cell(" ", DEFAULT_FG, self._bg)
+        return Cell(" ", self.default_fg, self._bg)
 
     def _blank_grid(self) -> list[list[Cell]]:
-        return [[Cell() for _ in range(self.cols)] for _ in range(self.rows)]
+        return [[Cell(" ", self.default_fg, self.default_bg) for _ in range(self.cols)] for _ in range(self.rows)]
 
     def feed(self, data: bytes) -> None:
         for ch in self._decoder.decode(data):
@@ -298,8 +463,8 @@ class AnsiTruecolorScreen:
                 continue
             code = int(tok) if tok.isdigit() else 0
             if code == 0:
-                self._fg = DEFAULT_FG
-                self._bg = DEFAULT_BG
+                self._fg = self.default_fg
+                self._bg = self.default_bg
                 self._bold = False
                 self._dim = False
                 self._italic = False
@@ -327,11 +492,11 @@ class AnsiTruecolorScreen:
             elif 30 <= code <= 37:
                 self._fg = STANDARD_PALETTE[code - 30]
             elif code == 39:
-                self._fg = DEFAULT_FG
+                self._fg = self.default_fg
             elif 40 <= code <= 47:
                 self._bg = STANDARD_PALETTE[code - 40]
             elif code == 49:
-                self._bg = DEFAULT_BG
+                self._bg = self.default_bg
             elif 90 <= code <= 97:
                 self._fg = STANDARD_PALETTE[8 + (code - 90)]
             elif 100 <= code <= 107:
@@ -431,7 +596,7 @@ class AnsiTruecolorScreen:
                     return
                 fg, bg, bold, dim, italic, underline = cur_style
                 css_parts = [f"color:{fg}"]
-                if bg != DEFAULT_BG:
+                if bg != self.default_bg:
                     css_parts.append(f"background:{bg}")
                 if bold:
                     css_parts.append("font-weight:700")
@@ -521,7 +686,7 @@ def build_tui_fixture_data() -> dict[str, object]:
             "id": 4,
             "session_id": session_id,
             "role": "tool",
-            "content": "shell: v -cc clang test sandbox_policy_test.v — 14 passed in 420ms",
+            "content": "shell: v -cc clang test sandbox_policy_test.v · 14 passed in 420ms",
             "created_at": "2026-12-15T03:12:14.000Z",
         },
         {
@@ -681,8 +846,20 @@ def start_mock_server(token: str) -> tuple[http.server.ThreadingHTTPServer, int,
     return server, port, stop_event
 
 
-def capture_pty_frame(port: int, token: str, tui_bin: Path | None) -> AnsiTruecolorScreen:
-    screen = AnsiTruecolorScreen(ROWS, COLS)
+def capture_pty_frame(
+    port: int,
+    token: str,
+    tui_bin: Path | None,
+    theme: str = "twilight",
+    screen_mode: str = "session",
+) -> AnsiTruecolorScreen:
+    theme_style = resolve_theme_style(theme)
+    screen = AnsiTruecolorScreen(
+        ROWS,
+        COLS,
+        default_bg=theme_style["shell_bg"],
+        default_fg=theme_style["fg"],
+    )
     tmp_home = Path(tempfile.mkdtemp(prefix="veasel-tui-shot-"))
     data_dir = tmp_home / "data"
     cfg_dir = tmp_home / "config"
@@ -697,7 +874,7 @@ def capture_pty_frame(port: int, token: str, tui_bin: Path | None) -> AnsiTrueco
             "VEASEL_DATA_DIR": str(data_dir),
             "VEASEL_API_URL": f"http://127.0.0.1:{port}",
             "VEASEL_API_TOKEN": token,
-            "VEASEL_TUI_THEME": "obsidian",
+            "VEASEL_TUI_THEME": theme,
             "VEASEL_TUI_REDUCED_MOTION": "1",
             "VEASEL_PROJECT_DIR": "/ws/veasel",
             "TERM": "xterm-256color",
@@ -750,22 +927,26 @@ def capture_pty_frame(port: int, token: str, tui_bin: Path | None) -> AnsiTrueco
         return False
 
     try:
-        # 1. Wait for home session list to render.
-        home_ready = drain_for(15.0, lambda txt: "Harden sandbox policy" in txt)
+        # 1. Wait for home session list + HomeSplash to render.
+        home_ready = drain_for(
+            15.0,
+            lambda txt: "Harden sandbox policy" in txt and ("VEASEL" in txt if screen_mode == "splash" else True),
+        )
         if not home_ready:
             raise RuntimeError(f"TUI did not render home sessions.\nScreen:\n{screen.plain_text()}")
 
-        # Let home settle briefly, then press Enter to open the primary session.
-        drain_for(0.25)
-        os.write(master_fd, b"\r")
+        if screen_mode == "session":
+            # Let home settle briefly, then press Enter to open the primary session.
+            drain_for(0.25)
+            os.write(master_fd, b"\r")
 
-        # 2. Wait for transcript + markdown code block + composer to render.
-        session_ready = drain_for(
-            15.0,
-            lambda txt: "evaluate_sandbox_policy" in txt and "sandbox_policy_test.v" in txt,
-        )
-        if not session_ready:
-            raise RuntimeError(f"TUI did not render active session transcript.\nScreen:\n{screen.plain_text()}")
+            # 2. Wait for transcript + markdown code block + composer to render.
+            session_ready = drain_for(
+                15.0,
+                lambda txt: "evaluate_sandbox_policy" in txt and "sandbox_policy_test.v" in txt,
+            )
+            if not session_ready:
+                raise RuntimeError(f"TUI did not render active session transcript.\nScreen:\n{screen.plain_text()}")
 
         # Drain remaining differential frame bytes until output settles.
         last_change = time.monotonic()
@@ -800,7 +981,24 @@ def capture_pty_frame(port: int, token: str, tui_bin: Path | None) -> AnsiTrueco
     return screen
 
 
-def build_html_card(screen: AnsiTruecolorScreen) -> str:
+def build_html_card(
+    screen: AnsiTruecolorScreen,
+    theme: str = "twilight",
+    screen_mode: str = "session",
+) -> str:
+    theme_style = resolve_theme_style(theme)
+    shell_bg = theme_style["shell_bg"]
+    titlebar_bg = theme_style["titlebar_bg"]
+    border = theme_style["border"]
+    hearth_border = theme_style["hearth_border"]
+    fg = theme_style["fg"]
+    title_fg = theme_style["title_fg"]
+    muted_fg = theme_style["muted_fg"]
+    badge_fg = theme_style["badge_fg"]
+    badge_bg = theme_style["badge_bg"]
+    badge_border = theme_style["badge_border"]
+    theme_label = theme_style["label"]
+    screen_suffix = " · HomeSplash" if screen_mode == "splash" else ""
     rows_html = screen.to_html_rows()
     return f"""<!doctype html>
 <html lang="en">
@@ -811,8 +1009,8 @@ def build_html_card(screen: AnsiTruecolorScreen) -> str:
   html, body {{
     width: 1200px;
     height: 680px;
-    background: #0B0D11;
-    color: {DEFAULT_FG};
+    background: {shell_bg};
+    color: {fg};
     overflow: hidden;
     font-family: 'JetBrains Mono', 'IBM Plex Mono', 'DejaVu Sans Mono', monospace;
     -webkit-font-smoothing: antialiased;
@@ -821,21 +1019,22 @@ def build_html_card(screen: AnsiTruecolorScreen) -> str:
   .frame {{
     width: 1200px;
     height: 680px;
-    background: #0B0D11;
-    border: 1px solid #1E2532;
+    background: {shell_bg};
+    border: 1px solid {border};
+    box-shadow: inset 0 1px 0 {hearth_border};
     display: flex;
     flex-direction: column;
   }}
   .titlebar {{
     height: 36px;
     padding: 0 16px;
-    background: #11151E;
-    border-bottom: 1px solid #1E2532;
+    background: {titlebar_bg};
+    border-bottom: 1px solid {hearth_border};
     display: flex;
     align-items: center;
     justify-content: space-between;
     font-size: 12px;
-    color: #8B949E;
+    color: {muted_fg};
   }}
   .dots {{
     display: flex;
@@ -848,21 +1047,21 @@ def build_html_card(screen: AnsiTruecolorScreen) -> str:
   .dot.g {{ background: #27C93F; }}
   .title {{
     letter-spacing: 0.02em;
-    color: #C9D1D9;
+    color: {title_fg};
     font-weight: 500;
   }}
   .badge {{
     font-size: 11px;
-    color: #39FF9B;
-    background: rgba(57, 255, 155, 0.1);
-    border: 1px solid rgba(57, 255, 155, 0.25);
+    color: {badge_fg};
+    background: {badge_bg};
+    border: 1px solid {badge_border};
     padding: 2px 8px;
     border-radius: 4px;
   }}
   .terminal {{
     flex: 1;
     padding: 12px 16px;
-    background: {DEFAULT_BG};
+    background: {shell_bg};
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -890,7 +1089,7 @@ def build_html_card(screen: AnsiTruecolorScreen) -> str:
         <span class="dot y"></span>
         <span class="dot g"></span>
       </div>
-      <div class="title">veasel-tui · Obsidian · 120×36</div>
+      <div class="title">veasel-tui · {html.escape(theme_label)}{screen_suffix} · 120×36</div>
       <div class="badge">OPENTUI</div>
     </div>
     <div class="terminal">
@@ -950,6 +1149,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Optional prebuilt veasel-tui executable (defaults to `bun run src/entry.ts` in tui/)",
     )
+    parser.add_argument(
+        "--theme",
+        type=str,
+        default="twilight",
+        help="Builtin or custom TUI theme id (default: twilight)",
+    )
+    parser.add_argument(
+        "--screen",
+        choices=("session", "splash"),
+        default="session",
+        help="Screen to capture: 'session' (active transcript) or 'splash' (HomeSplash) (default: session)",
+    )
     return parser.parse_args(argv)
 
 
@@ -958,8 +1169,8 @@ def main(argv: list[str] | None = None) -> int:
     token = secrets.token_hex(32)
     server, port, stop_event = start_mock_server(token)
     try:
-        screen = capture_pty_frame(port, token, args.tui_bin)
-        card_html = build_html_card(screen)
+        screen = capture_pty_frame(port, token, args.tui_bin, theme=args.theme, screen_mode=args.screen)
+        card_html = build_html_card(screen, theme=args.theme, screen_mode=args.screen)
         render_html_to_png(card_html, args.out.resolve())
         print(f"Captured {args.out}")
     finally:

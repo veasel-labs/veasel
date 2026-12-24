@@ -61,8 +61,9 @@
   padding: var(--space-3);
   overflow-y: auto;
   scrollbar-gutter: stable;
-  border-right: 1px solid var(--border-subtle);
+  border-right: 2px solid var(--border-chrome);
   background: var(--surface-panel);
+  box-shadow: inset -1px 0 0 rgba(255, 214, 128, 0.08);
 }
 
 .threadsCollapsed {
@@ -71,7 +72,7 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-1);
-  border-right: 1px solid var(--border-subtle);
+  border-right: 2px solid var(--border-chrome);
   background: var(--surface-panel);
 }
 
@@ -1267,28 +1268,81 @@
   flex-direction: column;
   justify-content: flex-start;
   gap: var(--space-3);
-  width: min(100% - 2 * var(--space-5), 54rem);
+  width: min(100% - 2 * var(--space-5), 56rem);
   margin: var(--space-3) auto;
   padding: var(--space-4) var(--space-5) var(--space-4);
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  border: 1px solid var(--border-subtle);
+  border: 2.5px solid var(--border-chrome);
   border-radius: var(--radius-lg);
   background: var(--surface-panel);
   background-image: var(--hearth-surface);
-  box-shadow: var(--shadow-panel), var(--hearth-bevel);
+  box-shadow: var(--wood-frame-shadow, var(--pixel-frame-shadow));
+}
+
+.startGuildBanner {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 2px solid var(--hearth-border);
+  border-radius: var(--radius-md);
+  background:
+    linear-gradient(90deg, rgba(16, 22, 43, 0.92) 0%, rgba(25, 22, 38, 0.84) 65%, rgba(16, 22, 43, 0.72) 100%),
+    url('/world-art/twilight-village-bg.webp') center / cover no-repeat;
+  box-shadow: var(--slot-frame-shadow);
+  overflow: hidden;
+}
+
+.startBannerLantern {
+  flex: none;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 2px 8px rgba(245, 166, 35, 0.5));
+}
+
+.startGuildRibbon {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 10px;
+  border: 1.5px solid var(--hearth-border-strong);
+  border-radius: var(--radius-xs);
+  background: linear-gradient(180deg, var(--ribbon-crimson, #b62925) 0%, var(--ribbon-crimson-deep, #7f1a18) 100%);
+  color: #fff6e5;
+  font-family: var(--font-pixel);
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  box-shadow: 0 2px 0 rgba(12, 8, 16, 0.65);
+}
+
+.startBannerCrew {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.startBannerMascot,
+.startBannerCritter {
+  image-rendering: pixelated;
+  filter: drop-shadow(0 3px 6px rgba(6, 5, 14, 0.7));
 }
 
 .startHeroHeader {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0-5);
+  gap: var(--space-1);
+  min-width: 0;
 }
 
 .startSubtitle {
   font-size: var(--text-sm);
-  color: var(--text-secondary);
+  color: #e6dac4;
 }
 
 .starterChips {
@@ -1415,18 +1469,24 @@
   align-items: center;
   gap: var(--space-2);
   margin: 0;
-  font-size: var(--text-xl);
-  font-weight: 600;
-  letter-spacing: var(--tracking-tight);
+  font-family: var(--font-pixel);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #f8efdc;
+  text-shadow: 0 2px 0 rgba(12, 8, 16, 0.75);
 }
 
-.startTitle::before {
-  content: '';
-  flex: none;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 2px;
-  background: var(--accent-amber);
+.startTitleLantern {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--hearth-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--accent-amber);
+  box-shadow: var(--pixel-frame-shadow);
 }
 
 .startTask {
@@ -1617,19 +1677,21 @@
   grid-template-columns: auto minmax(0, 1fr);
   gap: 2px var(--space-2);
   align-items: center;
-  padding: var(--space-1-5) var(--space-2-5, 0.625rem);
-  border: 1px solid var(--border-subtle);
+  padding: var(--space-2) var(--space-2-5, 0.625rem);
+  border: 2px solid var(--border-chrome);
   border-radius: var(--radius-md);
   background: var(--surface-sunken);
+  box-shadow: var(--slot-frame-shadow);
   cursor: pointer;
   transition:
     border-color var(--duration-fast) var(--ease-standard),
-    background-color var(--duration-fast) var(--ease-standard);
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 
 .provider:hover:not([data-blocked]) {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
+  border-color: var(--hearth-border);
+  background: var(--surface-raised);
 }
 
 .provider input {
@@ -1639,7 +1701,9 @@
 
 .provider[data-selected] {
   border-color: var(--accent-amber);
-  box-shadow: inset 2px 0 var(--accent-amber);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 204, 92, 0.3),
+    0 0 12px rgba(245, 166, 35, 0.22);
   background: var(--surface-selected);
 }
 

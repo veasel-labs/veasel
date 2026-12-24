@@ -1,22 +1,49 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-labelledby="title desc">
   <title id="title">Veasel Code</title>
-  <desc id="desc">Mint accent bar over a charcoal field for the Veasel Code README.</desc>
+  <desc id="desc">Cozy twilight workshop banner for Veasel Code in indigo, lantern amber, and workshop mint.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0c0f12"/>
-      <stop offset="55%" stop-color="#12171c"/>
-      <stop offset="100%" stop-color="#0e1a18"/>
+      <stop offset="0%" stop-color="#0D101D"/>
+      <stop offset="55%" stop-color="#14192B"/>
+      <stop offset="100%" stop-color="#18203A"/>
     </linearGradient>
-    <linearGradient id="mint" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#5eead4"/>
-      <stop offset="100%" stop-color="#9af7c9"/>
+    <linearGradient id="hearth" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F5A623"/>
+      <stop offset="60%" stop-color="#FBBF49"/>
+      <stop offset="100%" stop-color="#34D399"/>
     </linearGradient>
+    <radialGradient id="lanternGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#F5A623" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#F5A623" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="pixelGrid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#222B4A" stroke-width="1"/>
+    </pattern>
   </defs>
   <rect width="1200" height="280" fill="url(#bg)"/>
-  <rect x="0" y="0" width="1200" height="4" fill="url(#mint)"/>
-  <circle cx="108" cy="140" r="46" fill="none" stroke="#9af7c9" stroke-width="3"/>
-  <circle cx="108" cy="140" r="14" fill="#9af7c9"/>
-  <text x="190" y="128" fill="#9af7c9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="42" letter-spacing="6">VEASEL / CODE</text>
-  <text x="190" y="178" fill="#b7c0c8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="22">V-native coding agent · local by default · review before effect</text>
-  <text x="190" y="220" fill="#7a8794" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16">● LOCAL</text>
+  <rect width="1200" height="280" fill="url(#pixelGrid)" opacity="0.45"/>
+  <rect x="0" y="0" width="1200" height="5" fill="url(#hearth)"/>
+
+  <!-- Subtle twilight stars -->
+  <rect x="920" y="48" width="4" height="4" fill="#FDE68A" opacity="0.8"/>
+  <rect x="1040" y="74" width="3" height="3" fill="#38BDF8" opacity="0.75"/>
+  <rect x="1115" y="128" width="4" height="4" fill="#F4EFE6" opacity="0.65"/>
+  <rect x="980" y="196" width="3" height="3" fill="#34D399" opacity="0.75"/>
+  <rect x="860" y="218" width="3" height="3" fill="#FDE68A" opacity="0.6"/>
+
+  <!-- Warm lantern aura + Twilight Crest -->
+  <circle cx="116" cy="142" r="88" fill="url(#lanternGlow)"/>
+  <rect x="64" y="90" width="104" height="104" rx="22" fill="#14192B" stroke="#F5A623" stroke-width="3"/>
+  <rect x="73" y="99" width="86" height="86" rx="14" fill="#0D101D" stroke="#2A3558" stroke-width="1.5"/>
+  <path d="M88 116h14l14 36 14-36h14l-21 52h-14z" fill="#F4EFE6"/>
+  <path d="M88 116h7l11 31-4 4z" fill="#FBBF49"/>
+  <rect x="138" y="156" width="12" height="12" rx="3" fill="#34D399"/>
+  <rect x="141" y="159" width="6" height="6" rx="1.5" fill="#FFEBA8"/>
+
+  <!-- Typography -->
+  <text x="208" y="124" fill="#F4EFE6" font-family="'Space Grotesk', ui-sans-serif, system-ui, sans-serif" font-size="44" font-weight="700" letter-spacing="3">VEASEL <tspan fill="#F5A623">/ CODE</tspan></text>
+  <text x="208" y="172" fill="#C2BBD0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="22">V-native coding workshop · local by default · review before effect</text>
+  <rect x="208" y="198" width="268" height="30" rx="6" fill="#1C233B" stroke="#34D399" stroke-width="1.2"/>
+  <circle cx="226" cy="213" r="4.5" fill="#34D399"/>
+  <text x="240" y="218" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" letter-spacing="1.2">LOCAL · MIT OPEN SOURCE</text>
 </svg>

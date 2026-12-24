@@ -125,9 +125,10 @@ describe("Solid palette commands", () => {
   })
 
   test("cycles builtin theme ids", () => {
+    expect(nextBuiltinThemeId("twilight")).toBe("obsidian")
     expect(nextBuiltinThemeId("obsidian")).toBe("mint")
     expect(nextBuiltinThemeId("mint")).toBe("ember")
-    expect(nextBuiltinThemeId("contrast")).toBe("obsidian")
+    expect(nextBuiltinThemeId("contrast")).toBe("twilight")
   })
 
   test("palette help text comes from renderHelp", () => {

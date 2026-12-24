@@ -16,12 +16,13 @@ export function isThemeActionId(value: string): value is ThemeActionId {
   return value === "reload" || value === "open"
 }
 
-// Visual tokens for the OpenTUI shell. The default "obsidian" theme delivers
-// the instrument-grade Veasel Obsidian palette (deep obsidian canvas, Signal
-// Amber active cues, Steel Cyan streaming, Emerald/Crimson semantic states).
+// Visual tokens for the OpenTUI shell. The default "twilight" theme delivers
+// the Cozy Twilight Workshop palette (deep twilight indigo canvas, warm lantern
+// amber active cues, arcane cyan streaming, workshop mint & ember rose states).
 // Builtin ids stay fixed; custom JSON under ~/.config/veasel/themes/ (and
 // <workspace>/.veasel/themes/) may add kebab-case ids at runtime.
 export type BuiltinThemeId =
+  | "twilight"
   | "obsidian"
   | "mint"
   | "ember"
@@ -136,6 +137,61 @@ const colorKeys = [
 ] as const
 
 export const themes: Record<BuiltinThemeId, Theme> = {
+  twilight: {
+    id: "twilight",
+    name: "Twilight",
+    description: "Cozy Twilight Workshop with lantern amber, arcane cyan, and workshop mint accents",
+    shellBg: "#0d101d",
+    panelBg: "#14192b",
+    panelBorder: "#2c3552",
+    hearthBorder: "#8b5a1e",
+    hearthAccent: "#f5a623",
+    headerBg: "#101424",
+    headerBorder: "#f5a623",
+    headerTitle: "#f4efe6",
+    headerMeta: "#c2bbd0",
+    localStatus: "#38bdf8",
+    sidebarLabel: "#f5a623",
+    sidebarFg: "#f4efe6",
+    sessionSelectedFg: "#fbbf49",
+    brand: "#f5a623",
+    body: "#f4efe6",
+    muted: "#9791aa",
+    statusWarn: "#f5a623",
+    statusOk: "#34d399",
+    statusError: "#fb7185",
+    inputBg: "#14192b",
+    inputFocusBg: "#1c233b",
+    inputText: "#f4efe6",
+    cursor: "#f5a623",
+    title: "#f4efe6",
+    meta: "#c2bbd0",
+    notice: "#ddd6c7",
+    diffAdd: "#34d399",
+    diffRemove: "#fb7185",
+    diffMeta: "#38bdf8",
+    userLabel: "#f5a623",
+    userText: "#f4efe6",
+    assistantLabel: "#38bdf8",
+    assistantText: "#f4efe6",
+    systemLabel: "#c2bbd0",
+    systemText: "#c2bbd0",
+    toolLabel: "#34d399",
+    toolText: "#ddd6c7",
+    status: "#c2bbd0",
+    hint: "#9791aa",
+    portrait: {
+      D: "#14192b",
+      B: "#1e4d6b",
+      L: "#38bdf8",
+      K: "#0d101d",
+      H: "#f5a623",
+      N: "#f4efe6",
+      W: "#ffffff",
+      R: "#b45309",
+      C: "#fb7185",
+    },
+  },
   obsidian: {
     id: "obsidian",
     name: "Obsidian",
@@ -688,10 +744,10 @@ export const themes: Record<BuiltinThemeId, Theme> = {
   },
 }
 
-export const defaultThemeId: BuiltinThemeId = "obsidian"
+export const defaultThemeId: BuiltinThemeId = "twilight"
 
 const DESKTOP_THEME_ALIASES: Record<string, BuiltinThemeId> = {
-  dusk: "obsidian",
+  dusk: "twilight",
   meadow: "day",
   daylight: "day",
   grove: "mint",

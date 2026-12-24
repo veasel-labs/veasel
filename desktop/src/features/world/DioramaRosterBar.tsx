@@ -1,4 +1,5 @@
 import { Link } from 'react-router';
+import { PixelIcon } from '../../ui';
 import { DIORAMA_SCENES, HERO_ARCHETYPES, type DioramaSceneId, type HeroArchetype } from './dioramaConfig';
 import { statusLabelForAgent, toneForAgentStatus, type DioramaSelection, type LiveAgentSeat } from './dioramaTypes';
 import styles from './worldDiorama.module.css';
@@ -133,6 +134,20 @@ export function DioramaRosterBar({
                   decoding="async"
                 />
                 <span className={styles.heroStatusDot} data-tone={tone} aria-hidden="true" />
+                <span className={styles.heroCritterBadge} title={hero.critterLabel} aria-hidden="true">
+                  {hero.critterImage ? (
+                    <img
+                      src={hero.critterImage}
+                      alt=""
+                      width={14}
+                      height={14}
+                      className={styles.heroCritterImg}
+                      decoding="async"
+                    />
+                  ) : (
+                    <PixelIcon name="lantern" size={12} />
+                  )}
+                </span>
                 <span
                   className={styles.heroCountBadge}
                   title={primary ? `${sessionCount} session(s), ${totalOps} operation(s)` : 'No active sessions'}

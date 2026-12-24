@@ -2,7 +2,7 @@
 import { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
-import { themes } from "../../themes"
+import { defaultThemeId, themes } from "../../themes"
 import { SessionTabs } from "./session-tabs"
 
 test("session tabs keep the active session and controls visible at narrow widths", async () => {
@@ -78,7 +78,7 @@ test("session tabs render as a 1-row borderless strip without TABS prefix", asyn
     const spans = setup.captureSpans().lines[0]!.spans
     const unreadSpan = spans.find((span) => span.text.includes("Refactor"))
     expect(unreadSpan).toBeDefined()
-    expect(unreadSpan!.fg.equals(RGBA.fromHex(themes.obsidian.muted))).toBe(true)
+    expect(unreadSpan!.fg.equals(RGBA.fromHex(themes[defaultThemeId].muted))).toBe(true)
   } finally {
     setup.renderer.destroy()
   }

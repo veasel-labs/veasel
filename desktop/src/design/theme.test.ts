@@ -64,10 +64,16 @@ describe('appearance preferences', () => {
     expect(parseNotificationSound('on')).toBe('on');
   });
 
-  it('resolves system from the OS scheme and honours explicit choices', () => {
+  it('resolves system from the OS scheme, defaults unset storage to twilight dusk, and honours explicit choices', () => {
     expect(resolveTheme('system', true)).toBe('dusk');
     expect(resolveTheme('system', false)).toBe('meadow');
     expect(resolveTheme('meadow', true)).toBe('meadow');
+
+    initAppearance();
+    expect(document.documentElement.dataset.theme).toBe('dusk');
+
+    setThemePreference('system');
+    expect(document.documentElement.dataset.theme).toBe('meadow');
   });
 
   it('persists and applies contrast, diff color scheme, chat width, and notification sound', () => {

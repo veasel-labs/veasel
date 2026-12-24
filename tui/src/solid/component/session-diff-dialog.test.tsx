@@ -3,7 +3,7 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import { CodeRenderable, RGBA, SyntaxStyle, type BaseRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { onMount } from "solid-js"
-import { themes } from "../../themes"
+import { defaultThemeId, themes } from "../../themes"
 import { DialogProvider, useDialog } from "../ui/dialog"
 import { openSessionDiffDialog } from "./session-diff-dialog"
 
@@ -70,7 +70,7 @@ test("session diff highlights filetype syntax with the themed diff style", async
     await setup.renderOnce()
     // The keyword token must carry the themed keyword color, proving the
     // themed style reached the DiffRenderable's code blocks.
-    const keyword = RGBA.fromHex(themes.obsidian.brand)
+    const keyword = RGBA.fromHex(themes[defaultThemeId].brand)
     await setup.waitFor(() =>
       setup
         .captureSpans()

@@ -1,23 +1,23 @@
 /* ==========================================================================
-   Veasel World — HD-2D Isometric Diorama & RPG-Instrument Command Surface
+   Veasel World - HD-2D Isometric Diorama & RPG-Instrument Command Surface
    ========================================================================== */
 
 .worldShell {
-  --diorama-bg: #0b0e14;
-  --diorama-panel: rgba(17, 20, 27, 0.95);
-  --diorama-panel-solid: #11141b;
-  --diorama-panel-elevated: rgba(24, 29, 39, 0.96);
-  --diorama-gold: #e5a94c;
-  --diorama-gold-bright: #f6ca78;
-  --diorama-gold-dim: rgba(229, 169, 76, 0.38);
-  --diorama-gold-soft: rgba(229, 169, 76, 0.14);
-  --diorama-ink: #f5efe4;
-  --diorama-ink-muted: #c8bda9;
-  --diorama-ink-subtle: #a39988;
-  --diorama-working: #4ade80;
-  --diorama-urgent: #fbbf24;
-  --diorama-review: #60a5fa;
-  --diorama-danger: #f87171;
+  --diorama-bg: #0d101d;
+  --diorama-panel: rgba(20, 25, 43, 0.95);
+  --diorama-panel-solid: #14192b;
+  --diorama-panel-elevated: rgba(28, 35, 59, 0.96);
+  --diorama-gold: #f5a623;
+  --diorama-gold-bright: #fbbf49;
+  --diorama-gold-dim: rgba(245, 166, 35, 0.36);
+  --diorama-gold-soft: rgba(245, 166, 35, 0.14);
+  --diorama-ink: #f4efe6;
+  --diorama-ink-muted: #c2bbd0;
+  --diorama-ink-subtle: #9791aa;
+  --diorama-working: #34d399;
+  --diorama-urgent: #fbbf49;
+  --diorama-review: #38bdf8;
+  --diorama-danger: #fb7185;
   --diorama-font-display: 'Silkscreen', 'IBM Plex Mono', monospace;
 
   position: relative;
@@ -25,7 +25,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: radial-gradient(circle at 50% 35%, #141925 0%, var(--diorama-bg) 72%);
+  background: radial-gradient(circle at 50% 35%, #18203a 0%, var(--diorama-bg) 72%);
   color: var(--diorama-ink);
   overflow: hidden;
   user-select: none;
@@ -259,6 +259,30 @@
   background: var(--diorama-review);
 }
 
+.heroCritterBadge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: rgba(13, 16, 29, 0.92);
+  border: 1px solid rgba(245, 166, 35, 0.48);
+  color: var(--diorama-gold-bright);
+  overflow: hidden;
+}
+
+.heroCritterImg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
 .heroCountBadge {
   position: absolute;
   right: 1px;
@@ -444,6 +468,55 @@
   pointer-events: none;
   z-index: 3;
   background: radial-gradient(ellipse at center, transparent 58%, rgba(8, 10, 15, 0.52) 100%);
+}
+
+.critterLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.worldCritterPin {
+  position: absolute;
+  transform: translate(-50%, -70%);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  animation: critter-bob 2.6s steps(2) infinite;
+}
+
+.worldCritterImg {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 3px 6px rgba(4, 6, 14, 0.72));
+}
+
+.worldCritterShadow {
+  position: absolute;
+  bottom: -1px;
+  width: 18px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(4, 6, 14, 0.55);
+  z-index: 1;
+}
+
+@keyframes critter-bob {
+  0%,
+  100% {
+    transform: translate(-50%, -70%);
+  }
+  50% {
+    transform: translate(-50%, -76%);
+  }
 }
 
 .hotspotLayer {
@@ -852,100 +925,155 @@
 .npcSpriteRoot {
   position: relative;
   display: inline-flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
-  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.68));
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.72));
 }
 
-.npcSvg {
+.npcGroundShadowWrap {
+  position: absolute;
+  bottom: 1px;
+  left: 50%;
+  width: 38px;
+  height: 12px;
+  margin-left: -19px;
+  transform-origin: center center;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.npcGroundShadow {
+  position: absolute;
+  inset: 1px 4px;
+  border-radius: 50%;
+  background: rgba(5, 8, 16, 0.76);
+}
+
+.npcGroundRing {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--npc-accent, #f5a623);
+  opacity: 0.45;
+  transition: opacity 0.2s ease;
+}
+
+.npcSpriteRoot[data-standby='true'] .npcGroundRing {
+  opacity: 0.22;
+  border-style: dashed;
+}
+
+.npcFigureHop {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+.npcBodyBob {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 92%;
+}
+
+.npcArtImage {
   display: block;
-  overflow: visible;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom center;
   image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  user-select: none;
+  pointer-events: none;
+  transition: transform 0.14s ease;
 }
 
-.npcSpriteRoot[data-facing='left'] .npcFacingGroup {
-  transform-box: fill-box;
-  transform-origin: center;
+.npcSpriteRoot[data-facing='left'] .npcArtImage {
   transform: scaleX(-1);
 }
 
-.npcAuraRing {
-  opacity: 0.35;
+.npcAttentionPill {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid #2a180f;
+  background: #f5a623;
+  color: #140e0b;
+  font-family: var(--font-pixel);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+  animation: npc-attention-beacon 1.1s ease-in-out infinite;
+  z-index: 6;
 }
 
-.npcSpriteRoot[data-standby='true'] .npcAuraRing {
-  opacity: 0.16;
-  stroke-dasharray: 2 2;
+.npcWorkSparksOverlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.npcSparkDotA,
+.npcSparkDotB {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.npcSparkDotA {
+  top: 18%;
+  left: 8%;
+  background: var(--npc-accent, #38bdf8);
+  color: var(--npc-accent, #38bdf8);
+  animation: npc-spark 0.8s steps(2) infinite;
+}
+
+.npcSparkDotB {
+  top: 10%;
+  right: 8%;
+  background: #fde68a;
+  color: #fde68a;
+  animation: npc-spark 0.8s steps(2) 0.4s infinite;
 }
 
 .npcSpriteRoot[data-npc-state='idle'] .npcBodyBob {
-  animation: npc-breathe 2.4s ease-in-out infinite;
-  transform-origin: 16px 36px;
-}
-
-.npcSpriteRoot[data-npc-state='idle'] .npcPropGlint {
-  animation: npc-glint 2.2s ease-in-out infinite;
+  animation: npc-breathe 2.6s ease-in-out infinite;
 }
 
 .npcSpriteRoot[data-npc-state='walk'] .npcBodyBob {
-  animation: npc-walk-bounce 0.38s steps(2) infinite;
-  transform-origin: 16px 36px;
-}
-
-.npcSpriteRoot[data-npc-state='walk'] .npcLegLeft {
-  animation: npc-stride-left 0.38s steps(2) infinite;
-  transform-origin: 13px 27px;
-}
-
-.npcSpriteRoot[data-npc-state='walk'] .npcLegRight {
-  animation: npc-stride-right 0.38s steps(2) infinite;
-  transform-origin: 19px 27px;
-}
-
-.npcSpriteRoot[data-npc-state='walk'] .npcArmLeft {
-  animation: npc-stride-right 0.38s steps(2) infinite;
-  transform-origin: 9px 17px;
-}
-
-.npcSpriteRoot[data-npc-state='walk'] .npcArmRight {
-  animation: npc-stride-left 0.38s steps(2) infinite;
-  transform-origin: 23px 17px;
+  animation: npc-walk-bounce 0.36s ease-in-out infinite;
 }
 
 .npcSpriteRoot[data-npc-state='working'] .npcBodyBob {
   animation: npc-breathe 1.3s ease-in-out infinite;
-  transform-origin: 16px 36px;
 }
 
-.npcSpriteRoot[data-npc-state='working'] .npcArmRight {
-  animation: npc-work-arm 0.55s steps(2) infinite;
-  transform-origin: 23px 18px;
-}
-
-.npcSpriteRoot[data-npc-state='working'] .npcAuraRing {
-  opacity: 0.9;
-  animation: npc-work-ring 1.4s ease-in-out infinite;
-  transform-origin: 16px 37px;
-}
-
-.npcSpriteRoot[data-npc-state='working'] .npcSparkA {
-  animation: npc-spark 0.8s steps(2) infinite;
-}
-
-.npcSpriteRoot[data-npc-state='working'] .npcSparkB {
-  animation: npc-spark 0.8s steps(2) 0.4s infinite;
-}
-
-.npcSpriteRoot[data-npc-state='attention'] .npcAttentionBeacon {
-  animation: npc-attention-beacon 1.1s ease-in-out infinite;
-  transform-origin: 16px 2px;
-}
-
-.npcSpriteRoot[data-npc-state='attention'] .npcAuraRing {
-  stroke: var(--diorama-urgent);
+.npcSpriteRoot[data-npc-state='working'] .npcGroundRing {
   opacity: 0.92;
+  box-shadow: 0 0 10px var(--npc-accent, #f5a623);
+  animation: npc-work-ring 1.4s ease-in-out infinite;
+}
+
+.npcSpriteRoot[data-npc-state='attention'] .npcGroundRing {
+  border-color: var(--diorama-urgent);
+  opacity: 0.95;
   animation: npc-work-ring 1.1s ease-in-out infinite;
-  transform-origin: 16px 37px;
 }
 
 .npcEmoteBadge {
@@ -1967,6 +2095,7 @@
   .speechDot[data-tone='urgent'],
   .forgeMarker[data-tone='working'] .forgePulse,
   .agentToken,
+  .worldCritterPin,
   .npcSpriteRoot .npcBodyBob,
   .npcSpriteRoot .npcLegLeft,
   .npcSpriteRoot .npcLegRight,
@@ -2001,6 +2130,7 @@
 :global([data-motion='reduced']) .speechDot[data-tone='urgent'],
 :global([data-motion='reduced']) .forgeMarker[data-tone='working'] .forgePulse,
 :global([data-motion='reduced']) .agentToken,
+:global([data-motion='reduced']) .worldCritterPin,
 :global([data-motion='reduced']) .npcSpriteRoot .npcBodyBob,
 :global([data-motion='reduced']) .npcSpriteRoot .npcLegLeft,
 :global([data-motion='reduced']) .npcSpriteRoot .npcLegRight,

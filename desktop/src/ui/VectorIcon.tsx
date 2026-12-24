@@ -203,12 +203,24 @@ export function VectorIcon({
   );
 }
 
-/** Custom geometric Veasel monogram for the left rail header. */
+/** Cozy Twilight Lantern + Pixel V Crest for the left rail header. */
 export function VeaselMark({ size = 20, className }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className} aria-hidden="true">
-      <path d="M3.25 4.25 8.85 15.75h2.3L16.75 4.25h-2.55L10 13.15 5.8 4.25H3.25Z" fill="currentColor" />
-      <rect x="8.75" y="4" width="2.5" height="2.5" rx="0.5" fill="var(--accent-amber)" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <rect
+        x="1.5"
+        y="1.5"
+        width="21"
+        height="21"
+        rx="5"
+        fill="var(--surface-panel, #14192B)"
+        stroke="var(--accent-amber, #F5A623)"
+        strokeWidth="1.5"
+      />
+      <path d="M5.5 6.5h3.25L12 15.25 15.25 6.5h3.25L13.5 18.5h-3L5.5 6.5Z" fill="currentColor" />
+      <path d="M5.5 6.5h1.75L10.25 14.5 9.25 15.75 5.5 6.5Z" fill="var(--accent-amber, #F5A623)" />
+      <rect x="16.5" y="15.5" width="3" height="3" rx="0.75" fill="var(--status-ok-fg, #34D399)" />
+      <rect x="4.75" y="16.75" width="1.5" height="1.5" fill="var(--accent-cyan, #38BDF8)" />
     </svg>
   );
 }

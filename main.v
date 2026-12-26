@@ -814,6 +814,9 @@ fn command_help(command string) string {
 		'manifest' {
 			return headless_manifest_help
 		}
+		'init' {
+			return headless_init_help
+		}
 		'gc' {
 			return headless_gc_help
 		}
@@ -848,7 +851,7 @@ fn main() {
 	}
 	if command in ['--help', '-h', 'help'] {
 		println('Veasel Code ${product_version}\n\nCommands:\n  veasel         Start or reuse the local V backend, then open the TUI\n  serve          Start the local V backend only\n  tui            Start the TUI, starting the backend if needed\n  assistant      Talk to the global Veasel Management Assistant (prompt or REPL)\n  run            Run a task non-interactively in a persisted session\n  review         Run deterministic git diff review on workspace changes\n  stats          Summarize local session usage, cache hits, and tool reliability
-  triage         Run self-diagnostics (sandbox, harnesses, SQLite WAL, self-hosted readiness)\n  acp            Start Veasel as a stdio JSON-RPC ACP v2 server\n  checkpoint     Create, list, restore, or prune isolated shadow git checkpoints\n  mcp            List or manage configured MCP servers (user/project scope)\n  plugins        Enable or disable Agent Plugin skill/MCP components\n  config         Show or update local model provider settings\n  worktrees      List, add, remove, lock, unlock, or prune git worktrees\n  skills         List discovered standalone SKILL.md packages\n  studios        List, enable, disable, diagnose, set up, or uninstall Studio profiles\n  manifest       Export or apply deterministic clean-slate SQLite manifests\n  gc             Sweep expired ephemeral artifacts in ~/.cache/veasel/artifacts/\n  goals          Admit, list or show portable goals\n  tasks          Manage the persistent graph work ledger and task leases\n  eval           Inspect, grade, and score ATIF-v1.8 trajectories (pass@k, pass^k)\n  token          Show the API token file path or rotate the API token\n\nOptions:\n  --help, -h       Show this help\n  --version, -v    Show the product version\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR\n\nExamples:\n  veasel\n  veasel serve\n  veasel tui\n  veasel assistant --prompt "/overview"\n  veasel assistant\n  veasel run --prompt "Explain this codebase"\n  veasel review --uncommitted --json\n  veasel stats --json
+  triage         Run self-diagnostics (sandbox, harnesses, SQLite WAL, self-hosted readiness)\n  acp            Start Veasel as a stdio JSON-RPC ACP v2 server\n  checkpoint     Create, list, restore, or prune isolated shadow git checkpoints\n  mcp            List or manage configured MCP servers (user/project scope)\n  plugins        Enable or disable Agent Plugin skill/MCP components\n  config         Show or update local model provider settings\n  worktrees      List, add, remove, lock, unlock, or prune git worktrees\n  skills         List discovered standalone SKILL.md packages\n  studios        List, enable, disable, diagnose, set up, or uninstall Studio profiles\n  init           Scaffold repo-local AGENTS.md and .veasel/project.json starter\n  manifest       Export or apply deterministic clean-slate SQLite manifests\n  gc             Sweep expired ephemeral artifacts in ~/.cache/veasel/artifacts/\n  goals          Admit, list or show portable goals\n  tasks          Manage the persistent graph work ledger and task leases\n  eval           Inspect, grade, and score ATIF-v1.8 trajectories (pass@k, pass^k)\n  token          Show the API token file path or rotate the API token\n\nOptions:\n  --help, -h       Show this help\n  --version, -v    Show the product version\n\nEnvironment: VEASEL_PORT, VEASEL_DATA_DIR, VEASEL_PLUGIN_DIR\n\nExamples:\n  veasel\n  veasel serve\n  veasel tui\n  veasel assistant --prompt "/overview"\n  veasel assistant\n  veasel run --prompt "Explain this codebase"\n  veasel review --uncommitted --json\n  veasel stats --json
   veasel triage --json\n  veasel acp\n  veasel checkpoint create --label "before-refactor"\n  veasel mcp list\n  veasel mcp add stdio echo-tools true\n  veasel plugins components list\n  veasel plugins components disable demo mcp local\n  veasel plugins links list\n  veasel config model get\n  veasel config model set --provider meta --max-output-tokens 8192\n  veasel worktrees list\n  veasel skills list\n  veasel tasks ready --json\n  veasel eval inspect artifacts/trajectory.json\n  veasel --version')
 		return
 	}
@@ -911,6 +914,9 @@ fn main() {
 		}
 		'manifest' {
 			execute_headless_manifest_command(port, args[1..])
+		}
+		'init' {
+			execute_headless_init_command(args[1..])
 		}
 		'gc' {
 			execute_headless_gc_command(port, args[1..])

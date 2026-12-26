@@ -184,18 +184,18 @@ fn find_vendored_pxl_script(workspace string) string {
 	mut roots := []string{}
 	if workspace.trim_space().len > 0 {
 		roots << workspace.trim_space()
-		roots << os.join_path(workspace.trim_space(), 'repos', 'github.com', 'ulises-jeremias',
-			'agent-toolkit')
 		roots << os.join_path(workspace.trim_space(), 'repos', 'agent-toolkit')
 	}
 	home := os.home_dir()
-	roots << os.join_path(home, '.ai-workspace', 'repos', 'github.com', 'ulises-jeremias',
-		'agent-toolkit')
-	roots << os.join_path(home, '.ai-workspace', 'repos', 'agent-toolkit')
+	roots << os.join_path(default_data_dir(), 'plugins', 'agent-toolkit-creative-studio')
 	roots << os.join_path(home, '.agents', 'skills', 'design', 'pxl-pixel-art')
+	legacy_ai_ws := os.join_path(home, '.ai-workspace', 'repos', 'agent-toolkit')
+	if os.is_dir(legacy_ai_ws) {
+		roots << legacy_ai_ws
+	}
 	for root in roots {
-		for rel in ['skills/design/pxl-pixel-art/bin/pxl.js', 'design/pxl-pixel-art/bin/pxl.js',
-			'bin/pxl.js'] {
+		for rel in ['skills/design/pxl-pixel-art/bin/pxl.js', 'skills/pxl-pixel-art/bin/pxl.js',
+			'design/pxl-pixel-art/bin/pxl.js', 'bin/pxl.js'] {
 			cand := os.join_path(root, rel)
 			if os.is_file(cand) && !os.is_link(cand) {
 				return os.real_path(cand)

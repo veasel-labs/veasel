@@ -1109,9 +1109,9 @@ fn redact_mcp_catalog_for_assistant(cat ConfiguredMCPCatalog) map[string]json2.A
 fn execute_veasel_get_config(app &App, args map[string]json2.Any) (string, bool) {
 	mut ws := assistant_arg_string(args, 'workspace')
 	if ws.len == 0 {
-		default_ws := os.join_path(os.home_dir(), '.ai-workspace')
-		if os.is_dir(default_ws) {
-			ws = default_ws
+		candidates := resolve_default_workspace_candidates()
+		if candidates.len > 0 {
+			ws = candidates[0]
 		}
 	}
 	mut store := app.store
@@ -2432,6 +2432,7 @@ fn assistant_authorized_inspect_roots(mut store Store) []string {
 	home := os.home_dir()
 	if home.trim_space().len > 0 {
 		candidates << os.join_path(home, '.dotfiles')
+		candidates << default_veasel_workspace_dir()
 		candidates << os.join_path(home, '.ai-workspace')
 		candidates << os.join_path(home, '.config', 'veasel')
 	}
@@ -2770,9 +2771,9 @@ fn assistant_resolve_people_workspace(app &App, args map[string]json2.Any) !stri
 		}
 	}
 	if ws.len == 0 {
-		default_ws := os.join_path(os.home_dir(), '.ai-workspace')
-		if os.is_dir(default_ws) {
-			ws = default_ws
+		candidates := resolve_default_workspace_candidates()
+		if candidates.len > 0 {
+			ws = candidates[0]
 		}
 	}
 	if ws.len == 0 {
@@ -3510,9 +3511,10 @@ fn execute_veasel_dispatch_session(app &App, args map[string]json2.Any) (string,
 		if person_id.len > 0 {
 			mut resolved_person := ?Person(none)
 			mut ws_candidates := [target_dir]
-			default_ai_ws := os.join_path(os.home_dir(), '.ai-workspace')
-			if os.is_dir(default_ai_ws) && default_ai_ws !in ws_candidates {
-				ws_candidates << default_ai_ws
+			for candidate_ws in resolve_default_workspace_candidates() {
+				if candidate_ws !in ws_candidates {
+					ws_candidates << candidate_ws
+				}
 			}
 			for ws in ws_candidates {
 				if p := get_workspace_person_with_store(mut store, ws, person_id) {

@@ -1,6 +1,6 @@
 module main
 
-import x.json2
+import json2
 
 // Installed-CLI adapter (Claude Code), first slice for #691: pure parsing
 // of the `claude -p --output-format stream-json` NDJSON protocol plus argv

@@ -24,37 +24,20 @@ jobs:
     timeout-minutes: 20
     env:
       VJOBS: 1
+      VFLAGS: -max-generic-instances 16384
       VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Checkout pinned Vulpi (v0.14.0)
+      - name: Checkout pinned Vulpi (v0.25.0+)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+
           path: .ci/vmodules/vulpi
-      - name: Checkout pinned libghostty-v
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Delta456/libghostty-v
-          ref: afacf8f93fd14553bc41af4d676a0a307a798c77
-          path: .ci/vmodules/libghostty
-      - name: Cache libghostty-vt build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .ci/vmodules/libghostty/build/dl
-            .ci/vmodules/libghostty/build/zig-*
-            .ci/vmodules/libghostty/build/ghostty-vt
-          key: ${{ runner.os }}-${{ runner.arch }}-libghostty-vt-${{ hashFiles('.ci/vmodules/libghostty/ghostty.pin') }}
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         id: setup-v
         with:
           version-file: .v-version
-      - name: Build static libghostty-vt
-        run: |
-          v run .ci/vmodules/libghostty/scripts/build_libghostty.vsh
-          test -f .ci/vmodules/libghostty/build/ghostty-vt/lib/libghostty-vt.a
       - name: Install native GTK/WebKitGTK and Xvfb dependencies
         run: |
           sudo apt-get update

@@ -4,7 +4,7 @@ import db.sqlite
 import math
 import os
 import time
-import x.json2
+import json2
 
 pub struct ProviderQuotaEntry {
 pub:

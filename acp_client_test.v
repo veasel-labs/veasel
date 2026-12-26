@@ -1,6 +1,6 @@
 module main
 
-import x.json2
+import json2
 
 fn test_acp_v2_client_drivers_cover_opencode_copilot_and_muse() {
 	drivers := acp_v2_client_drivers()

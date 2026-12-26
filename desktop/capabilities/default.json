@@ -38,7 +38,8 @@
         "desktop.clipboard.read",
         "desktop.clipboard.write",
         "desktop.notify",
-        "desktop.window.get_state"
+        "desktop.window.get_state",
+        "desktop.deep_link.current"
       ]
     }
   ],

@@ -2,7 +2,7 @@ module main
 
 import os
 import vulpi.webview
-import x.json2
+import json2
 
 pub const mcp_secret_index_file = 'mcp-secrets-index.json'
 pub const max_secret_length = 2048

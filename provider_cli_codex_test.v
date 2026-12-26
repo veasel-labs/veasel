@@ -1,6 +1,6 @@
 module main
 
-import x.json2
+import json2
 
 // Fixture frames mirror tests/focus_reference/testing/fake-codex.mjs
 // (copied verbatim in PR #697 from agent-toolkit@ac2cd125).

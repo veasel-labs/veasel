@@ -72,6 +72,39 @@ pub fn (app &App) readyz(mut ctx Context) veb.Result {
 	})
 }
 
+@['/v1/metrics'; get]
+pub fn (app &App) prometheus_metrics(mut ctx Context) veb.Result {
+	mut obs := runtime_observability()
+	mut sessions_count := -1
+	if app.store != unsafe { nil } {
+		mut store := app.store
+		if sessions := store.list_sessions() {
+			sessions_count = sessions.len
+		}
+	}
+	active_ops := if app.operation_registry != unsafe { nil } {
+		app.operation_registry.active_count()
+	} else {
+		0
+	}
+	body := obs.render_prometheus(sessions_count, active_ops)
+	ctx.res.header.set_custom('Content-Type', 'text/plain; version=0.0.4; charset=utf-8') or {}
+	ctx.res.header.set_custom('Cache-Control', 'no-store') or {}
+	return ctx.text(body)
+}
+
+@['/v1/diagnostics/trace'; get]
+pub fn (app &App) diagnostics_trace(mut ctx Context) veb.Result {
+	obs := runtime_observability()
+	format := (ctx.query['format'] or { '' }).trim_space().to_lower()
+	ctx.res.header.set_custom('Cache-Control', 'no-store') or {}
+	if format == 'chrome' {
+		ctx.res.header.set_custom('Content-Type', 'application/json') or {}
+		return ctx.text(obs.chrome_trace_json())
+	}
+	return ctx.json(obs.trace_summary())
+}
+
 @['/v1/capabilities'; get]
 pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 	mut features := ['sessions.create', 'sessions.list', 'sessions.get', 'events.sse', 'events.replay',
@@ -89,7 +122,8 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'sessions.usage.reasoning', 'session_tree', 'agent.acp.v2', 'agent.a2a.agent_card',
 		'mcp.protocol.2026_07_28', 'editor', 'lsp', 'structural_search', 'extensions.host', 'studios',
 		'people', 'intents', 'creative', 'social', 'loops', 'projects', 'attention', 'artifacts',
-		'feedback', 'youtube', 'assistant.global']
+		'feedback', 'youtube', 'assistant.global', 'observability.prometheus_metrics',
+		'observability.chrome_trace', 'security.ratelimit_token_bucket']
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}

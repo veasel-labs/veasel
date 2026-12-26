@@ -2,7 +2,7 @@ module main
 
 import net.http
 import os
-import x.json2
+import json2
 
 pub type AssistantMCPToolExecutor = fn (name string, args_json string) (string, bool)
 

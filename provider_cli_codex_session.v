@@ -2,7 +2,7 @@ module main
 
 import os
 import time
-import x.json2
+import json2
 
 // Installed-CLI session runner (Codex), wiring slice for #691: spawns
 // `codex app-server` and speaks its JSON-RPC protocol, reducing frames

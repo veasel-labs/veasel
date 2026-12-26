@@ -2,7 +2,7 @@ module main
 
 import os
 import uuid
-import x.json2
+import json2
 
 fn test_acp_server_lifecycle_session_teamwork_and_subagents() {
 	root := os.join_path(os.temp_dir(), 'veasel-acp-server-${uuid.new_v4().str()}')

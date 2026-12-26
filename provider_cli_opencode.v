@@ -1,6 +1,6 @@
 module main
 
-import x.json2
+import json2
 
 // Installed-CLI adapter (OpenCode ACP), first slice for #691: pure parsing
 // of the `opencode acp` (ACP v1) JSON-RPC protocol. Protocol reference

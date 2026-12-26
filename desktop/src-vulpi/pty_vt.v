@@ -2,7 +2,7 @@ module main
 
 import os
 import sync
-import x.json2
+import json2
 
 pub const max_pty_vt_osc_events = 64
 pub const default_vt_cols = 120
@@ -11,13 +11,15 @@ pub const default_vt_rows = 30
 pub enum PtyVtEngineMode {
 	auto
 	witty
-	legacy
+	native
 }
 
 pub fn parse_pty_vt_engine_mode(raw string) PtyVtEngineMode {
 	match raw.trim_space().to_lower() {
 		'witty', 'witty-vt', 'libwitty-vt' { return .witty }
-		'legacy', 'fallback', 'libghostty', 'libghostty-vt' { return .legacy }
+		'native', 'witty-vt-native', 'legacy', 'fallback', 'libghostty', 'libghostty-vt' {
+			return .native
+		}
 		else { return .auto }
 	}
 }
@@ -26,7 +28,7 @@ pub fn (m PtyVtEngineMode) str() string {
 	return match m {
 		.auto { 'auto' }
 		.witty { 'witty' }
-		.legacy { 'legacy' }
+		.native { 'native' }
 	}
 }
 
@@ -70,14 +72,14 @@ pub fn pty_vt_engine_status() PtyVtEngineStatus {
 }
 
 pub fn pty_vt_engine_status_with_env(mode PtyVtEngineMode, explicit_lib_path string) PtyVtEngineStatus {
-	legacy_name := legacy_pty_vt_backend_name()
-	if mode == .legacy {
+	native_name := 'witty-vt-native'
+	if mode == .native {
 		return PtyVtEngineStatus{
 			configured_mode: mode.str()
-			active_engine:   legacy_name
-			legacy_backend:  legacy_name
+			active_engine:   native_name
+			legacy_backend:  native_name
 			witty_available: false
-			fallback_reason: 'disabled by VEASEL_TERMINAL_ENGINE=legacy'
+			fallback_reason: 'disabled by VEASEL_TERMINAL_ENGINE=native'
 		}
 	}
 	info := witty_vt_runtime_info(explicit_lib_path)
@@ -85,7 +87,7 @@ pub fn pty_vt_engine_status_with_env(mode PtyVtEngineMode, explicit_lib_path str
 		return PtyVtEngineStatus{
 			configured_mode: mode.str()
 			active_engine:   'witty-vt'
-			legacy_backend:  legacy_name
+			legacy_backend:  native_name
 			witty_available: true
 			witty_lib_path:  info.library_path
 			sgr_tag_layout:  info.sgr_tag_layout
@@ -93,14 +95,14 @@ pub fn pty_vt_engine_status_with_env(mode PtyVtEngineMode, explicit_lib_path str
 	}
 	return PtyVtEngineStatus{
 		configured_mode: mode.str()
-		active_engine:   legacy_name
-		legacy_backend:  legacy_name
+		active_engine:   native_name
+		legacy_backend:  native_name
 		witty_available: false
 		witty_lib_path:  info.library_path
 		fallback_reason: if info.error_message != '' {
 			info.error_message
 		} else {
-			'libwitty-vt unavailable'
+			'libwitty-vt unavailable; using built-in pure-V witty-vt-native engine'
 		}
 	}
 }
@@ -393,7 +395,7 @@ pub fn new_pty_vt_emulator_with_options(cols int, rows int, write_cb PtyVtWriteB
 	r := clamp_vt_dim(rows, default_vt_rows, 200)
 	mode := if opts.use_env_engine { resolve_pty_vt_engine_mode() } else { opts.engine }
 
-	if mode != .legacy {
+	if mode != .native {
 		if holder, _ := new_witty_vt_backend(c, r, opts.witty_lib_path, opts.allow_builtin_witty) {
 			witty_ptr := holder.ptr
 			return &PtyVtEmulator{
@@ -402,21 +404,28 @@ pub fn new_pty_vt_emulator_with_options(cols int, rows int, write_cb PtyVtWriteB
 				write_cb:   write_cb
 			}
 		} else {
-			legacy := new_legacy_pty_vt_backend(c, r)
+			cause := err.msg()
+			native_holder, _ := new_witty_vt_backend(c, r, 'none', true) or {
+				panic('failed to initialize built-in witty-vt-native engine: ${err.msg()}')
+			}
+			native_ptr := native_holder.ptr
 			return &PtyVtEmulator{
-				engine:         PtyVtEngine(legacy)
-				backend_id:     legacy.backend_name()
-				fallback_cause: err.msg()
+				engine:         PtyVtEngine(native_ptr)
+				backend_id:     native_ptr.backend_name()
+				fallback_cause: cause
 				write_cb:       write_cb
 			}
 		}
 	}
 
-	legacy := new_legacy_pty_vt_backend(c, r)
+	native_holder, _ := new_witty_vt_backend(c, r, 'none', true) or {
+		panic('failed to initialize built-in witty-vt-native engine: ${err.msg()}')
+	}
+	native_ptr := native_holder.ptr
 	return &PtyVtEmulator{
-		engine:         PtyVtEngine(legacy)
-		backend_id:     legacy.backend_name()
-		fallback_cause: 'explicit legacy engine'
+		engine:         PtyVtEngine(native_ptr)
+		backend_id:     native_ptr.backend_name()
+		fallback_cause: 'explicit native engine'
 		write_cb:       write_cb
 	}
 }

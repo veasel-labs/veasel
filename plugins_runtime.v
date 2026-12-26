@@ -6,7 +6,7 @@ import net.http
 import net.urllib
 import os
 import time
-import x.json2
+import json2
 
 const max_plugin_packages = 128
 const max_session_skill_context_bytes = 64_000

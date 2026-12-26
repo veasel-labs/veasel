@@ -4,7 +4,7 @@ import crypto.rand
 import os
 import sync
 import time
-import x.json2
+import json2
 
 pub const max_pty_tail_bytes = 8 * 1024
 pub const max_pty_budget_seconds = 31_536_000

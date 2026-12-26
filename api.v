@@ -385,6 +385,7 @@ pub fn (mut ctx Context) before_request() {
 		ctx.user_id = 'local-owner'
 		ctx.org_role = 'owner'
 		ctx.is_instance_admin = true
+		enforce_authenticated_request_observability(mut ctx)
 		return
 	}
 	ok, device_id := mobile.verify_device_token(bearer)

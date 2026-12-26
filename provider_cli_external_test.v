@@ -2,7 +2,7 @@ module main
 
 import os
 import time
-import x.json2
+import json2
 
 fn test_external_harness_registry_descriptors_and_capabilities() {
 	expected := {

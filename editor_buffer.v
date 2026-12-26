@@ -141,6 +141,7 @@ fn utf8_prev_boundary_str(s string, idx int) int {
 	return pos
 }
 
+@[unsafe]
 fn make_rope_leaf(text string) &RopeNode {
 	if text.len == 0 {
 		return unsafe { nil }
@@ -217,7 +218,7 @@ fn rope_concat(a &RopeNode, b &RopeNode) &RopeNode {
 		return a
 	}
 	if a.is_leaf && b.is_leaf && a.summary.bytes + b.summary.bytes <= rope_max_leaf_bytes {
-		return make_rope_leaf(a.text + b.text)
+		return unsafe { make_rope_leaf(a.text + b.text) }
 	}
 	if a.height > b.height + 1 {
 		return rope_balance(a.left, rope_concat(a.right, b))
@@ -228,6 +229,7 @@ fn rope_concat(a &RopeNode, b &RopeNode) &RopeNode {
 	return make_rope_branch(a, b)
 }
 
+@[unsafe]
 fn rope_split(node &RopeNode, byte_offset int) (&RopeNode, &RopeNode) {
 	if isnil(node) {
 		return unsafe { nil }, unsafe { nil }
@@ -253,6 +255,7 @@ fn rope_split(node &RopeNode, byte_offset int) (&RopeNode, &RopeNode) {
 	return rope_concat(node.left, r1), r2
 }
 
+@[unsafe]
 fn build_balanced_rope_nodes(leaves []&RopeNode, start int, end int) &RopeNode {
 	count := end - start
 	if count <= 0 {
@@ -273,7 +276,7 @@ fn rope_from_valid_utf8(text string) Rope {
 	}
 	if text.len <= rope_max_leaf_bytes {
 		return Rope{
-			root: make_rope_leaf(text)
+			root: unsafe { make_rope_leaf(text) }
 		}
 	}
 	mut leaves := []&RopeNode{cap: (text.len / rope_max_leaf_bytes) + 1}
@@ -292,11 +295,11 @@ fn rope_from_valid_utf8(text string) Rope {
 				}
 			}
 		}
-		leaves << make_rope_leaf(text[offset..end])
+		leaves << unsafe { make_rope_leaf(text[offset..end]) }
 		offset = end
 	}
 	return Rope{
-		root: build_balanced_rope_nodes(leaves, 0, leaves.len)
+		root: unsafe { build_balanced_rope_nodes(leaves, 0, leaves.len) }
 	}
 }
 
@@ -384,7 +387,7 @@ pub fn (r Rope) insert(byte_offset int, text string) !Rope {
 		return r
 	}
 	mid := rope_from_valid_utf8(text)
-	left, right := rope_split(r.root, byte_offset)
+	left, right := unsafe { rope_split(r.root, byte_offset) }
 	return Rope{
 		root: rope_concat(rope_concat(left, mid.root), right)
 	}
@@ -400,8 +403,8 @@ pub fn (r Rope) delete(start_byte int, end_byte int) !Rope {
 	if start_byte == end_byte {
 		return r
 	}
-	left, rest := rope_split(r.root, start_byte)
-	_, right := rope_split(rest, end_byte - start_byte)
+	left, rest := unsafe { rope_split(r.root, start_byte) }
+	_, right := unsafe { rope_split(rest, end_byte - start_byte) }
 	return Rope{
 		root: rope_concat(left, right)
 	}

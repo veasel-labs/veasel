@@ -1,6 +1,6 @@
 module main
 
-import x.json2
+import json2
 
 // Installed-CLI adapter (Codex), first slice for #691: pure parsing of the
 // `codex app-server` JSON-RPC protocol plus policy mapping. Protocol

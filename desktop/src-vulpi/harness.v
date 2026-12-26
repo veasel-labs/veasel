@@ -3,7 +3,7 @@ module main
 import os
 import sync
 import time
-import x.json2
+import json2
 
 pub const harness_store_file = 'harness.json'
 pub const max_recent_harnesses = 8

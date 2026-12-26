@@ -653,7 +653,7 @@ fn add_plugin_link_with_scope(plugin_directory string, registry_path string, pac
 	}
 	scope := validate_plugin_link_scope(plugin.manifest.name, raw_scope, store)!
 	link_path := os.join_path(root, plugin.manifest.name)
-	if os.exists(link_path) {
+	if os.exists(link_path) || os.is_link(link_path) {
 		if !os.is_link(link_path) {
 			return error('a non-link plugin entry named `${plugin.manifest.name}` already exists')
 		}

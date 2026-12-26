@@ -52,6 +52,7 @@ headless_review_test.v
 headless_skills_test.v
 headless_stats_test.v
 headless_worktrees_test.v
+init_cmd_test.v
 intents_test.v
 kanban_board_test.v
 llama_v_provider_test.v

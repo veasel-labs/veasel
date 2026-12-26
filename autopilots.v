@@ -8,7 +8,6 @@ import db.sqlite
 import encoding.hex
 import json2
 import net.http
-import os
 import time
 import uuid
 
@@ -2436,9 +2435,10 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 				if dir.len > 0 && dir != '.' {
 					candidate_workspaces << dir
 				}
-				default_ai_ws := os.join_path(os.home_dir(), '.ai-workspace')
-				if os.is_dir(default_ai_ws) && default_ai_ws !in candidate_workspaces {
-					candidate_workspaces << default_ai_ws
+				for candidate_ws in resolve_default_workspace_candidates() {
+					if candidate_ws !in candidate_workspaces {
+						candidate_workspaces << candidate_ws
+					}
 				}
 				for ws in candidate_workspaces {
 					if person := get_workspace_person_with_store(mut store, ws, updated_def.preset_id) {

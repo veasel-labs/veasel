@@ -508,6 +508,61 @@ fn load_plugin_skills(root string, mut plugin AgentPlugin) {
 	}
 }
 
+fn normalize_skill_frontmatter_for_yaml(raw_lines []string) string {
+	mut out := []string{cap: raw_lines.len}
+	mut i := 0
+	for i < raw_lines.len {
+		line := raw_lines[i]
+		// Fold multiline wrapped plain scalars on top-level `description:` into a single JSON-quoted line
+		// so standard YAML 1.2 wrapped scalars (common in upstream Agent Skills) parse reliably.
+		if line.starts_with('description:') {
+			first_val := line['description:'.len..].trim_space()
+			is_block := first_val in ['>', '>-', '|', '|-']
+			mut parts := []string{}
+			if !is_block && first_val.len > 0 {
+				parts << first_val
+			}
+			mut j := i + 1
+			for j < raw_lines.len {
+				next := raw_lines[j]
+				if next.trim_space().len == 0 {
+					if is_block {
+						j++
+						continue
+					}
+					break
+				}
+				if !next.starts_with(' ') && !next.starts_with('\t') {
+					break
+				}
+				trimmed_next := next.trim_space()
+				if trimmed_next.starts_with('- ') {
+					break
+				}
+				parts << trimmed_next
+				j++
+			}
+			if j > i + 1 || is_block {
+				joined := parts.join(' ').trim_space()
+				// Unwrap outer single/double quotes if the original already had them across lines.
+				cleaned := if joined.len >= 2
+					&& ((joined.starts_with('"') && joined.ends_with('"'))
+						|| (joined.starts_with("'") && joined.ends_with("'"))) {
+					joined[1..joined.len - 1]
+				} else {
+					joined
+				}
+				out << 'description: ${json2.encode(cleaned)}'
+				i = j
+				continue
+			}
+		}
+		out << line
+		i++
+	}
+	return out.join('\n')
+}
+
 fn parse_agent_skill(directory_name string, path string, content string) !PluginSkill {
 	lines := content.replace('\r\n', '\n').replace('\r', '\n').split('\n')
 	if lines.len < 3 || lines[0].trim_space() != '---' {
@@ -523,7 +578,7 @@ fn parse_agent_skill(directory_name string, path string, content string) !Plugin
 	if closing < 0 {
 		return error('unterminated YAML frontmatter')
 	}
-	frontmatter := lines[1..closing].join('\n')
+	frontmatter := normalize_skill_frontmatter_for_yaml(lines[1..closing])
 	if frontmatter.len > max_plugin_skill_frontmatter_bytes {
 		return error('YAML frontmatter exceeds the size limit')
 	}

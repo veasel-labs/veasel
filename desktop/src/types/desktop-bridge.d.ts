@@ -97,6 +97,7 @@ export interface PtyCreateOptions {
   maxSeconds?: number;
   cols?: number;
   rows?: number;
+  engine?: 'auto' | 'witty' | 'legacy';
 }
 
 export interface PtySessionInfo {
@@ -160,8 +161,18 @@ export interface PtyVtOscEvent {
   body: string;
 }
 
+export interface PtyEngineStatus {
+  configuredMode: 'auto' | 'witty' | 'legacy' | string;
+  activeEngine: 'witty-vt' | 'libghostty-vt' | 'fallback' | string;
+  legacyBackend: 'libghostty-vt' | 'fallback' | string;
+  wittyAvailable: boolean;
+  wittyLibPath: string;
+  sgrTagLayout: string;
+  fallbackReason: string;
+}
+
 export interface PtyVtSnapshot {
-  backend: 'libghostty-vt' | 'fallback' | string;
+  backend: 'witty-vt' | 'witty-vt-native' | 'libghostty-vt' | 'fallback' | string;
   seq: number;
   cols: number;
   rows: number;
@@ -177,6 +188,8 @@ export interface PtyVtSnapshot {
   vtSequence: string;
   rowsData: PtyVtRow[];
   oscEvents: PtyVtOscEvent[];
+  diffOnly?: boolean;
+  dirtyRows?: number[];
 }
 
 export type PtyKeyAction = 'press' | 'repeat' | 'release';
@@ -232,7 +245,8 @@ export interface AtkBridge {
   openPath?: (targetPath: string) => Promise<boolean>;
   ptyList: () => Promise<PtySessionInfo[]>;
   ptyTail: (id: string) => Promise<string>;
-  ptySnapshot?: (id: string, options?: { includeCells?: boolean }) => Promise<PtyVtSnapshot | null>;
+  ptyEngineStatus?: () => Promise<PtyEngineStatus>;
+  ptySnapshot?: (id: string, options?: { includeCells?: boolean; sinceSeq?: number }) => Promise<PtyVtSnapshot | null>;
   ptyEncodeKey?: (id: string, input: PtyEncodeKeyInput) => Promise<PtyEncodeKeyResult>;
   ptyCreate: (options: PtyCreateOptions) => Promise<PtySessionInfo | null>;
   ptyWrite: (id: string, data: string) => Promise<boolean>;

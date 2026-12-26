@@ -11,6 +11,7 @@ import type {
   PtyDataEvent,
   PtyEncodeKeyInput,
   PtyEncodeKeyResult,
+  PtyEngineStatus,
   PtyExitEvent,
   PtySessionInfo,
   PtyVtSnapshot,
@@ -54,10 +55,12 @@ export function createVulpiAtkBridge(): AtkBridge {
     openPath: async (targetPath) => (await invokeJson<{ ok: boolean }>('desktop.open_path', { path: targetPath })).ok,
     ptyList: () => invokeJson<PtySessionInfo[]>('desktop.pty.list'),
     ptyTail: async (id) => (await invokeJson<{ tail: string }>('desktop.pty.tail', { id })).tail,
+    ptyEngineStatus: () => invokeJson<PtyEngineStatus>('desktop.pty.engine_status'),
     ptySnapshot: (id, options) =>
       invokeJson<PtyVtSnapshot | null>('desktop.pty.snapshot', {
         id,
         includeCells: Boolean(options?.includeCells),
+        ...(options?.sinceSeq !== undefined ? { sinceSeq: options.sinceSeq } : {}),
       }),
     ptyEncodeKey: (id, input: PtyEncodeKeyInput) =>
       invokeJson<PtyEncodeKeyResult>('desktop.pty.encode_key', { id, ...input }),

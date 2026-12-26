@@ -2,12 +2,12 @@ module main
 
 import libghostty
 
-fn pty_vt_backend_name() string {
+fn legacy_pty_vt_backend_name() string {
 	return 'libghostty-vt'
 }
 
 @[heap]
-struct PtyVtBackend {
+struct LegacyPtyVtBackend {
 mut:
 	term            &libghostty.Terminal    = unsafe { nil }
 	render_state    &libghostty.RenderState = unsafe { nil }
@@ -20,8 +20,8 @@ mut:
 	pending_replies [][]u8
 }
 
-fn new_pty_vt_backend(cols int, rows int) &PtyVtBackend {
-	mut b := &PtyVtBackend{
+fn new_legacy_pty_vt_backend(cols int, rows int) &LegacyPtyVtBackend {
+	mut b := &LegacyPtyVtBackend{
 		cols: cols
 		rows: rows
 	}
@@ -87,20 +87,32 @@ fn new_pty_vt_backend(cols int, rows int) &PtyVtBackend {
 	return b
 }
 
-fn (mut b PtyVtBackend) push_osc_event(ev PtyVtOscEvent) {
+fn (b &LegacyPtyVtBackend) backend_name() string {
+	return legacy_pty_vt_backend_name()
+}
+
+fn (b &LegacyPtyVtBackend) osc_events_list() []PtyVtOscEvent {
+	return b.osc_events.clone()
+}
+
+fn (b &LegacyPtyVtBackend) is_safe_paste(data string) bool {
+	return !data.contains('\n') && !data.contains('\x1b[201~')
+}
+
+fn (mut b LegacyPtyVtBackend) push_osc_event(ev PtyVtOscEvent) {
 	if b.osc_events.len >= max_pty_vt_osc_events {
 		b.osc_events.delete(0)
 	}
 	b.osc_events << ev
 }
 
-fn (mut b PtyVtBackend) write_bytes(data []u8) {
+fn (mut b LegacyPtyVtBackend) write_bytes(data []u8) {
 	if b.term != unsafe { nil } && data.len > 0 {
 		b.term.vt_write(data)
 	}
 }
 
-fn (mut b PtyVtBackend) drain_pty_replies() [][]u8 {
+fn (mut b LegacyPtyVtBackend) drain_pty_replies() [][]u8 {
 	if b.pending_replies.len == 0 {
 		return [][]u8{}
 	}
@@ -109,7 +121,7 @@ fn (mut b PtyVtBackend) drain_pty_replies() [][]u8 {
 	return out
 }
 
-fn (mut b PtyVtBackend) resize(cols int, rows int) bool {
+fn (mut b LegacyPtyVtBackend) resize(cols int, rows int) bool {
 	if b.term == unsafe { nil } {
 		return false
 	}
@@ -119,21 +131,21 @@ fn (mut b PtyVtBackend) resize(cols int, rows int) bool {
 	return true
 }
 
-fn (b &PtyVtBackend) current_title() string {
+fn (b &LegacyPtyVtBackend) current_title() string {
 	if b.term != unsafe { nil } {
 		return b.term.title() or { b.title }
 	}
 	return b.title
 }
 
-fn (b &PtyVtBackend) current_pwd() string {
+fn (b &LegacyPtyVtBackend) current_pwd() string {
 	if b.term != unsafe { nil } {
 		return b.term.pwd() or { b.pwd }
 	}
 	return b.pwd
 }
 
-fn (mut b PtyVtBackend) format(fmt string) string {
+fn (mut b LegacyPtyVtBackend) format(fmt string) string {
 	if b.term == unsafe { nil } {
 		return ''
 	}
@@ -188,10 +200,10 @@ fn collect_ghostty_render_rows(mut rs libghostty.RenderState) ![]PtyVtRow {
 	return rows_out
 }
 
-fn (mut b PtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
+fn (mut b LegacyPtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
 	if b.term == unsafe { nil } || b.render_state == unsafe { nil } {
 		return PtyVtSnapshot{
-			backend: pty_vt_backend_name()
+			backend: legacy_pty_vt_backend_name()
 			cols:    b.cols
 			rows:    b.rows
 		}
@@ -226,7 +238,7 @@ fn (mut b PtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
 	}
 
 	return PtyVtSnapshot{
-		backend:         pty_vt_backend_name()
+		backend:         legacy_pty_vt_backend_name()
 		cols:            int(b.term.cols() or { u16(b.cols) })
 		rows:            int(b.term.rows() or { u16(b.rows) })
 		screen:          screen_str
@@ -250,7 +262,19 @@ fn (mut b PtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
 	}
 }
 
-fn (mut b PtyVtBackend) encode_key(input PtyVtKeyInput) ![]u8 {
+fn (mut b LegacyPtyVtBackend) snapshot_diff(since_seq u64, include_cells bool) PtyVtSnapshot {
+	_ = since_seq
+	mut snap := b.snapshot(include_cells)
+	snap.diff_only = true
+	mut dirty := []int{cap: snap.rows}
+	for r in 0 .. snap.rows {
+		dirty << r
+	}
+	snap.dirty_rows = dirty
+	return snap
+}
+
+fn (mut b LegacyPtyVtBackend) encode_key(input PtyVtKeyInput) ![]u8 {
 	if b.term == unsafe { nil } || b.key_encoder == unsafe { nil } {
 		return error('libghostty key encoder unavailable')
 	}
@@ -292,7 +316,7 @@ fn (mut b PtyVtBackend) encode_key(input PtyVtKeyInput) ![]u8 {
 	return b.key_encoder.encode(ev)
 }
 
-fn (mut b PtyVtBackend) free() {
+fn (mut b LegacyPtyVtBackend) free() {
 	if b.key_encoder != unsafe { nil } {
 		b.key_encoder.free()
 		b.key_encoder = unsafe { nil }

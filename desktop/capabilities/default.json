@@ -27,6 +27,7 @@
         "desktop.open_external",
         "desktop.pty.list",
         "desktop.pty.tail",
+        "desktop.pty.engine_status",
         "desktop.pty.snapshot",
         "desktop.pty.encode_key",
         "desktop.pty.create",

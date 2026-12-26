@@ -1,11 +1,126 @@
 module main
 
+import os
 import sync
 import x.json2
 
 pub const max_pty_vt_osc_events = 64
 pub const default_vt_cols = 120
 pub const default_vt_rows = 30
+
+pub enum PtyVtEngineMode {
+	auto
+	witty
+	legacy
+}
+
+pub fn parse_pty_vt_engine_mode(raw string) PtyVtEngineMode {
+	match raw.trim_space().to_lower() {
+		'witty', 'witty-vt', 'libwitty-vt' { return .witty }
+		'legacy', 'fallback', 'libghostty', 'libghostty-vt' { return .legacy }
+		else { return .auto }
+	}
+}
+
+pub fn (m PtyVtEngineMode) str() string {
+	return match m {
+		.auto { 'auto' }
+		.witty { 'witty' }
+		.legacy { 'legacy' }
+	}
+}
+
+pub fn resolve_pty_vt_engine_mode() PtyVtEngineMode {
+	return parse_pty_vt_engine_mode(os.getenv('VEASEL_TERMINAL_ENGINE'))
+}
+
+pub struct PtyVtOptions {
+pub:
+	engine              PtyVtEngineMode = .auto
+	use_env_engine      bool
+	witty_lib_path      string
+	allow_builtin_witty bool
+}
+
+pub struct PtyVtEngineStatus {
+pub:
+	configured_mode string
+	active_engine   string
+	legacy_backend  string
+	witty_available bool
+	witty_lib_path  string
+	sgr_tag_layout  string
+	fallback_reason string
+}
+
+pub fn (s PtyVtEngineStatus) to_json() string {
+	mut fields := []string{cap: 7}
+	fields << '"configuredMode":${json2.encode(s.configured_mode)}'
+	fields << '"activeEngine":${json2.encode(s.active_engine)}'
+	fields << '"legacyBackend":${json2.encode(s.legacy_backend)}'
+	fields << '"wittyAvailable":${s.witty_available}'
+	fields << '"wittyLibPath":${json2.encode(s.witty_lib_path)}'
+	fields << '"sgrTagLayout":${json2.encode(s.sgr_tag_layout)}'
+	fields << '"fallbackReason":${json2.encode(s.fallback_reason)}'
+	return '{${fields.join(',')}}'
+}
+
+pub fn pty_vt_engine_status() PtyVtEngineStatus {
+	return pty_vt_engine_status_with_env(resolve_pty_vt_engine_mode(), '')
+}
+
+pub fn pty_vt_engine_status_with_env(mode PtyVtEngineMode, explicit_lib_path string) PtyVtEngineStatus {
+	legacy_name := legacy_pty_vt_backend_name()
+	if mode == .legacy {
+		return PtyVtEngineStatus{
+			configured_mode: mode.str()
+			active_engine:   legacy_name
+			legacy_backend:  legacy_name
+			witty_available: false
+			fallback_reason: 'disabled by VEASEL_TERMINAL_ENGINE=legacy'
+		}
+	}
+	info := witty_vt_runtime_info(explicit_lib_path)
+	if info.available {
+		return PtyVtEngineStatus{
+			configured_mode: mode.str()
+			active_engine:   'witty-vt'
+			legacy_backend:  legacy_name
+			witty_available: true
+			witty_lib_path:  info.library_path
+			sgr_tag_layout:  info.sgr_tag_layout
+		}
+	}
+	return PtyVtEngineStatus{
+		configured_mode: mode.str()
+		active_engine:   legacy_name
+		legacy_backend:  legacy_name
+		witty_available: false
+		witty_lib_path:  info.library_path
+		fallback_reason: if info.error_message != '' {
+			info.error_message
+		} else {
+			'libwitty-vt unavailable'
+		}
+	}
+}
+
+interface PtyVtEngine {
+	backend_name() string
+	current_title() string
+	current_pwd() string
+	osc_events_list() []PtyVtOscEvent
+	is_safe_paste(data string) bool
+mut:
+	write_bytes(data []u8)
+	drain_pty_replies() [][]u8
+	resize(cols int, rows int) bool
+	format(fmt string) string
+	snapshot(include_cells bool) PtyVtSnapshot
+	snapshot_diff(since_seq u64, include_cells bool) PtyVtSnapshot
+	encode_key(input PtyVtKeyInput) ![]u8
+	free()
+}
 
 pub type PtyVtWriteBackFn = fn (data []u8)
 
@@ -204,6 +319,8 @@ pub mut:
 	vt_sequence     string
 	rows_data       []PtyVtRow
 	osc_events      []PtyVtOscEvent
+	diff_only       bool
+	dirty_rows      []int
 }
 
 pub fn (s PtyVtSnapshot) to_json() string {
@@ -215,7 +332,7 @@ pub fn (s PtyVtSnapshot) to_json() string {
 	for ev in s.osc_events {
 		osc_parts << ev.to_json()
 	}
-	mut fields := []string{cap: 16}
+	mut fields := []string{cap: 18}
 	fields << '"backend":${json2.encode(s.backend)}'
 	fields << '"seq":${s.seq}'
 	fields << '"cols":${s.cols}'
@@ -232,6 +349,14 @@ pub fn (s PtyVtSnapshot) to_json() string {
 	fields << '"vtSequence":${json2.encode(sanitize_utf8_string(s.vt_sequence))}'
 	fields << '"rowsData":[${row_parts.join(',')}]'
 	fields << '"oscEvents":[${osc_parts.join(',')}]'
+	if s.diff_only {
+		mut dirty_parts := []string{cap: s.dirty_rows.len}
+		for r_idx in s.dirty_rows {
+			dirty_parts << '${r_idx}'
+		}
+		fields << '"diffOnly":true'
+		fields << '"dirtyRows":[${dirty_parts.join(',')}]'
+	}
 	return '{${fields.join(',')}}'
 }
 
@@ -248,20 +373,64 @@ pub:
 @[heap]
 pub struct PtyVtEmulator {
 pub mut:
-	mu       &sync.Mutex      = sync.new_mutex()
-	backend  &PtyVtBackend    = unsafe { nil }
-	write_cb PtyVtWriteBackFn = unsafe { nil }
-	seq      u64
-	closed   bool
+	mu             &sync.Mutex = sync.new_mutex()
+	engine         ?PtyVtEngine
+	backend_id     string
+	fallback_cause string
+	write_cb       PtyVtWriteBackFn = unsafe { nil }
+	seq            u64
+	closed         bool
 }
 
 pub fn new_pty_vt_emulator(cols int, rows int, write_cb PtyVtWriteBackFn) &PtyVtEmulator {
+	return new_pty_vt_emulator_with_options(cols, rows, write_cb, PtyVtOptions{
+		use_env_engine: true
+	})
+}
+
+pub fn new_pty_vt_emulator_with_options(cols int, rows int, write_cb PtyVtWriteBackFn, opts PtyVtOptions) &PtyVtEmulator {
 	c := clamp_vt_dim(cols, default_vt_cols, 500)
 	r := clamp_vt_dim(rows, default_vt_rows, 200)
-	return &PtyVtEmulator{
-		backend:  new_pty_vt_backend(c, r)
-		write_cb: write_cb
+	mode := if opts.use_env_engine { resolve_pty_vt_engine_mode() } else { opts.engine }
+
+	if mode != .legacy {
+		if holder, _ := new_witty_vt_backend(c, r, opts.witty_lib_path, opts.allow_builtin_witty) {
+			witty_ptr := holder.ptr
+			return &PtyVtEmulator{
+				engine:     PtyVtEngine(witty_ptr)
+				backend_id: witty_ptr.backend_name()
+				write_cb:   write_cb
+			}
+		} else {
+			legacy := new_legacy_pty_vt_backend(c, r)
+			return &PtyVtEmulator{
+				engine:         PtyVtEngine(legacy)
+				backend_id:     legacy.backend_name()
+				fallback_cause: err.msg()
+				write_cb:       write_cb
+			}
+		}
 	}
+
+	legacy := new_legacy_pty_vt_backend(c, r)
+	return &PtyVtEmulator{
+		engine:         PtyVtEngine(legacy)
+		backend_id:     legacy.backend_name()
+		fallback_cause: 'explicit legacy engine'
+		write_cb:       write_cb
+	}
+}
+
+pub fn (mut e PtyVtEmulator) backend_name() string {
+	e.mu.lock()
+	defer { e.mu.unlock() }
+	return e.backend_id
+}
+
+pub fn (mut e PtyVtEmulator) fallback_reason() string {
+	e.mu.lock()
+	defer { e.mu.unlock() }
+	return e.fallback_cause
 }
 
 pub fn (mut e PtyVtEmulator) write(data string) u64 {
@@ -276,15 +445,18 @@ pub fn (mut e PtyVtEmulator) write_bytes(data []u8) u64 {
 		return seq
 	}
 	e.mu.lock()
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		seq := e.seq
 		e.mu.unlock()
 		return seq
 	}
-	e.backend.write_bytes(data)
-	e.seq++
+	mut replies := [][]u8{}
+	if mut eng := e.engine {
+		eng.write_bytes(data)
+		e.seq++
+		replies = eng.drain_pty_replies()
+	}
 	seq := e.seq
-	replies := e.backend.drain_pty_replies()
 	cb := e.write_cb
 	e.mu.unlock()
 	if cb != unsafe { nil } {
@@ -305,69 +477,127 @@ pub fn (mut e PtyVtEmulator) resize(cols int, rows int) bool {
 	r := clamp_vt_dim(rows, default_vt_rows, 200)
 	e.mu.lock()
 	defer { e.mu.unlock() }
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		return false
 	}
-	return e.backend.resize(c, r)
+	if mut eng := e.engine {
+		return eng.resize(c, r)
+	}
+	return false
 }
 
 pub fn (mut e PtyVtEmulator) snapshot(include_cells bool) PtyVtSnapshot {
 	e.mu.lock()
 	defer { e.mu.unlock() }
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		return PtyVtSnapshot{
-			backend: pty_vt_backend_name()
+			backend: e.backend_id
 			seq:     e.seq
 		}
 	}
-	mut snap := e.backend.snapshot(include_cells)
-	snap.seq = e.seq
-	return snap
+	if mut eng := e.engine {
+		mut snap := eng.snapshot(include_cells)
+		snap.seq = e.seq
+		return snap
+	}
+	return PtyVtSnapshot{
+		backend: e.backend_id
+		seq:     e.seq
+	}
+}
+
+pub fn (mut e PtyVtEmulator) snapshot_diff(since_seq u64, include_cells bool) PtyVtSnapshot {
+	e.mu.lock()
+	defer { e.mu.unlock() }
+	if e.closed {
+		return PtyVtSnapshot{
+			backend:   e.backend_id
+			seq:       e.seq
+			diff_only: true
+		}
+	}
+	if mut eng := e.engine {
+		mut snap := eng.snapshot_diff(since_seq, include_cells)
+		snap.seq = e.seq
+		return snap
+	}
+	return PtyVtSnapshot{
+		backend:   e.backend_id
+		seq:       e.seq
+		diff_only: true
+	}
 }
 
 pub fn (mut e PtyVtEmulator) format(fmt string) string {
 	e.mu.lock()
 	defer { e.mu.unlock() }
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		return ''
 	}
-	return e.backend.format(fmt)
+	if mut eng := e.engine {
+		return eng.format(fmt)
+	}
+	return ''
 }
 
 pub fn (mut e PtyVtEmulator) encode_key(input PtyVtKeyInput) ![]u8 {
 	e.mu.lock()
 	defer { e.mu.unlock() }
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		return error('terminal emulator is closed')
 	}
-	return e.backend.encode_key(input)
+	if mut eng := e.engine {
+		return eng.encode_key(input)
+	}
+	return error('terminal emulator is closed')
+}
+
+pub fn (mut e PtyVtEmulator) is_safe_paste(data string) bool {
+	e.mu.lock()
+	defer { e.mu.unlock() }
+	if e.closed {
+		return false
+	}
+	if eng := e.engine {
+		return eng.is_safe_paste(data)
+	}
+	return false
 }
 
 pub fn (mut e PtyVtEmulator) title() string {
 	e.mu.lock()
 	defer { e.mu.unlock() }
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		return ''
 	}
-	return e.backend.current_title()
+	if eng := e.engine {
+		return eng.current_title()
+	}
+	return ''
 }
 
 pub fn (mut e PtyVtEmulator) pwd() string {
 	e.mu.lock()
 	defer { e.mu.unlock() }
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		return ''
 	}
-	return e.backend.current_pwd()
+	if eng := e.engine {
+		return eng.current_pwd()
+	}
+	return ''
 }
 
 pub fn (mut e PtyVtEmulator) osc_events() []PtyVtOscEvent {
 	e.mu.lock()
 	defer { e.mu.unlock() }
-	if e.closed || e.backend == unsafe { nil } {
+	if e.closed {
 		return []PtyVtOscEvent{}
 	}
-	return e.backend.osc_events.clone()
+	if eng := e.engine {
+		return eng.osc_events_list()
+	}
+	return []PtyVtOscEvent{}
 }
 
 pub fn (mut e PtyVtEmulator) current_seq() u64 {
@@ -383,10 +613,10 @@ pub fn (mut e PtyVtEmulator) close() {
 		return
 	}
 	e.closed = true
-	if e.backend != unsafe { nil } {
-		e.backend.free()
-		e.backend = unsafe { nil }
+	if mut eng := e.engine {
+		eng.free()
 	}
+	e.engine = none
 }
 
 fn clamp_vt_dim(val int, fallback int, max_val int) int {

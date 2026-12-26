@@ -317,7 +317,7 @@ export function TerminalPane({
           if (!snap) {
             return attachFromTail();
           }
-          if (snap.backend === 'libghostty-vt') {
+          if (snap.backend === 'libghostty-vt' || snap.backend === 'witty-vt' || snap.backend === 'witty-vt-native') {
             suppressDuplicateDaReplies();
           }
           const initialTitle = snap.title || '';

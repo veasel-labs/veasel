@@ -207,6 +207,42 @@ describe('TerminalPane snapshot reconciliation and OSC metadata', () => {
     });
   });
 
+  it('suppresses duplicate DA replies for witty-vt backend snapshots', async () => {
+    window.atk = {
+      ptyTail: vi.fn(async () => ''),
+      ptySnapshot: vi.fn(async () => ({
+        backend: 'witty-vt',
+        seq: 2,
+        cols: 120,
+        rows: 30,
+        screen: 'primary',
+        scrollbackRows: 1,
+        totalRows: 31,
+        title: 'witty session',
+        pwd: '',
+        fgDefault: '#e9e1cf',
+        bgDefault: '#161510',
+        cursor: { x: 0, y: 0, visible: true, blinking: false, style: 'block' as const },
+        plainText: 'hello witty',
+        vtSequence: 'hello witty',
+        rowsData: [],
+        oscEvents: [],
+      })),
+      ptyWrite: vi.fn(async () => true),
+      ptyResize: vi.fn(async () => true),
+      ptySignal: vi.fn(async () => true),
+      onPtyData: () => () => undefined,
+      onPtyExit: () => () => undefined,
+    } as unknown as AtkBridge;
+
+    render(<TerminalPane session={baseSession} onClose={vi.fn()} onRestart={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(mocks.writes).toEqual(['hello witty']);
+    });
+    expect(mocks.csiRegistrations.length).toBeGreaterThanOrEqual(4);
+  });
+
   it('sends DEC 2031 sequences, reconstructs wrapped lines, and classifies hostile terminal paths safely', () => {
     expect(dec2031Sequence(true)).toBe('\x1b[?997;1n');
     expect(dec2031Sequence(false)).toBe('\x1b[?997;2n');

@@ -5,7 +5,7 @@ import strings
 const max_fallback_raw_vt_bytes = 256 * 1024
 const max_fallback_scrollback_lines = 10_000
 
-fn pty_vt_backend_name() string {
+fn legacy_pty_vt_backend_name() string {
 	return 'fallback'
 }
 
@@ -45,7 +45,7 @@ enum FallbackParseState {
 }
 
 @[heap]
-struct PtyVtBackend {
+struct LegacyPtyVtBackend {
 mut:
 	cols               int
 	rows               int
@@ -78,8 +78,8 @@ fn new_fallback_grid(cols int, rows int) [][]FallbackCell {
 	return g
 }
 
-fn new_pty_vt_backend(cols int, rows int) &PtyVtBackend {
-	return &PtyVtBackend{
+fn new_legacy_pty_vt_backend(cols int, rows int) &LegacyPtyVtBackend {
+	return &LegacyPtyVtBackend{
 		cols:         cols
 		rows:         rows
 		primary_grid: new_fallback_grid(cols, rows)
@@ -87,11 +87,23 @@ fn new_pty_vt_backend(cols int, rows int) &PtyVtBackend {
 	}
 }
 
-fn (mut b PtyVtBackend) active_grid() [][]FallbackCell {
+fn (b &LegacyPtyVtBackend) backend_name() string {
+	return legacy_pty_vt_backend_name()
+}
+
+fn (b &LegacyPtyVtBackend) osc_events_list() []PtyVtOscEvent {
+	return b.osc_events.clone()
+}
+
+fn (b &LegacyPtyVtBackend) is_safe_paste(data string) bool {
+	return !data.contains('\n') && !data.contains('\x1b[201~')
+}
+
+fn (mut b LegacyPtyVtBackend) active_grid() [][]FallbackCell {
 	return if b.alt_screen { b.alt_grid } else { b.primary_grid }
 }
 
-fn (mut b PtyVtBackend) set_active_cell(row int, col int, cell FallbackCell) {
+fn (mut b LegacyPtyVtBackend) set_active_cell(row int, col int, cell FallbackCell) {
 	if row < 0 || row >= b.rows || col < 0 || col >= b.cols {
 		return
 	}
@@ -102,7 +114,7 @@ fn (mut b PtyVtBackend) set_active_cell(row int, col int, cell FallbackCell) {
 	}
 }
 
-fn (mut b PtyVtBackend) clear_active_row(row int, from_col int, to_col int) {
+fn (mut b LegacyPtyVtBackend) clear_active_row(row int, from_col int, to_col int) {
 	if row < 0 || row >= b.rows {
 		return
 	}
@@ -113,14 +125,14 @@ fn (mut b PtyVtBackend) clear_active_row(row int, from_col int, to_col int) {
 	}
 }
 
-fn (mut b PtyVtBackend) push_osc_event(ev PtyVtOscEvent) {
+fn (mut b LegacyPtyVtBackend) push_osc_event(ev PtyVtOscEvent) {
 	if b.osc_events.len >= max_pty_vt_osc_events {
 		b.osc_events.delete(0)
 	}
 	b.osc_events << ev
 }
 
-fn (mut b PtyVtBackend) append_raw_vt(chunk string) {
+fn (mut b LegacyPtyVtBackend) append_raw_vt(chunk string) {
 	combined := b.raw_vt + chunk
 	if combined.len <= max_fallback_raw_vt_bytes {
 		b.raw_vt = combined
@@ -155,7 +167,7 @@ fn fallback_row_text(row []FallbackCell) string {
 	return sb.str().trim_right(' ')
 }
 
-fn (mut b PtyVtBackend) scroll_up() {
+fn (mut b LegacyPtyVtBackend) scroll_up() {
 	if b.alt_screen {
 		if b.alt_grid.len > 0 {
 			b.alt_grid.delete(0)
@@ -174,7 +186,7 @@ fn (mut b PtyVtBackend) scroll_up() {
 	}
 }
 
-fn (mut b PtyVtBackend) newline() {
+fn (mut b LegacyPtyVtBackend) newline() {
 	if b.cursor_y + 1 >= b.rows {
 		b.scroll_up()
 		b.cursor_y = b.rows - 1
@@ -183,7 +195,7 @@ fn (mut b PtyVtBackend) newline() {
 	}
 }
 
-fn (mut b PtyVtBackend) put_grapheme(text string) {
+fn (mut b LegacyPtyVtBackend) put_grapheme(text string) {
 	if b.cursor_x >= b.cols {
 		b.cursor_x = 0
 		b.newline()
@@ -218,7 +230,7 @@ fn utf8_expected_len(first u8) int {
 	return 1
 }
 
-fn (mut b PtyVtBackend) write_bytes(data []u8) {
+fn (mut b LegacyPtyVtBackend) write_bytes(data []u8) {
 	if data.len == 0 {
 		return
 	}
@@ -358,7 +370,7 @@ fn (mut b PtyVtBackend) write_bytes(data []u8) {
 	}
 }
 
-fn (mut b PtyVtBackend) reset_state() {
+fn (mut b LegacyPtyVtBackend) reset_state() {
 	b.alt_screen = false
 	b.cursor_app_mode = false
 	b.cursor_visible = true
@@ -391,7 +403,7 @@ fn parse_csi_params(raw string) (string, []int) {
 	return prefix, params
 }
 
-fn (mut b PtyVtBackend) handle_csi(raw string, final u8) {
+fn (mut b LegacyPtyVtBackend) handle_csi(raw string, final u8) {
 	prefix, params := parse_csi_params(raw)
 	p0 := if params.len > 0 { params[0] } else { 0 }
 	p1 := if params.len > 1 { params[1] } else { 0 }
@@ -568,7 +580,7 @@ fn xterm_256_hex(idx int) string {
 	return ''
 }
 
-fn (mut b PtyVtBackend) apply_sgr(params []int) {
+fn (mut b LegacyPtyVtBackend) apply_sgr(params []int) {
 	if params.len == 0 {
 		b.style = FallbackStyle{}
 		return
@@ -662,7 +674,7 @@ fn (mut b PtyVtBackend) apply_sgr(params []int) {
 	}
 }
 
-fn (mut b PtyVtBackend) handle_osc(payload string) {
+fn (mut b LegacyPtyVtBackend) handle_osc(payload string) {
 	semi := payload.index(';') or { return }
 	code := payload[..semi]
 	rest := payload[semi + 1..]
@@ -707,7 +719,7 @@ fn (mut b PtyVtBackend) handle_osc(payload string) {
 	}
 }
 
-fn (mut b PtyVtBackend) drain_pty_replies() [][]u8 {
+fn (mut b LegacyPtyVtBackend) drain_pty_replies() [][]u8 {
 	if b.pending_replies.len == 0 {
 		return [][]u8{}
 	}
@@ -728,7 +740,7 @@ fn resize_fallback_grid(old_grid [][]FallbackCell, new_cols int, new_rows int) [
 	return next
 }
 
-fn (mut b PtyVtBackend) resize(cols int, rows int) bool {
+fn (mut b LegacyPtyVtBackend) resize(cols int, rows int) bool {
 	if cols <= 0 || rows <= 0 {
 		return false
 	}
@@ -741,15 +753,15 @@ fn (mut b PtyVtBackend) resize(cols int, rows int) bool {
 	return true
 }
 
-fn (b &PtyVtBackend) current_title() string {
+fn (b &LegacyPtyVtBackend) current_title() string {
 	return b.title
 }
 
-fn (b &PtyVtBackend) current_pwd() string {
+fn (b &LegacyPtyVtBackend) current_pwd() string {
 	return b.pwd
 }
 
-fn (mut b PtyVtBackend) format(fmt string) string {
+fn (mut b LegacyPtyVtBackend) format(fmt string) string {
 	if fmt == 'vt' {
 		return sanitize_utf8_string(b.raw_vt)
 	}
@@ -769,7 +781,7 @@ fn (mut b PtyVtBackend) format(fmt string) string {
 	return lines.join('\n')
 }
 
-fn (mut b PtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
+fn (mut b LegacyPtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
 	grid := b.active_grid()
 	mut rows_data := []PtyVtRow{}
 	if include_cells {
@@ -799,7 +811,7 @@ fn (mut b PtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
 	}
 	sb_rows := if b.alt_screen { 0 } else { b.primary_scrollback.len }
 	return PtyVtSnapshot{
-		backend:         pty_vt_backend_name()
+		backend:         legacy_pty_vt_backend_name()
 		cols:            b.cols
 		rows:            b.rows
 		screen:          if b.alt_screen { 'alternate' } else { 'primary' }
@@ -822,7 +834,19 @@ fn (mut b PtyVtBackend) snapshot(include_cells bool) PtyVtSnapshot {
 	}
 }
 
-fn (mut b PtyVtBackend) encode_key(input PtyVtKeyInput) ![]u8 {
+fn (mut b LegacyPtyVtBackend) snapshot_diff(since_seq u64, include_cells bool) PtyVtSnapshot {
+	_ = since_seq
+	mut snap := b.snapshot(include_cells)
+	snap.diff_only = true
+	mut dirty := []int{cap: snap.rows}
+	for r in 0 .. snap.rows {
+		dirty << r
+	}
+	snap.dirty_rows = dirty
+	return snap
+}
+
+fn (mut b LegacyPtyVtBackend) encode_key(input PtyVtKeyInput) ![]u8 {
 	if input.action == 'release' {
 		return []u8{}
 	}
@@ -949,7 +973,7 @@ fn (mut b PtyVtBackend) encode_key(input PtyVtKeyInput) ![]u8 {
 	return seq
 }
 
-fn (mut b PtyVtBackend) free() {
+fn (mut b LegacyPtyVtBackend) free() {
 	b.primary_grid.clear()
 	b.alt_grid.clear()
 	b.primary_scrollback.clear()

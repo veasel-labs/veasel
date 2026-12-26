@@ -472,6 +472,10 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 		return '{"tail":${json2.encode(ctx.pty.tail(id))}}'
 	})
 
+	router.register('desktop.pty.engine_status', fn (_ ipc.Message) !string {
+		return pty_vt_engine_status().to_json()
+	})
+
 	router.register('desktop.pty.snapshot', fn [mut ctx] (msg ipc.Message) !string {
 		if ctx.pty == unsafe { nil } {
 			return 'null'
@@ -482,7 +486,15 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 			return 'null'
 		}
 		include_cells, _ := json_bool_field(m, 'includeCells')
-		snap := ctx.pty.snapshot(id, include_cells) or { return 'null' }
+		since_seq, has_since, since_valid := json_strict_positive_int(m, 'sinceSeq')
+		if has_since && !since_valid {
+			return 'null'
+		}
+		snap := if has_since {
+			ctx.pty.snapshot_diff(id, u64(since_seq), include_cells) or { return 'null' }
+		} else {
+			ctx.pty.snapshot(id, include_cells) or { return 'null' }
+		}
 		return snap.to_json()
 	})
 
@@ -606,6 +618,10 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 		if has_rows_key && !rows_valid {
 			return 'null'
 		}
+		engine, has_engine := json_str_field(m, 'engine')
+		if 'engine' in m && (!has_engine || engine !in ['', 'auto', 'witty', 'legacy']) {
+			return 'null'
+		}
 
 		info := ctx.pty.create(PtyCreateOptions{
 			agent:             agent
@@ -622,6 +638,7 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 			max_seconds:       max_secs
 			cols:              if has_cols_key { cols } else { 120 }
 			rows:              if has_rows_key { rows } else { 30 }
+			engine:            engine
 		}) or { return 'null' }
 		return info.to_json()
 	})

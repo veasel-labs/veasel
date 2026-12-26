@@ -30,6 +30,7 @@ pub:
 	max_seconds       int
 	cols              int = 120
 	rows              int = 30
+	engine            string
 }
 
 pub struct TerminalSessionInfo {
@@ -380,11 +381,21 @@ pub fn (mut s PtyService) create(opts PtyCreateOptions) !TerminalSessionInfo {
 	cwd := s.resolve_cwd(opts.cwd)!
 	id := generate_uuid_v4()
 	mut handle := native_pty_spawn(validated_cmd, validated_args, cwd, cols, rows)!
-	mut vt := new_pty_vt_emulator(cols, rows, fn [mut handle] (reply []u8) {
-		if reply.len > 0 {
-			handle.write_bytes(reply)
-		}
-	})
+	mut vt := if opts.engine.trim_space() != '' {
+		new_pty_vt_emulator_with_options(cols, rows, fn [mut handle] (reply []u8) {
+			if reply.len > 0 {
+				handle.write_bytes(reply)
+			}
+		}, PtyVtOptions{
+			engine: parse_pty_vt_engine_mode(opts.engine)
+		})
+	} else {
+		new_pty_vt_emulator(cols, rows, fn [mut handle] (reply []u8) {
+			if reply.len > 0 {
+				handle.write_bytes(reply)
+			}
+		})
+	}
 	mut sess := &PtySession{
 		id:                id
 		agent:             opts.agent
@@ -458,6 +469,36 @@ pub fn (mut s PtyService) snapshot(id string, include_cells bool) ?PtyVtSnapshot
 	mut vt := sess.vt
 	s.mu.unlock()
 	return vt.snapshot(include_cells)
+}
+
+pub fn (mut s PtyService) snapshot_diff(id string, since_seq u64, include_cells bool) ?PtyVtSnapshot {
+	s.mu.lock()
+	sess := s.sessions[id] or {
+		s.mu.unlock()
+		return none
+	}
+	if sess.disposed || sess.vt == unsafe { nil } {
+		s.mu.unlock()
+		return none
+	}
+	mut vt := sess.vt
+	s.mu.unlock()
+	return vt.snapshot_diff(since_seq, include_cells)
+}
+
+pub fn (mut s PtyService) is_safe_paste(id string, data string) bool {
+	s.mu.lock()
+	sess := s.sessions[id] or {
+		s.mu.unlock()
+		return !data.contains('\n') && !data.contains('\x1b[201~')
+	}
+	if sess.disposed || sess.vt == unsafe { nil } {
+		s.mu.unlock()
+		return !data.contains('\n') && !data.contains('\x1b[201~')
+	}
+	mut vt := sess.vt
+	s.mu.unlock()
+	return vt.is_safe_paste(data)
 }
 
 pub fn (mut s PtyService) format(id string, fmt string) ?string {

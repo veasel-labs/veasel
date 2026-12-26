@@ -58,6 +58,18 @@ mut:
 	closing          bool
 }
 
+fn (r &TurnOperationRegistry) active_count() int {
+	if r == unsafe { nil } || r.mutex == unsafe { nil } {
+		return 0
+	}
+	mut l := r.mutex
+	l.lock()
+	defer {
+		l.unlock()
+	}
+	return r.operations.len
+}
+
 struct ActiveTurnOperation {
 	session_id        string
 	cancel            vcontext.CancelFn @[required]

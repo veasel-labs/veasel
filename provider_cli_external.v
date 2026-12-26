@@ -1,6 +1,6 @@
 module main
 
-import x.json2
+import json2
 
 // Declarative external coding harness adapters (Antigravity CLI `agy`,
 // Cursor Agent, GitHub Copilot CLI, Pi, Goose, Aider, Qwen Code). All

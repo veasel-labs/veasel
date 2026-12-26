@@ -4,10 +4,11 @@ import os
 import sync
 import vulpi.capabilities
 import vulpi.ipc
+import vulpi.plugins.deep_link
 import vulpi.plugins.osinfo
 import vulpi.plugins.storage
 import vulpi.webview
-import x.json2
+import json2
 
 pub const desktop_app_version = '1.47.5'
 
@@ -280,6 +281,18 @@ fn main() {
 		return harness_ctrl.resolve().path
 	}, home_dir)
 
+	mut dl_mgr := deep_link.new_manager([
+		deep_link.SchemeRule{
+			scheme: 'veasel'
+		},
+	]) or {
+		eprintln('Failed to initialize deep-link manager: ${err.msg()}')
+		pty_svc.dispose()
+		supervisor.stop()
+		exit(1)
+	}
+	dl_mgr.record_cold_start(args)
+
 	manifest := load_desktop_manifest() or {
 		eprintln('Failed to load capability manifest: ${err.msg()}')
 		exit(1)
@@ -353,6 +366,7 @@ fn main() {
 		harness:          harness_ctrl
 		secrets:          secrets
 		pty:              pty_svc
+		deep_links:       dl_mgr
 		home_dir:         home_dir
 		proxy_url_fn:     fn [proxy, dev_url] () string {
 			return if proxy != unsafe { nil } { proxy.url } else { dev_url }

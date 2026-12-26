@@ -2,7 +2,7 @@ module main
 
 import os
 import time
-import x.json2
+import json2
 
 // Installed-CLI session runner (OpenCode ACP), wiring slice for #691:
 // spawns `opencode acp` and speaks ACP v1 JSON-RPC (initialize,

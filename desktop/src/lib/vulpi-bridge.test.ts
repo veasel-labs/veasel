@@ -34,13 +34,14 @@ describe('vulpi-bridge', () => {
     const listeners = new Map<string, Set<(payload: unknown) => void>>();
     const invokeMock = vi.fn(async (cmd: string, args?: unknown) => {
       if (cmd === 'desktop.backend.url') return JSON.stringify({ url: 'http://127.0.0.1:4444' });
+      if (cmd === 'desktop.deep_link.current') return JSON.stringify({ url: 'veasel://focus/s-1' });
       if (cmd === 'desktop.backend.restart') return JSON.stringify({ ok: true });
       if (cmd === 'desktop.open_path') return { ok: Boolean((args as { path?: string })?.path) };
       if (cmd === 'desktop.pty.write') return JSON.stringify({ ok: true });
       if (cmd === 'desktop.pty.tail') return JSON.stringify({ tail: 'hello\n' });
       if (cmd === 'desktop.pty.snapshot') {
         return JSON.stringify({
-          backend: 'libghostty-vt',
+          backend: 'witty-vt',
           seq: 4,
           cols: 120,
           rows: 30,
@@ -76,12 +77,13 @@ describe('vulpi-bridge', () => {
     expect(window.veaselDesktop).toBeDefined();
 
     await expect(window.veaselDesktop!.getBackendUrl()).resolves.toBe('http://127.0.0.1:4444');
+    await expect(window.veaselDesktop!.deepLinkCurrent!()).resolves.toBe('veasel://focus/s-1');
     await expect(window.atk!.backendRestart()).resolves.toBe(true);
     await expect(window.atk!.openPath!('/tmp/a.md')).resolves.toBe(true);
     await expect(window.atk!.ptyWrite('p1', 'ls\n')).resolves.toBe(true);
     await expect(window.atk!.ptyTail('p1')).resolves.toBe('hello\n');
     await expect(window.atk!.ptySnapshot!('p1')).resolves.toMatchObject({
-      backend: 'libghostty-vt',
+      backend: 'witty-vt',
       seq: 4,
       title: 'shell',
     });

@@ -102,7 +102,7 @@ fn new_bench_emu(engine_label string) &PtyVtEmulator {
 		})
 	}
 	return new_pty_vt_emulator_with_options(120, 30, unsafe { nil }, PtyVtOptions{
-		engine: .legacy
+		engine: .native
 	})
 }
 
@@ -220,7 +220,6 @@ fn main() {
 			engines << 'witty-vt'
 		}
 		engines << 'witty-vt-native'
-		engines << 'legacy'
 	}
 
 	ascii_raw := build_ascii_payload(4 * 1024 * 1024)

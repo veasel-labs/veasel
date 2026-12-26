@@ -1536,7 +1536,7 @@ export default function CodeView() {
             <section className={styles.ptyMainPane} aria-label="Integrated terminal">
               <div className={styles.terminalSubBar}>
                 <div className={styles.topBarGroup}>
-                  <span className={styles.explorerTitle}>Integrated PTY (libghostty-vt)</span>
+                  <span className={styles.explorerTitle}>Integrated PTY (Witty VT)</span>
                   <TerminalTabs />
                 </div>
                 <div className={styles.topBarGroup}>

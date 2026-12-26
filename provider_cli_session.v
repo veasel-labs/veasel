@@ -3,7 +3,7 @@ module main
 import os
 import strconv
 import time
-import x.json2
+import json2
 
 const cli_turn_timeout_env = 'VEASEL_CLI_TURN_TIMEOUT_MS'
 const default_cli_turn_idle_timeout_ms = i64(300_000)

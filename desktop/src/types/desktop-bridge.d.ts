@@ -162,9 +162,9 @@ export interface PtyVtOscEvent {
 }
 
 export interface PtyEngineStatus {
-  configuredMode: 'auto' | 'witty' | 'legacy' | string;
-  activeEngine: 'witty-vt' | 'libghostty-vt' | 'fallback' | string;
-  legacyBackend: 'libghostty-vt' | 'fallback' | string;
+  configuredMode: 'auto' | 'witty' | 'native' | 'legacy' | string;
+  activeEngine: 'witty-vt' | 'witty-vt-native' | string;
+  legacyBackend: 'witty-vt-native' | string;
   wittyAvailable: boolean;
   wittyLibPath: string;
   sgrTagLayout: string;
@@ -276,6 +276,7 @@ declare global {
     veaselDesktop?: {
       getBackendUrl: () => Promise<string | null>;
       openExternal?: (url: string) => Promise<boolean>;
+      deepLinkCurrent?: () => Promise<string | null>;
       clipboardRead?: () => Promise<{ hasText: boolean; text: string }>;
       clipboardWrite?: (text: string) => Promise<boolean>;
       notify?: (title: string, body: string) => Promise<boolean>;

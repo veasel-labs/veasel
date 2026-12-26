@@ -2,13 +2,13 @@
 
 ## Overview
 
-Veasel Desktop's Vulpi host (`desktop/src-vulpi/`) supports a toggleable **Witty Native Terminal Engine** (`witty-vt`) alongside the existing `libghostty-vt` and pure-V `fallback` backends. The existing backends remain intact as a safe fallback whenever `libwitty-vt` is unavailable or explicitly disabled.
+Veasel Desktop's Vulpi host (`desktop/src-vulpi/`) runs exclusively on the **Witty Native Terminal Engine** (`witty-vt` when `libwitty-vt` is installed on the host, with the built-in pure-V `witty-vt-native` engine everywhere else). `Delta456/libghostty-v` and Zig toolchain build dependencies have been completely retired so Desktop builds are 100% pure V across Linux, macOS, and Windows.
 
 ## Architecture
 
 - **`desktop/src-vulpi/pty_vt.v`**: Defines the `PtyVtEngine` interface, runtime mode selector (`VEASEL_TERMINAL_ENGINE`), `PtyVtEmulator`, `PtyVtEngineStatus`, and incremental dirty-row snapshot support (`snapshot_diff`).
 - **`desktop/src-vulpi/witty_vt_dl.h` and `desktop/src-vulpi/pty_vt_witty_dl.c.v`**: Cross-platform runtime loader (`dlopen(..., RTLD_NOW | RTLD_LOCAL)` on POSIX, `LoadLibraryA` on Windows) for `libwitty-vt` (`libwitty-vt.so`, `libwitty-vt.dylib`, `witty-vt.dll`) with zero link-time shared library dependency and automatic SGR ABI tag calibration.
-- **`desktop/src-vulpi/pty_vt_witty.v`**: High-throughput VT engine (`WittyVtBackend`) combining `libwitty-vt` C ABI parsing (SGR including colon subparameters, OSC, Kitty/legacy key encoding, paste safety) with:
+- **`desktop/src-vulpi/pty_vt_witty.v`**: High-throughput pure-V VT engine (`WittyVtBackend`) combining optional `libwitty-vt` C ABI parsing (SGR including colon subparameters, OSC, Kitty/legacy key encoding, paste safety) with:
   - Contiguous value-typed flat cell grids (`WittyCell` with packed RGB/palette colors and style bitflags, zero heap string allocations per ASCII byte)
   - Fast ASCII ground-state batch writer
   - Unicode display width handling (East Asian wide glyphs, emoji, combining mark attachment)
@@ -16,7 +16,6 @@ Veasel Desktop's Vulpi host (`desktop/src-vulpi/`) supports a toggleable **Witty
   - Soft-wrap line reflow on `resize`
   - Full CSI/DECSTBM scrolling region, alternate screen, and Kitty keyboard protocol flag stack (`CSI > u` / `CSI < u`)
   - Per-row dirty sequence tracking powering incremental `snapshot_diff(since_seq, include_cells)`
-- **`desktop/src-vulpi/pty_vt_d_veasel_libghostty.v` and `desktop/src-vulpi/pty_vt_notd_veasel_libghostty.v`**: Preserved as `LegacyPtyVtBackend` implementing `PtyVtEngine`.
 
 ## Configuration and Fallback
 
@@ -24,9 +23,9 @@ Set `VEASEL_TERMINAL_ENGINE` to control backend selection:
 
 | Value | Behavior |
 |---|---|
-| `auto` (default) | Uses `witty-vt` if `libwitty-vt` loads and passes ABI self-probe; otherwise falls back to `libghostty-vt` (if compiled with `-d veasel_libghostty`) or `fallback`. |
-| `witty` | Prefers `witty-vt` with `libwitty-vt`; falls back safely to the legacy backend if the shared library cannot be loaded, reporting the reason in `desktop.pty.engine_status`. |
-| `legacy` | Always selects the existing backend (`libghostty-vt` or `fallback`), even when `libwitty-vt` is installed. |
+| `auto` (default) | Uses `witty-vt` if `libwitty-vt` loads and passes ABI self-probe; otherwise falls back seamlessly to the built-in pure-V `witty-vt-native` engine. |
+| `witty` | Prefers `witty-vt` with `libwitty-vt`; falls back safely to `witty-vt-native` if the shared library cannot be loaded, reporting the reason in `desktop.pty.engine_status`. |
+| `native` (aliases: `legacy`, `fallback`) | Always selects the built-in pure-V `witty-vt-native` engine without probing `libwitty-vt`. |
 
 Optional library override:
 

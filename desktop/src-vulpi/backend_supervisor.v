@@ -5,7 +5,7 @@ import net.urllib
 import os
 import sync
 import time
-import x.json2
+import json2
 
 pub const backend_health_timeout_ms = 30_000
 pub const backend_stop_grace_ms = 5_000

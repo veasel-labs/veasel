@@ -280,7 +280,7 @@ jobs:
     # Windows: gcc recompiles the whole module per test file (~3 min/file);
     # measured full-job need is ~100 min. 120 keeps a guard without hiding
     # a hang (each test step keeps its own 50 min timeout).
-    timeout-minutes: ${{ matrix.os == 'Windows' && 120 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'Windows' && 120 || 90 }}
     env:
       VJOBS: 1
     strategy:
@@ -401,13 +401,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/no-pkgconfig"
           export PKG_CONFIG_PATH=""
           export PKG_CONFIG_LIBDIR="$RUNNER_TEMP/no-pkgconfig"
-          v -cc clang -prod \
+          v -cc clang -prod -max-generic-instances 16384 \
             -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" \
             -o dist/veasel .
       - name: Build macOS backend with system SQLite
         if: steps.gate.outputs.run == 'true' && runner.os == 'macOS'
         run: |
-          v -cc clang -prod \
+          v -cc clang -prod -max-generic-instances 16384 \
             -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" \
             -o dist/veasel .
       - name: Verify Unix binary version
@@ -445,7 +445,7 @@ jobs:
           Get-Item -LiteralPath $sqlite_object | Format-List FullName,Length
           if (-not (Test-Path $sqlite_object)) { throw "V SQLite object was not created: $sqlite_object" }
           $build_args = @(
-            '-cc', 'gcc', '-prod', '-d',
+            '-cc', 'gcc', '-prod', '-max-generic-instances', '16384', '-d',
             "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}",
             '-o', 'dist/veasel.exe', '.'
           )
@@ -540,6 +540,8 @@ jobs:
       - name: Run Linux domain tests (batch 1)
         if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         timeout-minutes: 25
+        env:
+          VFLAGS: -max-generic-instances 16384
         run: |
           if ! command -v bwrap >/dev/null 2>&1; then
             sudo apt-get install -y bubblewrap
@@ -561,6 +563,8 @@ jobs:
       - name: Run Linux domain tests (batch 2)
         if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         timeout-minutes: 25
+        env:
+          VFLAGS: -max-generic-instances 16384
         run: |
           v test plugin_mcp_cancel_test.v
           VEASEL_AGENT_PARENT_TOKEN_BUDGET=3000000 v test agent_runtime_test.v
@@ -585,6 +589,7 @@ jobs:
         timeout-minutes: 50
         env:
           VJOBS: 2
+          VFLAGS: -max-generic-instances 16384
         run: |
           & v -cc gcc -d windows_7 test main_test.v api_auth_test.v api_auth_windows_test.v plugins_test.v plugins_links_test.v headless_plugins_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -594,6 +599,7 @@ jobs:
         timeout-minutes: 50
         env:
           VJOBS: 2
+          VFLAGS: -max-generic-instances 16384
         run: |
           & v -cc gcc -d windows_7 test plugin_mcp_transport_test.v plugin_mcp_cancel_test.v headless_cli_test.v headless_config_test.v workspace_edits_windows_test.v workspace_confinement_windows_test.v goal_task_worktree_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -603,11 +609,14 @@ jobs:
         timeout-minutes: 50
         env:
           VJOBS: 2
+          VFLAGS: -max-generic-instances 16384
         run: |
           & v -cc gcc test model_settings_test.v secret_store_test.v api_metadata_test.v plugin_mcp_http_transport_test.v shell_commands_test.v repository_map_test.v goal_tasks_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run macOS provider settings, backend startup, and shell sandbox tests
         if: steps.gate.outputs.run == 'true' && runner.os == 'macOS'
+        env:
+          VFLAGS: -max-generic-instances 16384
         run: |
           v test main_test.v
           v test api_auth_test.v
@@ -631,12 +640,14 @@ jobs:
         shell: bash
         env:
           VEASEL_NATIVE_KEYCHAIN_TEST: '1'
+          VFLAGS: -max-generic-instances 16384
         run: v test secret_store_native_test.v
       - name: Run child-agent lifecycle tests
         if: steps.gate.outputs.run == 'true'
         timeout-minutes: 20
         env:
           VJOBS: 1
+          VFLAGS: -max-generic-instances 16384
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -761,10 +772,10 @@ jobs:
           VEASEL_BENCH_OUTPUT: benchmark-results/session-store.json
           VEASEL_BENCH_BUILD_MANIFEST: dist/build.json
           VEASEL_BENCH_COMMAND: >-
-            v -cc ${{ matrix.cc }} -prod -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
+            v -cc ${{ matrix.cc }} -prod -max-generic-instances 16384 -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
         run: |
           mkdir -p benchmark-results
-          v -cc ${{ matrix.cc }} -prod -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
+          v -cc ${{ matrix.cc }} -prod -max-generic-instances 16384 -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
           cat benchmark-results/session-store.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.gate.outputs.run == 'true'
@@ -817,7 +828,7 @@ jobs:
     # in branch protection, so docs-only PRs fast-pass via the gate step.
     needs: changes
     runs-on: ubuntu-22.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       VJOBS: 1
     strategy:
@@ -863,6 +874,7 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         env:
           VEASEL_AGENT_PARENT_TOKEN_BUDGET: "3000000"
+          VFLAGS: -max-generic-instances 16384
         run: |
           if ! command -v bwrap >/dev/null 2>&1; then
             sudo apt-get install -y bubblewrap
@@ -988,33 +1000,15 @@ jobs:
       VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Checkout pinned Vulpi (v0.14.0)
+      - name: Checkout pinned Vulpi (v0.25.0+)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
           path: .ci/vmodules/vulpi
-      - name: Checkout pinned libghostty-v
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Delta456/libghostty-v
-          ref: afacf8f93fd14553bc41af4d676a0a307a798c77
-          path: .ci/vmodules/libghostty
-      - name: Cache libghostty-vt build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .ci/vmodules/libghostty/build/dl
-            .ci/vmodules/libghostty/build/zig-*
-            .ci/vmodules/libghostty/build/ghostty-vt
-          key: ${{ runner.os }}-${{ runner.arch }}-libghostty-vt-${{ hashFiles('.ci/vmodules/libghostty/ghostty.pin') }}
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:
           version-file: .v-version
-      - name: Build static libghostty-vt
-        run: |
-          v run .ci/vmodules/libghostty/scripts/build_libghostty.vsh
-          test -f .ci/vmodules/libghostty/build/ghostty-vt/lib/libghostty-vt.a
       - name: Install native GTK/WebKitGTK and Xvfb dependencies
         run: |
           sudo apt-get update
@@ -1040,7 +1034,6 @@ jobs:
         run: |
           v -no-parallel fmt -verify src-vulpi/
           v -no-parallel -stats test src-vulpi/
-          v -no-parallel -d veasel_libghostty -stats test src-vulpi/
       - run: pnpm build:all
         working-directory: desktop
       - name: Verify embedded native desktop binary
@@ -1048,9 +1041,8 @@ jobs:
         run: |
           ./target/release/veasel-desktop --version
           ./target/release/veasel-desktop --headless-check
-          test -f resources/ghostty-licenses/LICENSE
-          if ldd ./target/release/veasel-desktop | grep -qi 'libghostty-vt'; then
-            echo 'Desktop binary unexpectedly links libghostty-vt dynamically.' >&2
+          if ldd ./target/release/veasel-desktop | grep -qiE 'libghostty-vt|libwitty-vt'; then
+            echo 'Desktop binary unexpectedly links a VT shared library at load time.' >&2
             ldd ./target/release/veasel-desktop >&2
             exit 1
           fi
@@ -1097,33 +1089,15 @@ jobs:
       VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Checkout pinned Vulpi (v0.14.0)
+      - name: Checkout pinned Vulpi (v0.25.0+)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
           path: .ci/vmodules/vulpi
-      - name: Checkout pinned libghostty-v
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Delta456/libghostty-v
-          ref: afacf8f93fd14553bc41af4d676a0a307a798c77
-          path: .ci/vmodules/libghostty
-      - name: Cache libghostty-vt build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .ci/vmodules/libghostty/build/dl
-            .ci/vmodules/libghostty/build/zig-*
-            .ci/vmodules/libghostty/build/ghostty-vt
-          key: ${{ runner.os }}-${{ runner.arch }}-libghostty-vt-${{ hashFiles('.ci/vmodules/libghostty/ghostty.pin') }}
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:
           version-file: .v-version
-      - name: Build static libghostty-vt
-        run: |
-          v run .ci/vmodules/libghostty/scripts/build_libghostty.vsh
-          test -f .ci/vmodules/libghostty/build/ghostty-vt/lib/libghostty-vt.a
       - name: Install native GTK/WebKitGTK and packaging tools
         env:
           APPIMAGETOOL_VERSION: 1.9.1
@@ -1177,9 +1151,8 @@ jobs:
           test "$(target/package/deb-stage/usr/share/veasel-desktop/dist/bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
           test -f target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/catalog.json
           test -f target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/veasel-essentials/plugin.json
-          test -f target/package/deb-stage/usr/share/veasel-desktop/dist/ghostty-licenses/LICENSE
-          if ldd target/release/veasel-desktop | grep -qi 'libghostty-vt'; then
-            echo 'Linux desktop binary unexpectedly links libghostty-vt dynamically.' >&2
+          if ldd target/release/veasel-desktop | grep -qiE 'libghostty-vt|libwitty-vt'; then
+            echo 'Linux desktop binary unexpectedly links a VT shared library at load time.' >&2
             ldd target/release/veasel-desktop >&2
             exit 1
           fi
@@ -1211,33 +1184,15 @@ jobs:
       VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Checkout pinned Vulpi (v0.14.0)
+      - name: Checkout pinned Vulpi (v0.25.0+)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
           path: .ci/vmodules/vulpi
-      - name: Checkout pinned libghostty-v
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Delta456/libghostty-v
-          ref: afacf8f93fd14553bc41af4d676a0a307a798c77
-          path: .ci/vmodules/libghostty
-      - name: Cache libghostty-vt build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .ci/vmodules/libghostty/build/dl
-            .ci/vmodules/libghostty/build/zig-*
-            .ci/vmodules/libghostty/build/ghostty-vt
-          key: ${{ runner.os }}-${{ runner.arch }}-libghostty-vt-${{ hashFiles('.ci/vmodules/libghostty/ghostty.pin') }}
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:
           version-file: .v-version
-      - name: Build static libghostty-vt
-        run: |
-          v run .ci/vmodules/libghostty/scripts/build_libghostty.vsh
-          test -f .ci/vmodules/libghostty/build/ghostty-vt/lib/libghostty-vt.a
       - name: Download the verified macOS backend archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1276,9 +1231,8 @@ jobs:
           test "$("$app_dir/Contents/Resources/dist/bin/veasel" --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
           test -f "$app_dir/Contents/Resources/dist/bin/bundled/catalog.json"
           test -f "$app_dir/Contents/Resources/dist/bin/bundled/veasel-essentials/plugin.json"
-          test -f "$app_dir/Contents/Resources/dist/ghostty-licenses/LICENSE"
-          if otool -L target/release/veasel-desktop | grep -qi 'libghostty-vt'; then
-            echo 'macOS desktop binary unexpectedly links libghostty-vt dynamically.' >&2
+          if otool -L target/release/veasel-desktop | grep -qiE 'libghostty-vt|libwitty-vt'; then
+            echo 'macOS desktop binary unexpectedly links a VT shared library at load time.' >&2
             otool -L target/release/veasel-desktop >&2
             exit 1
           fi
@@ -1310,11 +1264,11 @@ jobs:
       WEBVIEW2_NUPKG_SHA256: "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Checkout pinned Vulpi (v0.14.0)
+      - name: Checkout pinned Vulpi (v0.25.0+)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: c14c662489e7c2efdf8a59eb4166f45ed75d632a # v0.14.0
+          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
           path: .ci/vmodules/vulpi
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:

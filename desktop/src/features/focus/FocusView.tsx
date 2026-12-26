@@ -1786,7 +1786,7 @@ export default function FocusView() {
               <section className={styles.ptyStage} aria-label="Integrated terminal">
                 <div className={styles.ptyStageBar}>
                   <div className={styles.ptyStageGroup}>
-                    <span className={styles.ptyStageTitle}>Integrated PTY (libghostty-vt)</span>
+                    <span className={styles.ptyStageTitle}>Integrated PTY (Witty VT)</span>
                     <TerminalTabs />
                   </div>
                   <div className={styles.ptyStageGroup}>
@@ -1802,9 +1802,7 @@ export default function FocusView() {
                 </div>
                 <div className={styles.ptyStageHost}>
                   {!terminals.available ? (
-                    <p className={styles.quiet}>
-                      Integrated libghostty-vt PTY terminals require the native desktop bridge.
-                    </p>
+                    <p className={styles.quiet}>Integrated Witty VT PTY terminals require the native desktop bridge.</p>
                   ) : terminals.sessions.length > 0 ? (
                     <TerminalHost />
                   ) : (

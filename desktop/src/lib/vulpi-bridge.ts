@@ -105,6 +105,7 @@ export function installVulpiBridge(): () => void {
     window.veaselDesktop = {
       getBackendUrl: async () => (await invokeJson<{ url: string | null }>('desktop.backend.url')).url,
       openExternal: async (url: string) => (await invokeJson<{ ok: boolean }>('desktop.open_external', { url })).ok,
+      deepLinkCurrent: async () => (await invokeJson<{ url: string | null }>('desktop.deep_link.current')).url,
       clipboardRead: () => invokeJson<{ hasText: boolean; text: string }>('desktop.clipboard.read'),
       clipboardWrite: async (text: string) =>
         (await invokeJson<{ ok: boolean }>('desktop.clipboard.write', { text })).ok,

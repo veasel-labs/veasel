@@ -2,7 +2,6 @@ module main
 
 import json2
 import net.http
-import os
 
 // Headless model settings. Calls /v1/config/model. Never prints API keys.
 

@@ -1,6 +1,6 @@
 module main
 
-import x.json2
+import json2
 
 // Universal ACP v2 client adapter for external ACP-compliant CLIs:
 // - OpenCode (`opencode acp`)

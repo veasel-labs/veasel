@@ -3,9 +3,10 @@ module main
 import net.urllib
 import os
 import vulpi.ipc
+import vulpi.plugins.deep_link
 import vulpi.plugins.osinfo
 import vulpi.webview
-import x.json2
+import json2
 
 pub type ChooseDirFn = fn (default_path string, title string) string
 pub type OpenPathFn = fn (target_path string) bool
@@ -22,6 +23,7 @@ pub mut:
 	harness            &HarnessController = unsafe { nil }
 	secrets            &McpSecretStore    = unsafe { nil }
 	pty                &PtyService        = unsafe { nil }
+	deep_links         &deep_link.Manager = unsafe { nil }
 	proxy_url_fn       fn () string       = unsafe { nil }
 	choose_dir_fn      ChooseDirFn        = unsafe { nil }
 	open_path_fn       OpenPathFn         = unsafe { nil }
@@ -718,6 +720,18 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 		return '{"ok":true}'
 	})
 
+	router.register('desktop.deep_link.current', fn [mut ctx] (_ ipc.Message) !string {
+		if ctx.deep_links == unsafe { nil } {
+			return '{"urls":[]}'
+		}
+		urls := ctx.deep_links.get_current()
+		mut parts := []string{cap: urls.len}
+		for u in urls {
+			parts << json2.encode(u)
+		}
+		return '{"urls":[${parts.join(',')}]}'
+	})
+
 	router.register('desktop.notify', fn [mut ctx] (msg ipc.Message) !string {
 		m := decode_payload_map(msg.payload)
 		title, has_title := json_str_field(m, 'title')
@@ -731,6 +745,18 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 			_ := webview.show_notification(title: title, body: body) or { return '{"ok":false}' }
 		}
 		return '{"ok":true}'
+	})
+
+	router.register('desktop.deep_link.current', fn [mut ctx] (_ ipc.Message) !string {
+		if ctx.deep_links == unsafe { nil } {
+			return '{"urls":[]}'
+		}
+		urls := ctx.deep_links.get_current()
+		mut parts := []string{cap: urls.len}
+		for u in urls {
+			parts << json2.encode(u)
+		}
+		return '{"urls":[${parts.join(',')}]}'
 	})
 
 	router.register('desktop.window.get_state', fn [mut ctx] (_ ipc.Message) !string {

@@ -4,7 +4,7 @@ import encoding.utf8
 import os
 import sync
 import vulpi.ipc
-import x.json2
+import json2
 
 fn test_pty_vt_sgr_colors_and_cursor() {
 	mut vt := new_pty_vt_emulator(40, 10, unsafe { nil })

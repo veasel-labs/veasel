@@ -442,6 +442,14 @@ fn standalone_skill_roots_with_options(project_directory string, include_legacy_
 // tree into unrelated projects (and into test fixtures that isolate
 // HOME), silently enlarging every turn's skill catalog.
 fn bundled_skill_roots() []StandaloneSkillRoot {
+	$if test {
+		// Single-file `v test` invocations with compiler flags place the test
+		// binary directly in the repository checkout root, which would leak
+		// `bundled/veasel-essentials/skills` into isolated HOME test fixtures.
+		// Production binaries still resolve next to `os.executable()`; tests
+		// covering bundled discovery call `bundled_skill_roots_from(...)`.
+		return []StandaloneSkillRoot{}
+	}
 	return bundled_skill_roots_from([os.dir(os.real_path(os.executable()))])
 }
 

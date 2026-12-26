@@ -3,7 +3,7 @@ module main
 import os
 import time
 import vulpi.ipc
-import x.json2
+import json2
 
 fn witty_dispatch_cmd(mut router ipc.Router, cmd string, payload string) string {
 	return router.dispatch(ipc.Message{
@@ -19,9 +19,9 @@ fn new_witty_test_emu(cols int, rows int, write_cb PtyVtWriteBackFn) &PtyVtEmula
 	})
 }
 
-fn new_legacy_test_emu(cols int, rows int, write_cb PtyVtWriteBackFn) &PtyVtEmulator {
+fn new_native_test_emu(cols int, rows int, write_cb PtyVtWriteBackFn) &PtyVtEmulator {
 	return new_pty_vt_emulator_with_options(cols, rows, write_cb, PtyVtOptions{
-		engine: .legacy
+		engine: .native
 	})
 }
 
@@ -32,49 +32,51 @@ fn test_pty_vt_engine_mode_parsing_and_graceful_fallback() {
 	assert parse_pty_vt_engine_mode('witty') == .witty
 	assert parse_pty_vt_engine_mode('witty-vt') == .witty
 	assert parse_pty_vt_engine_mode('libwitty-vt') == .witty
-	assert parse_pty_vt_engine_mode('legacy') == .legacy
-	assert parse_pty_vt_engine_mode('fallback') == .legacy
-	assert parse_pty_vt_engine_mode('libghostty-vt') == .legacy
+	assert parse_pty_vt_engine_mode('native') == .native
+	assert parse_pty_vt_engine_mode('witty-vt-native') == .native
+	assert parse_pty_vt_engine_mode('legacy') == .native
+	assert parse_pty_vt_engine_mode('fallback') == .native
+	assert parse_pty_vt_engine_mode('libghostty-vt') == .native
 	assert parse_pty_vt_engine_mode('unknown-value') == .auto
 
-	// Explicit legacy mode must always select legacy backend.
-	mut legacy_emu := new_legacy_test_emu(80, 24, unsafe { nil })
-	defer { legacy_emu.close() }
-	assert legacy_emu.backend_name() == legacy_pty_vt_backend_name()
+	// Explicit native mode must always select built-in pure-V witty-vt-native backend.
+	mut native_emu := new_native_test_emu(80, 24, unsafe { nil })
+	defer { native_emu.close() }
+	assert native_emu.backend_name() == 'witty-vt-native'
 
-	// Missing libwitty-vt library must never crash and must fall back cleanly to legacy.
+	// Missing libwitty-vt library must never crash and must fall back cleanly to witty-vt-native.
 	mut missing_auto := new_pty_vt_emulator_with_options(80, 24, unsafe { nil }, PtyVtOptions{
 		engine:              .auto
 		witty_lib_path:      '/nonexistent/path/to/libwitty-vt.so'
 		allow_builtin_witty: false
 	})
 	defer { missing_auto.close() }
-	assert missing_auto.backend_name() == legacy_pty_vt_backend_name()
+	assert missing_auto.backend_name() == 'witty-vt-native'
 	assert missing_auto.fallback_reason() != ''
 	missing_auto.write('fallback-still-works\r\n')
 	assert missing_auto.snapshot(false).plain_text.contains('fallback-still-works')
 
-	// Explicit disabled value via witty_lib_path='none' also falls back cleanly.
+	// Explicit disabled value via witty_lib_path='none' also falls back cleanly to witty-vt-native.
 	mut disabled_witty := new_pty_vt_emulator_with_options(80, 24, unsafe { nil }, PtyVtOptions{
 		engine:              .witty
 		witty_lib_path:      'none'
 		allow_builtin_witty: false
 	})
 	defer { disabled_witty.close() }
-	assert disabled_witty.backend_name() == legacy_pty_vt_backend_name()
+	assert disabled_witty.backend_name() == 'witty-vt-native'
 	assert disabled_witty.fallback_reason().contains('disabled')
 
 	// Engine status diagnostics serialize cleanly to JSON.
 	status_missing := pty_vt_engine_status_with_env(.auto, 'none')
 	assert !status_missing.witty_available
-	assert status_missing.active_engine == legacy_pty_vt_backend_name()
+	assert status_missing.active_engine == 'witty-vt-native'
 	status_decoded := (json2.decode[json2.Any](status_missing.to_json()) or { panic(err) }).as_map()
 	assert !(status_decoded['wittyAvailable'] or { json2.Any(true) }).bool()
-	assert (status_decoded['activeEngine'] or { json2.Any('') }).str() == legacy_pty_vt_backend_name()
+	assert (status_decoded['activeEngine'] or { json2.Any('') }).str() == 'witty-vt-native'
 
-	status_legacy := pty_vt_engine_status_with_env(.legacy, '')
-	assert status_legacy.configured_mode == 'legacy'
-	assert status_legacy.active_engine == legacy_pty_vt_backend_name()
+	status_native := pty_vt_engine_status_with_env(.native, '')
+	assert status_native.configured_mode == 'native'
+	assert status_native.active_engine == 'witty-vt-native'
 }
 
 fn test_pty_vt_witty_real_dso_c_abi_when_present() {
@@ -139,7 +141,7 @@ fn test_pty_vt_witty_real_dso_c_abi_when_present() {
 fn test_pty_vt_parity_dense_ascii_and_sgr_flood() {
 	mut witty := new_witty_test_emu(80, 24, unsafe { nil })
 	defer { witty.close() }
-	mut legacy := new_legacy_test_emu(80, 24, unsafe { nil })
+	mut legacy := new_native_test_emu(80, 24, unsafe { nil })
 	defer { legacy.close() }
 
 	// Dense multi-line ASCII + SGR color flood across 16-color, 256-color, and 24-bit RGB.
@@ -300,7 +302,7 @@ fn test_pty_vt_witty_screen_diff_and_ipc_engine_status() {
 
 	eng_res := witty_dispatch_cmd(mut router, 'desktop.pty.engine_status', '{}')
 	eng_map := (json2.decode[json2.Any](eng_res) or { panic(err) }).as_map()
-	assert (eng_map['configuredMode'] or { json2.Any('') }).str() in ['auto', 'witty', 'legacy']
+	assert (eng_map['configuredMode'] or { json2.Any('') }).str() in ['auto', 'witty', 'native']
 	assert (eng_map['activeEngine'] or { json2.Any('') }).str() != ''
 
 	$if !windows {

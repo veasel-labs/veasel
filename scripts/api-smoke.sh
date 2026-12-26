@@ -343,7 +343,7 @@ start_server() {
 }
 
 cd "$repo_root"
-"${V_BIN:-v}" -o "$work_dir/veasel" .
+"${V_BIN:-v}" -max-generic-instances 16384 -o "$work_dir/veasel" .
 "$work_dir/veasel" --help >"$work_dir/help"
 expected_version="$(sed -n '1s/^Veasel Code //p' "$work_dir/help")"
 [[ -n "$expected_version" ]] || fail 'CLI version is missing from help output'

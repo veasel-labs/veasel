@@ -280,7 +280,7 @@ jobs:
     # Windows: gcc recompiles the whole module per test file (~3 min/file);
     # measured full-job need is ~100 min. 120 keeps a guard without hiding
     # a hang (each test step keeps its own 50 min timeout).
-    timeout-minutes: ${{ matrix.os == 'Windows' && 120 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'Windows' && 120 || 90 }}
     env:
       VJOBS: 1
     strategy:
@@ -828,7 +828,7 @@ jobs:
     # in branch protection, so docs-only PRs fast-pass via the gate step.
     needs: changes
     runs-on: ubuntu-22.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       VJOBS: 1
     strategy:

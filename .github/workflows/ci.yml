@@ -283,7 +283,6 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'Windows' && 120 || 60 }}
     env:
       VJOBS: 1
-      VFLAGS: -max-generic-instances 16384
     strategy:
       fail-fast: false
       matrix:
@@ -402,13 +401,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/no-pkgconfig"
           export PKG_CONFIG_PATH=""
           export PKG_CONFIG_LIBDIR="$RUNNER_TEMP/no-pkgconfig"
-          v -cc clang -prod \
+          v -cc clang -prod -max-generic-instances 16384 \
             -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" \
             -o dist/veasel .
       - name: Build macOS backend with system SQLite
         if: steps.gate.outputs.run == 'true' && runner.os == 'macOS'
         run: |
-          v -cc clang -prod \
+          v -cc clang -prod -max-generic-instances 16384 \
             -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" \
             -o dist/veasel .
       - name: Verify Unix binary version
@@ -446,7 +445,7 @@ jobs:
           Get-Item -LiteralPath $sqlite_object | Format-List FullName,Length
           if (-not (Test-Path $sqlite_object)) { throw "V SQLite object was not created: $sqlite_object" }
           $build_args = @(
-            '-cc', 'gcc', '-prod', '-d',
+            '-cc', 'gcc', '-prod', '-max-generic-instances', '16384', '-d',
             "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}",
             '-o', 'dist/veasel.exe', '.'
           )
@@ -541,6 +540,8 @@ jobs:
       - name: Run Linux domain tests (batch 1)
         if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         timeout-minutes: 25
+        env:
+          VFLAGS: -max-generic-instances 16384
         run: |
           if ! command -v bwrap >/dev/null 2>&1; then
             sudo apt-get install -y bubblewrap
@@ -562,6 +563,8 @@ jobs:
       - name: Run Linux domain tests (batch 2)
         if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
         timeout-minutes: 25
+        env:
+          VFLAGS: -max-generic-instances 16384
         run: |
           v test plugin_mcp_cancel_test.v
           VEASEL_AGENT_PARENT_TOKEN_BUDGET=3000000 v test agent_runtime_test.v
@@ -586,6 +589,7 @@ jobs:
         timeout-minutes: 50
         env:
           VJOBS: 2
+          VFLAGS: -max-generic-instances 16384
         run: |
           & v -cc gcc -d windows_7 test main_test.v api_auth_test.v api_auth_windows_test.v plugins_test.v plugins_links_test.v headless_plugins_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -595,6 +599,7 @@ jobs:
         timeout-minutes: 50
         env:
           VJOBS: 2
+          VFLAGS: -max-generic-instances 16384
         run: |
           & v -cc gcc -d windows_7 test plugin_mcp_transport_test.v plugin_mcp_cancel_test.v headless_cli_test.v headless_config_test.v workspace_edits_windows_test.v workspace_confinement_windows_test.v goal_task_worktree_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -604,11 +609,14 @@ jobs:
         timeout-minutes: 50
         env:
           VJOBS: 2
+          VFLAGS: -max-generic-instances 16384
         run: |
           & v -cc gcc test model_settings_test.v secret_store_test.v api_metadata_test.v plugin_mcp_http_transport_test.v shell_commands_test.v repository_map_test.v goal_tasks_test.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run macOS provider settings, backend startup, and shell sandbox tests
         if: steps.gate.outputs.run == 'true' && runner.os == 'macOS'
+        env:
+          VFLAGS: -max-generic-instances 16384
         run: |
           v test main_test.v
           v test api_auth_test.v
@@ -632,12 +640,14 @@ jobs:
         shell: bash
         env:
           VEASEL_NATIVE_KEYCHAIN_TEST: '1'
+          VFLAGS: -max-generic-instances 16384
         run: v test secret_store_native_test.v
       - name: Run child-agent lifecycle tests
         if: steps.gate.outputs.run == 'true'
         timeout-minutes: 20
         env:
           VJOBS: 1
+          VFLAGS: -max-generic-instances 16384
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -762,10 +772,10 @@ jobs:
           VEASEL_BENCH_OUTPUT: benchmark-results/session-store.json
           VEASEL_BENCH_BUILD_MANIFEST: dist/build.json
           VEASEL_BENCH_COMMAND: >-
-            v -cc ${{ matrix.cc }} -prod -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
+            v -cc ${{ matrix.cc }} -prod -max-generic-instances 16384 -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
         run: |
           mkdir -p benchmark-results
-          v -cc ${{ matrix.cc }} -prod -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
+          v -cc ${{ matrix.cc }} -prod -max-generic-instances 16384 -d "veasel_version=${{ needs.release-plan.outputs.version || '0.1.0-dev' }}" test store_benchmark_test.v
           cat benchmark-results/session-store.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.gate.outputs.run == 'true'
@@ -821,7 +831,6 @@ jobs:
     timeout-minutes: 40
     env:
       VJOBS: 1
-      VFLAGS: -max-generic-instances 16384
     strategy:
       fail-fast: false
       matrix:
@@ -865,6 +874,7 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         env:
           VEASEL_AGENT_PARENT_TOKEN_BUDGET: "3000000"
+          VFLAGS: -max-generic-instances 16384
         run: |
           if ! command -v bwrap >/dev/null 2>&1; then
             sudo apt-get install -y bubblewrap

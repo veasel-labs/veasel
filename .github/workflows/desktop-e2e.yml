@@ -24,7 +24,6 @@ jobs:
     timeout-minutes: 20
     env:
       VJOBS: 1
-      VFLAGS: -max-generic-instances 16384
       VMODULES: ${{ github.workspace }}/.ci/vmodules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,7 +56,7 @@ jobs:
       - name: Build backend
         run: |
           mkdir -p "$RUNNER_TEMP/no-pkgconfig" dist
-          PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$RUNNER_TEMP/no-pkgconfig" v -cc clang -o dist/veasel .
+          PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$RUNNER_TEMP/no-pkgconfig" v -cc clang -max-generic-instances 16384 -o dist/veasel .
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.22.0

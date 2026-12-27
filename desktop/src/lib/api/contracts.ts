@@ -8,6 +8,7 @@ export interface VersionResponse {
   version: string;
   commit?: string;
   uptime_s?: number;
+  ui_preset?: 'workshop' | 'executive' | string;
 }
 
 export type SelfcheckStatus = 'ok' | 'warn' | 'err';

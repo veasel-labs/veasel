@@ -18,14 +18,17 @@ import {
   getDensity,
   getDiffColorScheme,
   getNotificationSound,
+  getVisualRegister,
   nextChatWidth,
   nextDensity,
+  nextVisualRegister,
   setChatWidth,
   setContrastMode,
   setDensity,
   setDiffColorScheme,
   setNotificationSound,
   setThemePreference,
+  setVisualRegister,
 } from '../design/theme';
 import { OPEN_THREAD_FIND_EVENT } from '../features/focus/Conversation';
 import { projectWorldCommands, resolveProjectWorldJump, resolveWorldJump } from '../features/world/worldJumps';
@@ -376,6 +379,9 @@ export function CommandPalette() {
         return;
       case 'toggle-density':
         setDensity(nextDensity(getDensity()));
+        return;
+      case 'toggle-visual-register':
+        setVisualRegister(nextVisualRegister(getVisualRegister()));
         return;
       case 'toggle-diff-scheme':
         setDiffColorScheme(getDiffColorScheme() === 'blue-orange' ? 'default' : 'blue-orange');

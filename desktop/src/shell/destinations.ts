@@ -116,9 +116,13 @@ export const DESTINATIONS: readonly Destination[] = [
 export function isDestinationVisibleInNav(
   destination: Destination,
   _surfaces: { creativeEnabled: boolean; socialEnabled: boolean },
+  options?: { visualRegister?: 'workshop' | 'executive' },
 ): boolean {
   // M8 Unified IA: Creative & Social are embedded inside /projects/:id Project Workbench
   // while keeping /creative and /social routes mounted for backwards-compatible deep links.
   if (destination.path === '/creative' || destination.path === '/social') return false;
+  // Executive visual register keeps the left rail focused on engineering surfaces;
+  // Veasel World remains mounted and reachable via Ctrl+K or Alt+W.
+  if (options?.visualRegister === 'executive' && destination.path === '/world') return false;
   return true;
 }

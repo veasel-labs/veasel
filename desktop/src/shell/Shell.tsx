@@ -16,6 +16,7 @@ import { useEnabledStudioSurfaces } from '../data/studios';
 import { TerminalProvider } from '../data/terminal';
 import { useVeaselFocusStore } from '../data/veasel-focus';
 import {
+  applyServerVisualRegisterDefault,
   clearCustomThemeOverrides,
   getChatWidth,
   getCustomCss,
@@ -28,8 +29,10 @@ import {
   setCustomCss,
   setDensity,
   setThemePreference,
+  setVisualRegister,
   THEME_OPTIONS,
   useAppearance,
+  VISUAL_REGISTER_OPTIONS,
 } from '../design/theme';
 import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDrawer';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
@@ -192,7 +195,7 @@ function TopBarEnterpriseChip({ onOpenSharing }: { onOpenSharing: () => void }) 
 }
 
 function ThemeStudioDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { theme } = useAppearance();
+  const { theme, visualRegister } = useAppearance();
   const [cssDraft, setCssDraft] = useState(() => getCustomCss());
   const [jsonDraft, setJsonDraft] = useState('');
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
@@ -248,6 +251,26 @@ function ThemeStudioDialog({ open, onClose }: { open: boolean; onClose: () => vo
       }
     >
       <div className={styles.themeStudioBody}>
+        <div className={styles.themeField}>
+          <span>Visual register</span>
+          <div className={styles.themeGrid} role="radiogroup" aria-label="Visual register">
+            {VISUAL_REGISTER_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={visualRegister === opt.id}
+                className={styles.themeCard}
+                data-active={visualRegister === opt.id || undefined}
+                onClick={() => setVisualRegister(opt.id)}
+              >
+                <strong>{opt.label}</strong>
+                <span>{opt.description}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className={styles.themeGrid} role="radiogroup" aria-label="Theme palettes">
           <button
             type="button"
@@ -520,8 +543,18 @@ function LeftRail() {
   const location = useLocation();
   const queryClient = useContext(QueryClientContext);
   const { context, href } = useSessionContext();
+  const { visualRegister } = useAppearance();
+  const health = useHealth();
   const [surfaces, setSurfaces] = useState({ creativeEnabled: false, socialEnabled: false });
-  const visibleDestinations = DESTINATIONS.filter((destination) => isDestinationVisibleInNav(destination, surfaces));
+
+  useEffect(() => {
+    const preset = (health.data as { ui_preset?: string } | undefined)?.ui_preset;
+    if (preset) applyServerVisualRegisterDefault(preset);
+  }, [health.data]);
+
+  const visibleDestinations = DESTINATIONS.filter((destination) =>
+    isDestinationVisibleInNav(destination, surfaces, { visualRegister }),
+  );
 
   return (
     <nav className={styles.rail} aria-label="Destinations">

@@ -16,6 +16,26 @@ export type DiffColorScheme = 'default' | 'blue-orange';
 export type ChatWidth = 'standard' | 'wide' | 'full';
 export type DensityMode = 'comfortable' | 'compact';
 export type NotificationSound = 'off' | 'on';
+export type VisualRegister = 'workshop' | 'executive';
+
+export interface VisualRegisterMeta {
+  id: VisualRegister;
+  label: string;
+  description: string;
+}
+
+export const VISUAL_REGISTER_OPTIONS: readonly VisualRegisterMeta[] = [
+  {
+    id: 'workshop',
+    label: 'Workshop',
+    description: 'Atelier portraits, Veasel World in rail, warm editorial craft',
+  },
+  {
+    id: 'executive',
+    label: 'Executive',
+    description: 'Geometric role emblems, hides World from rail (boardroom & team preset)',
+  },
+];
 
 export interface ThemeMeta {
   id: ResolvedTheme;
@@ -76,6 +96,7 @@ export interface Appearance {
   chatWidth: ChatWidth;
   density: DensityMode;
   notificationSound: NotificationSound;
+  visualRegister: VisualRegister;
 }
 
 const THEME_KEY = 'atk.appearance.theme';
@@ -85,8 +106,11 @@ const DIFF_COLOR_SCHEME_KEY = 'atk.appearance.diffColorScheme';
 const CHAT_WIDTH_KEY = 'atk.appearance.chatWidth';
 const DENSITY_KEY = 'atk.appearance.density';
 const SOUND_KEY = 'atk.appearance.sound';
+const VISUAL_REGISTER_KEY = 'atk.appearance.visualRegister';
 const CUSTOM_CSS_KEY = 'atk.appearance.customCss';
 const CUSTOM_THEME_JSON_KEY = 'atk.appearance.customThemeTokens';
+
+let serverVisualRegisterDefault: VisualRegister | null = null;
 
 const CHAT_WIDTH_ORDER: readonly ChatWidth[] = ['standard', 'wide', 'full'];
 
@@ -220,6 +244,18 @@ export function parseNotificationSound(raw: string | null): NotificationSound {
   return raw === 'on' ? 'on' : 'off';
 }
 
+export function parseVisualRegister(raw: string | null | undefined): VisualRegister {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (normalized === 'executive' || normalized === 'minimal' || normalized === 'enterprise') {
+    return 'executive';
+  }
+  return 'workshop';
+}
+
+export function nextVisualRegister(current: VisualRegister): VisualRegister {
+  return current === 'executive' ? 'workshop' : 'executive';
+}
+
 export function resolveTheme(preference: ThemePreference, prefersDark: boolean): ResolvedTheme {
   if (preference === 'system') return prefersDark ? 'dusk' : 'meadow';
   return preference;
@@ -251,6 +287,9 @@ function computeAppearance(): Appearance {
   const chatWidth = parseChatWidth(readStorage(CHAT_WIDTH_KEY));
   const density = parseDensityMode(readStorage(DENSITY_KEY));
   const notificationSound = parseNotificationSound(readStorage(SOUND_KEY));
+  const storedRegister = readStorage(VISUAL_REGISTER_KEY);
+  const visualRegister: VisualRegister =
+    storedRegister !== null ? parseVisualRegister(storedRegister) : (serverVisualRegisterDefault ?? 'workshop');
   const resolvedTheme = storedTheme === null ? 'dusk' : resolveTheme(theme, prefersDarkQuery()?.matches ?? false);
   return {
     theme,
@@ -260,6 +299,7 @@ function computeAppearance(): Appearance {
     chatWidth,
     density,
     notificationSound,
+    visualRegister,
     resolvedTheme,
   };
 }
@@ -294,6 +334,7 @@ function applyToDocument(appearance: Appearance): void {
 
   root.dataset.chatWidth = appearance.chatWidth;
   root.dataset.density = appearance.density;
+  root.dataset.visualRegister = appearance.visualRegister;
 
   for (const prevKey of appliedCustomTokenNames) {
     root.style.removeProperty(prevKey);
@@ -381,6 +422,28 @@ export function getNotificationSound(): NotificationSound {
 
 export function setNotificationSound(sound: NotificationSound): void {
   writeStorage(SOUND_KEY, sound);
+  refresh();
+}
+
+export function getVisualRegister(): VisualRegister {
+  return snapshot.visualRegister;
+}
+
+export function setVisualRegister(register: VisualRegister): void {
+  writeStorage(VISUAL_REGISTER_KEY, register);
+  refresh();
+}
+
+export function applyServerVisualRegisterDefault(preset: string | null | undefined): void {
+  const normalized = (preset ?? '').trim().toLowerCase();
+  const next: VisualRegister | null =
+    normalized === 'executive' || normalized === 'minimal' || normalized === 'enterprise'
+      ? 'executive'
+      : normalized === 'workshop'
+        ? 'workshop'
+        : null;
+  if (next === serverVisualRegisterDefault) return;
+  serverVisualRegisterDefault = next;
   refresh();
 }
 

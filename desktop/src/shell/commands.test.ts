@@ -59,6 +59,7 @@ describe('command palette routes', () => {
         case 'toggle-focus-rail':
         case 'cycle-chat-width':
         case 'toggle-density':
+        case 'toggle-visual-register':
         case 'toggle-diff-scheme':
         case 'toggle-contrast':
         case 'toggle-sound':

@@ -327,10 +327,11 @@ fn (mut store Store) tick_continuous_loop_at(id string, account_id string, now_w
 		'last_tick_wall': json2.Any(now_wall)
 		'fencing_token':  json2.Any(token)
 	})
+	next_status := if loop.status == 'running' { 'running' } else { 'idle' }
 	store.mu.lock()
-	_ = store.db.exec_param_many("UPDATE continuous_loops SET status = 'idle', fencing_token = ?, last_run_wall = ?, next_due_wall = ?, last_heartbeat_wall = ?, last_heartbeat_mono_ns = ?, checkpoint_json = ?, last_error = '', updated_at = ? WHERE id = ?",
-		[token.str(), now_wall.str(), next_due.str(), now_wall.str(), now_mono_ns.str(), checkpoint,
-			now_iso, id])!
+	_ = store.db.exec_param_many("UPDATE continuous_loops SET status = ?, fencing_token = ?, last_run_wall = ?, next_due_wall = ?, last_heartbeat_wall = ?, last_heartbeat_mono_ns = ?, checkpoint_json = ?, last_error = '', updated_at = ? WHERE id = ?",
+		[next_status, token.str(), now_wall.str(), next_due.str(), now_wall.str(), now_mono_ns.str(),
+			checkpoint, now_iso, id])!
 	store.mu.unlock()
 	updated := store.get_continuous_loop(id)!
 	store.publish_system_event('loop.updated', EventData{

@@ -1679,6 +1679,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate session compactions table: ${err}')
 		}
 	}
+	if current < 73 {
+		migrate_social_growth_runtime(mut db) or {
+			db.close() or {}
+			return error('unable to migrate social growth runtime tables: ${err}')
+		}
+	}
 	recover_interrupted_person_sessions(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted person sessions: ${err}')

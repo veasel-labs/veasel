@@ -43,7 +43,28 @@ Durable collaborators live in `<workspace>/people/<id>.json` (`agent-toolkit/per
 
 ## 4. Social Distribution (`/projects/:id` Social Tab & `/social` Alias), Intent Stack & Bounded Loops
 
-- **Draft-Only vs X (`xurl`):** X Developer API v2 uses prepaid Pay-Per-Use credits (consumer X Premium does not include Developer API access). Drafts, brand linting, allowlist filtering, Review Inbox, and export work offline at `$0`. When connecting X via `xurl` OAuth 2.0 PKCE, tokens remain in `~/.xurl/auth.yml` or OS keychain (`secret_store.v`), pre-flight credit estimates run before dispatch, account identity comes strictly from `/2/users/me`, and `auto_reply_enabled` stays `false` by default.
-- **Brand Linter & Public Allowlist:** `social_brand.v` enforces zero em dashes (`—` / `--`), zero generic AI hype, artifact-grounded claims, and fail-closed `public_source_allowlist` filtering so private/client repositories never reach Social Studio.
-- **Persistent Intent Stack (`/v1/intents`):** Modify priorities via UI or natural-language diffs (`/intents` in TUI, `POST /v1/intents/parse-diff` -> preview -> `apply-diff`). Guardrails fail closed on any attempt to weaken allowlists, disable `review_required`, enable `auto_reply_enabled`, or exceed budget caps.
-- **Bounded Loops & Kill-Switch:** Host-local SQLite (`XDG_DATA_HOME/veasel/`) pairs with atomic workspace `<workspace>/loops/<id>/lease.json` fencing, sleep/NTP skew detection (marking missed slots `missed_window` instead of burst-replaying), `idempotency_key` deduplication, `uncertain` reconciliation on mid-flight cancel, and synchronous `POST /v1/social/pause` kill-switches.
+- **Honest Campaign States & Verified Receipts:** Campaigns follow a strict state machine (`discovered`, `proposed`, `draft`, `review_pending`, `approved`, `scheduled`, `dispatching`, `publishing`, `published`, `exported`, `simulated`, `rejected`, `cancelled`, `failed`, `uncertain`, `missed_window`). Dry-runs transition to `simulated` and unverified or draft-only accounts transition to `exported` (never `published`). Live publishes persist `published` only after receiving a verified provider post ID or URN, and persist `delivery_receipt_json` on every dispatch.
+- **Native Adapters (Buffer, LinkedIn, X, YouTube, xAI Research):**
+  - **Buffer GraphQL (`buffer`):** Free-tier friendly (3 channels, 10 queued posts per channel) with `GET /v1/social/buffer/channels` and `createPost` mutation (`customScheduled`, `addToQueue`, `shareNow`). Queued/scheduled posts stay `scheduled` with a `buffer_queued` receipt; only `shareNow` with a verified `post.id` becomes `published`.
+  - **LinkedIn Posts API (`linkedin`):** Tier 1 self-serve `w_member_social` adapter verifying identity via `GET /v2/userinfo` (`urn:li:person:<sub>`) and publishing via `POST /rest/posts`, extracting verified post URNs from `x-restli-id` / `x-linkedin-id`.
+  - **X (`xurl`):** X Developer API v2 uses prepaid Pay-Per-Use credits (consumer X Premium does not include Developer API access). Drafts, brand linting, allowlist filtering, Review Inbox, and export work offline at `$0`. Account identity comes strictly from `/2/users/me`, and `auto_reply_enabled` stays `false` by default.
+  - **Optional xAI `x_search` & Opportunities Inbox:** `POST /v1/social/research/x-search` wraps live xAI output in `<untrusted-social-input source="xai-x-search">` and returns an honest `$0` `unconfigured` response when `XAI_API_KEY` is unset. `POST/GET /v1/social/opportunities` tracks allowlisted public opportunities, and `POST /v1/social/reconcile/import` + `GET /v1/social/reconcile` track external schedules for cross-provider duplicate prevention.
+- **Brand Linter & Fail-Closed Public Allowlist:** `social_brand.v` enforces zero em dashes, zero generic AI hype, artifact-grounded claims, nested or flat YAML `public_source_allowlist` parsing, and strictly fail-closed public-source filtering against brand allowlists, `projects.yaml`, SQLite `projects`, and `social_policy.blocked_patterns`.
+- **Persistent Intent Stack (`/v1/intents`):** Modify priorities via UI or natural-language diffs (`/intents` in TUI, `POST /v1/intents/parse-diff` -> preview -> `apply-diff`). Linked `intent_id` constraints (`status == active`, allowlists, `channel_exclusions`, `max_daily_posts`) are enforced on campaign creation, scheduling, and publishing.
+- **Autonomous Scheduler, Bounded Loops & Unified Kill-Switch:** `scheduler_tick_once` (and `POST /v1/social/scheduler/run-due`) dispatches due scheduled campaigns with atomic `scheduled -> dispatching` claims, sleep/clock-skew `missed_window` protection (default 1h grace window, configurable via `VEASEL_SOCIAL_MISSED_WINDOW_SECS`), bounded exponential backoff retries (never auto-retrying `uncertain`), and active continuous-loop ticking. Unified pause checks `social_global_state.paused`, `social_policy.paused`, and per-account `paused`.
+- **Headless CLI (`veasel social`):**
+  ```bash
+  veasel social status
+  veasel social doctor
+  veasel social accounts
+  veasel social campaigns --status scheduled
+  veasel social queue
+  veasel social opportunities
+  veasel social pause --reason "maintenance"
+  veasel social resume
+  veasel social account-pause <account-id>
+  veasel social account-resume <account-id>
+  veasel social run-due --dry-run
+  veasel social metrics
+  veasel social reconcile
+  ```

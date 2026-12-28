@@ -45,6 +45,17 @@ fn test_youtube_tier1_quota_estimator_diagnostics_and_resumable_checkpoints() {
 	}
 	defer { store.close() or {} }
 
+	_ = save_social_brand(ws, SocialBrandProfile{
+		id:                      'founder'
+		owner:                   'founder'
+		voice_traits:            ['technical', 'direct']
+		languages:               ['en']
+		banned_phrases:          default_banned_hype_phrases.clone()
+		ban_em_dashes:           true
+		require_claim_links:     true
+		public_source_allowlist: ['HorneroOS/hornero', 'veasel-labs/veasel']
+	}) or { panic(err) }
+
 	video_path := os.join_path(ws, 'launch.mp4')
 	os.write_file(video_path, 'YOUTUBE_MP4_PAYLOAD') or { panic(err) }
 
@@ -59,15 +70,35 @@ fn test_youtube_tier1_quota_estimator_diagnostics_and_resumable_checkpoints() {
 		panic(err)
 	}
 
-	// Resumable draft-only checkpoint execution completes cleanly without duplicate videos.
+	// Resumable dry-run execution transitions honestly to 'simulated' (never 'published') with empty external_post_id.
 	uploaded := store.execute_youtube_resumable_launch(ws, camp.id, true) or {
 		assert false, err.msg()
 		panic(err)
 	}
-	assert uploaded.status == 'published'
-	assert uploaded.youtube_video_id.len > 0
+	assert uploaded.status == 'simulated'
+	assert uploaded.external_post_id == ''
+	assert uploaded.youtube_video_id == ''
+	assert uploaded.delivery_receipt_json.contains('"mode":"simulated"')
 	cp := decode_youtube_checkpoints(uploaded.checkpoints_json)
 	assert cp.playlist_done == true
+	assert cp.processing_status == 'simulated'
+
+	// Non-dry-run with no OAuth token transitions honestly to 'exported' (never 'published').
+	camp2 := store.create_social_campaign(ws, 'youtube', '', 'founder', '', '',
+		'HorneroOS Deep Dive',
+		'Architecture walkthrough of HorneroOS: https://github.com/HorneroOS/hornero', [video_path],
+		'HorneroOS/hornero', 'yt-export-test-1') or {
+		assert false, err.msg()
+		panic(err)
+	}
+	_ = store.approve_social_campaign_with_revision(ws, camp2.id, '') or { panic(err) }
+	exported := store.execute_youtube_resumable_launch(ws, camp2.id, false) or {
+		assert false, err.msg()
+		panic(err)
+	}
+	assert exported.status == 'exported'
+	assert exported.external_post_id == ''
+	assert exported.delivery_receipt_json.contains('"mode":"draft_only"')
 }
 
 fn test_feedback_triage_isolation_proposal_only_and_goal_followup() {
@@ -112,6 +143,17 @@ fn test_feedback_triage_isolation_proposal_only_and_goal_followup() {
 		panic(err)
 	}
 	assert approved.status == 'linked'
+
+	_ = save_social_brand(ws, SocialBrandProfile{
+		id:                      'founder'
+		owner:                   'founder'
+		voice_traits:            ['technical', 'direct']
+		languages:               ['en']
+		banned_phrases:          default_banned_hype_phrases.clone()
+		ban_em_dashes:           true
+		require_claim_links:     true
+		public_source_allowlist: ['veasel-labs/veasel']
+	}) or { panic(err) }
 
 	draft_ids := store.trigger_feedback_followups_for_goal(ws, 'goal-wayland-fix', 'v0.141.0',
 		'https://github.com/veasel-labs/veasel/releases/tag/v0.141.0') or {

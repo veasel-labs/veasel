@@ -1385,12 +1385,18 @@ export interface SocialCampaignItem {
   content_hash: string;
   idempotency_key: string;
   status:
+    | 'discovered'
+    | 'proposed'
     | 'draft'
     | 'review_pending'
     | 'approved'
     | 'scheduled'
+    | 'dispatching'
     | 'publishing'
     | 'published'
+    | 'exported'
+    | 'simulated'
+    | 'rejected'
     | 'uncertain'
     | 'cancelled'
     | 'failed'
@@ -1412,6 +1418,12 @@ export interface SocialCampaignItem {
   captions_paths?: string[];
   tags?: string[];
   visibility?: string;
+  delivery_receipt_json?: string;
+  provider_adapter?: string;
+  retry_count?: number;
+  next_retry_at?: number;
+  source_urls?: string[];
+  content_category?: string;
   error?: string;
   created_at: string;
   updated_at: string;
@@ -1638,23 +1650,22 @@ export interface PromoteEphemeralInput {
 }
 
 export interface YouTubeQuotaEstimateInput {
+  include_video?: boolean;
   include_thumbnail?: boolean;
-  captions_count?: number;
-  add_to_playlist?: boolean;
-  verification_reads?: number;
+  caption_tracks?: number;
+  include_playlist?: boolean;
+  status_poll_calls?: number;
+  daily_used_units?: number;
 }
 
 export interface YouTubeQuotaEstimateResult {
   ok: boolean;
-  daily_limit_units: number;
-  upload_units: number;
-  thumbnail_units: number;
-  captions_units: number;
-  playlist_units: number;
-  verify_units: number;
   total_units: number;
-  pct_of_daily_limit: number;
-  warning?: string;
+  daily_limit_units: number;
+  remaining_after_run: number;
+  max_full_uploads_day: number;
+  breakdown: string[];
+  warnings: string[];
 }
 
 export interface YouTubeDiagnostics {
@@ -1667,14 +1678,16 @@ export interface YouTubeDiagnostics {
 }
 
 export interface YouTubeUploadCheckpoints {
-  resumable_session_created: boolean;
-  video_uploaded: boolean;
-  thumbnail_set: boolean;
-  captions_attached: boolean;
-  processing_status: string;
-  youtube_video_id?: string;
   upload_session_uri?: string;
   bytes_uploaded?: number;
+  total_bytes?: number;
+  youtube_video_id?: string;
+  thumbnail_done?: boolean;
+  captions_done?: string[];
+  playlist_done?: boolean;
+  processing_status?: string;
+  verified_privacy?: string;
+  unverified_app_private?: boolean;
 }
 
 export interface YouTubeUploadResponse {

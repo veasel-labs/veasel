@@ -216,9 +216,11 @@ fn normalize_headless_server_url(raw string) !string {
 }
 
 fn headless_base_url(port int) string {
-	if env_url := os.getenv_opt('VEASEL_SERVER_URL') {
-		if normalized := normalize_headless_server_url(env_url) {
-			return normalized
+	for env_name in ['VEASEL_API_URL', 'VEASEL_SERVER_URL'] {
+		if env_url := os.getenv_opt(env_name) {
+			if normalized := normalize_headless_server_url(env_url) {
+				return normalized
+			}
 		}
 	}
 	return 'http://127.0.0.1:${port}'

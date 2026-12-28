@@ -58,7 +58,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 72
+const latest_schema_version = 73
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -1679,6 +1679,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate session compactions table: ${err}')
 		}
 	}
+	if current < 73 {
+		migrate_social_growth_runtime(mut db) or {
+			db.close() or {}
+			return error('unable to migrate social growth runtime tables: ${err}')
+		}
+	}
 	recover_interrupted_person_sessions(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted person sessions: ${err}')
@@ -1690,6 +1696,10 @@ fn open_store_at(path string) !&Store {
 	recover_interrupted_continuous_loops(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted continuous loops: ${err}')
+	}
+	recover_interrupted_social_campaigns(mut db) or {
+		db.close() or {}
+		return error('unable to recover interrupted social campaigns: ${err}')
 	}
 	recover_interrupted_teamwork_runs_on_open(mut db) or {
 		db.close() or {}

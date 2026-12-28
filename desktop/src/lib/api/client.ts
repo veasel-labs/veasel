@@ -1307,9 +1307,13 @@ export class ApiClient {
     });
   }
 
-  scheduleSocialCampaign(id: string, scheduledAt: string): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
+  scheduleSocialCampaign(
+    id: string,
+    scheduledAt: string,
+    workspace?: string,
+  ): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
     return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/schedule' satisfies PathWith<'post'>, { id }), {
-      body: { scheduled_at: scheduledAt },
+      body: { scheduled_at: scheduledAt, ...(workspace ? { workspace } : {}) },
     });
   }
 

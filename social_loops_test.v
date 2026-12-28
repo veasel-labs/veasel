@@ -141,6 +141,17 @@ fn test_social_campaigns_inbox_dedup_cancel_race_pause_and_metrics() {
 	}
 	defer { store.close() or {} }
 
+	_ = save_social_brand(ws, SocialBrandProfile{
+		id:                      'founder'
+		owner:                   'founder'
+		voice_traits:            ['technical', 'direct']
+		languages:               ['en']
+		banned_phrases:          default_banned_hype_phrases.clone()
+		ban_em_dashes:           true
+		require_claim_links:     true
+		public_source_allowlist: ['veasel-labs/veasel']
+	}) or { panic(err) }
+
 	c1 := store.create_social_campaign(ws, 'x', '', 'founder', '', '', 'Veasel Studio Core',
 		'Veasel Studio Core ships schema v2 manifests and FTS5 indexing: https://github.com/veasel-labs/veasel',
 		[]string{}, 'veasel-labs/veasel', '') or {
@@ -299,8 +310,11 @@ fn test_public_source_allowlist_canonical_projects_yaml_formats() {
 		owner:                   'ulisesjcf'
 		public_source_allowlist: []string{}
 	}
+	// Unlisted repo fails closed when projects.yaml has no matching public social_enabled entry.
 	assert is_public_source_allowed_in_workspace(ws, 'HorneroOS/hornero', brand) == true
 	assert is_public_source_allowed_in_workspace(ws, 'veasel-labs/veasel', brand) == true
 	assert is_public_source_allowed_in_workspace(ws, 'private/client-secret', brand) == false
 	assert is_public_source_allowed_in_workspace(ws, 'nanlabs/any', brand) == false
+	assert is_public_source_allowed_in_workspace(ws, 'unknown/unlisted-repo', brand) == false
+	assert is_public_source_allowed_in_workspace(ws, '', brand) == false
 }

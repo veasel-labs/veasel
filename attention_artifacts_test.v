@@ -24,6 +24,17 @@ fn test_unified_attention_and_toctou_revision_invalidation() {
 	}
 	defer { store.close() or {} }
 
+	_ = save_social_brand(ws, SocialBrandProfile{
+		id:                      'founder'
+		owner:                   'founder'
+		voice_traits:            ['technical', 'direct']
+		languages:               ['en']
+		banned_phrases:          default_banned_hype_phrases.clone()
+		ban_em_dashes:           true
+		require_claim_links:     true
+		public_source_allowlist: ['veasel-labs/veasel']
+	}) or { panic(err) }
+
 	// Seed a creative media file & social campaign pointing to it.
 	media_path := os.join_path(ws, 'trailer.mp4')
 	os.write_file(media_path, 'ORIGINAL_RENDER_BYTES_V1') or { panic(err) }

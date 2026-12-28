@@ -43,8 +43,11 @@ export interface SocialViewProps {
 
 function campaignTone(status: string): Tone {
   if (status === 'published' || status === 'approved') return 'ok';
+  if (status === 'simulated' || status === 'exported' || status === 'dispatching' || status === 'publishing') {
+    return 'info';
+  }
   if (status === 'review_pending' || status === 'scheduled' || status === 'uncertain') return 'warn';
-  if (status === 'failed' || status === 'missed_window') return 'err';
+  if (status === 'failed' || status === 'missed_window' || status === 'rejected') return 'err';
   return 'idle';
 }
 
@@ -104,7 +107,6 @@ export default function SocialView(props: SocialViewProps = {}) {
   // --- Campaign composer state ---
   const [campPlatform, setCampPlatform] = useState('x');
   const [campAccountId, setCampAccountId] = useState('');
-  const [campBrandId] = useState('ulises');
   const [campTitle, setCampTitle] = useState('');
   const [campBody, setCampBody] = useState('');
   const [campSourceRef, setCampSourceRef] = useState('');
@@ -114,8 +116,9 @@ export default function SocialView(props: SocialViewProps = {}) {
 
   // --- Brand editor state ---
   const activeBrand = Array.isArray(brandsQuery.data?.brands) ? brandsQuery.data.brands[0] : undefined;
-  const [brandId, setBrandId] = useState('ulises');
-  const [brandOwner, setBrandOwner] = useState('ulises');
+  const [brandId, setBrandId] = useState('default');
+  const [brandOwner, setBrandOwner] = useState('default');
+  const activeBrandId = activeBrand?.id || brandId.trim() || 'default';
   const [brandTraits, setBrandTraits] = useState('technical, concise, direct, no-hype');
   const [brandLanguages, setBrandLanguages] = useState('en, es-AR');
   const [brandBanned, setBrandBanned] = useState('delve, game-changer, revolutionize, tapestry, unlock the power');
@@ -150,7 +153,7 @@ export default function SocialView(props: SocialViewProps = {}) {
   const [nlPreview, setNlPreview] = useState<IntentDiffPreview | null>(null);
 
   // --- X Wizard & Cost Estimator state ---
-  const [accountIdInput, setAccountIdInput] = useState('x-ulises');
+  const [accountIdInput, setAccountIdInput] = useState('x-primary');
   const [accountPlatform, setAccountPlatform] = useState('x');
   const [accountHandle, setAccountHandle] = useState('');
   const [costAction, setCostAction] = useState('publish_post');
@@ -160,7 +163,7 @@ export default function SocialView(props: SocialViewProps = {}) {
   const [costResult, setCostResult] = useState<SocialCostEstimateResult | null>(null);
 
   // --- YouTube Tier-1 Adapter state ---
-  const [ytAccountId, setYtAccountId] = useState('yt-ulises');
+  const [ytAccountId, setYtAccountId] = useState('yt-primary');
   const [ytDiagnostics, setYtDiagnostics] = useState<YouTubeDiagnostics | null>(null);
   const [ytIncludeThumb, setYtIncludeThumb] = useState(true);
   const [ytCaptionsCount, setYtCaptionsCount] = useState('1');
@@ -223,7 +226,7 @@ export default function SocialView(props: SocialViewProps = {}) {
         workspace: workspace || undefined,
         platform: campPlatform,
         account_id: campAccountId || undefined,
-        brand_id: campBrandId || 'default',
+        brand_id: activeBrandId,
         title: campTitle.trim(),
         body: campBody,
         source_ref: campSourceRef.trim() || undefined,
@@ -260,7 +263,7 @@ export default function SocialView(props: SocialViewProps = {}) {
             : {},
         );
       }
-      if (action === 'schedule') return api.scheduleSocialCampaign(id, scheduleAt);
+      if (action === 'schedule') return api.scheduleSocialCampaign(id, scheduleAt, workspace || undefined);
       if (action === 'publish-dry')
         return api.publishSocialCampaign(id, { workspace: workspace || undefined, dry_run: true });
       if (action === 'cancel') return api.cancelSocialCampaign(id);
@@ -283,16 +286,17 @@ export default function SocialView(props: SocialViewProps = {}) {
   const estimateYtQuota = useMutation({
     mutationFn: () =>
       requireClient(client).estimateYouTubeQuota({
+        include_video: true,
         include_thumbnail: ytIncludeThumb,
-        captions_count: Number(ytCaptionsCount) || 0,
-        add_to_playlist: ytAddPlaylist,
-        verification_reads: Number(ytVerifyReads) || 0,
+        caption_tracks: Number(ytCaptionsCount) || 0,
+        include_playlist: ytAddPlaylist,
+        status_poll_calls: Number(ytVerifyReads) || 0,
       }),
     onSuccess: (res) => setYtQuota(res),
   });
 
   const inspectYtDiagnostics = useMutation({
-    mutationFn: () => requireClient(client).getYouTubeAccountDiagnostics(ytAccountId.trim() || 'yt-ulises'),
+    mutationFn: () => requireClient(client).getYouTubeAccountDiagnostics(ytAccountId.trim() || 'yt-primary'),
     onSuccess: (res) => setYtDiagnostics(res),
   });
 
@@ -331,8 +335,8 @@ export default function SocialView(props: SocialViewProps = {}) {
 
   const saveBrand = useMutation({
     mutationFn: () =>
-      requireClient(client).putSocialBrand(brandId.trim() || 'ulises', workspace, {
-        owner: brandOwner.trim() || 'ulises',
+      requireClient(client).putSocialBrand(brandId.trim() || 'default', workspace, {
+        owner: brandOwner.trim() || brandId.trim() || 'default',
         voice_traits: brandTraits
           .split(',')
           .map((s) => s.trim())
@@ -625,11 +629,12 @@ export default function SocialView(props: SocialViewProps = {}) {
                   {(control) => (
                     <Select {...control} value={campPlatform} onChange={(event) => setCampPlatform(event.target.value)}>
                       <option value="x">X (Twitter)</option>
+                      <option value="buffer">Buffer (GraphQL)</option>
+                      <option value="linkedin">LinkedIn (Posts API)</option>
                       <option value="youtube">YouTube (Data API v3)</option>
                       <option value="github-discussions">GitHub Discussions</option>
                       <option value="bluesky">Bluesky</option>
                       <option value="mastodon">Mastodon</option>
-                      <option value="linkedin">LinkedIn</option>
                     </Select>
                   )}
                 </Field>
@@ -779,7 +784,7 @@ export default function SocialView(props: SocialViewProps = {}) {
                               campaignAction.mutate({
                                 id: camp.id,
                                 action: 'approve',
-                                expectedRevisionHash: camp.approval_revision_hash || camp.content_hash,
+                                expectedRevisionHash: camp.approval_revision_hash || '',
                               })
                             }
                           >
@@ -1205,19 +1210,20 @@ export default function SocialView(props: SocialViewProps = {}) {
                         onChange={(event) => setAccountPlatform(event.target.value)}
                       >
                         <option value="x">x</option>
+                        <option value="buffer">buffer</option>
+                        <option value="linkedin">linkedin</option>
                         <option value="github-discussions">github-discussions</option>
                         <option value="bluesky">bluesky</option>
                         <option value="mastodon">mastodon</option>
-                        <option value="linkedin">linkedin</option>
                       </Select>
                     )}
                   </Field>
-                  <Field label="Handle (optional, unverified until live /2/users/me check)">
+                  <Field label="Handle (optional, unverified until live verification check)">
                     {(control) => (
                       <TextInput
                         {...control}
                         value={accountHandle}
-                        placeholder="@ulisesjcf"
+                        placeholder="@handle"
                         onChange={(event) => setAccountHandle(event.target.value)}
                       />
                     )}
@@ -1455,15 +1461,21 @@ export default function SocialView(props: SocialViewProps = {}) {
                           label: 'Total estimated units',
                           value: `${ytQuota.total_units} / ${ytQuota.daily_limit_units}`,
                         },
-                        { label: 'Daily budget %', value: `${ytQuota.pct_of_daily_limit.toFixed(1)}%` },
-                        { label: 'Upload units', value: String(ytQuota.upload_units) },
+                        { label: 'Remaining after run', value: `${ytQuota.remaining_after_run} units` },
+                        { label: 'Max full uploads / day', value: String(ytQuota.max_full_uploads_day) },
                         {
-                          label: 'Thumb + Captions + Playlist',
-                          value: `${ytQuota.thumbnail_units + ytQuota.captions_units + ytQuota.playlist_units}`,
+                          label: 'Breakdown',
+                          value: (Array.isArray(ytQuota.breakdown) ? ytQuota.breakdown : []).join(' · ') || 'none',
                         },
                       ]}
                     />
-                    {ytQuota.warning ? <p className={styles.warnList}>{ytQuota.warning}</p> : null}
+                    {Array.isArray(ytQuota.warnings) && ytQuota.warnings.length > 0 ? (
+                      <ul className={styles.warnList}>
+                        {ytQuota.warnings.map((w, idx) => (
+                          <li key={`yt-warn-${idx}`}>{w}</li>
+                        ))}
+                      </ul>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -1505,12 +1517,19 @@ export default function SocialView(props: SocialViewProps = {}) {
                         <KeyValue
                           items={[
                             { label: 'Visibility', value: camp.visibility || 'private' },
-                            { label: 'Resumable session', value: cp.resumable_session_created ? 'created' : 'pending' },
-                            { label: 'Video uploaded', value: cp.video_uploaded ? 'yes' : 'no' },
                             {
-                              label: 'Thumbnail / Captions',
-                              value: `${cp.thumbnail_set ? 'yes' : 'no'} / ${cp.captions_attached ? 'yes' : 'no'}`,
+                              label: 'Resumable session',
+                              value: camp.upload_session_uri || cp.upload_session_uri ? 'created' : 'pending',
                             },
+                            {
+                              label: 'Video ID',
+                              value: camp.youtube_video_id || cp.youtube_video_id || 'not uploaded',
+                            },
+                            {
+                              label: 'Thumbnail / Captions / Playlist',
+                              value: `${cp.thumbnail_done ? 'yes' : 'no'} / ${Array.isArray(cp.captions_done) ? cp.captions_done.length : 0} / ${cp.playlist_done ? 'yes' : 'no'}`,
+                            },
+                            { label: 'Processing', value: cp.processing_status || 'pending' },
                             { label: 'Bytes uploaded', value: String(camp.bytes_uploaded ?? cp.bytes_uploaded ?? 0) },
                           ]}
                         />

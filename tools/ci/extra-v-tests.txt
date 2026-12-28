@@ -117,6 +117,7 @@ session_tree_test.v
 session_turn_failure_test.v
 shadow_checkpoint_test.v
 skills_discovery_test.v
+social_growth_runtime_test.v
 social_loops_test.v
 steering_activity_test.v
 store_open_test.v

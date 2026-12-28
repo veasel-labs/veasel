@@ -198,3 +198,58 @@ fn test_background_scheduler_start_and_clean_stop() {
 	mu.unlock()
 	assert !running_after_stop
 }
+
+fn test_scheduler_dispatches_due_social_campaigns_and_guards_missed_windows() {
+	root := os.join_path(os.temp_dir(), 'veasel-sched-social-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	_ = store.upsert_universal_project(UniversalProject{
+		id:                'veasel-oss'
+		name:              'Veasel'
+		kind:              'engineering'
+		workspace:         root
+		public_visibility: 'public'
+		social_enabled:    true
+		repositories:      [
+			ProjectRepositorySpec{
+				owner: 'veasel-labs'
+				name:  'veasel'
+			},
+		]
+	}) or { panic(err) }
+
+	t_now := i64(1_766_200_000)
+	due_ts := time.unix(t_now - 60).format_rfc3339()
+	stale_ts := time.unix(t_now - 7200).format_rfc3339()
+
+	c_due := store.create_social_campaign(root, 'linkedin', '', 'default', '', '', 'Due Post',
+		'Shipping autonomous social scheduler in https://github.com/veasel-labs/veasel', []string{},
+		'veasel-labs/veasel', 'sched-due-1') or { panic(err) }
+	_ = store.approve_social_campaign_with_revision(root, c_due.id, '') or { panic(err) }
+	_ = store.schedule_social_campaign(c_due.id, due_ts) or { panic(err) }
+
+	c_stale := store.create_social_campaign(root, 'linkedin', '', 'default', '', '', 'Stale Post',
+		'Older release note for https://github.com/veasel-labs/veasel', []string{},
+		'veasel-labs/veasel', 'sched-stale-1') or { panic(err) }
+	_ = store.approve_social_campaign_with_revision(root, c_stale.id, '') or { panic(err) }
+	_ = store.schedule_social_campaign(c_stale.id, stale_ts) or { panic(err) }
+
+	summary := scheduler_tick_once(mut app, t_now)
+	assert summary.dispatched_campaigns == 1
+	assert summary.missed_campaigns == 1
+
+	due_after := store.get_social_campaign(c_due.id) or { panic(err) }
+	assert due_after.status == 'exported'
+	assert due_after.external_post_id == ''
+
+	stale_after := store.get_social_campaign(c_stale.id) or { panic(err) }
+	assert stale_after.status == 'missed_window'
+}

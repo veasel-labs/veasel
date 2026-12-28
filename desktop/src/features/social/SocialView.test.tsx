@@ -50,6 +50,15 @@ const socialState = vi.hoisted(() => ({
     updated_at: '',
   })),
   approveSocialCampaign: vi.fn(async () => ({ ok: true, campaign: { id: 'camp_1', status: 'approved' } })),
+  estimateYouTubeQuota: vi.fn(async () => ({
+    ok: true,
+    total_units: 2102,
+    daily_limit_units: 10000,
+    remaining_after_run: 7898,
+    max_full_uploads_day: 6,
+    breakdown: ['videos.insert: 1600 units', 'thumbnails.set: 50 units', 'captions.insert x1: 400 units'],
+    warnings: ['Unverified Google OAuth apps can only upload private videos.'],
+  })),
   partialMode: false,
   partialNestedMode: false,
 }));
@@ -120,8 +129,8 @@ vi.mock('../../data/backend', () => ({
               ok: true,
               brands: [
                 {
-                  id: 'ulises',
-                  owner: 'ulises',
+                  id: 'founder',
+                  owner: 'founder',
                   voice_traits: ['technical', 'direct'],
                   languages: ['en'],
                   banned_phrases: ['delve', 'game-changer'],
@@ -199,13 +208,70 @@ vi.mock('../../data/backend', () => ({
                     id: 'camp_1',
                     platform: 'x',
                     account_id: 'x_unverified',
-                    brand_id: 'ulises',
+                    brand_id: 'founder',
                     title: 'HorneroOS 0.9',
                     body: 'Released deterministic scheduler.',
                     media_paths: [],
                     content_hash: 'hash1',
                     idempotency_key: 'idem1234567890',
                     status: 'review_pending',
+                    lint_warnings: [],
+                    cost_estimate_usd: 0,
+                    created_at: '',
+                    updated_at: '',
+                  },
+                  {
+                    id: 'camp_sim',
+                    platform: 'buffer',
+                    account_id: '',
+                    brand_id: 'founder',
+                    title: 'Simulated Release',
+                    body: 'Dry run preview.',
+                    media_paths: [],
+                    content_hash: 'hash_sim',
+                    idempotency_key: 'idemsim1234567',
+                    status: 'simulated',
+                    lint_warnings: [],
+                    cost_estimate_usd: 0,
+                    created_at: '',
+                    updated_at: '',
+                  },
+                  {
+                    id: 'camp_exp',
+                    platform: 'linkedin',
+                    account_id: '',
+                    brand_id: 'founder',
+                    title: 'Exported Release',
+                    body: 'Draft only export.',
+                    media_paths: [],
+                    content_hash: 'hash_exp',
+                    idempotency_key: 'idemexp1234567',
+                    status: 'exported',
+                    lint_warnings: [],
+                    cost_estimate_usd: 0,
+                    created_at: '',
+                    updated_at: '',
+                  },
+                  {
+                    id: 'camp_yt',
+                    platform: 'youtube',
+                    account_id: '',
+                    brand_id: 'founder',
+                    title: 'Veasel Launch Demo',
+                    body: 'Demo walkthrough.',
+                    media_paths: ['export/demo.mp4'],
+                    content_hash: 'hash_yt',
+                    idempotency_key: 'idemyt12345678',
+                    status: 'simulated',
+                    upload_session_uri: 'simulated://youtube/resumable/abc',
+                    checkpoints_json: JSON.stringify({
+                      upload_session_uri: 'simulated://youtube/resumable/abc',
+                      youtube_video_id: '',
+                      thumbnail_done: true,
+                      captions_done: ['en.srt'],
+                      playlist_done: true,
+                      processing_status: 'simulated',
+                    }),
                     lint_warnings: [],
                     cost_estimate_usd: 0,
                     created_at: '',
@@ -220,6 +286,7 @@ vi.mock('../../data/backend', () => ({
       applyIntentDiff: socialState.applyIntentDiff,
       pauseSocialGlobal: socialState.pauseSocialGlobal,
       approveSocialCampaign: socialState.approveSocialCampaign,
+      estimateYouTubeQuota: socialState.estimateYouTubeQuota,
       resumeSocialGlobal: vi.fn(),
       upsertSocialAccount: vi.fn(),
       verifySocialAccount: vi.fn(),
@@ -273,18 +340,36 @@ describe('SocialView', () => {
     expect(within(warnList).getByText(/Double-hyphen/i)).toBeInTheDocument();
     expect(within(warnList).getByText(/Generic AI hype phrase "delve"/i)).toBeInTheDocument();
 
-    // Review Inbox Approve & Global Pause
+    // Review Inbox Approve uses approval_revision_hash (never content_hash) & renders honest status pills
+    expect(screen.getAllByText('simulated').length).toBeGreaterThan(0);
+    expect(screen.getByText('exported')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await waitFor(() => {
       expect(socialState.approveSocialCampaign).toHaveBeenCalledWith(
         'camp_1',
-        expect.objectContaining({ expected_revision_hash: 'hash1' }),
+        expect.not.objectContaining({ expected_revision_hash: 'hash1' }),
       );
     });
     await user.click(screen.getByRole('button', { name: 'Pause All Social' }));
     await waitFor(() => {
       expect(socialState.pauseSocialGlobal).toHaveBeenCalled();
     });
+
+    // Switch to YouTube Tier-1 & Quota tab and verify aligned request/response + checkpoint fields
+    await user.click(screen.getByRole('tab', { name: 'YouTube Tier-1 & Quota' }));
+    await user.click(screen.getByRole('button', { name: 'Estimate YouTube Quota' }));
+    await waitFor(() => {
+      expect(socialState.estimateYouTubeQuota).toHaveBeenCalledWith(
+        expect.objectContaining({
+          caption_tracks: 1,
+          include_playlist: false,
+          status_poll_calls: 2,
+        }),
+      );
+    });
+    expect(await screen.findByText('2102 / 10000')).toBeInTheDocument();
+    expect(screen.getByText('7898 units')).toBeInTheDocument();
+    expect(screen.getByText('yes / 1 / yes')).toBeInTheDocument();
 
     // Switch to X Wizard, Cost & Adapters tab
     await user.click(screen.getByRole('tab', { name: 'X Wizard, Cost & Adapters' }));

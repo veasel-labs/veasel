@@ -135,21 +135,26 @@ fn (mut store Store) list_attention_items(project_filter string, kind_filter str
 		campaigns := store.list_social_campaigns() or { []SocialCampaignItem{} }
 		for c in campaigns {
 			mapped_status := match c.status {
-				'review_pending', 'uncertain' { 'pending' }
-				'approved', 'scheduled', 'published' { 'approved' }
-				'cancelled', 'failed' { 'rejected' }
+				'discovered', 'proposed', 'draft', 'review_pending', 'uncertain' { 'pending' }
+				'approved', 'scheduled', 'dispatching', 'publishing', 'published', 'simulated',
+				'exported' {
+					'approved'
+				}
+				'rejected', 'cancelled', 'failed', 'missed_window' { 'rejected' }
 				else { 'pending' }
 			}
-			if sf == 'pending' && c.status !in ['draft', 'review_pending', 'uncertain'] {
+			is_pending_campaign := c.status in ['discovered', 'proposed', 'draft', 'review_pending',
+				'uncertain']
+			if sf == 'pending' && !is_pending_campaign {
 				continue
 			}
-			if sf == 'resolved' && c.status in ['draft', 'review_pending', 'uncertain'] {
+			if sf == 'resolved' && is_pending_campaign {
 				continue
 			}
 			rev_hash := if c.approval_revision_hash.len > 0 {
 				c.approval_revision_hash
 			} else {
-				store.compute_campaign_revision_hash('', c)
+				store.compute_campaign_revision_hash(c.workspace, c)
 			}
 			items << AttentionItem{
 				id:                 'social_publish:default:${c.id}'

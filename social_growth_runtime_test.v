@@ -253,9 +253,10 @@ fn test_buffer_graphql_and_linkedin_live_adapters() {
 	sgr_seed_public_project(mut store, ws)
 
 	// Buffer GraphQL mock server:
-	// 1. account verify, 2. channels org query, 3. channels list query,
-	// 4. createPost customScheduled -> scheduled, 5. createPost shareNow -> published,
-	// 6. createPost empty 2xx -> uncertain
+	// 1. verify buf-linkedin: account, 2. verify buf-linkedin: channels (picks ch-li-2),
+	// 3. fetch_buffer_channels_payload: account, 4. fetch_buffer_channels_payload: channels,
+	// 5. createPost customScheduled -> scheduled, 6. createPost saveToDraft -> exported (buffer_draft),
+	// 7. createPost shareNow -> published, 8. createPost empty 2xx -> uncertain
 	mut buf_srv := start_mock_http_server([
 		MockHTTPResponse{
 			status_code: 200
@@ -263,15 +264,23 @@ fn test_buffer_graphql_and_linkedin_live_adapters() {
 		},
 		MockHTTPResponse{
 			status_code: 200
+			body:        '{"data":{"channels":[{"id":"ch-x-1","name":"Veasel X","service":"twitter","serviceId":"tw-1"},{"id":"ch-li-2","name":"Veasel LinkedIn","service":"linkedin","serviceId":"li-2"}]}}'
+		},
+		MockHTTPResponse{
+			status_code: 200
 			body:        '{"data":{"account":{"organizations":[{"id":"org-1","name":"Veasel Labs"}]}}}'
 		},
 		MockHTTPResponse{
 			status_code: 200
-			body:        '{"data":{"channels":[{"id":"ch-x-1","name":"Veasel X","service":"twitter","serviceId":"tw-1"}]}}'
+			body:        '{"data":{"channels":[{"id":"ch-x-1","name":"Veasel X","service":"twitter","serviceId":"tw-1"},{"id":"ch-li-2","name":"Veasel LinkedIn","service":"linkedin","serviceId":"li-2"}]}}'
 		},
 		MockHTTPResponse{
 			status_code: 200
 			body:        '{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-post-queued-1","status":"scheduled"}}}}'
+		},
+		MockHTTPResponse{
+			status_code: 200
+			body:        '{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-draft-9","status":"draft"}}}}'
 		},
 		MockHTTPResponse{
 			status_code: 200
@@ -296,17 +305,18 @@ fn test_buffer_graphql_and_linkedin_live_adapters() {
 	assert buf_adapter.capabilities.schedule_native == true
 	assert buf_adapter.capabilities.cost_model == 'free-3-channels-10-queue'
 
-	_ = store.upsert_social_account('buf-main', 'buffer', 'veasel', false) or { panic(err) }
-	buf_acc := store.verify_social_account_live('buf-main') or { panic(err) }
+	_ = store.upsert_social_account('buf-linkedin', 'buffer', 'veasel', false) or { panic(err) }
+	buf_acc := store.verify_social_account_live('buf-linkedin') or { panic(err) }
 	assert buf_acc.verified == true
 	assert buf_acc.auth_mode == 'buffer-graphql'
+	assert buf_acc.user_id == 'ch-li-2'
 
 	ch_payload := fetch_buffer_channels_payload('') or { panic(err) }
 	assert json_string_field(ch_payload, 'mode') == 'live'
 
 	// customScheduled -> MUST remain 'scheduled' (NOT 'published') with buffer_queued receipt.
 	future_ts := time.unix(time.utc().unix() + 7200).format_rfc3339()
-	cb1 := store.create_social_campaign(ws, 'buffer', 'buf-main', 'default', '', '',
+	cb1 := store.create_social_campaign(ws, 'buffer', 'buf-linkedin', 'default', '', '',
 		'Scheduled Buffer Post',
 		'Buffer scheduled release update for https://github.com/veasel-labs/veasel', []string{},
 		'veasel-labs/veasel', 'idem-buf-1') or { panic(err) }
@@ -317,8 +327,23 @@ fn test_buffer_graphql_and_linkedin_live_adapters() {
 	assert queued_res.external_post_id == 'buf-post-queued-1'
 	assert queued_res.delivery_receipt_json.contains('"mode":"buffer_queued"')
 
+	// saveToDraft -> MUST transition to 'exported' (NEVER 'published') with buffer_draft receipt.
+	cb_draft := store.create_social_campaign(ws, 'buffer', 'buf-linkedin', 'default', '', '',
+		'Draft Buffer Post',
+		'Buffer saveToDraft test for https://github.com/veasel-labs/veasel', []string{},
+		'veasel-labs/veasel', 'idem-buf-draft-1') or { panic(err) }
+	_ = store.approve_social_campaign_with_revision(ws, cb_draft.id, '') or { panic(err) }
+	draft_buf := store.publish_social_campaign_with_mode(ws, cb_draft.id, false, 'saveToDraft') or {
+		panic(err)
+	}
+	assert draft_buf.status == 'exported'
+	assert draft_buf.external_post_id == ''
+	assert draft_buf.delivery_receipt_json.contains('"mode":"buffer_draft"')
+	assert draft_buf.delivery_receipt_json.contains('"buffer_draft_id":"buf-draft-9"')
+	assert draft_buf.delivery_receipt_json.contains('"published_publicly":false')
+
 	// shareNow -> transitions to 'published'.
-	cb2 := store.create_social_campaign(ws, 'buffer', 'buf-main', 'default', '', '',
+	cb2 := store.create_social_campaign(ws, 'buffer', 'buf-linkedin', 'default', '', '',
 		'Immediate Buffer Post',
 		'Buffer immediate release update for https://github.com/veasel-labs/veasel', []string{},
 		'veasel-labs/veasel', 'idem-buf-2') or { panic(err) }
@@ -330,7 +355,7 @@ fn test_buffer_graphql_and_linkedin_live_adapters() {
 	assert live_buf.external_post_id == 'buf-post-live-2'
 
 	// Empty 2xx without post.id or MutationError -> 'uncertain'.
-	cb3 := store.create_social_campaign(ws, 'buffer', 'buf-main', 'default', '', '',
+	cb3 := store.create_social_campaign(ws, 'buffer', 'buf-linkedin', 'default', '', '',
 		'Uncertain Buffer Post',
 		'Buffer uncertain response test for https://github.com/veasel-labs/veasel', []string{},
 		'veasel-labs/veasel', 'idem-buf-3') or { panic(err) }

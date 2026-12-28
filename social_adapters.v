@@ -600,7 +600,89 @@ fn (mut store Store) verify_social_account_live(id string) !SocialAccount {
 					}
 				}
 			}
-			uid := if acc.user_id.len > 0 {
+			// Resolve real Buffer channelId (not organizationId) for createPost.
+			mut channel_id := ''
+			mut channel_name := ''
+			if org_id.len > 0 {
+				ch_query := 'query Channels(\$organizationId: OrganizationId!) { channels(input: { organizationId: \$organizationId }) { id name service serviceId } }'
+				if ch_resp := buffer_graphql_post(ch_query, {
+					'organizationId': json2.Any(org_id)
+				})
+				{
+					if ch_resp.status_code in [200, 201] {
+						if ch_root := json2.decode[map[string]json2.Any](ch_resp.body) {
+							if cd := ch_root['data'] {
+								if cd is map[string]json2.Any {
+									if ch_any := (cd as map[string]json2.Any)['channels'] {
+										if ch_any is []json2.Any {
+											hint := '${acc.id} ${acc.handle}'.to_lower()
+											mut want_service := ''
+											if hint.contains('linkedin') {
+												want_service = 'linkedin'
+											} else if hint.contains('twitter')
+												|| hint.contains('-x-')
+												|| hint.contains('_x_')
+												|| hint.starts_with('x-')
+												|| hint.starts_with('buf-x')
+												|| hint.starts_with('buffer-x') {
+												want_service = 'twitter'
+											} else if hint.contains('mastodon') {
+												want_service = 'mastodon'
+											} else if hint.contains('bluesky') {
+												want_service = 'bluesky'
+											} else if hint.contains('instagram') {
+												want_service = 'instagram'
+											} else if hint.contains('youtube') {
+												want_service = 'youtube'
+											}
+											mut first_ch_id := ''
+											mut first_ch_name := ''
+											mut matched_ch_id := ''
+											mut matched_ch_name := ''
+											for item in ch_any as []json2.Any {
+												if item !is map[string]json2.Any {
+													continue
+												}
+												cm := item as map[string]json2.Any
+												cid := json_string_field(cm, 'id').trim_space()
+												cname := json_string_field(cm, 'name').trim_space()
+												cservice := json_string_field(cm, 'service').to_lower()
+												if cid.len == 0 {
+													continue
+												}
+												if first_ch_id.len == 0 {
+													first_ch_id = cid
+													first_ch_name = cname
+												}
+												if acc.user_id.len > 0 && cid == acc.user_id {
+													matched_ch_id = cid
+													matched_ch_name = cname
+													break
+												}
+												if want_service.len > 0 && cservice == want_service
+													&& matched_ch_id.len == 0 {
+													matched_ch_id = cid
+													matched_ch_name = cname
+												}
+											}
+											if matched_ch_id.len > 0 {
+												channel_id = matched_ch_id
+												channel_name = matched_ch_name
+											} else if first_ch_id.len > 0 {
+												channel_id = first_ch_id
+												channel_name = first_ch_name
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			uid := if channel_id.len > 0 {
+				channel_id
+			} else if acc.user_id.len > 0 {
 				acc.user_id
 			} else if org_id.len > 0 {
 				org_id
@@ -612,6 +694,8 @@ fn (mut store Store) verify_social_account_live(id string) !SocialAccount {
 			}
 			handle := if acc.handle.len > 0 {
 				acc.handle
+			} else if channel_name.len > 0 {
+				channel_name
 			} else if org_name.len > 0 {
 				org_name
 			} else {

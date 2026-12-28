@@ -246,7 +246,8 @@ export default function SocialView(props: SocialViewProps = {}) {
       expectedRevisionHash,
     }: {
       id: string;
-      action: 'submit-review' | 'approve' | 'schedule' | 'publish-dry' | 'cancel' | 'reconcile';
+      action:
+        'submit-review' | 'approve' | 'schedule' | 'publish-dry' | 'publish-buffer-draft' | 'cancel' | 'reconcile';
       expectedRevisionHash?: string;
     }) => {
       setApprovalConflictError(null);
@@ -266,6 +267,12 @@ export default function SocialView(props: SocialViewProps = {}) {
       if (action === 'schedule') return api.scheduleSocialCampaign(id, scheduleAt, workspace || undefined);
       if (action === 'publish-dry')
         return api.publishSocialCampaign(id, { workspace: workspace || undefined, dry_run: true });
+      if (action === 'publish-buffer-draft')
+        return api.publishSocialCampaign(id, {
+          workspace: workspace || undefined,
+          dry_run: false,
+          mode: 'saveToDraft',
+        });
       if (action === 'cancel') return api.cancelSocialCampaign(id);
       return api.reconcileSocialCampaign(id, reconcilePostId.trim() || undefined);
     },
@@ -802,6 +809,16 @@ export default function SocialView(props: SocialViewProps = {}) {
                             onClick={() => campaignAction.mutate({ id: camp.id, action: 'publish-dry' })}
                           >
                             Dry-Run Publish
+                          </Button>
+                        ) : null}
+                        {(camp.status === 'approved' || camp.status === 'scheduled') &&
+                        (camp.provider_adapter === 'buffer' || camp.platform === 'buffer') ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => campaignAction.mutate({ id: camp.id, action: 'publish-buffer-draft' })}
+                          >
+                            Send to Buffer Draft
                           </Button>
                         ) : null}
                         {camp.status === 'uncertain' ? (

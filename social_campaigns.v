@@ -1013,6 +1013,10 @@ fn (mut store Store) dispatch_buffer_live_campaign(cur SocialCampaignItem, acc S
 	}
 	now_unix := time.utc().unix()
 	mut mode := buffer_mode_override.trim_space()
+	save_to_draft := mode.to_lower() in ['savetodraft', 'draft']
+	if save_to_draft {
+		mode = 'addToQueue'
+	}
 	mut due_at := ''
 	if mode.len == 0 {
 		if cur.scheduled_at.len > 0 {
@@ -1039,6 +1043,9 @@ fn (mut store Store) dispatch_buffer_live_campaign(cur SocialCampaignItem, acc S
 	input_obj['text'] = json2.Any(cur.body)
 	input_obj['schedulingType'] = json2.Any('automatic')
 	input_obj['mode'] = json2.Any(mode)
+	if save_to_draft {
+		input_obj['saveToDraft'] = json2.Any(true)
+	}
 	if due_at.len > 0 {
 		input_obj['dueAt'] = json2.Any(due_at)
 	}
@@ -1158,6 +1165,18 @@ fn (mut store Store) dispatch_buffer_live_campaign(cur SocialCampaignItem, acc S
 		})
 		return store.finalize_campaign_delivery(cur.id, 'uncertain', '', '', '', receipt,
 			'Buffer HTTP 2xx lacked post.id and MutationError; reconcile before retrying')
+	}
+	if save_to_draft {
+		receipt := json2.encode({
+			'mode':               json2.Any('buffer_draft')
+			'buffer_draft_id':    json2.Any(post_id)
+			'buffer_mode':        json2.Any('saveToDraft')
+			'channel_id':         json2.Any(channel_id)
+			'provider':           json2.Any('buffer')
+			'verified':           json2.Any(true)
+			'published_publicly': json2.Any(false)
+		})
+		return store.finalize_campaign_delivery(cur.id, 'exported', '', '', '', receipt, '')
 	}
 	if mode in ['addToQueue', 'customScheduled'] {
 		receipt := json2.encode({

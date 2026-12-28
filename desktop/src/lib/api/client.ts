@@ -1319,10 +1319,18 @@ export class ApiClient {
 
   publishSocialCampaign(
     id: string,
-    options: { workspace?: string; dry_run?: boolean } = {},
+    options: {
+      workspace?: string;
+      dry_run?: boolean;
+      mode?: 'saveToDraft' | 'addToQueue' | 'customScheduled' | 'shareNow';
+    } = {},
   ): Promise<{ ok: boolean; campaign: SocialCampaignItem }> {
     return this.json('POST', fillPath('/api/v1/social/campaigns/{id}/publish' satisfies PathWith<'post'>, { id }), {
-      body: { dry_run: options.dry_run ?? true, ...(options.workspace ? { workspace: options.workspace } : {}) },
+      body: {
+        dry_run: options.dry_run ?? true,
+        ...(options.mode ? { mode: options.mode } : {}),
+        ...(options.workspace ? { workspace: options.workspace } : {}),
+      },
     });
   }
 

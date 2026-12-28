@@ -263,7 +263,7 @@ export default function SocialView(props: SocialViewProps = {}) {
             : {},
         );
       }
-      if (action === 'schedule') return api.scheduleSocialCampaign(id, scheduleAt);
+      if (action === 'schedule') return api.scheduleSocialCampaign(id, scheduleAt, workspace || undefined);
       if (action === 'publish-dry')
         return api.publishSocialCampaign(id, { workspace: workspace || undefined, dry_run: true });
       if (action === 'cancel') return api.cancelSocialCampaign(id);

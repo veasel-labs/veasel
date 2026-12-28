@@ -52,6 +52,7 @@ pub:
 	next_retry_at               i64      @[json: 'next_retry_at']
 	source_urls                 []string @[json: 'source_urls']
 	content_category            string   @[json: 'content_category'; omitempty]
+	workspace                   string   @[omitempty]
 }
 
 pub struct SocialCampaignCreateMeta {
@@ -73,7 +74,7 @@ const social_campaigns_create_table_sql = "CREATE TABLE IF NOT EXISTS social_cam
 	body TEXT NOT NULL,
 	media_paths_json TEXT NOT NULL DEFAULT '[]',
 	content_hash TEXT NOT NULL,
-	idempotency_key TEXT NOT NULL UNIQUE,
+	idempotency_key TEXT NOT NULL,
 	status TEXT NOT NULL CHECK (status IN ('discovered', 'proposed', 'draft', 'review_pending', 'approved', 'scheduled', 'dispatching', 'publishing', 'published', 'exported', 'simulated', 'rejected', 'cancelled', 'failed', 'uncertain', 'missed_window')),
 	scheduled_at TEXT NOT NULL DEFAULT '',
 	published_at TEXT NOT NULL DEFAULT '',
@@ -99,7 +100,8 @@ const social_campaigns_create_table_sql = "CREATE TABLE IF NOT EXISTS social_cam
 	retry_count INTEGER NOT NULL DEFAULT 0,
 	next_retry_at INTEGER NOT NULL DEFAULT 0,
 	source_urls_json TEXT NOT NULL DEFAULT '[]',
-	content_category TEXT NOT NULL DEFAULT ''
+	content_category TEXT NOT NULL DEFAULT '',
+	workspace TEXT NOT NULL DEFAULT ''
 )"
 
 const social_campaigns_all_columns = [
@@ -140,6 +142,7 @@ const social_campaigns_all_columns = [
 	'next_retry_at',
 	'source_urls_json',
 	'content_category',
+	'workspace',
 ]
 
 fn ensure_social_campaigns_schema(mut db sqlite.DB) ! {
@@ -151,12 +154,14 @@ fn ensure_social_campaigns_schema(mut db sqlite.DB) ! {
 		db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_status ON social_campaigns (status, scheduled_at, created_at DESC)')!
 		db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_hash ON social_campaigns (content_hash, created_at DESC)')!
 		db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_due ON social_campaigns (status, scheduled_at, next_retry_at)')!
+		db.exec("CREATE UNIQUE INDEX IF NOT EXISTS social_campaigns_active_idem ON social_campaigns (idempotency_key) WHERE status NOT IN ('cancelled', 'rejected')")!
 		db.commit()!
 		return
 	}
 	table_sql := rows[0].val(0)
 	needs_rebuild := !table_sql.contains("'simulated'") || !table_sql.contains("'exported'")
 		|| !table_sql.contains("'dispatching'")
+		|| table_sql.contains('idempotency_key TEXT NOT NULL UNIQUE')
 	if needs_rebuild {
 		info_rows := db.exec('PRAGMA table_info(social_campaigns)')!
 		mut existing_cols := map[string]bool{}
@@ -184,6 +189,7 @@ fn ensure_social_campaigns_schema(mut db sqlite.DB) ! {
 		db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_status ON social_campaigns (status, scheduled_at, created_at DESC)')!
 		db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_hash ON social_campaigns (content_hash, created_at DESC)')!
 		db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_due ON social_campaigns (status, scheduled_at, next_retry_at)')!
+		db.exec("CREATE UNIQUE INDEX IF NOT EXISTS social_campaigns_active_idem ON social_campaigns (idempotency_key) WHERE status NOT IN ('cancelled', 'rejected')")!
 		db.commit()!
 	}
 	// Ensure any newly introduced columns exist even when table CHECK was already current.
@@ -204,10 +210,22 @@ fn ensure_social_campaigns_schema(mut db sqlite.DB) ! {
 		['next_retry_at', 'INTEGER NOT NULL DEFAULT 0'],
 		['source_urls_json', "TEXT NOT NULL DEFAULT '[]'"],
 		['content_category', "TEXT NOT NULL DEFAULT ''"],
+		['workspace', "TEXT NOT NULL DEFAULT ''"],
 	] {
 		add_column_if_missing(db, 'social_campaigns', col[0], col[1])!
 	}
 	db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_due ON social_campaigns (status, scheduled_at, next_retry_at)')!
+	db.exec("CREATE UNIQUE INDEX IF NOT EXISTS social_campaigns_active_idem ON social_campaigns (idempotency_key) WHERE status NOT IN ('cancelled', 'rejected')")!
+}
+
+fn recover_interrupted_social_campaigns(mut db sqlite.DB) ! {
+	if !sqlite_table_exists(db, 'social_campaigns') {
+		return
+	}
+	db.begin()!
+	defer { db.rollback() or {} }
+	_ = db.exec("UPDATE social_campaigns SET status = 'uncertain', error = 'Recovered interrupted dispatch on server restart; reconcile before retrying', updated_at = CURRENT_TIMESTAMP WHERE status IN ('dispatching', 'publishing')")!
+	db.commit()!
 }
 
 fn migrate_social_growth_runtime(mut db sqlite.DB) ! {
@@ -272,6 +290,7 @@ fn migrate_social_and_loops(mut db sqlite.DB) ! {
 	db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_status ON social_campaigns (status, scheduled_at, created_at DESC)')!
 	db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_hash ON social_campaigns (content_hash, created_at DESC)')!
 	db.exec('CREATE INDEX IF NOT EXISTS social_campaigns_due ON social_campaigns (status, scheduled_at, next_retry_at)')!
+	db.exec("CREATE UNIQUE INDEX IF NOT EXISTS social_campaigns_active_idem ON social_campaigns (idempotency_key) WHERE status NOT IN ('cancelled', 'rejected')")!
 	db.exec("CREATE TABLE IF NOT EXISTS social_metrics (
 		id TEXT PRIMARY KEY NOT NULL,
 		campaign_id TEXT NOT NULL DEFAULT '',
@@ -356,7 +375,7 @@ fn token_jaccard_similarity(a string, b string) f64 {
 	return f64(inter) / f64(union_sz)
 }
 
-const social_campaign_select = 'SELECT id, platform, account_id, brand_id, intent_id, creative_project_id, title, body, media_paths_json, content_hash, idempotency_key, status, scheduled_at, published_at, external_post_id, external_url, lint_warnings_json, cost_estimate_usd, error, created_at, updated_at, approval_revision_hash, approval_invalidated_reason, youtube_video_id, upload_session_uri, bytes_uploaded, checkpoints_json, thumbnail_path, captions_json, tags_json, visibility, delivery_receipt_json, provider_adapter, retry_count, next_retry_at, source_urls_json, content_category FROM social_campaigns'
+const social_campaign_select = 'SELECT id, platform, account_id, brand_id, intent_id, creative_project_id, title, body, media_paths_json, content_hash, idempotency_key, status, scheduled_at, published_at, external_post_id, external_url, lint_warnings_json, cost_estimate_usd, error, created_at, updated_at, approval_revision_hash, approval_invalidated_reason, youtube_video_id, upload_session_uri, bytes_uploaded, checkpoints_json, thumbnail_path, captions_json, tags_json, visibility, delivery_receipt_json, provider_adapter, retry_count, next_retry_at, source_urls_json, content_category, workspace FROM social_campaigns'
 
 fn social_campaign_row(row sqlite.Row) SocialCampaignItem {
 	media := json2.decode[[]string](row.val(8)) or { []string{} }
@@ -414,6 +433,7 @@ fn social_campaign_row(row sqlite.Row) SocialCampaignItem {
 		next_retry_at:               if row.vals.len > 34 { row.val(34).i64() } else { 0 }
 		source_urls:                 src_urls
 		content_category:            if row.vals.len > 36 { row.val(36) } else { '' }
+		workspace:                   if row.vals.len > 37 { row.val(37) } else { '' }
 	}
 }
 
@@ -477,7 +497,8 @@ fn (mut store Store) approve_social_campaign_with_revision(workspace string, id 
 	if cur.status !in ['draft', 'review_pending'] {
 		return error('campaign cannot be approved from status ${cur.status}')
 	}
-	live_hash := store.compute_campaign_revision_hash(workspace, cur)
+	eff_ws := if workspace.trim_space().len > 0 { workspace.trim_space() } else { cur.workspace }
+	live_hash := store.compute_campaign_revision_hash(eff_ws, cur)
 	if expected_revision_hash.trim_space().len > 0
 		&& expected_revision_hash.trim_space() != live_hash {
 		return error('revision conflict: campaign changed since render (expected=${expected_revision_hash}, current=${live_hash})')
@@ -485,7 +506,10 @@ fn (mut store Store) approve_social_campaign_with_revision(workspace string, id 
 	now := time.utc().format_rfc3339()
 	store.mu.lock()
 	_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'approved', approval_revision_hash = ?, approval_invalidated_reason = '', error = '', updated_at = ? WHERE id = ?",
-		[live_hash, now, id])!
+		[live_hash, now, id]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('attention.updated', EventData{
 		campaign_id:  id
@@ -500,12 +524,16 @@ fn (mut store Store) verify_campaign_revision_before_dispatch(workspace string, 
 	if cur.approval_revision_hash.len == 0 {
 		return cur
 	}
-	live_hash := store.compute_campaign_revision_hash(workspace, cur)
+	eff_ws := if workspace.trim_space().len > 0 { workspace.trim_space() } else { cur.workspace }
+	live_hash := store.compute_campaign_revision_hash(eff_ws, cur)
 	if live_hash != cur.approval_revision_hash {
 		now := time.utc().format_rfc3339()
 		store.mu.lock()
 		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'review_pending', approval_revision_hash = ?, approval_invalidated_reason = 'artifact_modified_on_disk', error = 'Approved artifact or metadata changed on disk after approval; re-approval required', updated_at = ? WHERE id = ?",
-			[live_hash, now, id])!
+			[live_hash, now, id]) or {
+			store.mu.unlock()
+			return err
+		}
 		store.mu.unlock()
 		store.publish_system_event('attention.updated', EventData{
 			campaign_id:  id
@@ -519,7 +547,10 @@ fn (mut store Store) verify_campaign_revision_before_dispatch(workspace string, 
 
 fn (mut store Store) get_social_global_pause() !SocialPauseStatus {
 	store.mu.lock()
-	rows := store.db.exec('SELECT paused, pause_reason, updated_at FROM social_global_state WHERE id = 1')!
+	rows := store.db.exec('SELECT paused, pause_reason, updated_at FROM social_global_state WHERE id = 1') or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	mut global_paused := false
 	mut reason := ''
@@ -546,7 +577,10 @@ fn (mut store Store) set_social_global_pause(paused bool, reason string) !Social
 	p_flag := if paused { '1' } else { '0' }
 	store.mu.lock()
 	_ = store.db.exec_param_many('UPDATE social_global_state SET paused = ?, pause_reason = ?, updated_at = ? WHERE id = 1',
-		[p_flag, reason.trim_space(), now])!
+		[p_flag, reason.trim_space(), now]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('social.paused', EventData{
 		status: if paused { 'paused' } else { 'active' }
@@ -556,7 +590,10 @@ fn (mut store Store) set_social_global_pause(paused bool, reason string) !Social
 
 fn (mut store Store) check_social_dispatch_allowed(account_id string) ! {
 	store.mu.lock()
-	rows := store.db.exec('SELECT paused, pause_reason FROM social_global_state WHERE id = 1')!
+	rows := store.db.exec('SELECT paused, pause_reason FROM social_global_state WHERE id = 1') or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	if rows.len == 1 && rows[0].val(0).int() == 1 {
 		return error('social dispatch blocked: global social pause is active (${rows[0].val(1)})')
@@ -611,7 +648,10 @@ fn (mut store Store) enforce_social_intent_constraints(intent_id string, platfor
 		day_prefix := time.utc().format_ss()[..10]
 		store.mu.lock()
 		count_rows := store.db.exec_param_many("SELECT COUNT(*) FROM social_campaigns WHERE intent_id = ? AND status NOT IN ('cancelled', 'rejected', 'failed') AND substr(created_at, 1, 10) = ? AND id != ?",
-			[clean_intent, day_prefix, exclude_campaign_id])!
+			[clean_intent, day_prefix, exclude_campaign_id]) or {
+			store.mu.unlock()
+			return err
+		}
 		store.mu.unlock()
 		today_count := if count_rows.len == 1 { count_rows[0].val(0).int() } else { 0 }
 		if today_count >= intent.constraints.max_daily_posts {
@@ -669,12 +709,21 @@ fn (mut store Store) create_social_campaign_with_meta(workspace string, platform
 	brand := load_social_brand(workspace, eff_brand_id) or {
 		default_social_brand_profile(eff_brand_id)
 	}
-	// Enforce social_policy blocked_patterns across title, body, and source_ref.
-	if policy := store.get_social_policy() {
-		if matches_social_blocked_patterns(clean_title, policy.blocked_patterns)
-			|| matches_social_blocked_patterns(clean_body, policy.blocked_patterns)
-			|| matches_social_blocked_patterns(source_ref, policy.blocked_patterns) {
-			return error('campaign blocked by social_policy blocked_patterns')
+	// Enforce social_policy blocked_patterns across title, body, source_ref, and source_urls.
+	policy := store.get_social_policy() or { SocialPolicy{} }
+	if matches_social_blocked_patterns(clean_title, policy.blocked_patterns)
+		|| matches_social_blocked_patterns(clean_body, policy.blocked_patterns)
+		|| matches_social_blocked_patterns(source_ref, policy.blocked_patterns) {
+		return error('campaign blocked by social_policy blocked_patterns')
+	}
+	for u in meta.source_urls {
+		clean_u := u.trim_space()
+		if clean_u.len == 0 {
+			continue
+		}
+		if is_private_or_forbidden_source_ref(clean_u)
+			|| matches_social_blocked_patterns(clean_u, policy.blocked_patterns) {
+			return error('source_url "${clean_u}" blocked by private/forbidden policy')
 		}
 	}
 	clean_source_ref := source_ref.trim_space()
@@ -704,11 +753,20 @@ fn (mut store Store) create_social_campaign_with_meta(workspace string, platform
 	cutoff_30d := time.unix(time.utc().unix() - i64(30) * 86400).format_rfc3339()
 	store.mu.lock()
 	idem_rows := store.db.exec_param("SELECT id FROM social_campaigns WHERE idempotency_key = ? AND status NOT IN ('cancelled', 'rejected') LIMIT 1",
-		idem_key)!
+		idem_key) or {
+		store.mu.unlock()
+		return err
+	}
 	hash_rows := store.db.exec_param_many("SELECT id FROM social_campaigns WHERE platform = ? AND content_hash = ? AND status NOT IN ('cancelled', 'rejected') AND created_at >= ? LIMIT 1",
-		[norm_plat, content_hash, cutoff_30d])!
+		[norm_plat, content_hash, cutoff_30d]) or {
+		store.mu.unlock()
+		return err
+	}
 	recent_rows := store.db.exec_param_many("SELECT id, body FROM social_campaigns WHERE platform = ? AND status NOT IN ('cancelled', 'rejected') AND created_at >= ? ORDER BY created_at DESC",
-		[norm_plat, cutoff_30d])!
+		[norm_plat, cutoff_30d]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	if idem_rows.len > 0 {
 		return error('duplicate campaign blocked by idempotency_key (${idem_rows[0].val(0)})')
@@ -759,15 +817,19 @@ fn (mut store Store) create_social_campaign_with_meta(workspace string, platform
 		provider_adapter:      eff_adapter
 		source_urls:           meta.source_urls
 		content_category:      meta.content_category.trim_space()
+		workspace:             workspace.trim_space()
 	}
 	store.mu.lock()
-	_ = store.db.exec_param_many('INSERT INTO social_campaigns (id, platform, account_id, brand_id, intent_id, creative_project_id, title, body, media_paths_json, content_hash, idempotency_key, status, scheduled_at, published_at, external_post_id, external_url, lint_warnings_json, cost_estimate_usd, error, created_at, updated_at, visibility, delivery_receipt_json, provider_adapter, retry_count, next_retry_at, source_urls_json, content_category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)',
+	_ = store.db.exec_param_many('INSERT INTO social_campaigns (id, platform, account_id, brand_id, intent_id, creative_project_id, title, body, media_paths_json, content_hash, idempotency_key, status, scheduled_at, published_at, external_post_id, external_url, lint_warnings_json, cost_estimate_usd, error, created_at, updated_at, visibility, delivery_receipt_json, provider_adapter, retry_count, next_retry_at, source_urls_json, content_category, workspace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)',
 		[item.id, item.platform, item.account_id, item.brand_id, item.intent_id,
 			item.creative_project_id, item.title, item.body, json2.encode(item.media_paths),
 			item.content_hash, item.idempotency_key, item.status, '', '', '', '',
 			json2.encode(item.lint_warnings), '${item.cost_estimate_usd:.4f}', '', item.created_at,
 			item.updated_at, item.visibility, item.delivery_receipt_json, item.provider_adapter,
-			json2.encode(item.source_urls), item.content_category])!
+			json2.encode(item.source_urls), item.content_category, item.workspace]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('social.campaign_updated', EventData{
 		campaign_id: item.id
@@ -785,7 +847,10 @@ fn (mut store Store) transition_social_campaign(id string, from_allowed []string
 	next_sched := if scheduled_at.len > 0 { scheduled_at } else { cur.scheduled_at }
 	store.mu.lock()
 	_ = store.db.exec_param_many('UPDATE social_campaigns SET status = ?, scheduled_at = ?, error = ?, updated_at = ? WHERE id = ?',
-		[next_status, next_sched, err_msg, now, id])!
+		[next_status, next_sched, err_msg, now, id]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('social.campaign_updated', EventData{
 		campaign_id: id
@@ -807,10 +872,11 @@ fn (mut store Store) schedule_social_campaign_in_workspace(workspace string, id 
 	if cur.status !in ['approved', 'missed_window'] {
 		return error('cannot transition campaign from ${cur.status} to scheduled')
 	}
+	eff_ws := if workspace.trim_space().len > 0 { workspace.trim_space() } else { cur.workspace }
 	// Verify disk/metadata integrity before accepting schedule, then re-bind approval hash to the scheduled slot.
-	_ = store.verify_campaign_revision_before_dispatch(workspace, id)!
+	_ = store.verify_campaign_revision_before_dispatch(eff_ws, id)!
 	next_hash := if cur.approval_revision_hash.len > 0 {
-		store.compute_campaign_revision_hash(workspace, SocialCampaignItem{
+		store.compute_campaign_revision_hash(eff_ws, SocialCampaignItem{
 			...cur
 			scheduled_at: scheduled_at
 		})
@@ -820,7 +886,10 @@ fn (mut store Store) schedule_social_campaign_in_workspace(workspace string, id 
 	now := time.utc().format_rfc3339()
 	store.mu.lock()
 	_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'scheduled', scheduled_at = ?, approval_revision_hash = ?, retry_count = 0, next_retry_at = 0, error = '', updated_at = ? WHERE id = ?",
-		[scheduled_at, next_hash, now, id])!
+		[scheduled_at, next_hash, now, id]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('social.campaign_updated', EventData{
 		campaign_id: id
@@ -848,7 +917,10 @@ fn (mut store Store) finalize_campaign_delivery(id string, status string, publis
 	now := time.utc().format_rfc3339()
 	store.mu.lock()
 	_ = store.db.exec_param_many('UPDATE social_campaigns SET status = ?, published_at = ?, external_post_id = ?, external_url = ?, delivery_receipt_json = ?, error = ?, updated_at = ? WHERE id = ?',
-		[status, published_at, external_post_id, external_url, receipt_json, err_msg, now, id])!
+		[status, published_at, external_post_id, external_url, receipt_json, err_msg, now, id]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('social.campaign_updated', EventData{
 		campaign_id: id
@@ -974,14 +1046,23 @@ fn (mut store Store) dispatch_buffer_live_campaign(cur SocialCampaignItem, acc S
 	resp := buffer_graphql_post(mutation, {
 		'input': json2.Any(input_obj)
 	}) or {
+		// Only pre-commit connection refusal is safe to retry; ambiguous mid-flight transport errors must become 'uncertain'.
+		low_err := err.msg().to_lower()
+		is_pre_commit := low_err.contains('connection refused')
+		next_status := if is_pre_commit { 'failed' } else { 'uncertain' }
+		err_prefix := if is_pre_commit {
+			'transient_connection_refused'
+		} else {
+			'ambiguous_network_error'
+		}
 		receipt := json2.encode({
 			'mode':     json2.Any('live')
 			'provider': json2.Any('buffer')
 			'verified': json2.Any(false)
 			'reason':   json2.Any('network error: ${err.msg()}')
 		})
-		return store.finalize_campaign_delivery(cur.id, 'failed', '', '', '', receipt,
-			'transient_network_error: Buffer GraphQL request failed (${err.msg()})')
+		return store.finalize_campaign_delivery(cur.id, next_status, '', '', '', receipt,
+			'${err_prefix}: Buffer GraphQL request failed (${err.msg()})')
 	}
 	if resp.status_code == 429 || resp.status_code >= 500 {
 		receipt := json2.encode({
@@ -1150,14 +1231,22 @@ fn (mut store Store) dispatch_linkedin_live_campaign(cur SocialCampaignItem, acc
 	req.add_custom_header('Linkedin-Version', linkedin_api_version()) or {}
 	req.add_custom_header('X-Restli-Protocol-Version', '2.0.0') or {}
 	resp := req.do() or {
+		low_err := err.msg().to_lower()
+		is_pre_commit := low_err.contains('connection refused')
+		next_status := if is_pre_commit { 'failed' } else { 'uncertain' }
+		err_prefix := if is_pre_commit {
+			'transient_connection_refused'
+		} else {
+			'ambiguous_network_error'
+		}
 		receipt := json2.encode({
 			'mode':     json2.Any('live')
 			'provider': json2.Any('linkedin')
 			'verified': json2.Any(false)
 			'reason':   json2.Any('network error: ${err.msg()}')
 		})
-		return store.finalize_campaign_delivery(cur.id, 'failed', '', '', '', receipt,
-			'transient_network_error: LinkedIn Posts API request failed (${err.msg()})')
+		return store.finalize_campaign_delivery(cur.id, next_status, '', '', '', receipt,
+			'${err_prefix}: LinkedIn Posts API request failed (${err.msg()})')
 	}
 	if resp.status_code == 429 || resp.status_code >= 500 {
 		receipt := json2.encode({
@@ -1224,8 +1313,15 @@ fn (mut store Store) dispatch_discord_live_campaign(cur SocialCampaignItem, now_
 		return store.finalize_campaign_delivery(cur.id, 'exported', '', '', '', receipt,
 			'Discord webhook not configured: exported in Draft-Only mode ($0)')
 	}
+	req_url := if webhook_url.contains('wait=true') {
+		webhook_url
+	} else if webhook_url.contains('?') {
+		'${webhook_url}&wait=true'
+	} else {
+		'${webhook_url}?wait=true'
+	}
 	mut req := http.Request{
-		url:    webhook_url
+		url:    req_url
 		method: .post
 		data:   json2.encode({
 			'content': cur.body
@@ -1233,14 +1329,24 @@ fn (mut store Store) dispatch_discord_live_campaign(cur SocialCampaignItem, now_
 	}
 	req.add_header(.content_type, 'application/json')
 	resp := req.do() or {
+		safe_err := err.msg().replace(req_url, '[REDACTED_WEBHOOK]').replace(webhook_url,
+			'[REDACTED_WEBHOOK]')
+		low_err := safe_err.to_lower()
+		is_pre_commit := low_err.contains('connection refused')
+		next_status := if is_pre_commit { 'failed' } else { 'uncertain' }
+		err_prefix := if is_pre_commit {
+			'transient_connection_refused'
+		} else {
+			'ambiguous_network_error'
+		}
 		receipt := json2.encode({
 			'mode':     json2.Any('live')
 			'provider': json2.Any('discord')
 			'verified': json2.Any(false)
-			'reason':   json2.Any('network error: ${err.msg()}')
+			'reason':   json2.Any('network error: ${safe_err}')
 		})
-		return store.finalize_campaign_delivery(cur.id, 'failed', '', '', '', receipt,
-			'transient_network_error: Discord webhook failed (${err.msg()})')
+		return store.finalize_campaign_delivery(cur.id, next_status, '', '', '', receipt,
+			'${err_prefix}: Discord webhook failed (${safe_err})')
 	}
 	if resp.status_code == 429 || resp.status_code >= 500 {
 		receipt := json2.encode({
@@ -1268,6 +1374,17 @@ fn (mut store Store) dispatch_discord_live_campaign(cur SocialCampaignItem, now_
 			msg_id = json_string_field(dm, 'id').trim_space()
 		}
 	}
+	if msg_id.len == 0 {
+		receipt := json2.encode({
+			'mode':        json2.Any('live')
+			'provider':    json2.Any('discord')
+			'verified':    json2.Any(false)
+			'status_code': json2.Any(resp.status_code)
+			'reason':      json2.Any('Discord webhook 2xx omitted JSON message id')
+		})
+		return store.finalize_campaign_delivery(cur.id, 'uncertain', '', '', '', receipt,
+			'Discord webhook HTTP ${resp.status_code} omitted message id; reconcile before retrying')
+	}
 	receipt := json2.encode({
 		'mode':         json2.Any('live')
 		'provider':     json2.Any('discord')
@@ -1287,10 +1404,19 @@ fn (mut store Store) publish_social_campaign_with_mode(workspace string, id stri
 	if cur.status !in ['approved', 'scheduled', 'dispatching'] {
 		return error('campaign must be approved or scheduled before publish (current: ${cur.status})')
 	}
+	if !dry_run && cur.external_post_id.trim_space().len > 0 {
+		return error('campaign already has external_post_id (${cur.external_post_id}); refusing duplicate live dispatch')
+	}
+	eff_ws := if workspace.trim_space().len > 0 { workspace.trim_space() } else { cur.workspace }
 	// Synchronous unified pause check immediately before any external write.
 	store.check_social_dispatch_allowed(cur.account_id)!
+	// Fetch and validate account BEFORE transitioning to 'publishing' so missing account never strands row in 'publishing'.
+	mut resolved_acc := ?SocialAccount(none)
+	if !dry_run && cur.account_id.trim_space().len > 0 {
+		resolved_acc = store.get_social_account(cur.account_id)!
+	}
 	// TOCTOU-safe disk re-hash check immediately before external write.
-	_ = store.verify_campaign_revision_before_dispatch(workspace, id)!
+	_ = store.verify_campaign_revision_before_dispatch(eff_ws, id)!
 	// Enforce linked intent constraints synchronously before external write.
 	store.enforce_social_intent_constraints(cur.intent_id, cur.platform, '', cur.id)!
 	// Re-run brand linter and social_policy blocked patterns synchronously before publish.
@@ -1300,7 +1426,7 @@ fn (mut store Store) publish_social_campaign_with_mode(workspace string, id stri
 			return error('pre-publish social_policy blocked_patterns check failed')
 		}
 	}
-	brand := load_social_brand(workspace, cur.brand_id) or {
+	brand := load_social_brand(eff_ws, cur.brand_id) or {
 		default_social_brand_profile(cur.brand_id)
 	}
 	lint := lint_social_copy(cur.body, brand, '')
@@ -1325,7 +1451,7 @@ fn (mut store Store) publish_social_campaign_with_mode(workspace string, id stri
 		})
 		return store.finalize_campaign_delivery(id, 'simulated', '', '', '', receipt, '')
 	}
-	if cur.account_id.trim_space().len == 0 {
+	acc := resolved_acc or {
 		receipt := json2.encode({
 			'mode':     json2.Any('draft_only')
 			'verified': json2.Any(false)
@@ -1335,7 +1461,6 @@ fn (mut store Store) publish_social_campaign_with_mode(workspace string, id stri
 		return store.finalize_campaign_delivery(id, 'exported', '', '', '', receipt,
 			'Account unverified or draft-only ($0)')
 	}
-	acc := store.get_social_account(cur.account_id)!
 	if !acc.verified || acc.auth_mode == 'draft-only' {
 		receipt := json2.encode({
 			'mode':     json2.Any('draft_only')
@@ -1358,7 +1483,7 @@ fn (mut store Store) publish_social_campaign_with_mode(workspace string, id stri
 			return store.dispatch_linkedin_live_campaign(cur, acc, now_iso)
 		}
 		'youtube' {
-			return store.execute_youtube_resumable_launch(workspace, id, false)
+			return store.execute_youtube_resumable_launch(eff_ws, id, false)
 		}
 		'discord' {
 			return store.dispatch_discord_live_campaign(cur, now_iso)
@@ -1401,7 +1526,10 @@ fn (mut store Store) reconcile_uncertain_campaign(id string, confirmed_external_
 		})
 		store.mu.lock()
 		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'published', published_at = ?, external_post_id = ?, delivery_receipt_json = ?, error = '', updated_at = ? WHERE id = ?",
-			[now, confirmed_external_id.trim_space(), receipt, now, id])!
+			[now, confirmed_external_id.trim_space(), receipt, now, id]) or {
+			store.mu.unlock()
+			return err
+		}
 		store.mu.unlock()
 	} else {
 		receipt := json2.encode({
@@ -1411,7 +1539,10 @@ fn (mut store Store) reconcile_uncertain_campaign(id string, confirmed_external_
 		})
 		store.mu.lock()
 		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'cancelled', delivery_receipt_json = ?, error = 'Reconciled: external post not found', updated_at = ? WHERE id = ?",
-			[receipt, now, id])!
+			[receipt, now, id]) or {
+			store.mu.unlock()
+			return err
+		}
 		store.mu.unlock()
 	}
 	return store.get_social_campaign(id)

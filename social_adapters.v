@@ -520,7 +520,10 @@ fn (mut store Store) verify_social_account_live(id string) !SocialAccount {
 			now := time.utc().format_rfc3339()
 			store.mu.lock()
 			_ = store.db.exec_param_many("UPDATE social_accounts SET handle = ?, user_id = ?, verified = 1, auth_mode = 'xurl-oauth2', status = 'active', updated_at = ? WHERE id = ?",
-				[uname, uid, now, id])!
+				[uname, uid, now, id]) or {
+				store.mu.unlock()
+				return err
+			}
 			store.mu.unlock()
 			return store.get_social_account(id)
 		}
@@ -559,7 +562,10 @@ fn (mut store Store) verify_social_account_live(id string) !SocialAccount {
 			now := time.utc().format_rfc3339()
 			store.mu.lock()
 			_ = store.db.exec_param_many("UPDATE social_accounts SET handle = ?, user_id = ?, verified = 1, auth_mode = 'linkedin-oauth2', status = 'active', updated_at = ? WHERE id = ?",
-				[handle, person_urn, now, id])!
+				[handle, person_urn, now, id]) or {
+				store.mu.unlock()
+				return err
+			}
 			store.mu.unlock()
 			return store.get_social_account(id)
 		}
@@ -614,7 +620,10 @@ fn (mut store Store) verify_social_account_live(id string) !SocialAccount {
 			now := time.utc().format_rfc3339()
 			store.mu.lock()
 			_ = store.db.exec_param_many("UPDATE social_accounts SET handle = ?, user_id = ?, verified = 1, auth_mode = 'buffer-graphql', status = 'active', updated_at = ? WHERE id = ?",
-				[handle, uid, now, id])!
+				[handle, uid, now, id]) or {
+				store.mu.unlock()
+				return err
+			}
 			store.mu.unlock()
 			return store.get_social_account(id)
 		}
@@ -630,7 +639,10 @@ fn (mut store Store) set_social_account_paused(id string, paused bool) !SocialAc
 	p_flag := if paused { '1' } else { '0' }
 	store.mu.lock()
 	_ = store.db.exec_param_many('UPDATE social_accounts SET paused = ?, updated_at = ? WHERE id = ?',
-		[p_flag, now, id])!
+		[p_flag, now, id]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('social.account_paused', EventData{
 		status: if paused { 'paused' } else { 'resumed' }

@@ -1,5 +1,6 @@
 module main
 
+import crypto.sha256
 import json2
 import net.http
 import os
@@ -172,6 +173,14 @@ fn (mut store Store) save_youtube_checkpoints(id string, cp YouTubeUploadCheckpo
 	return store.save_youtube_checkpoints_with_receipt(id, cp, status, ext_url, '{}', err_msg)
 }
 
+fn safe_youtube_key_prefix(key string, n int) string {
+	clean := key.trim_space()
+	if clean.len >= n {
+		return clean[..n]
+	}
+	return sha256.hexhash(clean)[..n]
+}
+
 fn (mut store Store) save_youtube_checkpoints_with_receipt(id string, cp YouTubeUploadCheckpoints, status string, ext_url string, receipt_json string, err_msg string) !SocialCampaignItem {
 	now := time.utc().format_rfc3339()
 	cp_json := json2.encode(cp)
@@ -187,7 +196,10 @@ fn (mut store Store) save_youtube_checkpoints_with_receipt(id string, cp YouTube
 	_ = store.db.exec_param_many('UPDATE social_campaigns SET youtube_video_id = ?, upload_session_uri = ?, bytes_uploaded = ?, checkpoints_json = ?, status = ?, published_at = ?, external_post_id = ?, external_url = ?, delivery_receipt_json = ?, error = ?, updated_at = ? WHERE id = ?',
 		[if is_non_live { '' } else { cp.youtube_video_id }, cp.upload_session_uri,
 			cp.bytes_uploaded.str(), cp_json, status, eff_pub_at, eff_ext_id, ext_url, receipt_json,
-			err_msg, now, id])!
+			err_msg, now, id]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	store.publish_system_event('social.campaign_updated', EventData{
 		campaign_id: id
@@ -239,8 +251,23 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 	if cur.status !in ['approved', 'scheduled', 'uncertain', 'failed', 'publishing'] {
 		return error('YouTube campaign must be approved or scheduled before upload (current: ${cur.status})')
 	}
+	eff_ws := if workspace.trim_space().len > 0 { workspace.trim_space() } else { cur.workspace }
 	store.check_social_dispatch_allowed(cur.account_id)!
-	_ = store.verify_campaign_revision_before_dispatch(workspace, id)!
+	_ = store.verify_campaign_revision_before_dispatch(eff_ws, id)!
+	store.enforce_social_intent_constraints(cur.intent_id, cur.platform, '', cur.id)!
+	if policy := store.get_social_policy() {
+		if matches_social_blocked_patterns(cur.title, policy.blocked_patterns)
+			|| matches_social_blocked_patterns(cur.body, policy.blocked_patterns) {
+			return error('pre-publish social_policy blocked_patterns check failed')
+		}
+	}
+	brand := load_social_brand(eff_ws, cur.brand_id) or {
+		default_social_brand_profile(cur.brand_id)
+	}
+	lint := lint_social_copy(cur.body, brand, '')
+	if !lint.passed {
+		return error('pre-publish editorial lint failed')
+	}
 
 	mut cp := decode_youtube_checkpoints(cur.checkpoints_json)
 	if cur.youtube_video_id.len > 0 && cp.youtube_video_id.len == 0 {
@@ -262,11 +289,13 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 	}
 	cp.verified_privacy = effective_vis
 
+	idem_prefix_12 := safe_youtube_key_prefix(cur.idempotency_key, 12)
+	idem_prefix_8 := safe_youtube_key_prefix(cur.idempotency_key, 8)
 	token := youtube_oauth_access_token()
 	if dry_run {
 		// Deterministic dry-run simulation: never fabricate published status or yt:draft-* external_post_id.
 		if cp.upload_session_uri.len == 0 {
-			cp.upload_session_uri = 'simulated://youtube/resumable/${cur.idempotency_key[..12]}'
+			cp.upload_session_uri = 'simulated://youtube/resumable/${idem_prefix_12}'
 		}
 		cp.youtube_video_id = ''
 		if cur.thumbnail_path.len > 0 {
@@ -287,10 +316,15 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 		})
 		return store.save_youtube_checkpoints_with_receipt(id, cp, 'simulated', '', receipt, '')
 	}
-	if token.len == 0 {
-		// Draft-Only export when no live OAuth token is configured ($0, never published).
+	mut account_live_ok := false
+	if cur.account_id.trim_space().len > 0 {
+		acc := store.get_social_account(cur.account_id)!
+		account_live_ok = acc.verified && acc.auth_mode != 'draft-only'
+	}
+	if token.len == 0 || !account_live_ok {
+		// Draft-Only export when no live OAuth token or verified live account is configured ($0, never published).
 		if cp.upload_session_uri.len == 0 {
-			cp.upload_session_uri = 'draft-only://youtube/resumable/${cur.idempotency_key[..12]}'
+			cp.upload_session_uri = 'draft-only://youtube/resumable/${idem_prefix_12}'
 		}
 		cp.youtube_video_id = ''
 		if cur.thumbnail_path.len > 0 {
@@ -303,14 +337,19 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 		}
 		cp.playlist_done = true
 		cp.processing_status = 'draft-only'
+		reason := if token.len == 0 {
+			'YouTube OAuth token not configured ($0)'
+		} else {
+			'Account unverified or draft-only ($0)'
+		}
 		receipt := json2.encode({
 			'mode':     json2.Any('draft_only')
 			'verified': json2.Any(false)
 			'provider': json2.Any('youtube')
-			'reason':   json2.Any('YouTube OAuth token not configured ($0)')
+			'reason':   json2.Any(reason)
 		})
 		return store.save_youtube_checkpoints_with_receipt(id, cp, 'exported', '', receipt,
-			'YouTube OAuth not configured: exported Draft-Only resumable checkpoint plan ($0)')
+			'${reason}: exported Draft-Only resumable checkpoint plan ($0)')
 	}
 
 	// Real YouTube Data API v3 Resumable Upload & Post-Upload Steps
@@ -318,7 +357,7 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 		if cur.media_paths.len == 0 {
 			return error('YouTube upload requires a local video path in media_paths')
 		}
-		video_path := resolve_youtube_campaign_file_path(mut store, workspace, cur, cur.media_paths[0])!
+		video_path := resolve_youtube_campaign_file_path(mut store, eff_ws, cur, cur.media_paths[0])!
 		total_bytes := i64(os.lstat(video_path)!.size)
 		cp.total_bytes = total_bytes
 		if cp.upload_session_uri.len == 0 {
@@ -395,7 +434,7 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 	// Post-upload idempotent checkpoints: thumbnail -> captions -> playlist -> processing status poll
 	ext_watch_url := 'https://www.youtube.com/watch?v=${cp.youtube_video_id}'
 	if cur.thumbnail_path.len > 0 && !cp.thumbnail_done {
-		thumb_path := resolve_youtube_campaign_file_path(mut store, workspace, cur, cur.thumbnail_path) or {
+		thumb_path := resolve_youtube_campaign_file_path(mut store, eff_ws, cur, cur.thumbnail_path) or {
 			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
 				'Thumbnail resolution failed: ${err.msg()}')
 		}
@@ -420,7 +459,7 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 		if cap_path in cp.captions_done {
 			continue
 		}
-		resolved_cap := resolve_youtube_campaign_file_path(mut store, workspace, cur, cap_path) or {
+		resolved_cap := resolve_youtube_campaign_file_path(mut store, eff_ws, cur, cap_path) or {
 			return store.save_youtube_checkpoints(id, cp, 'failed', ext_watch_url,
 				'Caption file resolution failed: ${err.msg()}')
 		}
@@ -432,7 +471,7 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 				'name':     json2.Any(os.file_name(resolved_cap))
 			})
 		})
-		boundary := 'veasel_yt_cap_${cur.idempotency_key[..8]}'
+		boundary := 'veasel_yt_cap_${idem_prefix_8}'
 		multipart := '--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${cap_meta}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n${cap_bytes}\r\n--${boundary}--\r\n'
 		mut cap_req := http.Request{
 			url:    'https://www.googleapis.com/upload/youtube/v3/captions?part=snippet&uploadType=multipart'
@@ -493,7 +532,16 @@ fn (mut store Store) execute_youtube_resumable_launch(workspace string, id strin
 		'failed', 'terminated' { 'failed' }
 		else { 'publishing' }
 	}
-	return store.save_youtube_checkpoints(id, cp, final_status, ext_watch_url, '')
+	live_receipt := json2.encode({
+		'mode':              json2.Any('live')
+		'provider':          json2.Any('youtube')
+		'youtube_video_id':  json2.Any(cp.youtube_video_id)
+		'processing_status': json2.Any(proc_status)
+		'verified':          json2.Any(final_status == 'published')
+		'verified_privacy':  json2.Any(cp.verified_privacy)
+	})
+	return store.save_youtube_checkpoints_with_receipt(id, cp, final_status, ext_watch_url,
+		live_receipt, '')
 }
 
 // --- HTTP Routes ---

@@ -83,7 +83,7 @@ fn normalize_public_source_ref(raw string) string {
 	return s.trim('/')
 }
 
-fn public_source_matches_allowlist_entry(source_ref string, allowed string) bool {
+fn public_source_matches_exact_ref(source_ref string, allowed string) bool {
 	raw_ref := source_ref.trim_space().to_lower()
 	raw_allowed := allowed.trim_space().to_lower()
 	if raw_ref.len == 0 || raw_allowed.len == 0 {
@@ -94,13 +94,19 @@ fn public_source_matches_allowlist_entry(source_ref string, allowed string) bool
 	}
 	norm_ref := normalize_public_source_ref(raw_ref)
 	norm_allowed := normalize_public_source_ref(raw_allowed)
+	return norm_ref.len > 0 && norm_ref == norm_allowed
+}
+
+fn public_source_matches_allowlist_entry(source_ref string, allowed string) bool {
+	if public_source_matches_exact_ref(source_ref, allowed) {
+		return true
+	}
+	norm_ref := normalize_public_source_ref(source_ref)
+	norm_allowed := normalize_public_source_ref(allowed)
 	if norm_ref.len == 0 || norm_allowed.len == 0 {
 		return false
 	}
-	if norm_ref == norm_allowed {
-		return true
-	}
-	// Org-level allowlist entry (e.g. "HorneroOS") matches "HorneroOS/hornero".
+	// Explicit brand/intent org-level allowlist entry (e.g. "HorneroOS") matches "HorneroOS/hornero".
 	if !norm_allowed.contains('/') && norm_ref.starts_with(norm_allowed + '/') {
 		return true
 	}
@@ -367,15 +373,15 @@ fn is_public_source_allowed_in_workspace(workspace string, source_ref string, br
 			cur_source = ''
 			cur_pub = false
 			cur_social = false
-			matched = cur_name.len > 0 && public_source_matches_allowlist_entry(clean_ref, cur_name)
+			matched = cur_name.len > 0 && public_source_matches_exact_ref(clean_ref, cur_name)
 		} else if t.starts_with('name:') {
 			cur_name = t['name:'.len..].trim_space().trim('\'"')
-			if public_source_matches_allowlist_entry(clean_ref, cur_name) {
+			if public_source_matches_exact_ref(clean_ref, cur_name) {
 				matched = true
 			}
 		} else if t.starts_with('source:') {
 			cur_source = t['source:'.len..].trim_space().trim('\'"')
-			if public_source_matches_allowlist_entry(clean_ref, cur_source) {
+			if public_source_matches_exact_ref(clean_ref, cur_source) {
 				matched = true
 			}
 		} else if t.starts_with('visibility:') {
@@ -441,9 +447,9 @@ fn (mut store Store) is_public_source_allowed(workspace string, source_ref strin
 		pid := row.val(0)
 		pname := row.val(1)
 		ptarget := row.val(2)
-		if public_source_matches_allowlist_entry(clean_ref, pid)
-			|| public_source_matches_allowlist_entry(clean_ref, pname)
-			|| public_source_matches_allowlist_entry(clean_ref, ptarget) {
+		if public_source_matches_exact_ref(clean_ref, pid)
+			|| public_source_matches_exact_ref(clean_ref, pname)
+			|| public_source_matches_exact_ref(clean_ref, ptarget) {
 			return true
 		}
 		cfg_raw := row.val(3)
@@ -457,19 +463,19 @@ fn (mut store Store) is_public_source_allowed(workspace string, source_ref strin
 							r_name := json_string_field(rm, 'name')
 							r_remote := json_string_field(rm, 'remote_url')
 							if r_owner.len > 0 && r_name.len > 0
-								&& public_source_matches_allowlist_entry(clean_ref, '${r_owner}/${r_name}') {
+								&& public_source_matches_exact_ref(clean_ref, '${r_owner}/${r_name}') {
 								return true
 							}
 							if r_name.len > 0
-								&& public_source_matches_allowlist_entry(clean_ref, r_name) {
+								&& public_source_matches_exact_ref(clean_ref, r_name) {
 								return true
 							}
 							if r_remote.len > 0
-								&& public_source_matches_allowlist_entry(clean_ref, r_remote) {
+								&& public_source_matches_exact_ref(clean_ref, r_remote) {
 								return true
 							}
 						} else if r_any is string {
-							if public_source_matches_allowlist_entry(clean_ref, r_any as string) {
+							if public_source_matches_exact_ref(clean_ref, r_any as string) {
 								return true
 							}
 						}
@@ -480,7 +486,7 @@ fn (mut store Store) is_public_source_allowed(workspace string, source_ref strin
 				if sites_any is []json2.Any {
 					for s_any in sites_any as []json2.Any {
 						if s_any is string
-							&& public_source_matches_allowlist_entry(clean_ref, s_any as string) {
+							&& public_source_matches_exact_ref(clean_ref, s_any as string) {
 							return true
 						}
 					}

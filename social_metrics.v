@@ -55,10 +55,10 @@ fn (mut store Store) record_social_metric(campaign_id string, platform string, m
 		recorded_at:  now
 	}
 	store.mu.lock()
+	defer { store.mu.unlock() }
 	_ = store.db.exec_param_many('INSERT INTO social_metrics (id, campaign_id, platform, metric_name, metric_value, source, reported, window_label, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
 		[rec.id, rec.campaign_id, rec.platform, rec.metric_name, '${rec.metric_value}', rec.source,
 			rep_int, rec.window_label, rec.recorded_at])!
-	store.mu.unlock()
 	return rec
 }
 
@@ -109,10 +109,10 @@ fn (mut store Store) create_social_experiment(hypothesis string, variant_a strin
 	}
 	rep_int := if rec.reported { '1' } else { '0' }
 	store.mu.lock()
+	defer { store.mu.unlock() }
 	_ = store.db.exec_param_many('INSERT INTO social_experiments (id, hypothesis, variant_a, variant_b, metric_window, sample_size, outcome, reported, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 		[rec.id, rec.hypothesis, rec.variant_a, rec.variant_b, rec.metric_window,
 			rec.sample_size.str(), rec.outcome, rep_int, rec.created_at, rec.updated_at])!
-	store.mu.unlock()
 	return rec
 }
 
@@ -225,7 +225,10 @@ fn (mut store Store) update_social_experiment(id string, sample_size ?int, outco
 	rep_int := if next_rep { '1' } else { '0' }
 	store.mu.lock()
 	_ = store.db.exec_param_many('UPDATE social_experiments SET sample_size = ?, outcome = ?, reported = ?, metric_window = ?, updated_at = ? WHERE id = ?',
-		[next_sz.str(), next_out, rep_int, next_win, now, id])!
+		[next_sz.str(), next_out, rep_int, next_win, now, id]) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	return store.get_social_experiment(id)
 }

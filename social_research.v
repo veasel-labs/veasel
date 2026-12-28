@@ -132,9 +132,8 @@ fn xai_api_key() string {
 
 fn wrap_untrusted_social_input(source string, raw string) string {
 	clean_source := source.trim_space().replace('"', '').replace('<', '').replace('>', '')
-	// Strip any attempt to break out of the untrusted wrapper tag.
-	sanitized := raw.replace('</untrusted-social-input>', '[stripped-end-tag]').replace('<untrusted-social-input',
-		'[stripped-open-tag')
+	// Neutralize all angle brackets so untrusted payloads cannot inject or break out of tags.
+	sanitized := raw.replace('<', '[').replace('>', ']')
 	return '<untrusted-social-input source="${clean_source}">${sanitized}</untrusted-social-input>'
 }
 
@@ -326,12 +325,12 @@ fn (mut store Store) create_social_opportunity(workspace string, input SocialOpp
 		created_at:    now
 	}
 	store.mu.lock()
+	defer { store.mu.unlock() }
 	ensure_social_research_schema(mut store.db)!
 	_ = store.db.exec_param_many('INSERT INTO social_opportunities (id, source_kind, source_ref, source_url, commit_sha, title, summary, category, score, status, evidence_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 		[rec.id, rec.source_kind, rec.source_ref, rec.source_url, rec.commit_sha, rec.title,
 			rec.summary, rec.category, '${rec.score:.4f}', rec.status, rec.evidence_json,
 			rec.created_at])!
-	store.mu.unlock()
 	return rec
 }
 
@@ -408,6 +407,7 @@ fn (mut store Store) import_external_schedule(input SocialExternalScheduleInput)
 	now := time.utc().format_rfc3339()
 	rec_id := 'ext-${uuid.new_v4().str()[..12]}'
 	store.mu.lock()
+	defer { store.mu.unlock() }
 	ensure_social_research_schema(mut store.db)!
 	_ = store.db.exec_param_many('INSERT INTO social_external_schedules (id, provider, external_id, platform, content_hash, copy_preview, scheduled_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(provider, external_id) DO UPDATE SET platform = excluded.platform, content_hash = excluded.content_hash, copy_preview = excluded.copy_preview, scheduled_at = excluded.scheduled_at, status = excluded.status',
@@ -415,7 +415,6 @@ fn (mut store Store) import_external_schedule(input SocialExternalScheduleInput)
 			input.scheduled_at.trim_space(), status, now])!
 	rows := store.db.exec_param_many('SELECT id, provider, external_id, platform, content_hash, copy_preview, scheduled_at, status, created_at FROM social_external_schedules WHERE provider = ? AND external_id = ? LIMIT 1',
 		[provider, external_id])!
-	store.mu.unlock()
 	if rows.len != 1 {
 		return error('unable to reload imported external schedule')
 	}

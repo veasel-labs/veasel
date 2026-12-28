@@ -47,7 +47,7 @@ fn redact_social_cli_text(raw string) string {
 	mut out := raw
 	for env_name in ['VEASEL_API_TOKEN', 'VEASEL_TOKEN', 'VEASEL_ORG_TOKEN', 'VEASEL_BUFFER_API_KEY',
 		'BUFFER_API_KEY', 'VEASEL_LINKEDIN_ACCESS_TOKEN', 'LINKEDIN_ACCESS_TOKEN', 'XAI_API_KEY',
-		'VEASEL_XAI_API_KEY', 'VEASEL_YOUTUBE_ACCESS_TOKEN'] {
+		'VEASEL_XAI_API_KEY', 'VEASEL_YOUTUBE_ACCESS_TOKEN', 'VEASEL_DISCORD_WEBHOOK_URL'] {
 		val := os.getenv(env_name).trim_space()
 		if val.len >= 6 {
 			out = out.replace(val, '[REDACTED]')

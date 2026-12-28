@@ -226,10 +226,11 @@ fn social_missed_window_seconds() i64 {
 
 fn is_transient_social_dispatch_error(err_msg string) bool {
 	low := err_msg.to_lower()
-	return low.contains('transient_http_') || low.contains('transient_network_error')
+	// Only retry confirmed pre-commit rejections; never blindly retry ambiguous timeouts/resets.
+	return low.contains('transient_http_') || low.contains('transient_connection_refused')
 		|| low.contains('http 429') || low.contains('http 500') || low.contains('http 502')
-		|| low.contains('http 503') || low.contains('http 504') || low.contains('timed out')
-		|| low.contains('connection refused') || low.contains('connection reset')
+		|| low.contains('http 503') || low.contains('http 504')
+		|| low.contains('connection refused')
 }
 
 fn (mut store Store) dispatch_due_social_campaigns_at(workspace string, now_unix i64, dry_run bool) !SocialDispatchSummary {
@@ -259,8 +260,12 @@ fn (mut store Store) dispatch_due_social_campaigns_at(workspace string, now_unix
 			dry_run:   dry_run
 		}
 	}
-	rows := store.db.exec_param("${social_campaign_select} WHERE status = 'scheduled' AND scheduled_at != '' AND next_retry_at <= ? ORDER BY scheduled_at ASC, id ASC",
-		effective_now.str())!
+	// Exclude rows that already have a verified external_post_id (e.g. Buffer buffer_queued).
+	rows := store.db.exec_param("${social_campaign_select} WHERE status = 'scheduled' AND scheduled_at != '' AND external_post_id = '' AND next_retry_at <= ? ORDER BY scheduled_at ASC, id ASC",
+		effective_now.str()) or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	candidates := rows.map(social_campaign_row(it))
 	mut dispatched := 0
@@ -282,12 +287,15 @@ fn (mut store Store) dispatch_due_social_campaigns_at(workspace string, now_unix
 		anchor_unix := if camp.next_retry_at > 0 { camp.next_retry_at } else { sched_unix }
 		if effective_now - anchor_unix > missed_window_secs {
 			store.mu.lock()
-			_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'missed_window', error = ?, updated_at = ? WHERE id = ? AND status = 'scheduled'",
+			_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'missed_window', error = ?, updated_at = ? WHERE id = ? AND status = 'scheduled' AND external_post_id = ''",
 				[
 					'Missed scheduled window by ${effective_now - anchor_unix}s (grace=${missed_window_secs}s); skipped burst replay',
 					now_iso,
 					camp.id,
-				])!
+				]) or {
+				store.mu.unlock()
+				return err
+			}
 			changed := store.db.get_affected_rows_count()
 			store.mu.unlock()
 			if changed == 1 {
@@ -310,17 +318,36 @@ fn (mut store Store) dispatch_due_social_campaigns_at(workspace string, now_unix
 		}
 		// Atomic duplicate prevention: claim row scheduled -> dispatching and verify changes == 1.
 		store.mu.lock()
-		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'dispatching', updated_at = ? WHERE id = ? AND status = 'scheduled'",
-			[now_iso, camp.id])!
+		_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'dispatching', updated_at = ? WHERE id = ? AND status = 'scheduled' AND external_post_id = ''",
+			[now_iso, camp.id]) or {
+			store.mu.unlock()
+			return err
+		}
 		claimed := store.db.get_affected_rows_count()
 		store.mu.unlock()
 		if claimed != 1 {
 			continue
 		}
-		res := store.publish_social_campaign(workspace, camp.id, dry_run) or {
-			// Preserve TOCTOU invalidation (review_pending) or mark failed/retry cleanly if still dispatching.
+		eff_ws := if workspace.trim_space().len > 0 {
+			workspace.trim_space()
+		} else {
+			camp.workspace
+		}
+		res := store.publish_social_campaign(eff_ws, camp.id, dry_run) or {
+			// Preserve TOCTOU invalidation (review_pending), mark stranded publishing rows 'uncertain',
+			// or mark dispatching rows failed/retry cleanly.
 			if after := store.get_social_campaign(camp.id) {
-				if after.status == 'dispatching' {
+				if after.status == 'publishing' {
+					store.mu.lock()
+					_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'uncertain', error = ?, updated_at = ? WHERE id = ? AND status = 'publishing'",
+						[
+							'Dispatch error during publishing (${err.msg()}); reconcile before retrying',
+							now_iso,
+							camp.id,
+						]) or { []sqlite.Row{} }
+					store.mu.unlock()
+					uncertain++
+				} else if after.status == 'dispatching' {
 					if is_transient_social_dispatch_error(err.msg())
 						&& camp.retry_count < max_social_dispatch_retries {
 						next_retries := camp.retry_count + 1
@@ -368,7 +395,10 @@ fn (mut store Store) dispatch_due_social_campaigns_at(workspace string, now_unix
 					next_retry_at := effective_now + (i64(60) << camp.retry_count)
 					store.mu.lock()
 					_ = store.db.exec_param_many("UPDATE social_campaigns SET status = 'scheduled', retry_count = ?, next_retry_at = ?, updated_at = ? WHERE id = ? AND status = 'failed'",
-						[next_retries.str(), next_retry_at.str(), now_iso, res.id])!
+						[next_retries.str(), next_retry_at.str(), now_iso, res.id]) or {
+						store.mu.unlock()
+						return err
+					}
 					store.mu.unlock()
 					retried++
 				} else {
@@ -402,7 +432,10 @@ fn (mut store Store) tick_due_continuous_loops_at(now_unix i64, now_mono_ns i64)
 		store.mu.unlock()
 		return 0
 	}
-	rows := store.db.exec("SELECT id, workspace, name, cadence, status, fencing_token, last_run_wall, next_due_wall, last_heartbeat_wall, last_heartbeat_mono_ns, missed_windows, checkpoint_json, last_error, updated_at FROM continuous_loops WHERE status = 'running' ORDER BY id ASC")!
+	rows := store.db.exec("SELECT id, workspace, name, cadence, status, fencing_token, last_run_wall, next_due_wall, last_heartbeat_wall, last_heartbeat_mono_ns, missed_windows, checkpoint_json, last_error, updated_at FROM continuous_loops WHERE status IN ('idle', 'running') ORDER BY id ASC") or {
+		store.mu.unlock()
+		return err
+	}
 	store.mu.unlock()
 	loops := rows.map(continuous_loop_from_row(it))
 	mut ticked := 0

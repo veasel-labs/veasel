@@ -10,7 +10,17 @@ pub:
 	version     string
 	pid         int
 	status      string = 'ok'
-	self_hosted bool @[json: 'self_hosted']
+	self_hosted bool   @[json: 'self_hosted']
+	ui_preset   string @[json: 'ui_preset']
+}
+
+fn configured_ui_preset() string {
+	raw := (os.getenv_opt('VEASEL_UI_PRESET') or { '' }).trim_space().to_lower()
+	return match raw {
+		'executive', 'minimal', 'enterprise' { 'executive' }
+		'workshop' { 'workshop' }
+		else { '' }
+	}
 }
 
 struct ReadinessResponse {
@@ -52,6 +62,7 @@ pub fn (app &App) health(mut ctx Context) veb.Result {
 		pid:         os.getpid()
 		status:      'ok'
 		self_hosted: enterprise_auth_state().is_self_hosted()
+		ui_preset:   configured_ui_preset()
 	})
 }
 
@@ -124,6 +135,9 @@ pub fn (app &App) capabilities(mut ctx Context) veb.Result {
 		'people', 'intents', 'creative', 'social', 'loops', 'projects', 'attention', 'artifacts',
 		'feedback', 'youtube', 'assistant.global', 'observability.prometheus_metrics',
 		'observability.chrome_trace', 'security.ratelimit_token_bucket']
+	if configured_ui_preset() == 'executive' {
+		features << 'ui.preset.executive'
+	}
 	if cost_schedule_present() {
 		features << 'sessions.usage.cost'
 	}

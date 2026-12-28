@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { useAppearance } from '../design/theme';
 import styles from './ui.module.css';
 
 export type AgentArchetype = 'architect' | 'implementer' | 'reviewer' | 'security';
@@ -104,10 +105,11 @@ export interface AgentPortraitProps {
 }
 
 export function AgentPortrait({ seed, archetype, size = 28, status = 'idle', label, className }: AgentPortraitProps) {
+  const { visualRegister } = useAppearance();
   const resolved = archetype ?? resolveAgentArchetype(seed);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = agentPortraitSrc(resolved);
-  const showFallback = failedSrc === src;
+  const showFallback = visualRegister === 'executive' || failedSrc === src;
   const decorative = !label;
 
   return (
@@ -115,6 +117,7 @@ export function AgentPortrait({ seed, archetype, size = 28, status = 'idle', lab
       className={className ? `${styles.agentPortrait} ${className}` : styles.agentPortrait}
       data-archetype={resolved}
       data-critter={ARCHETYPE_CRITTER[resolved]}
+      data-register={visualRegister}
       data-size={size}
       data-status={status}
       aria-hidden={decorative ? 'true' : undefined}

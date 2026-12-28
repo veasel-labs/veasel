@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readSurfaceTokens } from './surfaceTheme';
 import {
+  applyServerVisualRegisterDefault,
   clearCustomThemeOverrides,
   getChatWidth,
   getContrastMode,
@@ -8,11 +9,13 @@ import {
   getDensity,
   getDiffColorScheme,
   getNotificationSound,
+  getVisualRegister,
   importCustomThemeJson,
   initAppearance,
   isDarkTheme,
   nextChatWidth,
   nextDensity,
+  nextVisualRegister,
   parseChatWidth,
   parseContrastMode,
   parseDensityMode,
@@ -20,6 +23,7 @@ import {
   parseMotionPreference,
   parseNotificationSound,
   parseThemePreference,
+  parseVisualRegister,
   resolveTheme,
   setChatWidth,
   setContrastMode,
@@ -28,6 +32,7 @@ import {
   setDiffColorScheme,
   setNotificationSound,
   setThemePreference,
+  setVisualRegister,
   validateAndParseCustomCss,
 } from './theme';
 
@@ -41,6 +46,8 @@ describe('appearance preferences', () => {
     delete document.documentElement.dataset.diffColorScheme;
     delete document.documentElement.dataset.chatWidth;
     delete document.documentElement.dataset.density;
+    delete document.documentElement.dataset.visualRegister;
+    applyServerVisualRegisterDefault(null);
   });
 
   it('falls back to safe defaults for unknown stored values', () => {
@@ -62,6 +69,29 @@ describe('appearance preferences', () => {
     expect(parseNotificationSound(null)).toBe('off');
     expect(parseNotificationSound('loud')).toBe('off');
     expect(parseNotificationSound('on')).toBe('on');
+    expect(parseVisualRegister(null)).toBe('workshop');
+    expect(parseVisualRegister('unknown')).toBe('workshop');
+    expect(parseVisualRegister('executive')).toBe('executive');
+    expect(parseVisualRegister('minimal')).toBe('executive');
+    expect(parseVisualRegister('enterprise')).toBe('executive');
+  });
+
+  it('supports Workshop and Executive visual registers with server preset defaults and local overrides', () => {
+    initAppearance();
+    expect(getVisualRegister()).toBe('workshop');
+    expect(document.documentElement.dataset.visualRegister).toBe('workshop');
+
+    applyServerVisualRegisterDefault('executive');
+    expect(getVisualRegister()).toBe('executive');
+    expect(document.documentElement.dataset.visualRegister).toBe('executive');
+    expect(nextVisualRegister('executive')).toBe('workshop');
+
+    setVisualRegister('workshop');
+    expect(getVisualRegister()).toBe('workshop');
+    expect(document.documentElement.dataset.visualRegister).toBe('workshop');
+    // Server default does not clobber explicit local preference
+    applyServerVisualRegisterDefault('executive');
+    expect(getVisualRegister()).toBe('workshop');
   });
 
   it('resolves system from the OS scheme, defaults unset storage to twilight dusk, and honours explicit choices', () => {

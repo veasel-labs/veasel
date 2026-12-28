@@ -88,6 +88,29 @@ fn test_opencode_catalog_expired_key_guidance_survives_provider_error_mapping() 
 	}
 }
 
+fn test_configured_ui_preset_normalizes_env_values() {
+	prior := os.getenv_opt('VEASEL_UI_PRESET')
+	defer {
+		if value := prior {
+			os.setenv('VEASEL_UI_PRESET', value, true)
+		} else {
+			os.unsetenv('VEASEL_UI_PRESET')
+		}
+	}
+	os.unsetenv('VEASEL_UI_PRESET')
+	assert configured_ui_preset() == ''
+	os.setenv('VEASEL_UI_PRESET', 'executive', true)
+	assert configured_ui_preset() == 'executive'
+	os.setenv('VEASEL_UI_PRESET', ' MINIMAL ', true)
+	assert configured_ui_preset() == 'executive'
+	os.setenv('VEASEL_UI_PRESET', 'Enterprise', true)
+	assert configured_ui_preset() == 'executive'
+	os.setenv('VEASEL_UI_PRESET', 'workshop', true)
+	assert configured_ui_preset() == 'workshop'
+	os.setenv('VEASEL_UI_PRESET', 'invalid', true)
+	assert configured_ui_preset() == ''
+}
+
 fn test_opencode_catalog_errors_guide_console_keys_and_go_setup() {
 	expired_key := model_catalog_error_message('opencode-go',
 		'model catalog endpoint returned HTTP 401')

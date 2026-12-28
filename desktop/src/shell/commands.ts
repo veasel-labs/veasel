@@ -41,6 +41,7 @@ export type PaletteAction =
   | { type: 'toggle-focus-rail' }
   | { type: 'cycle-chat-width' }
   | { type: 'toggle-density' }
+  | { type: 'toggle-visual-register' }
   | { type: 'toggle-diff-scheme' }
   | { type: 'toggle-contrast' }
   | { type: 'toggle-sound' }
@@ -375,6 +376,14 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     keys: ['Alt', 'Shift', 'D'],
     keywords: ['density', 'compact', 'comfortable', 'spacing', 'rows'],
     action: { type: 'toggle-density' },
+  },
+  {
+    id: 'appearance:visual-register-toggle',
+    group: 'Appearance',
+    title: 'Toggle visual register (Workshop / Executive)',
+    hint: 'Switch between Atelier portraits + World rail and minimal geometric Executive mode',
+    keywords: ['visual', 'register', 'executive', 'workshop', 'enterprise', 'minimal', 'portraits'],
+    action: { type: 'toggle-visual-register' },
   },
   {
     id: 'appearance:diff-blue-orange',

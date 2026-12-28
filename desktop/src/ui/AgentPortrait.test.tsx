@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setVisualRegister } from '../design/theme';
 import { AgentPortrait, agentPortraitSrc, resolveAgentArchetype } from './AgentPortrait';
 
 describe('resolveAgentArchetype', () => {
@@ -25,6 +26,22 @@ describe('resolveAgentArchetype', () => {
 });
 
 describe('AgentPortrait', () => {
+  afterEach(() => {
+    window.localStorage.clear();
+    setVisualRegister('workshop');
+  });
+
+  it('renders geometric SVG emblem instead of portrait image in executive visual register', () => {
+    setVisualRegister('executive');
+    const { container } = render(
+      <AgentPortrait seed="Security Sentinel" size={28} status="idle" label="Security Sentinel" />,
+    );
+    const frame = screen.getByRole('img', { name: 'Security Sentinel' });
+    expect(frame).toHaveAttribute('data-register', 'executive');
+    expect(container.querySelector('img')).not.toBeInTheDocument();
+    expect(container.querySelector('svg')).toBeInTheDocument();
+  });
+
   it('renders the expected world-art webp source and status attributes', () => {
     const { container } = render(
       <AgentPortrait seed="Security Sentinel" size={32} status="needs_you" label="Security Sentinel" />,

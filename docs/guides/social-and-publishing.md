@@ -53,3 +53,18 @@ Veasel supports both **$0 Draft-Only mode** and **official X API v2 access via `
    - **Authenticity & safety:** Automated unsolicited AI replies remain **hard-disabled by default** (`auto_reply_enabled: false`).
 4. **Optional xAI `x_search` (`POST /v1/social/research/x-search`):**
    - When `XAI_API_KEY` is configured, queries xAI Responses API (`grok-4.7` default) with the `x_search` tool and wraps returned content in `<untrusted-social-input source="xai-x-search">`. When unset, returns a `$0` `unconfigured` response cleanly.
+
+---
+
+## 15. Discord Receipts, Queue Reconciliation & Single-Publisher Topology
+
+1. **Discord webhook publishing (`discord`):**
+   - Configure `VEASEL_DISCORD_WEBHOOK_URL` (or OS keychain) and send with `?wait=true` so Veasel verifies the returned Discord message `id` before transitioning a campaign to `published`.
+   - Webhook URLs and tokens are scrubbed from `delivery_receipt_json` and failure diagnostics before persistence.
+2. **Migrating existing external queues safely:**
+   - Before activating live publishing, import already-scheduled posts from Buffer or other external schedulers via `POST /v1/social/reconcile` (or `veasel social reconcile`).
+   - Duplicate content or overlapping schedule windows fail closed (`HTTP 409`) so shadow-mode migrations never cancel existing posts or publish duplicates.
+3. **Multi-host single-publisher rule:**
+   - Keep **one** authoritative host running scheduled social dispatches (`social_policy.paused: false`).
+   - Secondary workstations or GPU Creative Studio spokes should keep their local offline fallback paused (`social_policy.paused: true`) and background autopilots disabled, while connecting to the hub over private networking (such as Tailscale) for interactive review.
+   - Isolated work or client environments should keep `social-studio` disabled and exclude personal brand profiles and allowlists.

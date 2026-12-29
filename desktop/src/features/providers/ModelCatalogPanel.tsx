@@ -1,6 +1,18 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BrandMark, Button, ErrorState, Field, Mono, Panel, Select, StatusBadge, TextInput } from '../../ui';
+import {
+  BrandMark,
+  Button,
+  ErrorState,
+  Field,
+  Mono,
+  Pagination,
+  Panel,
+  Select,
+  StatusBadge,
+  TextInput,
+  usePagination,
+} from '../../ui';
 import { Skeleton, Stack } from '../../ui/primitives';
 import {
   discoverProviderModels,
@@ -64,6 +76,8 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
     () => filterModelProviders(merged.providers, search, scope, configuredSet, data?.profiles ?? {}),
     [merged.providers, search, scope, configuredSet, data?.profiles],
   );
+
+  const providerPagination = usePagination(filteredProviders, 12, JSON.stringify([search.trim().toLowerCase(), scope]));
 
   const selectedProvider = useMemo(() => {
     const safeProviders = merged.providers.filter((p): p is CatalogModelProvider =>
@@ -246,41 +260,44 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
           ) : null}
 
           <div className={styles.catalogSplit}>
-            <div className={styles.catalogList} role="listbox" aria-label="Available AI providers">
-              {filteredProviders.map((provider) => {
-                const isActive = provider.id === data.active_provider;
-                const isConfigured = configuredSet.has(provider.id);
-                const selected = provider.id === selectedProvider?.id;
-                return (
-                  <button
-                    key={provider.id}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className={styles.catalogItem}
-                    data-selected={selected ? 'true' : 'false'}
-                    onClick={() => setSelectedId(provider.id)}
-                  >
-                    <div className={styles.catalogItemTop}>
-                      <span className={styles.providerTitleRow}>
-                        <BrandMark brand={provider.id} size={14} tinted />
-                        <strong>{provider.name}</strong>
-                      </span>
-                      <div className={styles.catalogItemBadges}>
-                        {isActive ? <StatusBadge tone="ok" label="Active" /> : null}
-                        {!isActive && isConfigured ? <StatusBadge tone="info" label="Configured" /> : null}
-                        {provider.protocol === 'installed-cli' ? <StatusBadge tone="idle" label="CLI" /> : null}
+            <div>
+              <div className={styles.catalogList} role="listbox" aria-label="Available AI providers">
+                {providerPagination.pageItems.map((provider) => {
+                  const isActive = provider.id === data.active_provider;
+                  const isConfigured = configuredSet.has(provider.id);
+                  const selected = provider.id === selectedProvider?.id;
+                  return (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      className={styles.catalogItem}
+                      data-selected={selected ? 'true' : 'false'}
+                      onClick={() => setSelectedId(provider.id)}
+                    >
+                      <div className={styles.catalogItemTop}>
+                        <span className={styles.providerTitleRow}>
+                          <BrandMark brand={provider.id} size={14} tinted />
+                          <strong>{provider.name}</strong>
+                        </span>
+                        <div className={styles.catalogItemBadges}>
+                          {isActive ? <StatusBadge tone="ok" label="Active" /> : null}
+                          {!isActive && isConfigured ? <StatusBadge tone="info" label="Configured" /> : null}
+                          {provider.protocol === 'installed-cli' ? <StatusBadge tone="idle" label="CLI" /> : null}
+                        </div>
                       </div>
-                    </div>
-                    <small className={styles.description}>
-                      <Mono>{provider.id}</Mono> · {provider.protocol}
-                    </small>
-                  </button>
-                );
-              })}
-              {filteredProviders.length === 0 ? (
-                <p className={styles.description}>No providers match &ldquo;{search}&rdquo;.</p>
-              ) : null}
+                      <small className={styles.description}>
+                        <Mono>{provider.id}</Mono> · {provider.protocol}
+                      </small>
+                    </button>
+                  );
+                })}
+                {filteredProviders.length === 0 ? (
+                  <p className={styles.description}>No providers match &ldquo;{search}&rdquo;.</p>
+                ) : null}
+              </div>
+              <Pagination pagination={providerPagination} label="AI providers" itemName="provider" />
             </div>
 
             {selectedProvider ? (

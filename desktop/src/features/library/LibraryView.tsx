@@ -35,6 +35,7 @@ import {
   KeyValue,
   Mono,
   PageHeader,
+  Pagination,
   Panel,
   Select,
   Stack,
@@ -42,6 +43,7 @@ import {
   Table,
   TextInput,
   useActionReceipt,
+  usePagination,
   type Tone,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
@@ -594,6 +596,7 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
         .includes(needle);
     });
   }, [entries, filter, linksByName, needle, pluginsByName]);
+  const catalogPagination = usePagination(filteredEntries, 9, JSON.stringify([filter, needle]));
 
   const openInstallReview = (entry: VeaselLibraryEntry, update = false) => {
     installMutation.reset();
@@ -685,10 +688,10 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
           {(
             [
               ['all', 'All sections'],
-              ['catalog', 'Curated catalog'],
-              ['links', 'Managed links'],
-              ['active', 'Runtime & components'],
-              ['extensions', 'Extension host'],
+              ['catalog', `Curated catalog${entries.length > 0 ? ` (${entries.length})` : ''}`],
+              ['links', `Managed links${links.length > 0 ? ` (${links.length})` : ''}`],
+              ['active', `Runtime & components${plugins.length > 0 ? ` (${plugins.length})` : ''}`],
+              ['extensions', `Extension host${extensionsList.length > 0 ? ` (${extensionsList.length})` : ''}`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -783,138 +786,141 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                 </EmptyState>
               ) : null}
               {libraryQuery.data && filteredEntries.length > 0 ? (
-                <div className={styles.catalogGrid}>
-                  {filteredEntries.map((entry) => {
-                    const link = linksByName.get(entry.id);
-                    const plugin = pluginsByName.get(entry.id);
-                    const displayName = link?.display_name || plugin?.veasel_extension?.display_name || entry.id;
-                    const description = link?.description || plugin?.description || '';
-                    const isInstalled = entry.installed || Boolean(link);
-                    const trust = trustBadge(entry.trust);
-                    const provenance = provenanceBadge(entry);
-                    const permissions = parsePermissionsSummary(entry.permissions_summary);
+                <>
+                  <div className={styles.catalogGrid}>
+                    {catalogPagination.pageItems.map((entry) => {
+                      const link = linksByName.get(entry.id);
+                      const plugin = pluginsByName.get(entry.id);
+                      const displayName = link?.display_name || plugin?.veasel_extension?.display_name || entry.id;
+                      const description = link?.description || plugin?.description || '';
+                      const isInstalled = entry.installed || Boolean(link);
+                      const trust = trustBadge(entry.trust);
+                      const provenance = provenanceBadge(entry);
+                      const permissions = parsePermissionsSummary(entry.permissions_summary);
 
-                    return (
-                      <article
-                        key={entry.id}
-                        className={styles.card}
-                        data-installed={isInstalled || undefined}
-                        data-blocked={!entry.installable || undefined}
-                      >
-                        <header className={styles.cardHeader}>
-                          <div className={styles.cardHeading}>
-                            <h3 className={styles.cardTitle}>{displayName}</h3>
-                            <p className={styles.cardSubtitle}>
-                              <Mono>{entry.id}</Mono>
-                              <span>v{entry.version || '0.0.0'}</span>
-                              {entry.license ? <span>{entry.license}</span> : null}
-                            </p>
+                      return (
+                        <article
+                          key={entry.id}
+                          className={styles.card}
+                          data-installed={isInstalled || undefined}
+                          data-blocked={!entry.installable || undefined}
+                        >
+                          <header className={styles.cardHeader}>
+                            <div className={styles.cardHeading}>
+                              <h3 className={styles.cardTitle}>{displayName}</h3>
+                              <p className={styles.cardSubtitle}>
+                                <Mono>{entry.id}</Mono>
+                                <span>v{entry.version || '0.0.0'}</span>
+                                {entry.license ? <span>{entry.license}</span> : null}
+                              </p>
+                            </div>
+                            <StatusBadge
+                              tone={isInstalled ? 'ok' : 'idle'}
+                              label={isInstalled ? (link ? 'Installed · Linked' : 'Installed') : 'Not installed'}
+                            />
+                          </header>
+
+                          <div className={styles.badges}>
+                            <StatusBadge tone={trust.tone} label={trust.label} />
+                            <StatusBadge tone={provenance.tone} label={provenance.label} />
+                            {entry.opt_in_required ? <StatusBadge tone="warn" label="Opt-in required" /> : null}
                           </div>
-                          <StatusBadge
-                            tone={isInstalled ? 'ok' : 'idle'}
-                            label={isInstalled ? (link ? 'Installed · Linked' : 'Installed') : 'Not installed'}
-                          />
-                        </header>
 
-                        <div className={styles.badges}>
-                          <StatusBadge tone={trust.tone} label={trust.label} />
-                          <StatusBadge tone={provenance.tone} label={provenance.label} />
-                          {entry.opt_in_required ? <StatusBadge tone="warn" label="Opt-in required" /> : null}
-                        </div>
-
-                        {description ? (
-                          <p className={styles.description}>{description}</p>
-                        ) : (
-                          <p className={styles.descriptionMuted}>
-                            Catalog metadata only: manifest description is read from plugin.json once installed or
-                            linked.
-                          </p>
-                        )}
-
-                        {permissions.length > 0 ? (
-                          <div className={styles.permissions} aria-label={`Declared permissions for ${entry.id}`}>
-                            {permissions.map((perm) => (
-                              <span
-                                key={perm.key}
-                                className={styles.permChip}
-                                data-elevated={perm.elevated || undefined}
-                              >
-                                {perm.key}={perm.value}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        <KeyValue
-                          items={[
-                            { label: 'Review status', value: entry.review || 'Unknown' },
-                            {
-                              label: 'Provenance',
-                              value:
-                                entry.review_provenance_valid === true
-                                  ? 'Valid and pinned'
-                                  : entry.review_provenance_valid === false
-                                    ? 'Missing or mismatched'
-                                    : 'Not reported by backend',
-                            },
-                            ...(link
-                              ? [
-                                  {
-                                    label: 'Components',
-                                    value: `${link.skill_count} ${link.skill_count === 1 ? 'skill' : 'skills'} · ${link.mcp_server_count} MCP ${link.mcp_server_count === 1 ? 'server' : 'servers'}${(link.agent_count ?? 0) > 0 ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}` : ''}`,
-                                  },
-                                ]
-                              : []),
-                          ]}
-                        />
-
-                        {!entry.installable && entry.installable_reason ? (
-                          <p className={styles.blockedReason}>Blocked: {entry.installable_reason}</p>
-                        ) : null}
-
-                        <footer className={styles.cardFooter}>
-                          {isInstalled ? (
-                            <ButtonRow>
-                              {entry.installable ? (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => openInstallReview(entry, true)}
-                                  busy={installMutation.isPending && installMutation.variables?.id === entry.id}
-                                >
-                                  Update
-                                </Button>
-                              ) : null}
-                              <ConfirmAction
-                                label="Uninstall"
-                                size="sm"
-                                variant="danger"
-                                title={`Uninstall ${entry.id}?`}
-                                description="Removes the managed plugin symlink and registry entry. Preserves PLUGIN_DATA on disk and never deletes non-link directories."
-                                confirmLabel="Uninstall plugin"
-                                busy={removeLibraryMutation.isPending && removeLibraryMutation.variables === entry.id}
-                                onConfirm={() => removeLibraryMutation.mutate(entry.id)}
-                              />
-                            </ButtonRow>
-                          ) : entry.installable ? (
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={() => openInstallReview(entry, false)}
-                              busy={installMutation.isPending && installMutation.variables?.id === entry.id}
-                            >
-                              Install
-                            </Button>
+                          {description ? (
+                            <p className={styles.description}>{description}</p>
                           ) : (
-                            <Button size="sm" variant="secondary" disabled>
-                              Install unavailable
-                            </Button>
+                            <p className={styles.descriptionMuted}>
+                              Catalog metadata only: manifest description is read from plugin.json once installed or
+                              linked.
+                            </p>
                           )}
-                        </footer>
-                      </article>
-                    );
-                  })}
-                </div>
+
+                          {permissions.length > 0 ? (
+                            <div className={styles.permissions} aria-label={`Declared permissions for ${entry.id}`}>
+                              {permissions.map((perm) => (
+                                <span
+                                  key={perm.key}
+                                  className={styles.permChip}
+                                  data-elevated={perm.elevated || undefined}
+                                >
+                                  {perm.key}={perm.value}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          <KeyValue
+                            items={[
+                              { label: 'Review status', value: entry.review || 'Unknown' },
+                              {
+                                label: 'Provenance',
+                                value:
+                                  entry.review_provenance_valid === true
+                                    ? 'Valid and pinned'
+                                    : entry.review_provenance_valid === false
+                                      ? 'Missing or mismatched'
+                                      : 'Not reported by backend',
+                              },
+                              ...(link
+                                ? [
+                                    {
+                                      label: 'Components',
+                                      value: `${link.skill_count} ${link.skill_count === 1 ? 'skill' : 'skills'} · ${link.mcp_server_count} MCP ${link.mcp_server_count === 1 ? 'server' : 'servers'}${(link.agent_count ?? 0) > 0 ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}` : ''}`,
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                          />
+
+                          {!entry.installable && entry.installable_reason ? (
+                            <p className={styles.blockedReason}>Blocked: {entry.installable_reason}</p>
+                          ) : null}
+
+                          <footer className={styles.cardFooter}>
+                            {isInstalled ? (
+                              <ButtonRow>
+                                {entry.installable ? (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => openInstallReview(entry, true)}
+                                    busy={installMutation.isPending && installMutation.variables?.id === entry.id}
+                                  >
+                                    Update
+                                  </Button>
+                                ) : null}
+                                <ConfirmAction
+                                  label="Uninstall"
+                                  size="sm"
+                                  variant="danger"
+                                  title={`Uninstall ${entry.id}?`}
+                                  description="Removes the managed plugin symlink and registry entry. Preserves PLUGIN_DATA on disk and never deletes non-link directories."
+                                  confirmLabel="Uninstall plugin"
+                                  busy={removeLibraryMutation.isPending && removeLibraryMutation.variables === entry.id}
+                                  onConfirm={() => removeLibraryMutation.mutate(entry.id)}
+                                />
+                              </ButtonRow>
+                            ) : entry.installable ? (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => openInstallReview(entry, false)}
+                                busy={installMutation.isPending && installMutation.variables?.id === entry.id}
+                              >
+                                Install
+                              </Button>
+                            ) : (
+                              <Button size="sm" variant="secondary" disabled>
+                                Install unavailable
+                              </Button>
+                            )}
+                          </footer>
+                        </article>
+                      );
+                    })}
+                  </div>
+                  <Pagination pagination={catalogPagination} label="Curated plugin catalog" itemName="plugin" />
+                </>
               ) : null}
               {removeLibraryMutation.isError ? (
                 <p className={styles.reviewNotice} role="alert">

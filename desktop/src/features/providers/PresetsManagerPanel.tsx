@@ -12,22 +12,27 @@ import {
   Button,
   ButtonRow,
   ConfirmAction,
+  Dialog,
   EmptyState,
   ErrorState,
   Field,
   Mono,
+  Pagination,
   Panel,
   Select,
   Stack,
   StatusBadge,
   TextArea,
   TextInput,
+  usePagination,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import styles from './providers.module.css';
 
 export default function PresetsManagerPanel() {
   const queryClient = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [role, setRole] = useState('implementer');
@@ -46,6 +51,13 @@ export default function PresetsManagerPanel() {
   });
 
   const presets = Array.isArray(presetsQuery.data?.presets) ? presetsQuery.data.presets : [];
+  const normalizedSearch = search.trim().toLowerCase();
+  const matchingPresets = presets.filter((preset) =>
+    [preset.name, preset.id, preset.role, preset.harness, preset.preferred_provider, preset.preferred_model].some(
+      (value) => value?.toLowerCase().includes(normalizedSearch),
+    ),
+  );
+  const pagination = usePagination(matchingPresets, 8, normalizedSearch);
 
   const resetForm = () => {
     setEditingId(null);
@@ -60,6 +72,8 @@ export default function PresetsManagerPanel() {
   };
 
   const loadPresetForEdit = (preset: Preset) => {
+    saveMutation.reset();
+    setFormOpen(true);
     setEditingId(preset.id);
     setName(preset.name);
     setRole(preset.role || 'implementer');
@@ -96,6 +110,7 @@ export default function PresetsManagerPanel() {
     onSuccess: async (res) => {
       setNotice(`${editingId ? 'Updated' : 'Created'} preset "${res.preset.name}".`);
       resetForm();
+      setFormOpen(false);
       await queryClient.invalidateQueries({ queryKey: ['veasel', 'presets'] });
     },
   });
@@ -118,11 +133,24 @@ export default function PresetsManagerPanel() {
   return (
     <Panel
       title="Agent Presets"
-      meta="Reusable specialist roles for Ops Board @mentions, Autopilots, and Shared Fleets (/v1/presets)"
+      meta="Reusable specialists for Ops Board, Autopilots, and Shared Fleets"
       actions={
-        <Button size="sm" variant="secondary" busy={seedMutation.isPending} onClick={() => seedMutation.mutate()}>
-          Seed Defaults
-        </Button>
+        <ButtonRow>
+          <Button size="sm" variant="secondary" busy={seedMutation.isPending} onClick={() => seedMutation.mutate()}>
+            Seed Defaults
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              resetForm();
+              saveMutation.reset();
+              setFormOpen(true);
+            }}
+          >
+            New Preset
+          </Button>
+        </ButtonRow>
       }
     >
       <Stack>
@@ -143,151 +171,177 @@ export default function PresetsManagerPanel() {
         ) : presets.length === 0 ? (
           <EmptyState icon="providers" title="No agent presets configured yet.">
             Click Seed Defaults to install standard architect, implementer, reviewer, and security presets, or create a
-            custom preset below.
+            custom preset.
           </EmptyState>
         ) : (
-          <div className={styles.policyCards}>
-            {presets.map((preset) => (
-              <article key={preset.id} className={styles.policyCard}>
-                <header className={styles.policyCardHeader}>
-                  <div>
-                    <h3>{preset.name}</h3>
+          <Stack>
+            <div className={styles.listFilter}>
+              <TextInput
+                type="search"
+                aria-label="Search agent presets"
+                placeholder="Search by name, role, or model"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </div>
+            {matchingPresets.length === 0 ? <EmptyState title="No presets match your search." /> : null}
+            <div className={styles.policyCards}>
+              {pagination.pageItems.map((preset) => (
+                <article key={preset.id} className={styles.policyCard}>
+                  <header className={styles.policyCardHeader}>
+                    <div>
+                      <h3>{preset.name}</h3>
+                      <span className={styles.description}>
+                        <Mono>{preset.id}</Mono> · {preset.role}
+                      </span>
+                    </div>
+                    <StatusBadge tone="info" label={preset.execution_policy || 'ask'} />
+                  </header>
+                  {preset.goal ? <p className={styles.summary}>{preset.goal}</p> : null}
+                  <div className={styles.policyCardActions}>
                     <span className={styles.description}>
-                      <Mono>{preset.id}</Mono> · {preset.role}
+                      {preset.harness || 'veasel'}
+                      {preset.preferred_provider ? ` · ${preset.preferred_provider}` : ''}
+                      {preset.preferred_model ? ` (${preset.preferred_model})` : ''}
                     </span>
+                    <ButtonRow>
+                      <Button size="sm" variant="secondary" onClick={() => loadPresetForEdit(preset)}>
+                        Edit
+                      </Button>
+                      <ConfirmAction
+                        label="Delete"
+                        size="sm"
+                        variant="danger"
+                        title={`Delete preset ${preset.name}?`}
+                        description="Removes this agent preset from the SQLite catalog."
+                        confirmLabel="Delete preset"
+                        onConfirm={() => deleteMutation.mutate(preset.id)}
+                      />
+                    </ButtonRow>
                   </div>
-                  <StatusBadge tone="info" label={preset.execution_policy || 'ask'} />
-                </header>
-                {preset.goal ? <p className={styles.summary}>{preset.goal}</p> : null}
-                <div className={styles.policyCardActions}>
-                  <span className={styles.description}>
-                    {preset.harness || 'veasel'}
-                    {preset.preferred_provider ? ` · ${preset.preferred_provider}` : ''}
-                    {preset.preferred_model ? ` (${preset.preferred_model})` : ''}
-                  </span>
-                  <ButtonRow>
-                    <Button size="sm" variant="secondary" onClick={() => loadPresetForEdit(preset)}>
-                      Edit
-                    </Button>
-                    <ConfirmAction
-                      label="Delete"
-                      size="sm"
-                      variant="danger"
-                      title={`Delete preset ${preset.name}?`}
-                      description="Removes this agent preset from the SQLite catalog."
-                      confirmLabel="Delete preset"
-                      onConfirm={() => deleteMutation.mutate(preset.id)}
-                    />
-                  </ButtonRow>
-                </div>
-              </article>
-            ))}
-          </div>
+                </article>
+              ))}
+            </div>
+            <Pagination pagination={pagination} label="Agent presets pages" itemName="preset" />
+          </Stack>
         )}
 
-        <form className={styles.policyLayout} onSubmit={handleSubmit}>
-          <div className={styles.runtimeBudgetGrid}>
-            <Field label={editingId ? `Edit preset (${editingId})` : 'New preset name'}>
-              {(control) => (
-                <TextInput
-                  {...control}
-                  required
-                  value={name}
-                  placeholder="Security Auditor"
-                  onChange={(event) => setName(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Role">
-              {(control) => (
-                <TextInput
-                  {...control}
-                  value={role}
-                  placeholder="security"
-                  onChange={(event) => setRole(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Execution policy">
-              {(control) => (
-                <Select {...control} value={policy} onChange={(event) => setPolicy(event.target.value)}>
-                  <option value="ask">ask</option>
-                  <option value="auto-edit">auto-edit</option>
-                  <option value="sandbox-auto">sandbox-auto</option>
-                </Select>
-              )}
-            </Field>
-            <Field label="Harness">
-              {(control) => (
-                <TextInput
-                  {...control}
-                  mono
-                  value={harness}
-                  placeholder="veasel"
-                  onChange={(event) => setHarness(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Preferred provider (optional)">
-              {(control) => (
-                <TextInput
-                  {...control}
-                  mono
-                  value={provider}
-                  placeholder="anthropic"
-                  onChange={(event) => setProvider(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Preferred model (optional)">
-              {(control) => (
-                <TextInput
-                  {...control}
-                  mono
-                  value={model}
-                  placeholder="claude-sonnet-4-5"
-                  onChange={(event) => setModel(event.target.value)}
-                />
-              )}
-            </Field>
-          </div>
-          <Field label="Goal">
-            {(control) => (
-              <TextInput
-                {...control}
-                value={goal}
-                placeholder="Audit changes for auth, SSRF, and path traversal issues"
-                onChange={(event) => setGoal(event.target.value)}
-              />
-            )}
-          </Field>
-          <Field label="System prompt">
-            {(control) => (
-              <TextArea
-                {...control}
-                rows={2}
-                value={systemPrompt}
-                placeholder="Always verify file confinement and auth checks."
-                onChange={(event) => setSystemPrompt(event.target.value)}
-              />
-            )}
-          </Field>
-          {saveMutation.isError ? (
-            <p className={styles.notice} role="alert">
-              {saveMutation.error instanceof Error ? saveMutation.error.message : 'Unable to save preset.'}
-            </p>
-          ) : null}
-          <ButtonRow>
-            <Button type="submit" size="sm" variant="primary" disabled={!name.trim()} busy={saveMutation.isPending}>
-              {editingId ? 'Save Preset Changes' : 'Create Preset'}
-            </Button>
-            {editingId ? (
-              <Button size="sm" variant="ghost" onClick={resetForm}>
-                Cancel edit
+        <Dialog
+          open={formOpen}
+          onClose={() => setFormOpen(false)}
+          title={editingId ? 'Edit Agent Preset' : 'New Agent Preset'}
+          footer={
+            <ButtonRow>
+              <Button size="sm" variant="ghost" onClick={() => setFormOpen(false)}>
+                Cancel
               </Button>
+              <Button
+                type="submit"
+                form="agent-preset-form"
+                size="sm"
+                variant="primary"
+                disabled={!name.trim()}
+                busy={saveMutation.isPending}
+              >
+                {editingId ? 'Save Preset Changes' : 'Create Preset'}
+              </Button>
+            </ButtonRow>
+          }
+        >
+          <form id="agent-preset-form" className={styles.policyLayout} onSubmit={handleSubmit}>
+            <div className={styles.runtimeBudgetGrid}>
+              <Field label={editingId ? `Edit preset (${editingId})` : 'New preset name'}>
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    required
+                    value={name}
+                    placeholder="Security Auditor"
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Role">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    value={role}
+                    placeholder="security"
+                    onChange={(event) => setRole(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Execution policy">
+                {(control) => (
+                  <Select {...control} value={policy} onChange={(event) => setPolicy(event.target.value)}>
+                    <option value="ask">ask</option>
+                    <option value="auto-edit">auto-edit</option>
+                    <option value="sandbox-auto">sandbox-auto</option>
+                  </Select>
+                )}
+              </Field>
+              <Field label="Harness">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    mono
+                    value={harness}
+                    placeholder="veasel"
+                    onChange={(event) => setHarness(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Preferred provider (optional)">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    mono
+                    value={provider}
+                    placeholder="anthropic"
+                    onChange={(event) => setProvider(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Preferred model (optional)">
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    mono
+                    value={model}
+                    placeholder="claude-sonnet-4-5"
+                    onChange={(event) => setModel(event.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+            <Field label="Goal">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  value={goal}
+                  placeholder="Audit changes for auth, SSRF, and path traversal issues"
+                  onChange={(event) => setGoal(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="System prompt">
+              {(control) => (
+                <TextArea
+                  {...control}
+                  rows={2}
+                  value={systemPrompt}
+                  placeholder="Always verify file confinement and auth checks."
+                  onChange={(event) => setSystemPrompt(event.target.value)}
+                />
+              )}
+            </Field>
+            {saveMutation.isError ? (
+              <p className={styles.notice} role="alert">
+                {saveMutation.error instanceof Error ? saveMutation.error.message : 'Unable to save preset.'}
+              </p>
             ) : null}
-          </ButtonRow>
-        </form>
+          </form>
+        </Dialog>
       </Stack>
     </Panel>
   );

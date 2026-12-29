@@ -122,6 +122,7 @@ export function createLiveLibraryWorkflows(deps: {
         message: `${formatLibraryEntryDetails(entry)}\n\nCannot install: ${entry.installable_reason || "entry is not installable"}`,
         confirmLabel: "back",
         onConfirm: reopenList,
+        onCancel: reopenList,
       })
       return
     }
@@ -172,8 +173,9 @@ export function createLiveLibraryWorkflows(deps: {
           openDialogAlert(dialog, {
             title: `Library · ${entry.id}`,
             message: formatLibraryEntryDetails(entry),
-            confirmLabel: "close",
-            onConfirm: () => setComposerFocused(true),
+            confirmLabel: "back",
+            onConfirm: reopenList,
+            onCancel: reopenList,
           })
         }
       },
@@ -186,16 +188,17 @@ export function createLiveLibraryWorkflows(deps: {
     setComposerFocused(false)
     try {
       const catalog = await api.listLibraryPlugins()
-      const show = () => {
+      const show = (query: string, entryId?: string) => {
         openLibraryDialog(dialog, {
           catalogName: catalog.name,
           entries: catalog.entries,
-          initialQuery: filter,
-          onSelect: (entry) => openEntryActions(entry, show),
+          initialQuery: query,
+          initialEntryId: entryId,
+          onSelect: (entry, currentQuery) => openEntryActions(entry, () => show(currentQuery, entry.id)),
           onCancel: () => setComposerFocused(true),
         })
       }
-      show()
+      show(filter)
     } catch (error) {
       openDialogAlert(dialog, {
         title: "Plugin Library",

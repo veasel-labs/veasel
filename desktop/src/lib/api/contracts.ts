@@ -199,6 +199,9 @@ export interface Person {
   id: string;
   name: string;
   role: string;
+  title?: string;
+  department?: string;
+  reports_to?: string;
   goal: string;
   notes?: string;
   archived: boolean;
@@ -1728,6 +1731,9 @@ export interface Preset {
   id: string;
   name: string;
   role: string;
+  title?: string;
+  department?: string;
+  reports_to?: string;
   goal: string;
   system_prompt: string;
   harness: string;

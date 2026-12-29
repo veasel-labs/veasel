@@ -13,7 +13,7 @@ import {
 import { getExecutionPolicy } from '../../data/workspace-capabilities';
 import type { PluginAgentCatalog, PluginAgentView, Preset, PresetListResponse } from '../../lib/api';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
-import { BrandMark, Button, PixelIcon } from '../../ui';
+import { BrandMark, Button, Pagination, PixelIcon, TextInput, usePagination } from '../../ui';
 import {
   AUTO_CONTEXT_VALUE,
   isStartProjectAvailable,
@@ -111,6 +111,7 @@ export function NewSession({
   // Default to Auto (Veasel decides) unless a specific project was deep-linked.
   const [project, setProject] = useState(defaults?.project ?? AUTO_CONTEXT_VALUE);
   const [pinnedRepoPath, setPinnedRepoPath] = useState<string | null>(null);
+  const [repoFilter, setRepoFilter] = useState('');
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
@@ -166,6 +167,17 @@ export function NewSession({
     if (!pinnedRepoPath || !pinnedProject?.repositories?.length) return undefined;
     return pinnedProject.repositories.find((repo) => repo.path === pinnedRepoPath);
   }, [pinnedProject, pinnedRepoPath]);
+  const projectRepos = useMemo(() => pinnedProject?.repositories ?? [], [pinnedProject]);
+  const filteredProjectRepos = useMemo(() => {
+    const q = repoFilter.trim().toLowerCase();
+    if (!q) return projectRepos;
+    return projectRepos.filter((repo) => repo.name.toLowerCase().includes(q) || repo.path.toLowerCase().includes(q));
+  }, [projectRepos, repoFilter]);
+  const repoPagination = usePagination(
+    filteredProjectRepos,
+    8,
+    JSON.stringify([pinnedProject?.id ?? pinnedProject?.name ?? '', repoFilter.trim().toLowerCase()]),
+  );
   const autoResolution = useMemo(
     () =>
       resolveAutoContext({
@@ -624,6 +636,7 @@ export function NewSession({
               onChange={(event) => {
                 setProject(event.target.value || AUTO_CONTEXT_VALUE);
                 setPinnedRepoPath(null);
+                setRepoFilter('');
               }}
             >
               <option value={AUTO_CONTEXT_VALUE}>✦ Auto - Veasel decides</option>
@@ -678,39 +691,54 @@ export function NewSession({
                     ? autoResolution.detail
                     : 'Veasel will start directly inside this folder.'}
               </p>
-              {pinnedProject && (pinnedProject.repositories?.length ?? 0) > 1 ? (
-                <div className={styles.startRepoPills} role="group" aria-label="Linked project repositories">
-                  <button
-                    type="button"
-                    className={styles.startRepoPill}
-                    data-active={pinnedRepoPath === null || undefined}
-                    aria-pressed={pinnedRepoPath === null}
-                    title={pinnedProject.workspaceRoot ?? pinnedProject.target}
-                    onClick={() => setPinnedRepoPath(null)}
-                  >
-                    All {pinnedProject.repositories!.length} repos
-                  </button>
-                  {pinnedProject.repositories!.slice(0, 6).map((repo) => {
-                    const isPinned = pinnedRepoPath === repo.path;
-                    const isHighlighted = isPinned || (!pinnedRepoPath && autoResolution.matchedRepoName === repo.name);
-                    return (
-                      <button
-                        key={repo.path}
-                        type="button"
-                        className={styles.startRepoPill}
-                        data-active={isHighlighted || undefined}
-                        aria-pressed={isPinned}
-                        title={`Pin session to ${repo.name} (${repo.path})`}
-                        onClick={() => setPinnedRepoPath((current) => (current === repo.path ? null : repo.path))}
-                      >
-                        {repo.name}
-                      </button>
-                    );
-                  })}
-                  {pinnedProject.repositories!.length > 6 ? (
-                    <span className={styles.startRepoPill}>+{pinnedProject.repositories!.length - 6} more</span>
+              {pinnedProject && projectRepos.length > 1 ? (
+                <>
+                  {projectRepos.length > 6 ? (
+                    <TextInput
+                      type="search"
+                      aria-label="Filter linked repositories"
+                      placeholder={`Filter ${projectRepos.length} repositories…`}
+                      value={repoFilter}
+                      onChange={(event) => setRepoFilter(event.target.value)}
+                    />
                   ) : null}
-                </div>
+                  <div className={styles.startRepoPills} role="group" aria-label="Linked project repositories">
+                    <button
+                      type="button"
+                      className={styles.startRepoPill}
+                      data-active={pinnedRepoPath === null || undefined}
+                      aria-pressed={pinnedRepoPath === null}
+                      title={pinnedProject.workspaceRoot ?? pinnedProject.target}
+                      onClick={() => setPinnedRepoPath(null)}
+                    >
+                      All {projectRepos.length} repos
+                    </button>
+                    {repoPagination.pageItems.map((repo) => {
+                      const isPinned = pinnedRepoPath === repo.path;
+                      const isHighlighted =
+                        isPinned || (!pinnedRepoPath && autoResolution.matchedRepoName === repo.name);
+                      return (
+                        <button
+                          key={repo.path}
+                          type="button"
+                          className={styles.startRepoPill}
+                          data-active={isHighlighted || undefined}
+                          aria-pressed={isPinned}
+                          title={`Pin session to ${repo.name} (${repo.path})`}
+                          onClick={() => setPinnedRepoPath((current) => (current === repo.path ? null : repo.path))}
+                        >
+                          {repo.name}
+                        </button>
+                      );
+                    })}
+                    {filteredProjectRepos.length === 0 ? (
+                      <span className={styles.startRepoPill}>No matching repos</span>
+                    ) : null}
+                  </div>
+                  {filteredProjectRepos.length > 8 ? (
+                    <Pagination pagination={repoPagination} label="Project repositories" itemName="repo" />
+                  ) : null}
+                </>
               ) : null}
               <p className={styles.startPath}>{activeProject.target}</p>
             </div>

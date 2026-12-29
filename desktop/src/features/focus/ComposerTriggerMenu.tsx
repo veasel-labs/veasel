@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { ComposerSuggestionItem, ComposerTriggerKind } from './composerMentions';
 import styles from './focus.module.css';
 
@@ -33,12 +34,25 @@ export function ComposerTriggerMenu({
   onHover: (index: number) => void;
   onSelect: (item: ComposerSuggestionItem) => void;
 }) {
+  const activeRef = useRef<HTMLLIElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const node = activeRef.current;
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, open]);
+
   if (!open || !trigger) return null;
 
   return (
     <div className={styles.triggerMenu} role="region" aria-label={TRIGGER_TITLE[trigger]}>
       <div className={styles.triggerMenuHeader}>
-        <span>{TRIGGER_TITLE[trigger]}</span>
+        <span>
+          {TRIGGER_TITLE[trigger]}
+          {items.length > 0 ? ` (${items.length})` : ''}
+        </span>
         <span className={styles.triggerMenuHint}>
           {query ? `${trigger}${query}` : '↑↓ select · Enter/Tab insert · Esc dismiss'}
         </span>
@@ -52,6 +66,7 @@ export function ComposerTriggerMenu({
             return (
               <li
                 key={item.id}
+                ref={selected ? activeRef : undefined}
                 role="option"
                 aria-selected={selected}
                 className={styles.triggerMenuItem}

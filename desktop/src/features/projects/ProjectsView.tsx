@@ -15,10 +15,12 @@ import {
   ErrorState,
   Field,
   PageHeader,
+  Pagination,
   Panel,
   Select,
   StatusBadge,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
@@ -62,6 +64,7 @@ export default function ProjectsView() {
       );
     });
   }, [allProjects, kindFilter, search]);
+  const projectsPagination = usePagination(filtered, 9, JSON.stringify([kindFilter, search.trim().toLowerCase()]));
 
   // --- Create Project dialog ---
   const [createOpen, setCreateOpen] = useState(false);
@@ -202,47 +205,50 @@ export default function ProjectsView() {
             and feedback in one workbench.
           </EmptyState>
         ) : (
-          <div className={styles.grid}>
-            {filtered.map((proj) => {
-              const id = proj.id || proj.name;
-              const repoCount = Array.isArray(proj.repositories) ? proj.repositories.length : 0;
-              return (
-                <article key={id} className={styles.card}>
-                  <div className={styles.cardHeader}>
-                    <strong>{proj.name}</strong>
-                    <StatusBadge
-                      tone={visibilityTone(proj.public_visibility || 'private')}
-                      label={proj.public_visibility || 'private'}
-                    />
-                  </div>
-                  <div className={styles.badgeRow}>
-                    <span className={styles.chip}>{proj.kind || 'engineering'}</span>
-                    <span className={styles.chip}>
-                      {repoCount === 0 ? '0 repos · Non-Git' : `${repoCount} repo${repoCount === 1 ? '' : 's'}`}
-                    </span>
-                    <span className={styles.chip}>{proj.social_enabled ? 'social:on' : 'social:off'}</span>
-                  </div>
-                  {proj.target || proj.directories?.[0] ? (
-                    <span className={styles.meta}>{proj.target || proj.directories?.[0]}</span>
-                  ) : null}
-                  <ButtonRow>
-                    <Button size="sm" variant="primary" onClick={() => openWorkbench(proj)}>
-                      Open Workbench
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setContext({ project: id });
-                        navigate(href('/focus', { project: id }));
-                      }}
-                    >
-                      Focus Session
-                    </Button>
-                  </ButtonRow>
-                </article>
-              );
-            })}
-          </div>
+          <>
+            <div className={styles.grid}>
+              {projectsPagination.pageItems.map((proj) => {
+                const id = proj.id || proj.name;
+                const repoCount = Array.isArray(proj.repositories) ? proj.repositories.length : 0;
+                return (
+                  <article key={id} className={styles.card}>
+                    <div className={styles.cardHeader}>
+                      <strong>{proj.name}</strong>
+                      <StatusBadge
+                        tone={visibilityTone(proj.public_visibility || 'private')}
+                        label={proj.public_visibility || 'private'}
+                      />
+                    </div>
+                    <div className={styles.badgeRow}>
+                      <span className={styles.chip}>{proj.kind || 'engineering'}</span>
+                      <span className={styles.chip}>
+                        {repoCount === 0 ? '0 repos · Non-Git' : `${repoCount} repo${repoCount === 1 ? '' : 's'}`}
+                      </span>
+                      <span className={styles.chip}>{proj.social_enabled ? 'social:on' : 'social:off'}</span>
+                    </div>
+                    {proj.target || proj.directories?.[0] ? (
+                      <span className={styles.meta}>{proj.target || proj.directories?.[0]}</span>
+                    ) : null}
+                    <ButtonRow>
+                      <Button size="sm" variant="primary" onClick={() => openWorkbench(proj)}>
+                        Open Workbench
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setContext({ project: id });
+                          navigate(href('/focus', { project: id }));
+                        }}
+                      >
+                        Focus Session
+                      </Button>
+                    </ButtonRow>
+                  </article>
+                );
+              })}
+            </div>
+            <Pagination pagination={projectsPagination} label="Project catalog" itemName="project" />
+          </>
         )}
       </Panel>
 

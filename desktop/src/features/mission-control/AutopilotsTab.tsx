@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { useBackend } from '../../data/backend';
 import { projectIdMatches, resolveScopedProject } from '../../data/projectScope';
 import { useUniversalProjects } from '../../data/unified';
@@ -29,11 +30,13 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Pagination,
   Panel,
   Select,
   StatusBadge,
   TextArea,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
@@ -77,9 +80,25 @@ function triggerTone(kind: string): Tone {
   return 'idle';
 }
 
+function formatDuration(
+  startedAt: string | number | undefined,
+  finishedAt: string | number | undefined,
+): string | null {
+  if (!startedAt || !finishedAt) return null;
+  const start = typeof startedAt === 'number' ? startedAt * 1000 : Date.parse(startedAt);
+  const end = typeof finishedAt === 'number' ? finishedAt * 1000 : Date.parse(finishedAt);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
+  const sec = (end - start) / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const min = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${min}m ${rem}s`;
+}
+
 export function AutopilotsTab() {
   const { client } = useBackend();
-  const { context, setContext } = useSessionContext();
+  const navigate = useNavigate();
+  const { context, setContext, href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
   const scopedProjectId = context.project?.trim() ?? '';
@@ -101,11 +120,30 @@ export function AutopilotsTab() {
     return allAutomations.filter((auto) => projectIdMatches(auto.project_id, scopedProjectId, scopedProject));
   }, [allAutomations, scopedProject, scopedProjectId]);
 
+  const [autoSearch, setAutoSearch] = useState('');
+  const [autoStatusFilter, setAutoStatusFilter] = useState<'all' | 'enabled' | 'paused'>('all');
+  const filteredAutomations = useMemo(() => {
+    const q = autoSearch.trim().toLowerCase();
+    return automations.filter((auto) => {
+      if (autoStatusFilter === 'enabled' && !auto.enabled) return false;
+      if (autoStatusFilter === 'paused' && auto.enabled) return false;
+      if (!q) return true;
+      return [auto.name, auto.id, auto.project_id, auto.trigger_kind, auto.preset_id, auto.cron_expr]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [autoSearch, autoStatusFilter, automations]);
+  const autoPagination = usePagination(
+    filteredAutomations,
+    8,
+    JSON.stringify([scopedProjectId, autoSearch.trim().toLowerCase(), autoStatusFilter]),
+  );
+
   const [selectedId, setSelectedId] = useState<string>('');
   const effectiveSelectedId = useMemo(() => {
-    if (selectedId && automations.some((a) => a.id === selectedId)) return selectedId;
-    return automations[0]?.id ?? '';
-  }, [automations, selectedId]);
+    if (selectedId && filteredAutomations.some((a) => a.id === selectedId)) return selectedId;
+    return filteredAutomations[0]?.id ?? automations[0]?.id ?? '';
+  }, [automations, filteredAutomations, selectedId]);
 
   const selectedAutomation = useMemo(
     () => automations.find((a) => a.id === effectiveSelectedId) ?? null,
@@ -116,6 +154,7 @@ export function AutopilotsTab() {
     enabled: Boolean(effectiveSelectedId),
   });
   const runs = Array.isArray(runsQuery.data?.runs) ? runsQuery.data.runs : [];
+  const runsPagination = usePagination(runs, 6, effectiveSelectedId);
 
   const nextRunsQuery = useAutopilotNextRuns(
     effectiveSelectedId,
@@ -336,56 +375,102 @@ export function AutopilotsTab() {
             </EmptyState>
           ) : (
             <div className={styles.list}>
-              {automations.map((auto) => {
-                const isBusy = busyId === auto.id;
-                const isSelected = effectiveSelectedId === auto.id;
-                return (
-                  <div key={auto.id} className={styles.rowCard} data-selected={isSelected}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge tone={auto.enabled ? 'ok' : 'idle'} label={auto.enabled ? 'enabled' : 'paused'} />
-                        <StatusBadge tone={triggerTone(auto.trigger_kind)} label={auto.trigger_kind} />
-                        {auto.trigger_kind === 'webhook' ? <StatusBadge tone="info" label="replay ready" /> : null}
-                        <button type="button" className={styles.inlineLinkBtn} onClick={() => setSelectedId(auto.id)}>
-                          {auto.name}
-                        </button>
+              {automations.length > 4 ? (
+                <div className={styles.toolbar}>
+                  <TextInput
+                    type="search"
+                    aria-label="Search autopilots"
+                    placeholder="Filter autopilots by name, project, or preset…"
+                    value={autoSearch}
+                    style={{ flex: 1, minWidth: 200 }}
+                    onChange={(event) => setAutoSearch(event.target.value)}
+                  />
+                  <Select
+                    aria-label="Filter autopilots by state"
+                    value={autoStatusFilter}
+                    onChange={(event) => setAutoStatusFilter(event.target.value as 'all' | 'enabled' | 'paused')}
+                  >
+                    <option value="all">All states</option>
+                    <option value="enabled">Enabled</option>
+                    <option value="paused">Paused</option>
+                  </Select>
+                </div>
+              ) : null}
+              {filteredAutomations.length === 0 ? (
+                <EmptyState title="No autopilots match these filters.">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setAutoSearch('');
+                      setAutoStatusFilter('all');
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                </EmptyState>
+              ) : (
+                <>
+                  {autoPagination.pageItems.map((auto) => {
+                    const isBusy = busyId === auto.id;
+                    const isSelected = effectiveSelectedId === auto.id;
+                    return (
+                      <div key={auto.id} className={styles.rowCard} data-selected={isSelected}>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <StatusBadge
+                              tone={auto.enabled ? 'ok' : 'idle'}
+                              label={auto.enabled ? 'enabled' : 'paused'}
+                            />
+                            <StatusBadge tone={triggerTone(auto.trigger_kind)} label={auto.trigger_kind} />
+                            {auto.trigger_kind === 'webhook' ? <StatusBadge tone="info" label="replay ready" /> : null}
+                            <button
+                              type="button"
+                              className={styles.inlineLinkBtn}
+                              onClick={() => setSelectedId(auto.id)}
+                            >
+                              {auto.name}
+                            </button>
+                          </div>
+                          <span className={styles.rowDetail}>
+                            {auto.project_id ? `project:${auto.project_id} · ` : ''}
+                            {auto.cron_expr ? `cron:${auto.cron_expr} (${auto.timezone || 'UTC'}) · ` : ''}
+                            {auto.mode === 'create_issue' ? 'mode:create_issue · ' : ''}
+                            {auto.max_runs_per_hour ? `cap:${auto.max_runs_per_hour}/hr · ` : ''}
+                            {auto.preset_id ? `preset:${auto.preset_id} · ` : ''}
+                            last run: {formatTimestamp(auto.last_triggered_at)}
+                          </span>
+                        </div>
+                        <div className={styles.rowActions}>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            busy={isBusy && runAutomation.isPending}
+                            onClick={() => void handleRunNow(auto)}
+                          >
+                            Run Now
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleEnabled(auto)}
+                          >
+                            {auto.enabled ? 'Pause' : 'Enable'}
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setSelectedId(auto.id)}>
+                            History
+                          </Button>
+                          <Button size="sm" variant="danger" disabled={isBusy} onClick={() => void handleDelete(auto)}>
+                            Delete
+                          </Button>
+                        </div>
                       </div>
-                      <span className={styles.rowDetail}>
-                        {auto.project_id ? `project:${auto.project_id} · ` : ''}
-                        {auto.cron_expr ? `cron:${auto.cron_expr} (${auto.timezone || 'UTC'}) · ` : ''}
-                        {auto.mode === 'create_issue' ? 'mode:create_issue · ' : ''}
-                        {auto.max_runs_per_hour ? `cap:${auto.max_runs_per_hour}/hr · ` : ''}
-                        {auto.preset_id ? `preset:${auto.preset_id} · ` : ''}
-                        last run: {formatTimestamp(auto.last_triggered_at)}
-                      </span>
-                    </div>
-                    <div className={styles.rowActions}>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        busy={isBusy && runAutomation.isPending}
-                        onClick={() => void handleRunNow(auto)}
-                      >
-                        Run Now
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={isBusy}
-                        onClick={() => void handleToggleEnabled(auto)}
-                      >
-                        {auto.enabled ? 'Pause' : 'Enable'}
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setSelectedId(auto.id)}>
-                        History
-                      </Button>
-                      <Button size="sm" variant="danger" disabled={isBusy} onClick={() => void handleDelete(auto)}>
-                        Delete
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                  <Pagination pagination={autoPagination} label="Autopilots" itemName="autopilot" />
+                </>
+              )}
             </div>
           )}
         </Panel>
@@ -454,36 +539,52 @@ export function AutopilotsTab() {
               {runs.length === 0 ? (
                 <EmptyState title="No runs recorded for this autopilot yet." />
               ) : (
-                runs.map((run) => (
-                  <div key={run.id} className={styles.rowCard}>
-                    <div className={styles.rowMain}>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge tone={runStatusTone(run.status)} label={run.status} />
-                        <span className={styles.rowTitle}>
-                          {run.payload_summary || run.summary || run.trigger_source || run.id}
-                        </span>
+                <>
+                  {runsPagination.pageItems.map((run) => {
+                    const duration = formatDuration(run.started_at, run.finished_at);
+                    return (
+                      <div key={run.id} className={styles.rowCard}>
+                        <div className={styles.rowMain}>
+                          <div className={styles.rowTitleLine}>
+                            <StatusBadge tone={runStatusTone(run.status)} label={run.status} />
+                            <span className={styles.rowTitle}>
+                              {run.payload_summary || run.summary || run.trigger_source || run.id}
+                            </span>
+                          </div>
+                          <span className={styles.rowDetail}>
+                            started {formatTimestamp(run.started_at)}
+                            {run.finished_at ? ` · finished ${formatTimestamp(run.finished_at)}` : ''}
+                            {duration ? ` (${duration})` : ''}
+                            {run.created_issue_id ? ` · issue: ${run.created_issue_id}` : ''}
+                            {run.artifact_path ? ` · artifact: ${run.artifact_path}` : ''}
+                          </span>
+                        </div>
+                        <div className={styles.rowActions}>
+                          {run.session_id ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => navigate(href('/focus', { thread: run.session_id! }))}
+                            >
+                              Open Session
+                            </Button>
+                          ) : null}
+                          {typeof client?.replayAutopilotRun === 'function' ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              busy={replayRun.isPending}
+                              onClick={() => void handleReplayRun(selectedAutomation, run.id)}
+                            >
+                              Replay
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
-                      <span className={styles.rowDetail}>
-                        started {formatTimestamp(run.started_at)}
-                        {run.finished_at ? ` · finished ${formatTimestamp(run.finished_at)}` : ''}
-                        {run.created_issue_id ? ` · issue: ${run.created_issue_id}` : ''}
-                        {run.artifact_path ? ` · artifact: ${run.artifact_path}` : ''}
-                      </span>
-                    </div>
-                    {typeof client?.replayAutopilotRun === 'function' ? (
-                      <div className={styles.rowActions}>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          busy={replayRun.isPending}
-                          onClick={() => void handleReplayRun(selectedAutomation, run.id)}
-                        >
-                          Replay
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))
+                    );
+                  })}
+                  <Pagination pagination={runsPagination} label="Run history" itemName="run" />
+                </>
               )}
             </div>
           )}

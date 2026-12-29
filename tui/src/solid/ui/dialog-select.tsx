@@ -1,14 +1,15 @@
 /** @jsxImportSource @opentui/solid */
-import { dialogGeometry, dialogResultCount } from "./dialog-layout"
+import { dialogGeometry, wrappedLineCount } from "./dialog-layout"
 import { For, Show, createMemo, createSignal, onMount, type JSX } from "solid-js"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import type { InputRenderable, KeyEvent } from "@opentui/core"
-import { DialogHeader, useDialog } from "./dialog"
+import { DialogHeader, useDialog, useDialogContentWidth } from "./dialog"
 import { useSolidTheme } from "../theme"
+import { truncateCellText } from "../text-fit"
+import { listMatchStatus, listMovement, moveListIndex } from "./list-navigation"
 import {
   filterSelectOptions,
   groupSelectOptions,
-  moveSelectIndex,
   type DialogSelectOption,
 } from "./dialog-select-filter"
 
@@ -43,47 +44,78 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const colors = useSolidTheme()
   const dialog = useDialog()
   const dimensions = useTerminalDimensions()
-  const compact = () => dialogGeometry(dimensions().width, dimensions().height).compact
+  const geometry = () => dialogGeometry(dimensions().width, dimensions().height)
+  const compact = () => geometry().compact
+  const contentWidth = useDialogContentWidth()
   const [query, setQuery] = createSignal("")
-  const [selected, setSelected] = createSignal(0)
+  const [selection, setSelected] = createSignal(0)
   let filterInput: InputRenderable | undefined
 
   const filtered = createMemo(() => filterSelectOptions(props.options, query()))
-  const flatMode = createMemo(
-    () => compact() || (props.flatOnFilter !== false && query().trim().length > 0) || false,
+  const flatOnFilter = () => props.flatOnFilter !== false && query().trim().length > 0
+  const flatMode = () => compact() || flatOnFilter()
+  const flat = createMemo(() =>
+    groupSelectOptions(filtered(), flatOnFilter()).flatMap(([, options]) => options),
   )
-  const grouped = createMemo(() => groupSelectOptions(filtered(), flatMode()))
-  const flat = createMemo(() => grouped().flatMap(([, options]) => options))
-  const activeNotice = createMemo(() => flat()[selected()]?.notice)
-  const visible = () => dialogResultCount(dimensions().width, dimensions().height, props.maxVisible ?? visibleDefault, !flatMode(), Boolean(props.footer))
-
-  const windowedGroups = createMemo(() => {
-    const items = flat()
-    if (items.length === 0) return [] as Array<[string, DialogSelectOption<T>[]]>
-    const index = Math.min(Math.max(0, selected()), items.length - 1)
-    const size = visible()
-    const start = Math.max(0, Math.min(index - Math.floor(size / 2), items.length - size))
-    const end = start + size
-    const slice = items.slice(start, end)
-    return groupSelectOptions(slice, flatMode())
-  })
-
-  const move = (delta: number) => {
-    const count = flat().length
-    if (count === 0) return
-    setSelected((current) => {
-      const next = moveSelectIndex(current, count, delta)
-      const option = flat()[next]
-      if (option) queueMicrotask(() => props.onMove?.(option))
-      return next
-    })
+  const selected = () => Math.min(selection(), Math.max(0, flat().length - 1))
+  const activeOption = createMemo(() => flat()[selected()])
+  const activeNotice = () => activeOption()?.notice
+  const hasFooter = () => Boolean(props.footer) && geometry().contentHeight >= 8
+  const activeDescription = () => compact() && geometry().contentHeight >= 8
+    ? activeOption()?.compactDescription
+    : undefined
+  const noticeRows = () => {
+    const notice = activeNotice()
+    if (!notice) return 0
+    const available = Math.max(1, geometry().contentHeight - 6)
+    return Math.min(wrappedLineCount(`⚠ ${notice}`, contentWidth()), available, 3)
   }
 
-  const submit = () => {
-    const option = flat()[selected()]
+  const window = createMemo(() => {
+    const items = flat()
+    const index = selected()
+    const gap = compact() ? 0 : 1
+    // Header (with margin), input, position and their gaps around the rows.
+    const chrome = 4 + gap * 3 + (hasFooter() ? 1 + gap : 0)
+      + (noticeRows() ? noticeRows() + gap : 0) + (activeDescription() ? 1 : 0)
+    const budget = Math.max(1, geometry().contentHeight - chrome)
+    const limit = Math.max(1, props.maxVisible ?? visibleDefault)
+    let start = index
+    let end = Math.min(index + 1, items.length)
+    let used = 1 + Number(!flatMode() && Boolean(items[index]?.category))
+
+    while (end - start < limit && used < budget) {
+      const left = items[start - 1]
+      const right = items[end]
+      const leftCost = 1 + Number(!flatMode() && Boolean(left?.category) && left?.category !== items[start]?.category)
+      const rightCost = 1 + Number(!flatMode() && Boolean(right?.category) && right?.category !== items[end - 1]?.category)
+      const fitsLeft = left && used + leftCost <= budget
+      const fitsRight = right && used + rightCost <= budget
+      if (fitsLeft && (!fitsRight || index - start <= end - index - 1)) {
+        start -= 1
+        used += leftCost
+      } else if (fitsRight) {
+        end += 1
+        used += rightCost
+      } else {
+        break
+      }
+    }
+
+    return { start, end, groups: groupSelectOptions(items.slice(start, end), flatMode()) }
+  })
+
+  const updateQuery = (value: string) => {
+    setQuery(value)
+    setSelected(0)
+    props.onQueryChange?.(value)
+  }
+
+  const submit = (option = activeOption()) => {
     if (!option) return
+    const entry = dialog.stack().at(-1)
     props.onSelect?.(option)
-    if (props.dismissOnSelect !== false) dialog.clear()
+    if (props.dismissOnSelect !== false && dialog.stack().at(-1) === entry) dialog.clear()
   }
 
   onMount(() => {
@@ -96,24 +128,22 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   })
 
   useKeyboard((key: KeyEvent) => {
-    if (key.name === "up") {
+    const movement = listMovement(key)
+    if (movement) {
       key.preventDefault()
-      move(-1)
+      const { start, end } = window()
+      const next = moveListIndex(selected(), flat().length, movement, end - start)
+      if (next !== selected()) {
+        setSelected(next)
+        const option = activeOption()
+        if (option) props.onMove?.(option)
+      }
       return
     }
-    if (key.name === "down") {
+    if (key.ctrl && key.name === "l" && !key.meta) {
       key.preventDefault()
-      move(1)
-      return
-    }
-    if (key.name === "pageup" || key.name === "ppage") {
-      key.preventDefault()
-      move(-Math.max(1, visible() - 1))
-      return
-    }
-    if (key.name === "pagedown" || key.name === "npage") {
-      key.preventDefault()
-      move(Math.max(1, visible() - 1))
+      filterInput?.setText("")
+      if (query()) updateQuery("")
       return
     }
     if (key.name === "return" || key.name === "kpenter") {
@@ -123,14 +153,15 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     }
     if (key.name === "escape" && props.onCancel) {
       key.preventDefault()
+      const entry = dialog.stack().at(-1)
       props.onCancel()
-      dialog.clear()
+      if (dialog.stack().at(-1) === entry) dialog.pop()
     }
   })
 
   return (
     <box width="100%" flexDirection="column" gap={compact() ? 0 : 1}>
-      <DialogHeader title={props.title} hint="↑/↓ · Enter · Esc" />
+      <DialogHeader title={props.title} hint="↑/↓ · PgUp/PgDn · Enter · Esc" />
       <box
         width="100%"
         flexDirection="row"
@@ -156,11 +187,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
           backgroundColor={colors.inputFocusBg}
           focusedBackgroundColor={colors.inputFocusBg}
           cursorColor={colors.cursor}
-          onInput={(value: string) => {
-            setQuery(value)
-            setSelected(0)
-            props.onQueryChange?.(value)
-          }}
+          onInput={updateQuery}
         />
       </box>
       <Show
@@ -172,11 +199,11 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
         }
       >
         <box width="100%" flexDirection="column">
-          <For each={windowedGroups()}>
+          <For each={window().groups}>
             {([category, options]) => (
               <>
                 <Show when={category}>
-                  <text fg={colors.brand}>
+                  <text fg={colors.brand} wrapMode="none">
                     <strong>{category}</strong>
                   </text>
                 </Show>
@@ -186,6 +213,10 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                     const active = () => index() === selected()
                     const isCurrent = () =>
                       props.current !== undefined && option.value === props.current
+                    const detail = () => flatMode()
+                      ? option.footer ?? option.category ?? option.description
+                      : option.footer ?? option.description
+                    const title = () => truncateCellText(option.title, contentWidth() - 4)
                     return (
                       <>
                         <box
@@ -195,30 +226,26 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                           paddingLeft={1}
                           paddingRight={1}
                           overflow="hidden"
-                          onMouseUp={() => {
-                            props.onSelect?.(option)
-                            if (props.dismissOnSelect !== false) dialog.clear()
-                          }}
+                          onMouseUp={() => submit(option)}
                         >
                           <text flexGrow={1} flexShrink={0} wrapMode="none">
                             <span style={{ fg: active() ? colors.brand : colors.muted }}>
                               <strong>{isCurrent() ? "● " : active() ? "▸ " : "  "}</strong>
                             </span>
                             <span style={{ fg: active() ? colors.headerTitle : colors.body }}>
-                              {active() ? <strong>{option.title}</strong> : option.title}
+                              {active() ? <strong>{title()}</strong> : title()}
                             </span>
                           </text>
-                          <Show when={!compact() && (option.description || option.footer || (flatMode() && option.category))}>
+                          <Show when={!compact() && detail()}>
                             <text fg={colors.muted} flexShrink={1} wrapMode="none">
-                              {"  "}
-                              {flatMode()
-                                ? (option.footer ?? option.category ?? option.description ?? "")
-                                : (option.footer ?? option.description ?? "")}
+                              {"  "}{detail()}
                             </text>
                           </Show>
                         </box>
-                        <Show when={compact() && active() && option.compactDescription}>
-                          <text fg={colors.muted} wrapMode="none">{option.compactDescription}</text>
+                        <Show when={active() && activeDescription()}>
+                          <text fg={colors.muted} paddingLeft={3} wrapMode="none">
+                            {truncateCellText(activeDescription() ?? "", contentWidth() - 3)}
+                          </text>
                         </Show>
                       </>
                     )
@@ -228,15 +255,17 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
             )}
           </For>
         </box>
-        <text fg={colors.muted}>
-          {flat().length} match{flat().length === 1 ? "" : "es"} · ↑/↓ · Enter
+        <text fg={colors.muted} wrapMode="none">
+          {listMatchStatus(selected(), flat().length)} · PgUp/PgDn
         </text>
       </Show>
-      <Show when={props.footer}>
-        <text fg={colors.muted}>{props.footer}</text>
+      <Show when={hasFooter()}>
+        <text fg={colors.muted} wrapMode="none">
+          {typeof props.footer === "string" ? truncateCellText(props.footer, contentWidth()) : props.footer}
+        </text>
       </Show>
       <Show when={activeNotice()}>
-        {(notice) => <text fg={colors.statusWarn}>⚠ {notice()}</text>}
+        {(notice) => <text fg={colors.statusWarn} height={noticeRows()} overflow="hidden">⚠ {notice()}</text>}
       </Show>
     </box>
   )

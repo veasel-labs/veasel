@@ -54,7 +54,7 @@ export function DialogProvider(props: ParentProps) {
     previousFocus = null
     if (!target || target.isDestroyed) return
     queueMicrotask(() => {
-      if (!target.isDestroyed) target.focus()
+      if (!target.isDestroyed && stack().length === 0) target.focus()
     })
   }
 
@@ -96,14 +96,6 @@ export function DialogProvider(props: ParentProps) {
     },
   }
 
-  useKeyboard((key: KeyEvent) => {
-    if (stack().length === 0) return
-    if (key.name === "escape") {
-      key.preventDefault()
-      host.pop()
-    }
-  })
-
   return (
     <DialogContext.Provider value={host}>
       {props.children}
@@ -113,7 +105,12 @@ export function DialogProvider(props: ParentProps) {
           onDismiss={() => host.clear()}
         >
           <Show when={stack().at(-1)} keyed>
-            {(entry) => entry.element()}
+            {(entry) => (
+              <>
+                {entry.element()}
+                <DialogEscapeFallback entry={entry} onEscape={() => host.pop()} />
+              </>
+            )}
           </Show>
         </DialogBackdrop>
       </Show>
@@ -121,10 +118,30 @@ export function DialogProvider(props: ParentProps) {
   )
 }
 
+function DialogEscapeFallback(props: { entry: DialogEntry; onEscape: () => void }) {
+  const dialog = useDialog()
+  useKeyboard((key: KeyEvent) => {
+    if (key.name !== "escape") return
+    if (dialog.stack().at(-1) !== props.entry) return
+    key.preventDefault()
+    props.onEscape()
+  })
+  return null
+}
+
 export function useDialog(): DialogHost {
   const value = useContext(DialogContext)
   if (!value) throw new Error("useDialog must be used within DialogProvider")
   return value
+}
+
+export function useDialogContentWidth(): () => number {
+  const dimensions = useTerminalDimensions()
+  const providedWidth = useContext(DialogWidthContext)
+  return () => {
+    const geometry = dialogGeometry(dimensions().width, dimensions().height)
+    return Math.max(1, (providedWidth?.() ?? geometry.width) - 2 - geometry.paddingX * 2)
+  }
 }
 
 function DialogBackdrop(props: ParentProps<{ onDismiss: () => void; size?: DialogSize }>) {

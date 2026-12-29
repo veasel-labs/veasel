@@ -1,6 +1,6 @@
-import { useCallback, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   BrandMark,
   Button,
@@ -17,7 +17,6 @@ import {
   Select,
   Stack,
   StatusBadge,
-  Table,
   TextInput,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
@@ -50,8 +49,9 @@ import ModelCatalogPanel from './ModelCatalogPanel';
 import PresetsManagerPanel from './PresetsManagerPanel';
 import RuntimeControlsPanel from './RuntimeControlsPanel';
 import SystemTriagePanel from './SystemTriagePanel';
+import { WorkspaceSkillList } from './WorkspaceSkillList';
 
-type ProvidersPanelFilter = 'all' | 'connect' | 'runtime' | 'triage' | 'mcp' | 'skills' | 'presets';
+type ProvidersPanelFilter = 'all' | 'connect' | 'runtime' | 'triage' | 'mcp' | 'skills' | 'presets' | 'storage';
 
 function parseProvidersPanel(raw: string | null): ProvidersPanelFilter {
   const val = (raw ?? '').trim().toLowerCase();
@@ -61,27 +61,16 @@ function parseProvidersPanel(raw: string | null): ProvidersPanelFilter {
   if (val === 'mcp') return 'mcp';
   if (val === 'skills') return 'skills';
   if (val === 'presets') return 'presets';
-  return 'all';
+  if (val === 'storage') return 'storage';
+  if (val === 'all') return 'all';
+  return 'runtime';
 }
 
 export default function ProvidersView() {
   const { context } = useSessionContext();
   const queryClient = useQueryClient();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const activePanel = parseProvidersPanel(searchParams.get('panel') ?? searchParams.get('tab'));
-  const setActivePanel = useCallback(
-    (next: ProvidersPanelFilter) => {
-      const updated = new URLSearchParams(searchParams);
-      updated.delete('tab');
-      if (next === 'all') {
-        updated.delete('panel');
-      } else {
-        updated.set('panel', next);
-      }
-      setSearchParams(updated, { replace: true });
-    },
-    [searchParams, setSearchParams],
-  );
   const showAll = activePanel === 'all';
   const showSection = (section: Exclude<ProvidersPanelFilter, 'all'>) => showAll || activePanel === section;
 
@@ -287,9 +276,8 @@ export default function ProvidersView() {
   return (
     <>
       <PageHeader
-        eyebrow="Providers & integrations"
-        title="What Veasel can use"
-        lede="Local CLI sign-in is verified only when that provider exposes a safe native status check. Workspace skills and MCP settings are inspected without importing files or revealing secret values."
+        title="Settings"
+        lede="Manage the Veasel runtime, provider connections, and workspace integrations."
         actions={
           <Button size="sm" onClick={refresh}>
             Refresh status
@@ -297,28 +285,36 @@ export default function ProvidersView() {
         }
       />
       <Stack>
-        <nav className={styles.panelNav} aria-label="Providers sections">
+        <nav className={styles.panelNav} aria-label="Settings sections">
           {(
             [
-              ['all', 'All sections'],
-              ['connect', 'Connect & Models'],
-              ['runtime', 'Policy & Security'],
-              ['triage', 'System Triage'],
-              ['mcp', 'MCP Manager'],
-              ['skills', 'Skills'],
+              ['runtime', 'Runtime & Security'],
+              ['connect', 'Providers & Models'],
               ['presets', 'Agent Presets'],
+              [
+                'mcp',
+                `MCP Manager${Array.isArray(mcp.data?.servers) && mcp.data.servers.length > 0 ? ` (${mcp.data.servers.length})` : ''}`,
+              ],
+              ['skills', `Skills${skillItems.length > 0 ? ` (${skillItems.length})` : ''}`],
+              ['storage', 'Backups & Cache'],
+              ['triage', 'System Triage'],
+              ['all', 'All settings'],
             ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={styles.panelNavBtn}
-              aria-pressed={activePanel === id}
-              onClick={() => setActivePanel(id)}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([id, label]) => {
+            const next = new URLSearchParams(searchParams);
+            next.delete('tab');
+            next.set('panel', id);
+            return (
+              <Link
+                key={id}
+                to={{ search: next.toString() }}
+                className={styles.panelNavBtn}
+                aria-current={activePanel === id ? 'page' : undefined}
+              >
+                {label}
+              </Link>
+            );
+          })}
         </nav>
 
         {activePanel === 'triage' ? <SystemTriagePanel focused /> : null}
@@ -702,40 +698,7 @@ export default function ProvidersView() {
                         <p>Skills are discovered in place; this view does not copy or execute them.</p>
                       </details>
                     ) : null}
-                    {skillItems.length > 0 ? (
-                      <Table caption="Discovered skill metadata">
-                        <thead>
-                          <tr>
-                            <th scope="col">Skill</th>
-                            <th scope="col">Source</th>
-                            <th scope="col">Scope</th>
-                            <th scope="col">Tool declaration</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {skillItems.map((skill) => {
-                            const allowedTools = Array.isArray(skill.allowed_tools) ? skill.allowed_tools : [];
-                            return (
-                              <tr key={skill.key}>
-                                <th scope="row">
-                                  <span>{skill.name}</span>
-                                  <small className={styles.description}>{skill.description}</small>
-                                </th>
-                                <td>{skill.source}</td>
-                                <td>{skill.scope}</td>
-                                <td>
-                                  {skill.allowed_tools_declared
-                                    ? `Declared: ${allowedTools.join(', ') || 'empty list'}`
-                                    : 'No allowlist declared'}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </Table>
-                    ) : (
-                      <EmptyState icon="library" title="No skills discovered for this workspace." />
-                    )}
+                    <WorkspaceSkillList key={context.workspace} skills={skillItems} />
                     {skillDiagnostics.length > 0 ? (
                       <p className={styles.notice} role="status">
                         {skillDiagnostics.length} discovery diagnostics are available from the Veasel backend; some
@@ -843,7 +806,7 @@ export default function ProvidersView() {
 
         {showSection('presets') ? <PresetsManagerPanel /> : null}
 
-        {showSection('runtime') ? (
+        {showSection('storage') ? (
           <Panel
             title="Workspace Manifest & Cache GC"
             meta="Portable clean-slate SQLite state (veasel.manifest.yaml) & local artifact cache cleanup"

@@ -106,7 +106,7 @@ pub fn provider_cli_registry() []ProviderCliSpec {
 			protocol:                'acp' // `muse acp`, verified live against Muse Code 1.5.1 (initialize + session/new + session/load)
 			auth_probe_path:         '~/.config/muse/auth.json'
 			auth_status_kind:        'muse-auth'
-			permission_modes:        ['ask', 'plan', 'bypass']
+			permission_modes:        ['ask', 'accept-edits', 'plan', 'bypass']
 			session_resume_verified: true
 			supports_streaming_json: true
 			supports_session_resume: true

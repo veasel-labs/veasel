@@ -82,20 +82,51 @@ fn test_run_muse_cli_turn_denies_permission_fail_closed() {
 fn test_muse_registry_and_config_options_support_parity_modes() {
 	spec := validate_provider_cli_launch('muse', 'ask') or { panic(err) }
 	assert spec.protocol == 'acp'
+	_ := validate_provider_cli_launch('muse', 'accept-edits') or { panic(err) }
 	_ := validate_provider_cli_launch('muse', 'plan') or { panic(err) }
 	_ := validate_provider_cli_launch('muse', 'bypass') or { panic(err) }
-	ask_cfgs := acp_session_configs_for_mode('muse', 'muse-spark-1.3', 'ask')
+	ask_cfgs := acp_session_configs_for_mode('muse', 'muse-wonder-full-1.0', 'ask')
 	assert ask_cfgs == [
 		AcpSessionConfig{ config_id: 'mode', value: 'onRequest' },
-		AcpSessionConfig{ config_id: 'model', value: 'muse-spark-1.3' },
+		AcpSessionConfig{ config_id: 'model', value: 'muse-wonder-full-1.0' },
+	]
+	accept_edits_cfgs := acp_session_configs_for_mode('muse', 'muse-wonder-full-1.0',
+		'accept-edits')
+	assert accept_edits_cfgs == [
+		AcpSessionConfig{ config_id: 'mode', value: 'onRequest' },
+		AcpSessionConfig{ config_id: 'model', value: 'muse-wonder-full-1.0' },
 	]
 	plan_cfgs := acp_session_configs_for_mode('muse', '', 'plan')
 	assert plan_cfgs == [AcpSessionConfig{ config_id: 'mode', value: 'denyUnmatched' }]
 	bypass_cfgs := acp_session_configs_for_mode('muse', '', 'bypass')
 	assert bypass_cfgs == [AcpSessionConfig{ config_id: 'mode', value: 'allowAll' }]
-	_ := validate_provider_cli_launch('muse', 'accept-edits') or {
-		assert err.msg().contains('does not support permission mode')
+}
+
+struct MusePermissionCapture {
+mut:
+	tool_name  string
+	input_json string
+}
+
+fn test_run_muse_cli_turn_accept_edits_hydrates_cached_tool_call_on_permission() {
+	shim, ok := muse_fixture_shim()
+	if !ok {
 		return
 	}
-	panic('muse accept-edits must fail closed')
+	defer { os.rm(shim) or {} }
+	mut captured := &MusePermissionCapture{}
+	decide := fn [mut captured] (_ string, tool_name string, input_json string) bool {
+		captured.tool_name = tool_name
+		captured.input_json = input_json
+		return true
+	}
+	turn := run_acp_cli_turn(shim, ['acp'], os.getwd(),
+		acp_session_configs_for_mode('muse', 'muse-wonder-1.0', 'accept-edits'), '',
+		'approval-id-only', 30_000, ignore_provider_text_delta, decide) or { panic(err) }
+	assert turn.outcome == 'completed'
+	assert turn.approvals_approved == 1
+	assert turn.approvals_denied == 0
+	assert captured.tool_name == 'command_execution'
+	assert captured.input_json.contains('gh issue list')
+	assert turn.text.contains('Allowed once.')
 }

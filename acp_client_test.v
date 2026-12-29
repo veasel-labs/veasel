@@ -19,7 +19,7 @@ fn test_acp_v2_client_drivers_cover_opencode_copilot_and_muse() {
 	muse := acp_client_driver_for('muse') or { panic(err) }
 	assert muse.spawn_args == ['acp']
 	assert muse.supports_session_load
-	assert muse.permission_modes == ['ask', 'plan', 'bypass']
+	assert muse.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
 
 	if _ := acp_client_driver_for('unknown-cli') {
 		assert false, 'unknown driver must fail'

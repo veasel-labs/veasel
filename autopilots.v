@@ -2497,10 +2497,20 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 	}
 
 	if eff_session_id.len > 0 {
+		mut dispatch_perm_rejected := false
 		dispatched, _ := app.dispatch_follow_up_prompt_to_session(eff_session_id, framed_prompt) or {
+			if err.msg().starts_with('session_permission_unsupported:') {
+				dispatch_perm_rejected = true
+			}
 			false, ''
 		}
-		final_status := if dispatched { 'running' } else { 'succeeded' }
+		final_status := if dispatch_perm_rejected {
+			'failed'
+		} else if dispatched {
+			'running'
+		} else {
+			'succeeded'
+		}
 		run = store.finish_autopilot_run(run.id, final_status) or { run }
 	}
 	return AutopilotTriggerResponse{

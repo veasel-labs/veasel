@@ -228,3 +228,37 @@ fn test_validate_open_local_path_rejects_null_bytes_and_directories() {
 	assert dispatch_cmd(mut router, 'desktop.open_path', '{"path":"${kdenlive_file.replace('\\', '\\\\')}","projectRoots":["${creative_root.replace('\\', '\\\\')}"]}') == '{"ok":true}'
 	assert rec2.opened_paths == [os.real_path(kdenlive_file)]
 }
+
+fn test_tray_and_quit_ipc_commands() {
+	mut close_to_tray := true
+	mut quit_called := false
+	close_ptr := &close_to_tray
+	quit_ptr := &quit_called
+
+	mut ctx := &DesktopIpcContext{
+		tray_status_fn:            fn [close_ptr] () string {
+			v := unsafe { *close_ptr }
+			return '{"enabled":true,"active":true,"closeToTray":${v}}'
+		}
+		tray_set_close_to_tray_fn: fn [close_ptr] (enabled bool) bool {
+			unsafe {
+				*close_ptr = enabled
+			}
+			return true
+		}
+		quit_app_fn:               fn [quit_ptr] () bool {
+			unsafe {
+				*quit_ptr = true
+			}
+			return true
+		}
+	}
+	mut router := ipc.new_router()
+	register_desktop_ipc(mut router, mut ctx)
+	assert dispatch_cmd(mut router, 'desktop.tray.status', '{}') == '{"enabled":true,"active":true,"closeToTray":true}'
+	assert dispatch_cmd(mut router, 'desktop.tray.set_close_to_tray', '{"enabled":false}') == '{"ok":true,"closeToTray":false}'
+	assert !close_to_tray
+	assert dispatch_cmd(mut router, 'desktop.tray.status', '{}') == '{"enabled":true,"active":true,"closeToTray":false}'
+	assert dispatch_cmd(mut router, 'desktop.app.quit', '{}') == '{"ok":true}'
+	assert quit_called
+}

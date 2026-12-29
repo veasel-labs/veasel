@@ -55,9 +55,11 @@ import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
 import {
   OPEN_CODE_FILE_EVENT,
   OPEN_THEME_STUDIO_EVENT,
+  TRAY_NAVIGATE_EVENT,
   selectFocusThreadIndex,
   toggleFocusRail,
   type OpenCodeFileDetail,
+  type TrayNavigateDetail,
 } from './events';
 import { HOME_PATH } from './home';
 import { LimitsChip } from './LimitsChip';
@@ -879,6 +881,16 @@ function ShellFrame() {
     };
     window.addEventListener(OPEN_CODE_FILE_EVENT, onOpenFile);
     return () => window.removeEventListener(OPEN_CODE_FILE_EVENT, onOpenFile);
+  }, [href, navigate]);
+
+  useEffect(() => {
+    const onTrayNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<TrayNavigateDetail | undefined>).detail;
+      if (!detail?.route || !detail.route.startsWith('/')) return;
+      navigate(href(detail.route));
+    };
+    window.addEventListener(TRAY_NAVIGATE_EVENT, onTrayNavigate);
+    return () => window.removeEventListener(TRAY_NAVIGATE_EVENT, onTrayNavigate);
   }, [href, navigate]);
 
   return (

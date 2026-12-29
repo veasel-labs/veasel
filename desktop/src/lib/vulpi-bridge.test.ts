@@ -60,6 +60,9 @@ describe('vulpi-bridge', () => {
         });
       }
       if (cmd === 'desktop.pty.encode_key') return JSON.stringify({ ok: true, data: '\x03', bytes: [3] });
+      if (cmd === 'desktop.tray.status') return JSON.stringify({ enabled: true, active: true, closeToTray: true });
+      if (cmd === 'desktop.tray.set_close_to_tray') return JSON.stringify({ ok: true, closeToTray: false });
+      if (cmd === 'desktop.app.quit') return JSON.stringify({ ok: true });
       return 'null';
     });
 
@@ -99,6 +102,28 @@ describe('vulpi-bridge', () => {
       cb('{"id":"p1","chunk":"out"}');
     }
     expect(ptyChunks).toEqual([{ id: 'p1', chunk: 'out' }]);
+    await expect(window.veaselDesktop!.trayStatus!()).resolves.toEqual({
+      enabled: true,
+      active: true,
+      closeToTray: true,
+    });
+    await expect(window.veaselDesktop!.traySetCloseToTray!(false)).resolves.toEqual({
+      ok: true,
+      closeToTray: false,
+    });
+    await expect(window.veaselDesktop!.quitApp!()).resolves.toBe(true);
+
+    const trayRoutes: string[] = [];
+    const onTrayNav = (ev: Event) => {
+      trayRoutes.push((ev as CustomEvent<{ route: string }>).detail.route);
+    };
+    window.addEventListener('veasel:tray-navigate', onTrayNav);
+    for (const cb of listeners.get('atk:tray-navigate') ?? []) {
+      cb('{"route":"/social"}');
+    }
+    expect(trayRoutes).toEqual(['/social']);
+    window.removeEventListener('veasel:tray-navigate', onTrayNav);
+
     unsub();
     cleanup();
   });

@@ -1004,7 +1004,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
+          ref: 7170ccfc6ddecc8da0a7112dbef5d44034685d89 # v0.25.0+ (dynamic system tray, vulpi#319)
           path: .ci/vmodules/vulpi
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:
@@ -1093,7 +1093,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
+          ref: 7170ccfc6ddecc8da0a7112dbef5d44034685d89 # v0.25.0+ (dynamic system tray, vulpi#319)
           path: .ci/vmodules/vulpi
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:
@@ -1188,7 +1188,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
+          ref: 7170ccfc6ddecc8da0a7112dbef5d44034685d89 # v0.25.0+ (dynamic system tray, vulpi#319)
           path: .ci/vmodules/vulpi
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:
@@ -1268,7 +1268,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vulpi-apps/vulpi
-          ref: a9ada8e6e6a407fbd6c5531e3c98325e30108f2c # v0.25.0+ (plugins/terminal)
+          ref: 7170ccfc6ddecc8da0a7112dbef5d44034685d89 # v0.25.0+ (dynamic system tray, vulpi#319)
           path: .ci/vmodules/vulpi
       - uses: vlang/setup-v@663cc08827d1fc0532ee755b4dedbb183c11d06a # v1.7
         with:

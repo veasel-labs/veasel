@@ -440,6 +440,19 @@ export function CommandPalette() {
           case 'restart-backend':
             setRestartConfirmOpen(true);
             return;
+          case 'toggle-close-to-tray': {
+            const desktop = window.veaselDesktop;
+            if (desktop?.trayStatus && desktop?.traySetCloseToTray) {
+              void desktop
+                .trayStatus()
+                .then((st) => desktop.traySetCloseToTray?.(!st.closeToTray))
+                .catch(() => undefined);
+            }
+            return;
+          }
+          case 'quit-app':
+            void window.veaselDesktop?.quitApp?.().catch(() => undefined);
+            return;
           case 'open-studio-wizard':
             navigate(href('/studios', { wizard: '1' }));
             return;

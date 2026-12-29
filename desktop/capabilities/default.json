@@ -39,7 +39,10 @@
         "desktop.clipboard.write",
         "desktop.notify",
         "desktop.window.get_state",
-        "desktop.deep_link.current"
+        "desktop.deep_link.current",
+        "desktop.tray.status",
+        "desktop.tray.set_close_to_tray",
+        "desktop.app.quit"
       ]
     }
   ],

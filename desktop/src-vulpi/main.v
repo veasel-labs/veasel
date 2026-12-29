@@ -2,6 +2,7 @@ module main
 
 import os
 import sync
+import time
 import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.deep_link
@@ -85,6 +86,14 @@ fn desktop_app_menu() []webview.MenuItem {
 					id:    'app.restart-backend'
 					label: 'Restart Backend'
 				},
+				webview.MenuItem{
+					kind: .separator
+				},
+				webview.MenuItem{
+					kind:  .action
+					id:    'app.quit'
+					label: 'Quit Veasel'
+				},
 			]
 		},
 	]
@@ -102,6 +111,22 @@ fn install_app_menu(mut view webview.WebView, items []webview.MenuItem) {
 	} $else $if windows {
 		if mut view is webview.WindowsWebView {
 			view.set_menu(items) or {}
+		}
+	}
+}
+
+fn close_desktop_view(mut view webview.WebView) {
+	$if linux {
+		if mut view is webview.LinuxWebView {
+			view.close()
+		}
+	} $else $if darwin {
+		if mut view is webview.DarwinWebView {
+			view.close()
+		}
+	} $else $if windows {
+		if mut view is webview.WindowsWebView {
+			view.close()
 		}
 	}
 }
@@ -164,6 +189,17 @@ fn main() {
 			}
 		}
 		if !claim.acquired {
+			// Wake up the already-running instance (for example when hidden in system tray).
+			mut wake_urls := []string{}
+			for a in args {
+				if a.starts_with('veasel://') {
+					wake_urls << a
+				}
+			}
+			if wake_urls.len == 0 {
+				wake_urls << 'veasel://show'
+			}
+			webview.forward_deep_links(desktop_credential_app_id, wake_urls) or {}
 			eprintln('Veasel Desktop is already running.')
 			return
 		}
@@ -330,12 +366,32 @@ fn main() {
 	install_app_menu(mut view_box, desktop_app_menu())
 
 	smoke_status_file := os.getenv('VEASEL_SMOKE_STATUS_FILE').trim_space()
+	tray_disabled := os.getenv('VEASEL_DISABLE_TRAY') == '1' || smoke_status_file != ''
+		|| os.getenv('CI') == 'true'
+	use_tray := !tray_disabled
+	mut tray_ctrl := new_tray_controller(supervisor, user_data_dir, use_tray)
+
 	closed_ptr := unsafe { &closed_flag }
 	view_ptr := &view_box
-	supervisor.options.on_state_fn = fn [mut proxy, mut supervisor, view_ptr, mut closed_mu, closed_ptr, smoke_status_file, dev_url] (state_json string) {
+
+	tray_ctrl.on_navigate = fn [view_ptr, mut closed_mu, closed_ptr] (route string) {
+		payload := '{"route":${json2.encode(route)}}'
+		emit_to_view_on_main(view_ptr, closed_mu, closed_ptr, 'atk:tray-navigate',
+			payload)
+	}
+	tray_ctrl.on_before_quit = fn [has_bounds_store, bounds_store, view_ptr] () {
+		if has_bounds_store {
+			if final_bounds := webview.capture_window_bounds(unsafe { *view_ptr }) {
+				webview.save_window_bounds(bounds_store, 'main', final_bounds) or {}
+			}
+		}
+	}
+
+	supervisor.options.on_state_fn = fn [mut proxy, mut supervisor, mut tray_ctrl, view_ptr, mut closed_mu, closed_ptr, smoke_status_file, dev_url] (state_json string) {
 		if proxy != unsafe { nil } {
 			proxy.set_backend_target(supervisor.direct_url())
 		}
+		tray_ctrl.on_backend_state(state_json)
 		if smoke_status_file != '' {
 			pub_url := if proxy != unsafe { nil } { proxy.url } else { dev_url }
 			smoke_payload := '{"proxyUrl":${json2.encode(pub_url)},"state":${state_json}}\n'
@@ -362,16 +418,16 @@ fn main() {
 
 	mut router := ipc.new_router()
 	mut ipc_ctx := &DesktopIpcContext{
-		supervisor:       supervisor
-		harness:          harness_ctrl
-		secrets:          secrets
-		pty:              pty_svc
-		deep_links:       dl_mgr
-		home_dir:         home_dir
-		proxy_url_fn:     fn [proxy, dev_url] () string {
+		supervisor:                supervisor
+		harness:                   harness_ctrl
+		secrets:                   secrets
+		pty:                       pty_svc
+		deep_links:                dl_mgr
+		home_dir:                  home_dir
+		proxy_url_fn:              fn [proxy, dev_url] () string {
 			return if proxy != unsafe { nil } { proxy.url } else { dev_url }
 		}
-		choose_dir_fn:    fn (default_path string, title string) string {
+		choose_dir_fn:             fn (default_path string, title string) string {
 			_ = default_path
 			res := webview.pick_path(
 				kind:  .folder
@@ -379,8 +435,24 @@ fn main() {
 			) or { return '' }
 			return if res.cancelled { '' } else { res.path }
 		}
-		window_bounds_fn: fn [view_ptr] () !webview.WindowBounds {
+		window_bounds_fn:          fn [view_ptr] () !webview.WindowBounds {
 			return webview.capture_window_bounds(unsafe { *view_ptr })
+		}
+		tray_status_fn:            fn [mut tray_ctrl] () string {
+			return tray_ctrl.status_json()
+		}
+		tray_set_close_to_tray_fn: fn [mut tray_ctrl] (enabled bool) bool {
+			return tray_ctrl.set_close_to_tray(enabled)
+		}
+		quit_app_fn:               fn [mut tray_ctrl, mut view_box] () bool {
+			if webview.tray_is_active() {
+				tray_ctrl.handle_action('app.quit')
+				return true
+			}
+			webview.dispatch_main(fn [mut view_box] () {
+				close_desktop_view(mut view_box)
+			}) or {}
+			return true
 		}
 	}
 	register_desktop_ipc(mut router, mut ipc_ctx)
@@ -392,17 +464,64 @@ fn main() {
 		exit(1)
 	}
 
+	// Listen for single-instance wake-ups (e.g. launching veasel-desktop while hidden in tray).
+	mut wake_listener := &webview.DeepLinkListener(unsafe { nil })
+	if has_instance_guard {
+		if listener := webview.open_deep_link_listener(desktop_credential_app_id, webview.DeepLinkRoute{
+			scheme: 'veasel'
+		})
+		{
+			wake_listener = listener
+			spawn fn [mut wake_listener, mut tray_ctrl, mut closed_mu, closed_ptr] () {
+				for {
+					closed_mu.lock()
+					done := unsafe { *closed_ptr }
+					closed_mu.unlock()
+					if done || tray_ctrl.is_stopped() {
+						break
+					}
+					if ev := wake_listener.take() {
+						if ev.kind == .received {
+							webview.tray_show_window()
+						}
+					}
+					time.sleep(250 * time.millisecond)
+				}
+			}()
+		}
+	}
+	defer {
+		if wake_listener != unsafe { nil } {
+			wake_listener.close()
+		}
+	}
+
 	spawn supervisor.start()
 
-	webview.run_view(view_box) or {
-		eprintln('Webview run error: ${err.msg()}')
+	mut ran_with_tray := false
+	if use_tray {
+		tray_ctrl.start_polling()
+		webview.run_with_tray(mut view_box, tray_ctrl.tray_config()) or {
+			eprintln('System tray unavailable (${err.msg()}); falling back to standard window lifecycle.')
+			tray_ctrl.stop()
+			webview.run_view(view_box) or {
+				eprintln('Webview run error: ${err.msg()}')
+			}
+		}
+		ran_with_tray = true
+	} else {
+		webview.run_view(view_box) or {
+			eprintln('Webview run error: ${err.msg()}')
+		}
 	}
+
+	tray_ctrl.stop()
 
 	closed_mu.lock()
 	closed_flag = true
 	closed_mu.unlock()
 
-	if has_bounds_store {
+	if !ran_with_tray && has_bounds_store {
 		if final_bounds := webview.capture_window_bounds(view_box) {
 			webview.save_window_bounds(bounds_store, 'main', final_bounds) or {}
 		}

@@ -269,6 +269,12 @@ export interface McpSecretStatus {
 
 export type McpSecretMutationResult = { ok: true } | { ok: false; message: string };
 
+export interface TrayStatus {
+  enabled: boolean;
+  active: boolean;
+  closeToTray: boolean;
+}
+
 declare global {
   interface Window {
     atk?: AtkBridge;
@@ -280,6 +286,9 @@ declare global {
       clipboardRead?: () => Promise<{ hasText: boolean; text: string }>;
       clipboardWrite?: (text: string) => Promise<boolean>;
       notify?: (title: string, body: string) => Promise<boolean>;
+      trayStatus?: () => Promise<TrayStatus>;
+      traySetCloseToTray?: (enabled: boolean) => Promise<{ ok: boolean; closeToTray: boolean }>;
+      quitApp?: () => Promise<boolean>;
     };
   }
 }

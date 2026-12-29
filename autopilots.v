@@ -2092,7 +2092,11 @@ fn (mut store Store) record_autopilot_trigger_attempt_with_raw(autopilot_id stri
 	} else {
 		''
 	}
-	initial_status := if session_id.len > 0 { 'queued' } else { 'succeeded' }
+	initial_status := if session_id.len > 0 || def.mode == 'spawn_session' {
+		'queued'
+	} else {
+		'succeeded'
+	}
 	finished_at := if initial_status == 'succeeded' { now } else { '' }
 
 	_ = store.db.exec_param_many('INSERT INTO autopilot_runs (id, autopilot_id, trigger_source, status, payload_summary, created_issue_id, session_id, started_at, finished_at, raw_payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -2318,12 +2322,12 @@ fn (mut store Store) insert_autopilot_board_issue(payload AutopilotIssuePayload)
 	}
 }
 
-fn (mut store Store) update_autopilot_run_session_id(run_id string, session_id string) {
+fn (mut store Store) update_autopilot_run_session_id(run_id string, session_id string) ! {
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	store.ensure_autopilot_tables_unlocked() or { return }
+	store.ensure_autopilot_tables_unlocked()!
 	_ = store.db.exec_param_many('UPDATE autopilot_runs SET session_id = ? WHERE id = ?',
-		[session_id, run_id]) or { []sqlite.Row{} }
+		[session_id, run_id])!
 }
 
 fn (mut store Store) resolve_autopilot_session_directory(project_id string) string {
@@ -2486,32 +2490,27 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 			skills:             sess_skills
 			mcp_servers:        sess_mcp_servers
 			budget:             sess_budget
-		})!
+		}) or {
+			_ = store.finish_autopilot_run(run.id, 'failed')!
+			return err
+		}
 		eff_session_id = created_sess.id
 		spawned_session_id = created_sess.id
-		store.update_autopilot_run_session_id(run.id, spawned_session_id)
-		run = AutopilotRun{
-			...run
-			session_id: spawned_session_id
+		store.update_autopilot_run_session_id(run.id, spawned_session_id) or {
+			_ = store.finish_autopilot_run(run.id, 'failed')!
+			return err
 		}
 	}
 
 	if eff_session_id.len > 0 {
-		mut dispatch_perm_rejected := false
-		dispatched, _ := app.dispatch_follow_up_prompt_to_session(eff_session_id, framed_prompt) or {
-			if err.msg().starts_with('session_permission_unsupported:') {
-				dispatch_perm_rejected = true
-			}
-			false, ''
-		}
-		final_status := if dispatch_perm_rejected {
-			'failed'
-		} else if dispatched {
-			'running'
+		dispatched, _ := app.dispatch_follow_up_prompt_for_run(eff_session_id, framed_prompt,
+			run.id) or { false, '' }
+		// A fast worker may already have completed. Never overwrite its terminal status.
+		run = if dispatched {
+			store.get_autopilot_run(autopilot_id, run.id)!
 		} else {
-			'succeeded'
+			store.finish_autopilot_run(run.id, 'failed')!
 		}
-		run = store.finish_autopilot_run(run.id, final_status) or { run }
 	}
 	return AutopilotTriggerResponse{
 		autopilot:          updated_def

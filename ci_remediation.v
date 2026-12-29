@@ -272,6 +272,11 @@ fn resolve_teamwork_remediation_target(mut store Store, snap TeamworkRunSnapshot
 }
 
 fn (app &App) dispatch_follow_up_prompt_to_session(target_session_id string, prompt string) !(bool, string) {
+	return app.dispatch_follow_up_prompt_for_run(target_session_id, prompt, '')
+}
+
+fn (app &App) dispatch_follow_up_prompt_for_run(target_session_id string, prompt string,
+	autopilot_run_id string) !(bool, string) {
 	if app.session_has_active_turn(target_session_id) {
 		return error('session_busy')
 	}
@@ -301,6 +306,15 @@ fn (app &App) dispatch_follow_up_prompt_to_session(target_session_id string, pro
 	app.mark_turn_operation_persistence_resolved(operation_id)
 	store.stamp_session_operation(target_session_id, operation_id, resolved.provider, resolved.model,
 		input.permission_mode, resolved.target_source) or {}
+	// The durable worker finishes only running autopilots, and can finish before dispatch returns.
+	if autopilot_run_id.len > 0 {
+		_ = store.finish_autopilot_run(autopilot_run_id, 'running') or {
+			_ = store.cancel_session_operation(target_session_id, operation_id) or { '' }
+			app.finish_turn_operation(operation_id)
+			cancel()
+			return err
+		}
+	}
 	app.schedule_durable_session_operation(operation_id, cancel, turn_done, target_session_id,
 		session, input)
 	return true, operation_id

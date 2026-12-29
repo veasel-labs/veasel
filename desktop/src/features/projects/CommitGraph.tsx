@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { GitCommitInfo } from '../../lib/api';
+import { Pagination, usePagination } from '../../ui';
 import styles from './projects.module.css';
 
 interface GraphRowLayout {
@@ -79,74 +80,80 @@ export function CommitGraph({
   commits,
   selectedHash,
   onSelectCommit,
+  pageSize = 10,
 }: {
   commits: readonly GitCommitInfo[];
   selectedHash: string;
   onSelectCommit: (hash: string) => void;
+  pageSize?: number;
 }) {
   const layout = useMemo(() => computeCommitGraphLayout(commits), [commits]);
+  const pagination = usePagination(layout, pageSize, `${commits.length}:${commits[0]?.hash ?? ''}`);
   const laneCount = useMemo(() => Math.max(1, ...layout.map((row) => row.maxLane + 1)), [layout]);
   const svgWidth = Math.max(24, laneCount * 14 + 12);
 
   return (
-    <ul className={styles.commitGraphList} aria-label="Commit DAG graph">
-      {layout.map((row) => {
-        const { commit, lane, parentEdges } = row;
-        const cx = 10 + lane * 14;
-        const color = LANE_COLORS[lane % LANE_COLORS.length]!;
-        return (
-          <li key={commit.hash} className={styles.commitGraphRow}>
-            <svg
-              width={svgWidth}
-              height={38}
-              viewBox={`0 0 ${svgWidth} 38`}
-              className={styles.commitGraphSvg}
-              aria-hidden="true"
-            >
-              {parentEdges.map((edge, idx) => {
-                const x1 = 10 + edge.fromLane * 14;
-                const x2 = 10 + edge.toLane * 14;
-                const edgeColor = LANE_COLORS[edge.toLane % LANE_COLORS.length]!;
-                return (
-                  <path
-                    key={idx}
-                    d={`M ${x1} 19 C ${x1} 30, ${x2} 28, ${x2} 38`}
-                    fill="none"
-                    stroke={edgeColor}
-                    strokeWidth={1.75}
-                    strokeOpacity={0.75}
-                  />
-                );
-              })}
-              <circle cx={cx} cy={19} r={4.2} fill={color} stroke="var(--surface-panel)" strokeWidth={1.5} />
-            </svg>
-            <div className={styles.commitGraphInfo}>
-              <div className={styles.cardHeader}>
-                <button
-                  type="button"
-                  className={styles.tabBtn}
-                  aria-pressed={selectedHash === commit.hash}
-                  onClick={() => onSelectCommit(commit.hash)}
-                >
-                  {commit.short || commit.hash.slice(0, 7)} · {commit.subject}
-                </button>
-                {commit.refs && commit.refs.length > 0 ? (
-                  <div className={styles.commitRefsRow}>
-                    {commit.refs.map((ref) => (
-                      <span key={ref} className={styles.commitRefBadge}>
-                        {ref}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
+    <div className={styles.commitGraphWrap}>
+      <ul className={styles.commitGraphList} aria-label="Commit DAG graph">
+        {pagination.pageItems.map((row) => {
+          const { commit, lane, parentEdges } = row;
+          const cx = 10 + lane * 14;
+          const color = LANE_COLORS[lane % LANE_COLORS.length]!;
+          return (
+            <li key={commit.hash} className={styles.commitGraphRow}>
+              <svg
+                width={svgWidth}
+                height={38}
+                viewBox={`0 0 ${svgWidth} 38`}
+                className={styles.commitGraphSvg}
+                aria-hidden="true"
+              >
+                {parentEdges.map((edge, idx) => {
+                  const x1 = 10 + edge.fromLane * 14;
+                  const x2 = 10 + edge.toLane * 14;
+                  const edgeColor = LANE_COLORS[edge.toLane % LANE_COLORS.length]!;
+                  return (
+                    <path
+                      key={idx}
+                      d={`M ${x1} 19 C ${x1} 30, ${x2} 28, ${x2} 38`}
+                      fill="none"
+                      stroke={edgeColor}
+                      strokeWidth={1.75}
+                      strokeOpacity={0.75}
+                    />
+                  );
+                })}
+                <circle cx={cx} cy={19} r={4.2} fill={color} stroke="var(--surface-panel)" strokeWidth={1.5} />
+              </svg>
+              <div className={styles.commitGraphInfo}>
+                <div className={styles.cardHeader}>
+                  <button
+                    type="button"
+                    className={styles.tabBtn}
+                    aria-pressed={selectedHash === commit.hash}
+                    onClick={() => onSelectCommit(commit.hash)}
+                  >
+                    {commit.short || commit.hash.slice(0, 7)} · {commit.subject}
+                  </button>
+                  {commit.refs && commit.refs.length > 0 ? (
+                    <div className={styles.commitRefsRow}>
+                      {commit.refs.map((ref) => (
+                        <span key={ref} className={styles.commitRefBadge}>
+                          {ref}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+                <span className={styles.meta}>
+                  {commit.author} · {commit.date}
+                </span>
               </div>
-              <span className={styles.meta}>
-                {commit.author} · {commit.date}
-              </span>
-            </div>
-          </li>
-        );
-      })}
-    </ul>
+            </li>
+          );
+        })}
+      </ul>
+      <Pagination pagination={pagination} label="Commits" itemName="commit" itemNamePlural="commits" compact />
+    </div>
   );
 }

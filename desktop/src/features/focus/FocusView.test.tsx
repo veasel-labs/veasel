@@ -380,9 +380,13 @@ describe('FocusView M2 rail, search, hotkeys, and Subagents tab', () => {
     await waitFor(() => expect(createCheckpoint).toHaveBeenCalledWith('th-1', 'before-deploy'));
 
     await user.click(within(cpDialog).getByRole('button', { name: 'Restore' }));
+    const restoreConfirm = await screen.findByRole('dialog', { name: /Restore checkpoint/i });
+    await user.click(within(restoreConfirm).getByRole('button', { name: 'Restore checkpoint' }));
     await waitFor(() => expect(restoreCheckpoint).toHaveBeenCalledWith('th-1', 'cp_111122223333'));
 
     await user.click(within(cpDialog).getByRole('button', { name: 'Prune Old Checkpoints' }));
+    const pruneConfirm = await screen.findByRole('dialog', { name: 'Prune old checkpoints?' });
+    await user.click(within(pruneConfirm).getByRole('button', { name: 'Prune checkpoints' }));
     await waitFor(() => expect(pruneCheckpoints).toHaveBeenCalledWith('th-1', 20));
   });
 

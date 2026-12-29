@@ -1453,6 +1453,7 @@ test.describe('PR #969 + Competitive Upgrade visual & interaction audit', () => 
     await page.goto('/#/projects/veasel?workspace=%2Fws%2Fveasel');
     await expect(page.getByRole('heading', { level: 1, name: 'Veasel Core & Desktop' })).toBeVisible();
     await expect(page.getByText('Project Activity & Board')).toBeVisible();
+    await page.getByRole('tab', { name: /^Access$/i }).click();
     await expect(page.getByText('Sharing & Access')).toBeVisible();
     await page.getByRole('tab', { name: /Engineering \(2\)/ }).click();
     await expect(page.getByText(/feat: fail closed/)).toBeVisible();
@@ -1483,6 +1484,7 @@ test.describe('PR #969 + Competitive Upgrade visual & interaction audit', () => 
 
     await page.getByRole('tab', { name: /Sharing & Nodes/ }).click();
     await expect(page.getByText('Gate 2 Verification Squad')).toBeVisible();
+    await page.getByRole('tab', { name: /Runner Nodes/ }).click();
     await expect(page.getByText('node-linux-01')).toBeVisible();
     await assertCleanViewport(page, 'mission-control-sharing-1440');
     await assertAxeClean(page, 'mission-control-sharing-1440');

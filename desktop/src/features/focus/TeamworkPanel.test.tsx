@@ -841,7 +841,9 @@ describe('TeamworkPanel', () => {
     expect(screen.getByText('1. Interview')).toBeInTheDocument();
     expect(screen.getByText('Refined brief')).toBeInTheDocument();
     expect(within(screen.getByRole('region', { name: 'Team roster' })).getByText('implementer-1')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Tasks \(1\)/i }));
     expect(screen.getByText('#1 Implement auth module')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Board \(2\)/i }));
     expect(screen.getByText('[done] Completed auth module')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Integrate Changes' }));
@@ -1163,6 +1165,7 @@ describe('FocusView and CommandPalette teamwork entrypoints', () => {
       </QueryClientProvider>,
     );
 
+    await user.click(screen.getByRole('tab', { name: /Tasks \(1\)/i }));
     await user.click(screen.getByRole('button', { name: 'Hold' }));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(

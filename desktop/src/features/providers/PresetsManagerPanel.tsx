@@ -32,6 +32,8 @@ import styles from './providers.module.css';
 export default function PresetsManagerPanel() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [policyFilter, setPolicyFilter] = useState('all');
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -51,13 +53,23 @@ export default function PresetsManagerPanel() {
   });
 
   const presets = Array.isArray(presetsQuery.data?.presets) ? presetsQuery.data.presets : [];
+  const roleOptions = [...new Set(presets.map((preset) => preset.role).filter(Boolean))].sort();
+  const policyOptions = [...new Set(presets.map((preset) => preset.execution_policy || 'ask').filter(Boolean))].sort();
   const normalizedSearch = search.trim().toLowerCase();
-  const matchingPresets = presets.filter((preset) =>
-    [preset.name, preset.id, preset.role, preset.harness, preset.preferred_provider, preset.preferred_model].some(
-      (value) => value?.toLowerCase().includes(normalizedSearch),
-    ),
-  );
-  const pagination = usePagination(matchingPresets, 8, normalizedSearch);
+  const matchingPresets = presets.filter((preset) => {
+    if (roleFilter !== 'all' && preset.role !== roleFilter) return false;
+    if (policyFilter !== 'all' && (preset.execution_policy || 'ask') !== policyFilter) return false;
+    if (!normalizedSearch) return true;
+    return [
+      preset.name,
+      preset.id,
+      preset.role,
+      preset.harness,
+      preset.preferred_provider,
+      preset.preferred_model,
+    ].some((value) => value?.toLowerCase().includes(normalizedSearch));
+  });
+  const pagination = usePagination(matchingPresets, 8, JSON.stringify([normalizedSearch, roleFilter, policyFilter]));
 
   const resetForm = () => {
     setEditingId(null);
@@ -175,7 +187,7 @@ export default function PresetsManagerPanel() {
           </EmptyState>
         ) : (
           <Stack>
-            <div className={styles.listFilter}>
+            <div className={styles.filterRow}>
               <TextInput
                 type="search"
                 aria-label="Search agent presets"
@@ -183,6 +195,30 @@ export default function PresetsManagerPanel() {
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
+              <Select
+                aria-label="Filter presets by role"
+                value={roleFilter}
+                onChange={(event) => setRoleFilter(event.target.value)}
+              >
+                <option value="all">All roles</option>
+                {roleOptions.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                aria-label="Filter presets by execution policy"
+                value={policyFilter}
+                onChange={(event) => setPolicyFilter(event.target.value)}
+              >
+                <option value="all">All policies</option>
+                {policyOptions.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </Select>
             </div>
             {matchingPresets.length === 0 ? <EmptyState title="No presets match your search." /> : null}
             <div className={styles.policyCards}>

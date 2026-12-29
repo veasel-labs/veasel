@@ -455,7 +455,7 @@ describe('Shell routing for #/library', () => {
         <LimitsChip initialQuotas={[{ provider_id: 'claude', status: 'unavailable' }]} />
       </QueryClientProvider>,
     );
-    expect(screen.getByRole('button', { name: 'No live quota signal' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Limits: No live quota signal' })).toBeInTheDocument();
 
     rerender(
       <QueryClientProvider client={qc}>
@@ -609,5 +609,48 @@ describe('Shell routing for #/library', () => {
     await user.type(input2, 'System Triage');
     await user.click(screen.getByRole('option', { name: /System Triage/i }));
     expect(window.location.hash).toContain('#/providers?panel=triage');
+  });
+
+  it('searches beyond 9 threads in CommandPalette and dismisses LimitsChip popover on Escape and outside click', async () => {
+    const user = userEvent.setup();
+    const manyThreads = Array.from({ length: 12 }, (_, idx) =>
+      makeThread({
+        id: `th-many-${idx + 1}`,
+        title: idx === 11 ? 'Needle thread twelve' : `Routine task ${idx + 1}`,
+        updatedAt: `2026-12-17T00:${String(idx).padStart(2, '0')}:00Z`,
+      }),
+    );
+    mockFocusStore.current = new FocusStore(noopFocusBridge(manyThreads));
+    window.location.hash = '#/focus';
+    render(<Shell />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('textbox', { name: 'Filter commands' });
+    await user.type(input, 'Needle thread twelve');
+    expect(await screen.findByRole('option', { name: /Needle thread twelve/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <div>
+          <button type="button">Outside target</button>
+          <LimitsChip initialQuotas={[{ provider_id: 'claude', status: 'live', window_5h_pct: 50 }]} />
+        </div>
+      </QueryClientProvider>,
+    );
+
+    const chipBtn = screen.getByRole('button', { name: /50% peak used/i });
+    await user.click(chipBtn);
+    expect(screen.getByRole('region', { name: 'Provider quota breakdown' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: 'Provider quota breakdown' })).not.toBeInTheDocument();
+
+    await user.click(chipBtn);
+    expect(screen.getByRole('region', { name: 'Provider quota breakdown' })).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Outside target' }));
+    expect(screen.queryByRole('region', { name: 'Provider quota breakdown' })).not.toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useBackend } from '../data/backend';
 import { resolveVeaselBackendUrl } from '../data/veasel-focus';
 import type { ProviderCliQuota } from '../lib/api/contracts';
@@ -51,6 +51,7 @@ export function LimitsChip({ initialQuotas }: { initialQuotas?: ProviderCliQuota
   const { client } = useBackend();
   const [open, setOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const wrapRef = useRef<HTMLDivElement>(null);
 
   const quotasQuery = useQuery({
     queryKey: ['providers', 'cli', 'quotas'],
@@ -67,7 +68,24 @@ export function LimitsChip({ initialQuotas }: { initialQuotas?: ProviderCliQuota
   useEffect(() => {
     if (!open) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    const onPointerDown = (event: MouseEvent) => {
+      if (wrapRef.current && event.target instanceof Node && !wrapRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
   }, [open]);
 
   const quotas = initialQuotas ?? quotasQuery.data ?? [];
@@ -85,22 +103,28 @@ export function LimitsChip({ initialQuotas }: { initialQuotas?: ProviderCliQuota
   const tone = liveQuotas.length === 0 ? 'idle' : highestPercent >= 90 ? 'err' : highestPercent >= 70 ? 'warn' : 'ok';
 
   return (
-    <div className={styles.limitsChipWrap}>
+    <div ref={wrapRef} className={styles.limitsChipWrap}>
       <button
         type="button"
         className={styles.limitsChip}
         data-tone={tone}
+        data-empty={liveQuotas.length === 0 ? 'true' : undefined}
         aria-expanded={open}
-        aria-label={
+        title={
           liveQuotas.length > 0
             ? `Provider CLI limits: ${Math.round(highestPercent)}% peak used`
             : 'No live quota signal'
+        }
+        aria-label={
+          liveQuotas.length > 0
+            ? `Limits ${Math.round(highestPercent)}%: Provider CLI limits, ${Math.round(highestPercent)}% peak used`
+            : 'Limits: No live quota signal'
         }
         onClick={() => setOpen((prev) => !prev)}
       >
         <span className={styles.dot} data-tone={tone} aria-hidden="true" />
         <span className={styles.limitsChipLabel}>
-          {liveQuotas.length > 0 ? `Limits ${Math.round(highestPercent)}%` : 'No live quota signal'}
+          {liveQuotas.length > 0 ? `Limits ${Math.round(highestPercent)}%` : 'Limits'}
         </span>
       </button>
 

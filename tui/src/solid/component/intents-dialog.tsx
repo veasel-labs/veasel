@@ -3,7 +3,7 @@ import type { ApiIntent, ApiIntentDiffPreview } from "../../api-client"
 import type { useDialog } from "../ui/dialog"
 import { openDialogAlert } from "../ui/dialog-alert"
 import { openDialogConfirm } from "../ui/dialog-confirm"
-import { openDialogPrompt } from "../ui/dialog-prompt"
+import { DialogPrompt } from "../ui/dialog-prompt"
 import { openDialogSelect } from "../ui/dialog-select"
 
 export type IntentsDialogProps = {
@@ -36,57 +36,64 @@ export function openIntentsDialog(
   }))
 
   openDialogSelect(dialog, {
-    title: "Persistent Intent Stack",
+    title: "Intent Stack",
     placeholder: "Filter intents or choose NL diff…",
+    size: "large",
     dismissOnSelect: false,
     options: [nlActionOption, ...intentOptions],
     onSelect: (option) => {
       if (option.value === "__nl_diff__") {
         const defaultTarget = props.intents[0]?.id
-        openDialogPrompt(dialog, {
-          title: "Natural-Language Intent Instruction",
-          description: "Describe the rule/cadence/budget change to preview before applying:",
-          placeholder: "e.g. pause social posting and cap max daily posts to 1",
-          confirmLabel: "Preview Diff",
-          onCancel: props.onCancel,
-          onConfirm: (instruction) => {
-            const trimmed = instruction.trim()
-            if (!trimmed) return false
-            void (async () => {
-              try {
-                const preview = await props.onParseDiff(trimmed, defaultTarget)
-                const diffText = [
-                  `Summary: ${preview.summary}`,
-                  ...preview.diff.map((line) => `  ${line}`),
-                  ...(preview.warnings.length > 0 ? [`Warnings: ${preview.warnings.join("; ")}`] : []),
-                ].join("\n")
+        dialog.push(
+          () => (
+            <DialogPrompt
+              title="Natural-Language Intent Diff"
+              description="Describe the rule/cadence/budget change to preview before applying:"
+              placeholder="e.g. pause social posting and cap max daily posts to 1"
+              confirmLabel="Preview Diff"
+              stacked={true}
+              onConfirm={(instruction) => {
+                const trimmed = instruction.trim()
+                if (!trimmed) return false
+                void (async () => {
+                  try {
+                    const preview = await props.onParseDiff(trimmed, defaultTarget)
+                    const diffText = [
+                      `Summary: ${preview.summary}`,
+                      ...preview.diff.map((line) => `  ${line}`),
+                      ...(preview.warnings.length > 0 ? [`Warnings: ${preview.warnings.join("; ")}`] : []),
+                    ].join("\n")
 
-                if (!preview.intent_id) {
-                  openDialogAlert(dialog, {
-                    title: "Intent Diff Preview",
-                    message: `${diffText}\n\n(No target intent_id matched; specify or create an intent first.)`,
-                    onConfirm: props.onCancel,
-                  })
-                  return
-                }
+                    if (!preview.intent_id) {
+                      openDialogAlert(dialog, {
+                        title: "Intent Diff Preview",
+                        message: `${diffText}\n\n(No target intent_id matched; specify or create an intent first.)`,
+                        stacked: true,
+                        size: "large",
+                      })
+                      return
+                    }
 
-                openDialogConfirm(dialog, {
-                  title: "Apply Intent Diff?",
-                  message: diffText,
-                  label: { confirm: "Apply Diff", cancel: "Cancel" },
-                  onConfirm: () => {
-                    void props.onApplyDiff(preview.intent_id!, trimmed)
-                  },
-                  onCancel: props.onCancel,
-                })
-              } catch (error) {
-                props.onError(error instanceof Error ? error.message : "Failed to parse intent diff")
-                props.onCancel?.()
-              }
-            })()
-            return false
-          },
-        })
+                    openDialogConfirm(dialog, {
+                      title: "Apply Intent Diff?",
+                      message: diffText,
+                      stacked: true,
+                      size: "large",
+                      label: { confirm: "Apply Diff", cancel: "Cancel" },
+                      onConfirm: () => {
+                        void props.onApplyDiff(preview.intent_id!, trimmed)
+                      },
+                    })
+                  } catch (error) {
+                    props.onError(error instanceof Error ? error.message : "Failed to parse intent diff")
+                  }
+                })()
+                return false
+              }}
+            />
+          ),
+          { size: "large" },
+        )
         return
       }
 

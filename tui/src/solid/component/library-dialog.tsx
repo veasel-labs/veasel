@@ -9,9 +9,9 @@ import {
 } from "../../library-catalog"
 import { useSolidTheme } from "../theme"
 import { DialogHeader, useDialog, useDialogContentWidth, type DialogHost } from "../ui/dialog"
-import { dialogGeometry } from "../ui/dialog-layout"
+import { dialogGeometry, wrappedLineCount } from "../ui/dialog-layout"
 import { truncateCellText } from "../text-fit"
-import { listMovement, listWindowStart, moveListIndex } from "../ui/list-navigation"
+import { listMovement, listPageStatus, moveListIndex } from "../ui/list-navigation"
 
 export type LibraryDialogProps = {
   catalogName: string
@@ -29,7 +29,7 @@ export function LibraryDialog(props: LibraryDialogProps) {
   const geometry = () => dialogGeometry(dimensions().width, dimensions().height, 72)
   const compact = () => geometry().compact
   const contentWidth = useDialogContentWidth()
-  const rowWidth = () => contentWidth() - 4
+  const rowWidth = () => Math.max(8, contentWidth() - 4)
   const [query, setQuery] = createSignal(props.initialQuery ?? "")
   const [selected, setSelected] = createSignal(0)
   let filterInput: InputRenderable | undefined
@@ -37,16 +37,53 @@ export function LibraryDialog(props: LibraryDialogProps) {
   const filtered = createMemo(() => filterLibraryEntries(props.entries, query()))
   const showCommands = () => !compact() && geometry().contentHeight >= 17
   const showPermissions = () => geometry().contentHeight >= 8
-  const pageSize = () => {
-    // Header (with margin), filter and position take four rows before gaps.
-    const chrome = compact() ? 4 + Number(showPermissions()) : 7 + (showCommands() ? 2 : 0)
-    const rowHeight = compact() ? 2 : 3
-    return Math.max(1, Math.floor((geometry().contentHeight - chrome) / rowHeight))
+
+  const entryRowCost = (entry: ApiLibraryEntry, isActive: boolean): number => {
+    const lines = formatLibraryEntryLines(entry)
+    const wrapWidth = rowWidth()
+    const statusLines = wrappedLineCount(lines.status, wrapWidth)
+    const showPerms = showPermissions() && (!compact() || isActive)
+    const permLines = showPerms ? wrappedLineCount(lines.permissions, wrapWidth) : 0
+    return 1 + statusLines + permLines
   }
-  const windowStart = () => listWindowStart(selected(), filtered().length, pageSize())
-  const visibleEntries = createMemo(() =>
-    filtered().slice(windowStart(), windowStart() + pageSize()),
-  )
+
+  const window = createMemo(() => {
+    const items = filtered()
+    if (items.length === 0) return { start: 0, end: 0 }
+    const index = Math.min(Math.max(0, selected()), items.length - 1)
+    // Header (with margin), filter, position, and gaps around sections.
+    const chrome = compact() ? 4 : 7 + (showCommands() ? 2 : 0)
+    const budget = Math.max(1, geometry().contentHeight - chrome)
+    let start = index
+    let end = Math.min(index + 1, items.length)
+    let used = entryRowCost(items[index]!, true)
+
+    while (used < budget) {
+      const left = items[start - 1]
+      const right = items[end]
+      const leftCost = left ? entryRowCost(left, false) : Infinity
+      const rightCost = right ? entryRowCost(right, false) : Infinity
+      const fitsLeft = Boolean(left) && used + leftCost <= budget
+      const fitsRight = Boolean(right) && used + rightCost <= budget
+      if (fitsLeft && (!fitsRight || index - start <= end - index - 1)) {
+        start -= 1
+        used += leftCost
+      } else if (fitsRight) {
+        end += 1
+        used += rightCost
+      } else {
+        break
+      }
+    }
+
+    return { start, end }
+  })
+
+  const visibleEntries = createMemo(() => {
+    const { start, end } = window()
+    return filtered().slice(start, end)
+  })
+  const pageSize = () => Math.max(1, window().end - window().start)
 
   const submit = (entry = filtered()[selected()]) => {
     if (entry) props.onSelect?.(entry, query())
@@ -127,7 +164,7 @@ export function LibraryDialog(props: LibraryDialogProps) {
         <box width="100%" flexDirection="column">
           <For each={visibleEntries()}>
             {(entry, localIndex) => {
-              const absoluteIndex = () => windowStart() + localIndex()
+              const absoluteIndex = () => window().start + localIndex()
               const active = () => absoluteIndex() === selected()
               const lines = formatLibraryEntryLines(entry)
               const statusColor = () => {
@@ -165,7 +202,7 @@ export function LibraryDialog(props: LibraryDialogProps) {
           </For>
         </box>
         <text fg={colors.muted} wrapMode="none">
-          {selected() + 1}/{filtered().length} · PgUp/PgDn · Enter
+          {selected() + 1}/{filtered().length} · {listPageStatus(selected(), filtered().length, pageSize())} · PgUp/PgDn · Enter
         </text>
       </Show>
       <Show when={showCommands()}>

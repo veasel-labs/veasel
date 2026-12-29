@@ -38,6 +38,11 @@ export function ReferenceMultiSelect({
   const [showSelected, setShowSelected] = useState(false);
   const [custom, setCustom] = useState('');
   const selected = useMemo(() => new Set(values), [values]);
+  const optionLabelByValue = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const option of options) map.set(option.value, option.label);
+    return map;
+  }, [options]);
   const needle = search.trim().toLocaleLowerCase();
   const filtered = options.filter((option) => {
     const text = `${option.label} ${option.value} ${option.detail ?? ''} ${option.searchText ?? ''}`;
@@ -79,11 +84,38 @@ export function ReferenceMultiSelect({
         <div className={styles.referenceMeta} role="status">
           {values.length} of 32 selected
         </div>
-        <label className={styles.referenceFilter}>
-          <input type="checkbox" checked={showSelected} onChange={(event) => setShowSelected(event.target.checked)} />
-          Selected only
-        </label>
+        <div className={styles.referenceToolbarActions}>
+          {values.length > 0 ? (
+            <Button type="button" size="sm" variant="ghost" onClick={() => onChange([])}>
+              Clear all
+            </Button>
+          ) : null}
+          <label className={styles.referenceFilter}>
+            <input type="checkbox" checked={showSelected} onChange={(event) => setShowSelected(event.target.checked)} />
+            Selected only
+          </label>
+        </div>
       </div>
+      {values.length > 0 ? (
+        <div className={styles.chipList} aria-label={`Selected ${groupLabel.toLocaleLowerCase()}`}>
+          {values.map((value) => {
+            const label = optionLabelByValue.get(value) ?? value;
+            return (
+              <span key={value} className={styles.chip}>
+                <span>{label}</span>
+                <button
+                  type="button"
+                  className={styles.chipRemove}
+                  aria-label={`Remove ${label}`}
+                  onClick={() => toggle(value)}
+                >
+                  ×
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
       {error ? (
         <p className={styles.referenceNotice} role="status">
           {error} Existing selections are preserved.
@@ -105,7 +137,12 @@ export function ReferenceMultiSelect({
               </li>
             ))}
           </ul>
-          <Pagination pagination={saved} label={`Saved ${groupLabel.toLocaleLowerCase()}`} itemName={itemName} />
+          <Pagination
+            pagination={saved}
+            label={`Saved ${groupLabel.toLocaleLowerCase()}`}
+            itemName={itemName}
+            compact
+          />
         </fieldset>
       ) : null}
       <fieldset className={styles.referenceGroup}>
@@ -138,7 +175,7 @@ export function ReferenceMultiSelect({
                 : emptyLabel}
           </p>
         ) : null}
-        <Pagination pagination={available} label={groupLabel} itemName={itemName} />
+        <Pagination pagination={available} label={groupLabel} itemName={itemName} compact />
       </fieldset>
       {allowCustom ? (
         <div className={styles.referenceCustom}>

@@ -1,8 +1,10 @@
 /** @jsxImportSource @opentui/solid */
-import { createSignal } from "solid-js"
-import { useKeyboard } from "@opentui/solid"
+import { createSignal, onMount } from "solid-js"
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
-import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+import { DialogHeader, DialogLayout, useDialog, type DialogEntry } from "../ui/dialog"
+import { dialogGeometry } from "../ui/dialog-layout"
+import { scrollBoxMovement } from "../ui/list-navigation"
 import { themedScrollbarOptions, useSolidTheme } from "../theme"
 
 export type ErrorDetailsDialogProps = {
@@ -10,6 +12,8 @@ export type ErrorDetailsDialogProps = {
   source?: string
   error: string
   context?: string
+  /** When true, push above the current dialog and pop on dismiss instead of replacing. */
+  stacked?: boolean
   onCopy?: (text: string) => void
   onClose?: () => void
 }
@@ -28,12 +32,28 @@ export function formatErrorDetailsText(props: ErrorDetailsDialogProps): string {
 export function ErrorDetailsDialog(props: ErrorDetailsDialogProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
+  const dimensions = useTerminalDimensions()
   const [copied, setCopied] = createSignal(false)
   let scroll: ScrollBoxRenderable | undefined
+  let ownEntry: DialogEntry | undefined
+  let closed = false
+
+  onMount(() => {
+    ownEntry = dialog.stack().at(-1)
+  })
+
+  const bodyHeight = () => {
+    const { contentHeight } = dialogGeometry(dimensions().width, dimensions().height, 72)
+    // Reserve header (2), footer (1), DialogLayout gaps (2), and bottom padding (1).
+    return Math.max(3, contentHeight - 6)
+  }
 
   const close = () => {
+    if (closed) return
+    closed = true
+    if (props.stacked) dialog.pop()
+    else dialog.clear()
     props.onClose?.()
-    dialog.clear()
   }
 
   const copy = () => {
@@ -43,40 +63,22 @@ export function ErrorDetailsDialog(props: ErrorDetailsDialogProps) {
   }
 
   useKeyboard((key: KeyEvent) => {
+    if (ownEntry && dialog.stack().at(-1) !== ownEntry) return
+    if (scrollBoxMovement(key, scroll, Math.max(1, bodyHeight() - 1))) return
     if (key.name === "c" && !key.ctrl && !key.meta) {
       key.preventDefault()
       copy()
       return
     }
-    if (key.name === "return" || key.name === "kpenter") {
+    if (key.name === "return" || key.name === "kpenter" || key.name === "escape") {
       key.preventDefault()
       close()
-      return
-    }
-    if (key.name === "up") {
-      key.preventDefault()
-      scroll?.scrollBy(-1)
-      return
-    }
-    if (key.name === "down") {
-      key.preventDefault()
-      scroll?.scrollBy(1)
-      return
-    }
-    if (key.name === "pageup") {
-      key.preventDefault()
-      scroll?.scrollBy(-8)
-      return
-    }
-    if (key.name === "pagedown") {
-      key.preventDefault()
-      scroll?.scrollBy(8)
     }
   })
 
   return (
     <DialogLayout
-      header={<DialogHeader title={props.title ?? "Error details"} hint="c copy · Enter · Esc" />}
+      header={<DialogHeader title={props.title ?? "Error details"} hint="↑/↓ · c copy · Enter · Esc" />}
       footer={
         <text fg={colors.muted}>
           {copied() ? "Copied · " : ""}
@@ -89,14 +91,14 @@ export function ErrorDetailsDialog(props: ErrorDetailsDialogProps) {
           scroll = next
         }}
         width="100%"
-        height={12}
+        maxHeight={bodyHeight()}
         stickyScroll={false}
         verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
       >
         <box width="100%" flexDirection="column" gap={1}>
           {props.source ? <text fg={colors.muted}>Source · {props.source}</text> : null}
           {props.context ? <text fg={colors.muted}>Context · {props.context}</text> : null}
-          <text fg={colors.statusError}>{props.error}</text>
+          <text fg={colors.statusError} wrapMode="word">{props.error}</text>
         </box>
       </scrollbox>
     </DialogLayout>
@@ -107,6 +109,10 @@ export function openErrorDetailsDialog(
   dialog: ReturnType<typeof useDialog>,
   props: ErrorDetailsDialogProps,
 ) {
+  if (props.stacked) {
+    dialog.push(() => <ErrorDetailsDialog {...props} />, { size: "large" })
+    return
+  }
   dialog.replace(() => <ErrorDetailsDialog {...props} />, { size: "large" })
 }
 

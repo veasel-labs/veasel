@@ -160,6 +160,7 @@ export function createLiveLibraryWorkflows(deps: {
 
     openDialogSelect(dialog, {
       title: `${entry.id} v${entry.version}`,
+      size: "large",
       options: actions,
       dismissOnSelect: false,
       onSelect: (option) => {

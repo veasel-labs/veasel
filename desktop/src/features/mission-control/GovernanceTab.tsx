@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { useBackend } from '../../data/backend';
 import {
   useCreateGovernanceBudget,
@@ -9,17 +10,21 @@ import {
   useUpdateGovernanceBudget,
 } from '../../data/governance';
 import { errorMessage, type BreakerActionOnTrip, type BudgetPolicy, type BudgetScopeKind } from '../../lib/api';
+import { useSessionContext } from '../../shell/useSessionContext';
 import {
   Button,
   ButtonRow,
+  ConfirmAction,
   Dialog,
   EmptyState,
   ErrorState,
   Field,
+  Pagination,
   Panel,
   Select,
   StatusBadge,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
@@ -49,9 +54,13 @@ function formatIsoShort(iso: string): string {
 
 export function GovernanceTab() {
   const { client } = useBackend();
+  const navigate = useNavigate();
+  const { href } = useSessionContext();
   const { push: pushReceipt } = useReceipts();
 
   const [includeResolved, setIncludeResolved] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [scopeFilter, setScopeFilter] = useState<'all' | BudgetScopeKind>('all');
 
   const budgetsQuery = useGovernanceBudgets();
   const policies = useMemo(
@@ -65,12 +74,35 @@ export function GovernanceTab() {
     [breakersQuery.data],
   );
 
+  const filteredPolicies = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return policies.filter((p) => {
+      if (scopeFilter !== 'all' && p.scope_kind !== scopeFilter) return false;
+      if (!q) return true;
+      return `${p.scope_kind} ${p.scope_id} ${p.action_on_trip}`.toLowerCase().includes(q);
+    });
+  }, [policies, scopeFilter, searchQuery]);
+
+  const filteredEvents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return events.filter((evt) => {
+      if (!q) return true;
+      return [evt.reason, evt.detail, evt.project_id, evt.session_id, evt.preset_id, evt.action_taken]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [events, searchQuery]);
+
+  const policiesPagination = usePagination(filteredPolicies, 8, `${scopeFilter}:${searchQuery.trim().toLowerCase()}`);
+  const eventsPagination = usePagination(filteredEvents, 8, `${includeResolved}:${searchQuery.trim().toLowerCase()}`);
+
   const createBudget = useCreateGovernanceBudget();
   const updateBudget = useUpdateGovernanceBudget();
   const deleteBudget = useDeleteGovernanceBudget();
   const resolveBreaker = useResolveGovernanceBreaker();
 
-  const [createOpen, setCreateOpen] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingPolicy, setEditingPolicy] = useState<BudgetPolicy | null>(null);
   const [scopeKind, setScopeKind] = useState<BudgetScopeKind>('project');
   const [scopeId, setScopeId] = useState('');
   const [maxTokens, setMaxTokens] = useState('250000');
@@ -79,29 +111,76 @@ export function GovernanceTab() {
   const [maxIdenticalCalls, setMaxIdenticalCalls] = useState('6');
   const [actionOnTrip, setActionOnTrip] = useState<BreakerActionOnTrip>('escalate_ask');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [resolvingAll, setResolvingAll] = useState(false);
 
-  const handleCreatePolicy = async () => {
+  const openCreateDialog = () => {
+    setEditingPolicy(null);
+    setScopeKind('project');
+    setScopeId('');
+    setMaxTokens('250000');
+    setMaxUsdCents('500');
+    setMaxErrors('4');
+    setMaxIdenticalCalls('6');
+    setActionOnTrip('escalate_ask');
+    setDialogOpen(true);
+  };
+
+  const openEditDialog = (policy: BudgetPolicy) => {
+    setEditingPolicy(policy);
+    setScopeKind(
+      SCOPE_KINDS.includes(policy.scope_kind as BudgetScopeKind) ? (policy.scope_kind as BudgetScopeKind) : 'project',
+    );
+    setScopeId(policy.scope_id || '');
+    setMaxTokens(String(policy.max_tokens ?? 0));
+    setMaxUsdCents(String(policy.max_usd_cents ?? 0));
+    setMaxErrors(String(policy.max_consecutive_errors ?? 0));
+    setMaxIdenticalCalls(String(policy.max_identical_tool_calls ?? 0));
+    setActionOnTrip(
+      BREAKER_ACTIONS.includes(policy.action_on_trip as BreakerActionOnTrip)
+        ? (policy.action_on_trip as BreakerActionOnTrip)
+        : 'escalate_ask',
+    );
+    setDialogOpen(true);
+  };
+
+  const handleSavePolicy = async () => {
     if (scopeKind !== 'global' && !scopeId.trim()) return;
+    const payload = {
+      scope_kind: scopeKind,
+      scope_id: scopeKind === 'global' ? '' : scopeId.trim(),
+      max_tokens: Number.parseInt(maxTokens, 10) || 0,
+      max_usd_cents: Number.parseInt(maxUsdCents, 10) || 0,
+      max_consecutive_errors: Number.parseInt(maxErrors, 10) || 0,
+      max_identical_tool_calls: Number.parseInt(maxIdenticalCalls, 10) || 0,
+      action_on_trip: actionOnTrip,
+      enabled: editingPolicy ? editingPolicy.enabled : true,
+    };
     try {
-      const res = await createBudget.mutateAsync({
-        scope_kind: scopeKind,
-        scope_id: scopeKind === 'global' ? '' : scopeId.trim(),
-        max_tokens: Number.parseInt(maxTokens, 10) || 0,
-        max_usd_cents: Number.parseInt(maxUsdCents, 10) || 0,
-        max_consecutive_errors: Number.parseInt(maxErrors, 10) || 0,
-        max_identical_tool_calls: Number.parseInt(maxIdenticalCalls, 10) || 0,
-        action_on_trip: actionOnTrip,
-        enabled: true,
-      });
-      setCreateOpen(false);
-      setScopeId('');
-      pushReceipt({
-        tone: 'ok',
-        title: `Created ${res.policy.scope_kind} budget policy`,
-        detail: res.policy.scope_id || 'global',
-      });
+      if (editingPolicy) {
+        const res = await updateBudget.mutateAsync({ id: editingPolicy.id, ...payload });
+        setDialogOpen(false);
+        setEditingPolicy(null);
+        pushReceipt({
+          tone: 'ok',
+          title: `Updated ${res.policy.scope_kind} budget policy`,
+          detail: res.policy.scope_id || 'global',
+        });
+      } else {
+        const res = await createBudget.mutateAsync(payload);
+        setDialogOpen(false);
+        setScopeId('');
+        pushReceipt({
+          tone: 'ok',
+          title: `Created ${res.policy.scope_kind} budget policy`,
+          detail: res.policy.scope_id || 'global',
+        });
+      }
     } catch (err) {
-      pushReceipt({ tone: 'err', title: 'Failed to create budget policy', detail: errorMessage(err) });
+      pushReceipt({
+        tone: 'err',
+        title: editingPolicy ? 'Failed to update budget policy' : 'Failed to create budget policy',
+        detail: errorMessage(err),
+      });
     }
   };
 
@@ -152,7 +231,7 @@ export function GovernanceTab() {
       const res = await resolveBreaker.mutateAsync(id);
       pushReceipt({
         tone: 'ok',
-        title: `Resolved circuit breaker`,
+        title: 'Resolved circuit breaker',
         detail: res.event.reason,
       });
     } catch (err) {
@@ -162,7 +241,24 @@ export function GovernanceTab() {
     }
   };
 
-  const openBreakersCount = events.filter((e) => !e.resolved).length;
+  const activeBreakers = useMemo(() => events.filter((e) => !e.resolved), [events]);
+  const openBreakersCount = activeBreakers.length;
+
+  const handleResolveAllActive = async () => {
+    if (activeBreakers.length === 0) return;
+    setResolvingAll(true);
+    try {
+      await Promise.all(activeBreakers.map((evt) => resolveBreaker.mutateAsync(evt.id)));
+      pushReceipt({
+        tone: 'ok',
+        title: `Resolved ${activeBreakers.length} active circuit breakers`,
+      });
+    } catch (err) {
+      pushReceipt({ tone: 'err', title: 'Failed to resolve all circuit breakers', detail: errorMessage(err) });
+    } finally {
+      setResolvingAll(false);
+    }
+  };
 
   return (
     <div className={styles.subView}>
@@ -173,6 +269,27 @@ export function GovernanceTab() {
             tone={openBreakersCount > 0 ? 'err' : 'ok'}
             label={`${openBreakersCount} active breaker${openBreakersCount === 1 ? '' : 's'}`}
           />
+          <input
+            type="search"
+            aria-label="Search governance policies and breakers"
+            className={styles.searchInput}
+            placeholder="Search scope, reason, session..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <select
+            aria-label="Filter policies by scope"
+            className={styles.compactSelect}
+            value={scopeFilter}
+            onChange={(e) => setScopeFilter(e.target.value as 'all' | BudgetScopeKind)}
+          >
+            <option value="all">All scopes</option>
+            {SCOPE_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {k}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className={styles.filterBtn}
@@ -184,7 +301,19 @@ export function GovernanceTab() {
           </button>
         </div>
         <div className={styles.toolbarRight}>
-          <Button size="sm" variant="primary" disabled={!client} onClick={() => setCreateOpen(true)}>
+          {openBreakersCount > 1 ? (
+            <ConfirmAction
+              label="Resolve All Active"
+              size="sm"
+              variant="danger"
+              title={`Resolve all ${openBreakersCount} active circuit breakers?`}
+              description="Clears all active tripped circuit breaker locks so paused sessions can resume."
+              confirmLabel={`Resolve all (${openBreakersCount})`}
+              busy={resolvingAll}
+              onConfirm={() => void handleResolveAllActive()}
+            />
+          ) : null}
+          <Button size="sm" variant="primary" disabled={!client} onClick={openCreateDialog}>
             + New Budget Policy
           </Button>
         </div>
@@ -203,11 +332,15 @@ export function GovernanceTab() {
               error={budgetsQuery.error}
               onRetry={() => void budgetsQuery.refetch()}
             />
-          ) : policies.length === 0 ? (
+          ) : filteredPolicies.length === 0 ? (
             <EmptyState
-              title="No governance budget policies configured."
+              title={
+                policies.length === 0
+                  ? 'No governance budget policies configured.'
+                  : 'No budget policies match these filters.'
+              }
               action={
-                <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+                <Button size="sm" variant="primary" onClick={openCreateDialog}>
                   + New Budget Policy
                 </Button>
               }
@@ -216,7 +349,7 @@ export function GovernanceTab() {
             </EmptyState>
           ) : (
             <div className={styles.list}>
-              {policies.map((policy) => {
+              {policiesPagination.pageItems.map((policy) => {
                 const isBusy = busyId === policy.id;
                 return (
                   <div key={policy.id} className={styles.rowCard}>
@@ -237,6 +370,9 @@ export function GovernanceTab() {
                       </span>
                     </div>
                     <div className={styles.rowActions}>
+                      <Button size="sm" variant="ghost" disabled={isBusy} onClick={() => openEditDialog(policy)}>
+                        Edit
+                      </Button>
                       <Button
                         size="sm"
                         variant="secondary"
@@ -245,18 +381,27 @@ export function GovernanceTab() {
                       >
                         {policy.enabled ? 'Disable' : 'Enable'}
                       </Button>
-                      <Button
+                      <ConfirmAction
+                        label="Delete"
                         size="sm"
                         variant="danger"
+                        title={`Delete ${policy.scope_kind} budget policy?`}
+                        description={`Removes the budget ceiling for ${policy.scope_id || 'Global workspace'}.`}
+                        confirmLabel="Delete policy"
                         disabled={isBusy}
-                        onClick={() => void handleDeletePolicy(policy)}
-                      >
-                        Delete
-                      </Button>
+                        onConfirm={() => void handleDeletePolicy(policy)}
+                      />
                     </div>
                   </div>
                 );
               })}
+              <Pagination
+                pagination={policiesPagination}
+                label="Budget policies"
+                itemName="policy"
+                itemNamePlural="policies"
+                compact
+              />
             </div>
           )}
         </Panel>
@@ -277,13 +422,15 @@ export function GovernanceTab() {
               error={breakersQuery.error}
               onRetry={() => void breakersQuery.refetch()}
             />
-          ) : events.length === 0 ? (
-            <EmptyState title="No tripped circuit breakers.">
+          ) : filteredEvents.length === 0 ? (
+            <EmptyState
+              title={events.length === 0 ? 'No tripped circuit breakers.' : 'No circuit breakers match your search.'}
+            >
               All running sessions are operating within token, USD, error, and loop budgets.
             </EmptyState>
           ) : (
             <div className={styles.list}>
-              {events.map((evt) => {
+              {eventsPagination.pageItems.map((evt) => {
                 const isBusy = busyId === evt.id;
                 return (
                   <div key={evt.id} className={styles.rowCard} data-kind={evt.resolved ? undefined : 'approval'}>
@@ -310,8 +457,17 @@ export function GovernanceTab() {
                         {` · ${formatIsoShort(evt.created_at)}`}
                       </span>
                     </div>
-                    {!evt.resolved ? (
-                      <div className={styles.rowActions}>
+                    <div className={styles.rowActions}>
+                      {evt.session_id ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => navigate(href('/focus', { thread: evt.session_id! }))}
+                        >
+                          Open Session
+                        </Button>
+                      ) : null}
+                      {!evt.resolved ? (
                         <Button
                           size="sm"
                           variant="primary"
@@ -320,31 +476,42 @@ export function GovernanceTab() {
                         >
                           Resolve Breaker
                         </Button>
-                      </div>
-                    ) : null}
+                      ) : null}
+                    </div>
                   </div>
                 );
               })}
+              <Pagination pagination={eventsPagination} label="Circuit breakers" itemName="event" compact />
             </div>
           )}
         </Panel>
       </div>
 
       <Dialog
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        title="New Budget Policy"
+        open={dialogOpen}
+        onClose={() => {
+          setDialogOpen(false);
+          setEditingPolicy(null);
+        }}
+        title={editingPolicy ? 'Edit Budget Policy' : 'New Budget Policy'}
         footer={
           <ButtonRow>
-            <Button size="sm" variant="ghost" onClick={() => setCreateOpen(false)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setDialogOpen(false);
+                setEditingPolicy(null);
+              }}
+            >
               Cancel
             </Button>
             <Button
               size="sm"
               variant="primary"
               disabled={scopeKind !== 'global' && !scopeId.trim()}
-              busy={createBudget.isPending}
-              onClick={() => void handleCreatePolicy()}
+              busy={createBudget.isPending || updateBudget.isPending}
+              onClick={() => void handleSavePolicy()}
             >
               Save Policy
             </Button>

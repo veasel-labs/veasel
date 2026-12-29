@@ -159,4 +159,33 @@ describe('CodeView Quick-Open handoff', () => {
     await user.click(screen.getByRole('button', { name: 'Apply' }));
     expect(await screen.findByText(/Created/i)).toBeInTheDocument();
   });
+
+  it('auto-expands collapsed ancestor folders when filtering Explorer and jumps editor cursor on search hit', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <ReceiptsProvider>
+          <CodeView />
+        </ReceiptsProvider>
+      </MemoryRouter>,
+    );
+
+    const assetsDir = await screen.findByRole('treeitem', { name: /assets/ });
+    if (assetsDir.getAttribute('aria-expanded') === 'true') {
+      await user.click(assetsDir);
+    }
+    expect(screen.queryByRole('treeitem', { name: /logo\.svg/ })).toBeNull();
+
+    await user.type(screen.getByLabelText('Filter workspace files'), 'logo.svg');
+    expect(await screen.findByRole('treeitem', { name: /logo\.svg/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    const searchInput = screen.getByLabelText('Search workspace text');
+    await user.clear(searchInput);
+    await user.type(searchInput, 'main');
+    const hitBtn = await screen.findByRole('button', { name: /src\/main\.v:1/ });
+    await user.click(hitBtn);
+    const editor = await screen.findByLabelText('Code editor for src/main.v');
+    expect(editor).toHaveFocus();
+  });
 });

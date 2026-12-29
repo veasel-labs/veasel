@@ -418,6 +418,7 @@ describe('PeopleView', () => {
     try {
       renderPeople();
       expect(await screen.findByText('No People yet.')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /Role Bindings/i }));
       expect(await screen.findByText('architect')).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: 'Create Person' }));

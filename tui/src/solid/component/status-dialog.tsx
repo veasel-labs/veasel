@@ -1,12 +1,13 @@
 /** @jsxImportSource @opentui/solid */
-import { For, Show, createMemo } from "solid-js"
+import { For, Show } from "solid-js"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
-import type { KeyEvent } from "@opentui/core"
+import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { dialogGeometry, wrappedLineCount } from "../ui/dialog-layout"
-import { useSolidTheme } from "../theme"
+import { scrollBoxMovement } from "../ui/list-navigation"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 import type { Theme } from "../../themes"
-import type { SolidMcpServer } from "./mcp-dialog"
+import { openMcpDialog, type SolidMcpServer } from "./mcp-dialog"
 
 export type StatusDialogSnapshot = {
   sessionTitle: string
@@ -18,6 +19,8 @@ export type StatusDialogSnapshot = {
   usageLine?: string
   connection?: string
   mcpServers: SolidMcpServer[]
+  /** Optional custom handler for `m` shortcut to open the live MCP dialog. */
+  onOpenMcp?: () => void
 }
 
 /**
@@ -31,17 +34,14 @@ export function statusDialogCompact(columns: number, rows: number): boolean {
 }
 
 /**
- * MCP rows that fit the dialog at this terminal size. Fixed chrome is
- * charged against the shared dialog content height: DialogLayout header
+ * MCP rows that fit the initial viewport at this terminal size. Fixed chrome
+ * is charged against the shared dialog content height: DialogLayout header
  * and footer with their gaps and bottom padding (5), the session and
  * directory lines (2), each optional detail line present (connection,
  * model, usage), and the MCP header (1). Outside compact heights each
  * detail line also carries a gap row, as do the fixed sections, plus
  * the MCP section margin. One extra row is reserved for the "+N more"
- * summary whenever the list is truncated, so hidden servers are
- * acknowledged instead of silently dropped. At tiny heights the fixed
- * chrome alone fills the box, so zero rows is a valid result; the
- * "MCP (N)" header plus summary still state the true total.
+ * summary whenever the list overflows.
  */
 export function statusMcpVisibleCount(
   columns: number,
@@ -111,6 +111,8 @@ export function StatusDialog(props: StatusDialogSnapshot) {
   const colors = useSolidTheme()
   const dialog = useDialog()
   const dimensions = useTerminalDimensions()
+  let scroll: ScrollBoxRenderable | undefined
+
   // At tiny heights (contentHeight <= 10, e.g. 32x12) the fixed lines
   // alone exceed the box and squash into each other. Drop the two
   // least essential detail lines and the footer there; session,
@@ -119,11 +121,6 @@ export function StatusDialog(props: StatusDialogSnapshot) {
     dialogGeometry(dimensions().width, dimensions().height, 72).contentHeight <= 10
   const showConnection = () => !!props.connection && !tiny()
   const showUsage = () => !!props.usageLine && !tiny()
-  // Model and usage lines word-wrap at narrow widths (the usage tail
-  // carries the cost, so truncating it loses information). Charge
-  // their wrap-continuation lines (plus a wrapped footer's) against
-  // the MCP budget instead of assuming one line each. At tiny heights
-  // the model line truncates to one line instead (see render below).
   const modelLine = () =>
     props.provider && props.model
       ? `Model · ${props.provider}/${props.model}` +
@@ -143,22 +140,32 @@ export function StatusDialog(props: StatusDialogSnapshot) {
       (wrappedLineCount("Usage reflects provider-reported totals · Enter closes", contentWidth) - 1)
     )
   }
-  const visibleServers = createMemo(() =>
-    props.mcpServers.slice(
-      0,
-      statusMcpVisibleCount(
-        dimensions().width,
-        dimensions().height,
-        props.mcpServers.length,
-        detailLines(),
-        wrappedExtra(),
-      ),
-    ),
-  )
-  const hiddenCount = () => props.mcpServers.length - visibleServers().length
+  const mcpViewportRows = () =>
+    statusMcpVisibleCount(
+      dimensions().width,
+      dimensions().height,
+      props.mcpServers.length,
+      detailLines(),
+      wrappedExtra(),
+    )
+  const hiddenCount = () => Math.max(0, props.mcpServers.length - mcpViewportRows())
   const compact = () => statusDialogCompact(dimensions().width, dimensions().height)
 
+  const openMcp = () => {
+    if (props.onOpenMcp) {
+      props.onOpenMcp()
+      return
+    }
+    openMcpDialog(dialog, { servers: props.mcpServers })
+  }
+
   useKeyboard((key: KeyEvent) => {
+    if (scrollBoxMovement(key, scroll, Math.max(1, mcpViewportRows() - 1))) return
+    if (key.name === "m" && !key.ctrl && !key.meta && !key.shift) {
+      key.preventDefault()
+      openMcp()
+      return
+    }
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
       dialog.clear()
@@ -167,7 +174,7 @@ export function StatusDialog(props: StatusDialogSnapshot) {
 
   return (
     <DialogLayout
-      header={<DialogHeader title="Status" hint="Enter · Esc" />}
+      header={<DialogHeader title="Status" hint="↑/↓ · m MCP · Enter · Esc" />}
       footer={
         tiny() ? undefined : (
           <text fg={colors.muted} flexShrink={0}>
@@ -227,22 +234,36 @@ export function StatusDialog(props: StatusDialogSnapshot) {
             when={props.mcpServers.length > 0}
             fallback={<text fg={colors.muted}>No MCP servers configured</text>}
           >
-            <For each={visibleServers()}>
-              {(server) => (
-                <box flexDirection="row" gap={1} flexShrink={0}>
-                  <text flexShrink={0} fg={mcpStatusColor(server.status, colors)}>
-                    •
-                  </text>
-                  <text fg={colors.body} wrapMode="none">
-                    <strong>{server.name}</strong>{" "}
-                    <span style={{ fg: colors.muted }}>{mcpStatusLabel(server)}</span>
-                  </text>
+            <Show when={mcpViewportRows() > 0}>
+              <scrollbox
+                ref={(next: ScrollBoxRenderable) => {
+                  scroll = next
+                }}
+                width="100%"
+                maxHeight={mcpViewportRows()}
+                stickyScroll={false}
+                verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
+              >
+                <box width="100%" flexDirection="column" gap={0}>
+                  <For each={props.mcpServers}>
+                    {(server) => (
+                      <box flexDirection="row" gap={1} flexShrink={0}>
+                        <text flexShrink={0} fg={mcpStatusColor(server.status, colors)}>
+                          •
+                        </text>
+                        <text fg={colors.body} wrapMode="none">
+                          <strong>{server.name}</strong>{" "}
+                          <span style={{ fg: colors.muted }}>{mcpStatusLabel(server)}</span>
+                        </text>
+                      </box>
+                    )}
+                  </For>
                 </box>
-              )}
-            </For>
+              </scrollbox>
+            </Show>
             <Show when={hiddenCount() > 0}>
               <text fg={colors.muted} wrapMode="none" flexShrink={0}>
-                +{hiddenCount()} more · open MCP dialog for full list
+                +{hiddenCount()} more · ↑/↓ scroll · m open MCP
               </text>
             </Show>
           </Show>

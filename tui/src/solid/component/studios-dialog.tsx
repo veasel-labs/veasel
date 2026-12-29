@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import type { ApiPerson, ApiPersonSession, ApiStudioProfile } from "../../api-client"
 import type { useDialog } from "../ui/dialog"
-import { openDialogSelect } from "../ui/dialog-select"
+import { DialogSelect, openDialogSelect } from "../ui/dialog-select"
 
 export type StudiosDialogProps = {
   studios: ApiStudioProfile[]
@@ -43,7 +43,7 @@ export function openStudiosDialog(
     return {
       title: `${badge} ${studio.name}`,
       value: `studio:${studio.id}`,
-      category: "Studios (Enter toggles)",
+      category: "Studios",
       description: `${studio.description}${surfaces}`,
       searchText: `${studio.id} ${studio.name} ${studio.description} ${studio.surfaces.join(" ")}`,
     }
@@ -51,37 +51,29 @@ export function openStudiosDialog(
 
   const peopleOptions = props.people
     .filter((person) => !person.archived)
-    .flatMap((person) => {
+    .map((person) => {
       const live = activeByPerson.get(person.id)
       const state = live ? `[${live.status}]` : "[idle]"
       const runner = person.harness && person.harness !== "veasel"
         ? `${person.harness}${person.preferred_provider ? ` · ${person.preferred_provider}` : ""}`
         : (person.preferred_provider || "default runner")
-      const startOpt = {
+      return {
         title: `${state} ${person.name} (${person.role})`,
         value: `person:${person.id}`,
-        category: "People (Enter starts session)",
+        category: "People",
         description: live
           ? `Active via ${live.provider || "default"} · ${person.goal}`
           : `${runner} · ${person.goal}`,
-        searchText: `${person.id} ${person.name} ${person.role} ${runner} ${person.goal}`,
+        footer: person.studio_bindings?.length ? person.studio_bindings.join(",") : undefined,
+        searchText: `${person.id} ${person.name} ${person.role} ${runner} ${person.goal} ${(person.studio_bindings ?? []).join(" ")}`,
       }
-      if (!props.onEditPerson) return [startOpt]
-      return [
-        startOpt,
-        {
-          title: `⚙ Configure ${person.name}`,
-          value: `edit_person:${person.id}`,
-          category: "People (Enter configures)",
-          description: `${runner}${person.studio_bindings?.length ? ` · studios: ${person.studio_bindings.join(",")}` : ""}`,
-          searchText: `edit configure ${person.id} ${person.name} ${person.role}`,
-        },
-      ]
     })
 
   openDialogSelect(dialog, {
     title: "Studios & People",
     placeholder: "Filter studios or collaborators…",
+    size: "large",
+    footer: "Enter toggles studio or opens person actions · Esc closes",
     dismissOnSelect: false,
     options: [...actionOptions, ...studioOptions, ...peopleOptions],
     onSelect: (option) => {
@@ -95,16 +87,45 @@ export function openStudiosDialog(
         if (studio) props.onToggleStudio(studio)
         return
       }
-      if (option.value.startsWith("edit_person:")) {
-        const id = option.value.slice("edit_person:".length)
-        const person = props.people.find((item) => item.id === id)
-        if (person) props.onEditPerson?.(person)
-        return
-      }
       if (option.value.startsWith("person:")) {
         const id = option.value.slice("person:".length)
         const person = props.people.find((item) => item.id === id)
-        if (person) props.onStartPerson(person)
+        if (!person) return
+        if (!props.onEditPerson) {
+          props.onStartPerson(person)
+          return
+        }
+        const runner = person.harness && person.harness !== "veasel"
+          ? `${person.harness}${person.preferred_provider ? ` · ${person.preferred_provider}` : ""}`
+          : (person.preferred_provider || "default runner")
+        dialog.push(
+          () => (
+            <DialogSelect
+              title={person.name}
+              placeholder="Choose action…"
+              footer="Enter selects · Esc back"
+              dismissOnSelect={false}
+              options={[
+                {
+                  title: "Start session",
+                  value: "start",
+                  description: `Launch via ${runner}`,
+                },
+                {
+                  title: "Configure person",
+                  value: "configure",
+                  description: "Edit harness, provider, skills, MCP, and bindings",
+                },
+              ]}
+              onSelect={(action) => {
+                dialog.pop()
+                if (action.value === "start") props.onStartPerson(person)
+                else if (action.value === "configure") props.onEditPerson?.(person)
+              }}
+            />
+          ),
+          { size: "medium" },
+        )
       }
     },
     onCancel: props.onCancel,

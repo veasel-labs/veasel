@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,10 @@ const creativeState = vi.hoisted(() => ({
   patchProject: vi.fn(async (_id: string, patch: Record<string, unknown>) => ({
     ok: true,
     project: { id: 'proj_1', stage: String(patch.stage ?? 'brief') },
+  })),
+  createSocialCampaignFromCreative: vi.fn(async (input: Record<string, unknown>) => ({
+    ok: true,
+    campaign: { id: 'camp_handoff', title: 'Trailer Handoff', platform: String(input.platform ?? 'x') },
   })),
   openPath: vi.fn(async () => true),
   partialMode: false,
@@ -129,6 +133,7 @@ vi.mock('../../data/backend', () => ({
       runCreativeQA: vi.fn(),
       runCreativeQa: vi.fn(async () => ({ passed: true })),
       scanCreativeAssets: vi.fn(),
+      createSocialCampaignFromCreative: creativeState.createSocialCampaignFromCreative,
       handoffCreativeToSocial: vi.fn(),
     },
   }),
@@ -208,13 +213,39 @@ describe('CreativeView', () => {
     try {
       renderCreative();
       expect(await screen.findByRole('heading', { name: 'Partial Creative Project' })).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: /Sources & Artifacts/i }));
       expect(screen.getByText('No sources ingested yet.')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: /Operation Log/i }));
       expect(screen.getByText('No operations logged yet.')).toBeInTheDocument();
 
+      await user.click(screen.getByRole('tab', { name: /Render & QA/i }));
       await user.click(screen.getByRole('button', { name: 'Run QA Gate' }));
       expect(await screen.findByText(/Checks: none/i)).toBeInTheDocument();
     } finally {
       creativeState.partialMode = false;
     }
+  });
+
+  it('supports Handoff to Social platform picker modal and Ingest Source modal', async () => {
+    const user = userEvent.setup();
+    renderCreative();
+
+    expect(await screen.findByRole('heading', { name: 'HorneroOS Release Trailer' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Handoff to Social' }));
+    const handoffDialog = await screen.findByRole('dialog', { name: 'Handoff to Social Studio' });
+    await user.selectOptions(within(handoffDialog).getByLabelText('Target platform'), 'youtube');
+    await user.click(within(handoffDialog).getByRole('button', { name: 'Create Social Draft' }));
+    await waitFor(() => {
+      expect(creativeState.createSocialCampaignFromCreative).toHaveBeenCalledWith(
+        expect.objectContaining({ creative_project_id: 'proj_1', platform: 'youtube' }),
+      );
+    });
+
+    await user.click(screen.getByRole('tab', { name: /Sources & Artifacts/i }));
+    await user.click(screen.getByRole('button', { name: '+ Ingest Source' }));
+    expect(await screen.findByRole('dialog', { name: 'Ingest Immutable Source' })).toBeInTheDocument();
   });
 });

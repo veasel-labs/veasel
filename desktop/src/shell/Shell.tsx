@@ -65,6 +65,7 @@ import { HOME_PATH } from './home';
 import { LimitsChip } from './LimitsChip';
 import { SelfHostedAuthGate } from './SelfHostedAuthGate';
 import styles from './shell.module.css';
+import { TerminalDock } from './TerminalDock';
 import { ThreadNotifications } from './ThreadNotifications';
 import { useSessionContext } from './useSessionContext';
 
@@ -931,6 +932,7 @@ function ShellFrame() {
               <Route path="*" element={<RedirectTo path={HOME_PATH} />} />
             </Routes>
           </main>
+          <TerminalDock />
         </div>
       </div>
       <StatusBar />

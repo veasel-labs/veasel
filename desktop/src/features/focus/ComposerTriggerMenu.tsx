@@ -22,6 +22,7 @@ export function ComposerTriggerMenu({
   trigger,
   query,
   items,
+  totalCount,
   activeIndex,
   onHover,
   onSelect,
@@ -30,6 +31,7 @@ export function ComposerTriggerMenu({
   trigger: ComposerTriggerKind | null;
   query: string;
   items: readonly ComposerSuggestionItem[];
+  totalCount?: number;
   activeIndex: number;
   onHover: (index: number) => void;
   onSelect: (item: ComposerSuggestionItem) => void;
@@ -51,7 +53,11 @@ export function ComposerTriggerMenu({
       <div className={styles.triggerMenuHeader}>
         <span>
           {TRIGGER_TITLE[trigger]}
-          {items.length > 0 ? ` (${items.length})` : ''}
+          {typeof totalCount === 'number' && totalCount > items.length
+            ? ` (Showing ${items.length} of ${totalCount})`
+            : items.length > 0
+              ? ` (${items.length})`
+              : ''}
         </span>
         <span className={styles.triggerMenuHint}>
           {query ? `${trigger}${query}` : '↑↓ select · Enter/Tab insert · Esc dismiss'}

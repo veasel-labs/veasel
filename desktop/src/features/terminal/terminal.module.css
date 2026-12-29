@@ -244,6 +244,49 @@
   max-width: 100%;
 }
 
+.searchField {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.searchNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.searchNavBtn {
+  min-height: 1.5rem;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--border-terminal);
+  border-radius: var(--radius-xs);
+  background: var(--surface-terminal);
+  color: var(--text-terminal);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.searchNavBtn:hover {
+  background: var(--surface-terminal-hover);
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.inlineError {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-err-fg);
+  border-radius: var(--radius-sm);
+  background: var(--status-err-bg);
+  color: var(--status-err-fg);
+  font-size: var(--text-xs);
+}
+
 .searchLabel {
   font-size: var(--text-2xs);
   letter-spacing: var(--tracking-caps);

@@ -313,3 +313,27 @@
   justify-content: space-between;
   gap: 0.45rem;
 }
+
+.filterPillsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.filterPill {
+  padding: 2px 0.5rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.filterPill[aria-pressed='true'] {
+  border-color: var(--accent-amber);
+  background: var(--surface-selected);
+  color: var(--text-primary);
+  font-weight: 600;
+}

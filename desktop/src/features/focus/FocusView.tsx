@@ -48,8 +48,10 @@ import {
   AgentPortrait,
   Button,
   ConfirmAction,
+  Pagination,
   PixelIcon,
   useOptionalReceipts,
+  usePagination,
   type AgentPortraitStatus,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
@@ -195,6 +197,7 @@ function ThreadList({
   }, []);
 
   const [mobileListOpen, setMobileListOpen] = useState(true);
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const activeThreads = useMemo(() => threads.filter((t) => !isArchived(t.id)), [isArchived, threads]);
   const settledThreads = useMemo(() => threads.filter((t) => isArchived(t.id)), [isArchived, threads]);
 
@@ -220,12 +223,38 @@ function ThreadList({
       return hay.includes(query);
     });
   }, [activeThreads, attentionByThreadId, filter, search, settledThreads]);
+  const pagination = usePagination(visibleThreads, 25, `${filter}:${search}:${activeProjectLabel ?? ''}`);
+  const activeGroupLabel = useMemo(() => {
+    if (!activeId) return null;
+    const match = threads.find((t) => t.id === activeId);
+    return match ? resolveRepoGroup(match).repoLabel : null;
+  }, [activeId, threads]);
+
+  useEffect(() => {
+    if (!activeGroupLabel) return;
+    setCollapsedGroups((prev) => {
+      if (!prev.has(activeGroupLabel)) return prev;
+      const next = new Set(prev);
+      next.delete(activeGroupLabel);
+      return next;
+    });
+  }, [activeGroupLabel]);
+
+  const toggleGroupCollapsed = (label: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  };
+
   const groups = useMemo(() => {
     const byRepo = new Map<
       string,
       { label: string; items: Array<{ thread: FocusThread; worktreeLabel: string | null }> }
     >();
-    for (const thread of visibleThreads) {
+    for (const thread of pagination.pageItems) {
       const info = resolveRepoGroup(thread);
       const existing = byRepo.get(info.groupKey);
       if (existing) {
@@ -238,7 +267,7 @@ function ThreadList({
       }
     }
     return [...byRepo.values()];
-  }, [visibleThreads]);
+  }, [pagination.pageItems]);
 
   if (collapsed) {
     return (
@@ -379,149 +408,170 @@ function ThreadList({
           </button>
         </div>
       ) : null}
-      {groups.map((group) => (
-        <section key={group.label} aria-label={group.label}>
-          <h2 className={styles.threadGroup}>{group.label}</h2>
-          <ul>
-            {group.items.map(({ thread, worktreeLabel }) => {
-              const attention =
-                attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
-              const archived = isArchived(thread.id);
-              return (
-                <li key={thread.id} className={styles.threadRowWrap}>
-                  {renamingThreadId === thread.id ? (
-                    <div className={styles.thread}>
-                      <input
-                        className={styles.titleInput}
-                        aria-label={`Rename session ${threadTitle(thread)}`}
-                        value={renameDraft}
-                        ref={(el) => el?.focus()}
-                        onChange={(event) => setRenameDraft(event.target.value)}
-                        onBlur={() => {
-                          const nextTitle = renameDraft.trim();
-                          setRenamingThreadId(null);
-                          if (nextTitle && nextTitle !== thread.title) {
-                            void onRenameThread?.(thread.id, nextTitle);
-                          }
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') event.currentTarget.blur();
-                          if (event.key === 'Escape') {
-                            setRenamingThreadId(null);
-                            setRenameDraft('');
-                          }
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className={styles.thread}
-                      data-status={thread.status}
-                      data-attention={attention.state}
-                      aria-current={thread.id === activeId ? 'page' : undefined}
-                      onClick={() => onSelect(thread.id)}
-                      title={attention.state !== 'idle' ? `${attention.label}: ${attention.reason}` : undefined}
-                    >
-                      <AgentPortrait
-                        seed={`${thread.title} ${thread.provider} ${thread.id}`}
-                        size={24}
-                        status={threadPortraitStatus(thread.status, attention.state)}
-                      />
-                      <span className={styles.threadBody}>
-                        <span className={styles.threadTitle}>{threadTitle(thread)}</span>
-                        <span className={styles.threadSubRow}>
-                          {worktreeLabel ? <span className={styles.worktreeChip}>{worktreeLabel}</span> : null}
-                          {attention.state !== 'idle' ? (
-                            <span
-                              className={styles.threadAttentionBadge}
-                              data-state={attention.state}
-                              data-tone={attention.tone}
-                            >
-                              {attention.label}
+      {groups.map((group) => {
+        const isGroupExpanded = Boolean(search.trim()) || !collapsedGroups.has(group.label);
+        return (
+          <section key={group.label} aria-label={group.label}>
+            <h2 className={styles.threadGroup}>
+              <button
+                type="button"
+                className={styles.threadGroupToggle}
+                aria-expanded={isGroupExpanded}
+                onClick={() => toggleGroupCollapsed(group.label)}
+              >
+                <span aria-hidden="true">{isGroupExpanded ? '▾' : '▸'}</span>
+                <span>{group.label}</span>
+                <span className={styles.threadGroupCount}>({group.items.length})</span>
+              </button>
+            </h2>
+            {isGroupExpanded ? (
+              <ul>
+                {group.items.map(({ thread, worktreeLabel }) => {
+                  const attention =
+                    attentionByThreadId.get(thread.id) ?? classifySessionAttention({ threadStatus: thread.status });
+                  const archived = isArchived(thread.id);
+                  return (
+                    <li key={thread.id} className={styles.threadRowWrap}>
+                      {renamingThreadId === thread.id ? (
+                        <div className={styles.thread}>
+                          <input
+                            className={styles.titleInput}
+                            aria-label={`Rename session ${threadTitle(thread)}`}
+                            value={renameDraft}
+                            ref={(el) => el?.focus()}
+                            onChange={(event) => setRenameDraft(event.target.value)}
+                            onBlur={() => {
+                              const nextTitle = renameDraft.trim();
+                              setRenamingThreadId(null);
+                              if (nextTitle && nextTitle !== thread.title) {
+                                void onRenameThread?.(thread.id, nextTitle);
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') event.currentTarget.blur();
+                              if (event.key === 'Escape') {
+                                setRenamingThreadId(null);
+                                setRenameDraft('');
+                              }
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.thread}
+                          data-status={thread.status}
+                          data-attention={attention.state}
+                          aria-current={thread.id === activeId ? 'page' : undefined}
+                          onClick={() => onSelect(thread.id)}
+                          title={attention.state !== 'idle' ? `${attention.label}: ${attention.reason}` : undefined}
+                        >
+                          <AgentPortrait
+                            seed={`${thread.title} ${thread.provider} ${thread.id}`}
+                            size={24}
+                            status={threadPortraitStatus(thread.status, attention.state)}
+                          />
+                          <span className={styles.threadBody}>
+                            <span className={styles.threadTitle}>{threadTitle(thread)}</span>
+                            <span className={styles.threadSubRow}>
+                              {worktreeLabel ? <span className={styles.worktreeChip}>{worktreeLabel}</span> : null}
+                              {attention.state !== 'idle' ? (
+                                <span
+                                  className={styles.threadAttentionBadge}
+                                  data-state={attention.state}
+                                  data-tone={attention.tone}
+                                >
+                                  {attention.label}
+                                </span>
+                              ) : null}
+                              <span className={styles.threadMeta}>
+                                {thread.status === 'idle'
+                                  ? relativeTime(thread.updatedAt)
+                                  : STATUS_LABEL[thread.status]}
+                              </span>
                             </span>
-                          ) : null}
-                          <span className={styles.threadMeta}>
-                            {thread.status === 'idle' ? relativeTime(thread.updatedAt) : STATUS_LABEL[thread.status]}
                           </span>
-                        </span>
-                      </span>
-                    </button>
-                  )}
-                  <div className={styles.threadRowQuickActions}>
-                    {onRenameThread && renamingThreadId !== thread.id ? (
-                      <button
-                        type="button"
-                        className={styles.threadQuickActionBtn}
-                        aria-label={`Rename ${threadTitle(thread)}`}
-                        title="Rename session"
-                        onClick={() => {
-                          setRenamingThreadId(thread.id);
-                          setRenameDraft(thread.title);
-                        }}
-                      >
-                        Rename
-                      </button>
-                    ) : null}
-                    {archived ? (
-                      <button
-                        type="button"
-                        className={styles.threadQuickActionBtn}
-                        aria-label={`Restore ${threadTitle(thread)}`}
-                        title="Restore to active sessions"
-                        onClick={() => {
-                          const nextSnoozed = { ...snoozedMap };
-                          delete nextSnoozed[thread.id];
-                          applyTriageSnapshot(
-                            settledIds.filter((id) => id !== thread.id),
-                            nextSnoozed,
-                            `Restored "${threadTitle(thread)}"`,
-                          );
-                        }}
-                      >
-                        Restore
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className={styles.threadQuickActionBtn}
-                          aria-label={`Settle ${threadTitle(thread)}`}
-                          title="Mark settled"
-                          onClick={() =>
-                            applyTriageSnapshot(
-                              [...settledIds, thread.id],
-                              snoozedMap,
-                              `Settled "${threadTitle(thread)}"`,
-                            )
-                          }
-                        >
-                          Settle
                         </button>
-                        <button
-                          type="button"
-                          className={styles.threadQuickActionBtn}
-                          aria-label={`Snooze ${threadTitle(thread)}`}
-                          title="Snooze for 2 hours"
-                          onClick={() =>
-                            applyTriageSnapshot(
-                              settledIds,
-                              { ...snoozedMap, [thread.id]: Date.now() + 2 * 60 * 60 * 1000 },
-                              `Snoozed "${threadTitle(thread)}" (2h)`,
-                            )
-                          }
-                        >
-                          Snooze
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ))}
+                      )}
+                      <div className={styles.threadRowQuickActions}>
+                        {onRenameThread && renamingThreadId !== thread.id ? (
+                          <button
+                            type="button"
+                            className={styles.threadQuickActionBtn}
+                            aria-label={`Rename ${threadTitle(thread)}`}
+                            title="Rename session"
+                            onClick={() => {
+                              setRenamingThreadId(thread.id);
+                              setRenameDraft(thread.title);
+                            }}
+                          >
+                            Rename
+                          </button>
+                        ) : null}
+                        {archived ? (
+                          <button
+                            type="button"
+                            className={styles.threadQuickActionBtn}
+                            aria-label={`Restore ${threadTitle(thread)}`}
+                            title="Restore to active sessions"
+                            onClick={() => {
+                              const nextSnoozed = { ...snoozedMap };
+                              delete nextSnoozed[thread.id];
+                              applyTriageSnapshot(
+                                settledIds.filter((id) => id !== thread.id),
+                                nextSnoozed,
+                                `Restored "${threadTitle(thread)}"`,
+                              );
+                            }}
+                          >
+                            Restore
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className={styles.threadQuickActionBtn}
+                              aria-label={`Settle ${threadTitle(thread)}`}
+                              title="Mark settled"
+                              onClick={() =>
+                                applyTriageSnapshot(
+                                  [...settledIds, thread.id],
+                                  snoozedMap,
+                                  `Settled "${threadTitle(thread)}"`,
+                                )
+                              }
+                            >
+                              Settle
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.threadQuickActionBtn}
+                              aria-label={`Snooze ${threadTitle(thread)}`}
+                              title="Snooze for 2 hours"
+                              onClick={() =>
+                                applyTriageSnapshot(
+                                  settledIds,
+                                  { ...snoozedMap, [thread.id]: Date.now() + 2 * 60 * 60 * 1000 },
+                                  `Snoozed "${threadTitle(thread)}" (2h)`,
+                                )
+                              }
+                            >
+                              Snooze
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </section>
+        );
+      })}
+      {visibleThreads.length > 0 ? (
+        <Pagination pagination={pagination} label="Sessions" itemName="session" itemNamePlural="sessions" compact />
+      ) : null}
     </nav>
   );
 }
@@ -789,10 +839,6 @@ function Header({
         >
           Preview
         </Button>
-        <Button variant="ghost" size="sm" onClick={onOpenTerminal} title="Open a terminal in this project">
-          <PixelIcon name="terminal" size={12} />
-          Terminal
-        </Button>
         <Button
           variant="ghost"
           size="sm"
@@ -827,12 +873,15 @@ function Header({
               if (!choice) return;
               if (choice === 'compact') {
                 onCompact();
+              } else if (choice === 'terminal') {
+                onOpenTerminal();
               } else {
                 onOpenModal(choice as FocusModalId);
               }
             }}
           >
             <option value="">Tools…</option>
+            <option value="terminal">Open Terminal in Project</option>
             <option value="status">Status &amp; Handoffs (/status)</option>
             <option value="usage">Usage &amp; Limits (/usage)</option>
             <option value="map">Repository Map (/map)</option>
@@ -844,14 +893,6 @@ function Header({
             <option value="help">Shortcuts &amp; Slash Help (?)</option>
           </select>
         </label>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => onOpenModal('help')}
-          title="Focus shortcuts and slash commands (?)"
-        >
-          ?
-        </Button>
         <Link className={styles.worldToggleLink} to={sessionHref('/world')} title="Switch to Cozy Pixel World (Alt+W)">
           World
         </Link>
@@ -917,11 +958,24 @@ function Inspector({
   delegateTaskPrefill?: string | null;
   reviewTrigger?: DeterministicReviewTrigger | null;
 }) {
+  const bridge = useFocusBridge();
   const queryClient = useQueryClient();
   const timeline = useFocusTimeline(thread.id);
   const lastSeq = timeline.events.at(-1)?.seq ?? 0;
   const lastType = timeline.events.at(-1)?.type;
   const teamworkActive = isTeamworkActive(teamworkSnapshot?.run.status);
+  const subagentsCountQuery = useQuery({
+    queryKey: ['focus', 'subagents', thread.id],
+    queryFn: async () => {
+      if (!bridge?.listSubagents) return [];
+      const res = await bridge.listSubagents(thread.id);
+      return res.ok ? res.value : [];
+    },
+    enabled: typeof bridge?.listSubagents === 'function',
+    staleTime: 5_000,
+    retry: false,
+  });
+  const subagentsCount = subagentsCountQuery.data?.length ?? 0;
   const changesTabRef = useRef<HTMLButtonElement>(null);
   const teamworkTabRef = useRef<HTMLButtonElement>(null);
   const subagentsTabRef = useRef<HTMLButtonElement>(null);
@@ -997,6 +1051,11 @@ function Inspector({
             onKeyDown={onTabKeyDown}
           >
             Subagents
+            {subagentsCount > 0 ? (
+              <span className={styles.inspectorTabBadge} aria-hidden="true">
+                {subagentsCount}
+              </span>
+            ) : null}
           </button>
         </div>
         <span className={styles.tabsClose}>

@@ -40,7 +40,7 @@ export function Dialog({
   description?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
-  size?: 'normal' | 'wide';
+  size?: 'normal' | 'wide' | 'xl';
   /** Element to focus on open; defaults to the first focusable control. */
   initialFocus?: RefObject<HTMLElement | null>;
   /** Prevent Escape from dismissing a modal while a destructive action is running. */
@@ -99,7 +99,16 @@ export function Dialog({
       if (!closeDisabled) onClose();
     };
     dialog.addEventListener('cancel', handleCancel);
-    return () => dialog.removeEventListener('cancel', handleCancel);
+    const handleBackdropClick = (event: MouseEvent) => {
+      if (event.target === dialog && !closeDisabled) {
+        onClose();
+      }
+    };
+    dialog.addEventListener('click', handleBackdropClick);
+    return () => {
+      dialog.removeEventListener('cancel', handleCancel);
+      dialog.removeEventListener('click', handleBackdropClick);
+    };
   }, [closeDisabled, onClose]);
 
   return (
@@ -116,6 +125,11 @@ export function Dialog({
             <h2 id={titleId} className={styles.dialogTitle}>
               {title}
             </h2>
+            {!closeDisabled ? (
+              <button type="button" className={styles.dialogClose} aria-label="Dismiss dialog" onClick={onClose}>
+                ×
+              </button>
+            ) : null}
           </header>
           <div className={styles.dialogBody}>
             {description ? <p id={descriptionId}>{description}</p> : null}

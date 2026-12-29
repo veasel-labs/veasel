@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
-import { dialogGeometry, dialogResultCount } from "../ui/dialog-layout"
-import { For, Show, createMemo, createSignal, onMount } from "solid-js"
+import { dialogGeometry } from "../ui/dialog-layout"
+import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import type { InputRenderable, KeyEvent } from "@opentui/core"
 import {
@@ -8,7 +8,10 @@ import {
   paletteShortcut,
   type PaletteCommand,
 } from "../commands"
-import { DialogHeader, useDialog } from "../ui/dialog"
+import { DialogHeader, useDialog, useDialogContentWidth } from "../ui/dialog"
+import { visibleCategoryTabs } from "../ui/dialog-select-filter"
+import { listMatchStatus, listMovement, moveListIndex } from "../ui/list-navigation"
+import { truncateCellText } from "../text-fit"
 import { useSolidTheme } from "../theme"
 
 export type CommandPaletteProps = {
@@ -23,13 +26,53 @@ export function CommandPalette(props: CommandPaletteProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
   const dimensions = useTerminalDimensions()
-  const compact = () => dialogGeometry(dimensions().width, dimensions().height).compact
+  const contentWidth = useDialogContentWidth()
+  const compact = () => dialogGeometry(dimensions().width, dimensions().height, 72).compact
   const [query, setQuery] = createSignal("")
   const [selected, setSelected] = createSignal(0)
+  const [groupIndex, setGroupIndex] = createSignal(0)
   let filterInput: InputRenderable | undefined
 
-  const filtered = createMemo(() => filterPaletteCommands(props.commands, query()))
-  const visible = () => dialogResultCount(dimensions().width, dimensions().height, props.maxVisible ?? visibleDefault)
+  const groups = createMemo(() => {
+    const seen = new Set<string>()
+    const result: string[] = []
+    for (const command of props.commands) {
+      const group = command.group?.trim()
+      if (!group || seen.has(group)) continue
+      seen.add(group)
+      result.push(group)
+    }
+    return result
+  })
+  const hasGroupTabs = () => groups().length >= 2
+  const activeGroup = () => {
+    const idx = groupIndex()
+    if (idx <= 0 || idx > groups().length) return undefined
+    return groups()[idx - 1]
+  }
+
+  createEffect(() => {
+    if (groupIndex() > groups().length) setGroupIndex(0)
+  })
+
+  const tabStrip = createMemo(() =>
+    hasGroupTabs()
+      ? visibleCategoryTabs(groups(), groupIndex(), contentWidth())
+      : { tabs: [], hasLeft: false, hasRight: false },
+  )
+
+  const scopedCommands = createMemo(() => {
+    const group = activeGroup()
+    return group ? props.commands.filter((command) => command.group === group) : props.commands
+  })
+
+  const filtered = createMemo(() => filterPaletteCommands(scopedCommands(), query()))
+  const visible = () => {
+    const geometry = dialogGeometry(dimensions().width, dimensions().height, 72)
+    const tabCost = hasGroupTabs() ? (compact() ? 1 : 2) : 0
+    const available = Math.max(1, geometry.contentHeight - 7 - tabCost)
+    return Math.max(1, Math.min(Math.max(1, props.maxVisible ?? visibleDefault), available))
+  }
 
   const windowed = createMemo(() => {
     const items = filtered()
@@ -40,23 +83,25 @@ export function CommandPalette(props: CommandPaletteProps) {
     return items.slice(start, start + size)
   })
 
-  const move = (delta: number) => {
-    const items = filtered()
-    if (items.length === 0) return
-    setSelected((current) => {
-      const next = current + delta
-      if (next < 0) return items.length - 1
-      if (next >= items.length) return 0
-      return next
-    })
+  const selectGroupTab = (nextIndex: number) => {
+    const total = groups().length + 1
+    const normalized = ((nextIndex % total) + total) % total
+    setGroupIndex(normalized)
+    setSelected(0)
   }
 
   const runSelected = () => {
     const items = filtered()
-    const command = items[selected()]
+    const command = items[Math.min(Math.max(0, selected()), Math.max(0, items.length - 1))]
     if (!command) return
     dialog.clear()
     command.run()
+  }
+
+  const footerStatus = () => {
+    const parts = [listMatchStatus(selected(), filtered().length, visible()), "PgUp/PgDn"]
+    if (query().length > 0) parts.push("Ctrl+L")
+    return truncateCellText(parts.join(" · "), contentWidth())
   }
 
   onMount(() => {
@@ -64,25 +109,25 @@ export function CommandPalette(props: CommandPaletteProps) {
   })
 
   useKeyboard((key: KeyEvent) => {
-    // Arrows only: j/k must type into the filter input.
-    if (key.name === "up") {
+    if (hasGroupTabs() && key.name === "tab" && !key.ctrl && !key.meta) {
       key.preventDefault()
-      move(-1)
+      selectGroupTab(groupIndex() + (key.shift ? -1 : 1))
       return
     }
-    if (key.name === "down") {
+    // Arrows / page / home / end only: j/k must type into the filter input.
+    const movement = listMovement(key)
+    if (movement) {
       key.preventDefault()
-      move(1)
+      setSelected((current) => moveListIndex(current, filtered().length, movement, visible()))
       return
     }
-    if (key.name === "pageup" || key.name === "ppage") {
+    if (key.ctrl && !key.meta && key.name === "l") {
       key.preventDefault()
-      move(-Math.max(1, visible() - 1))
-      return
-    }
-    if (key.name === "pagedown" || key.name === "npage") {
-      key.preventDefault()
-      move(Math.max(1, visible() - 1))
+      filterInput?.setText("")
+      if (query()) {
+        setQuery("")
+        setSelected(0)
+      }
       return
     }
     if (key.name === "return" || key.name === "kpenter") {
@@ -98,8 +143,39 @@ export function CommandPalette(props: CommandPaletteProps) {
   })
 
   return (
-    <box width="100%" flexDirection="column" gap={1}>
-      <DialogHeader title="Commands" hint={`${paletteShortcut.label} · Esc`} />
+    <box width="100%" flexDirection="column" gap={compact() ? 0 : 1}>
+      <DialogHeader
+        title="Commands"
+        hint={hasGroupTabs() ? `Tab · ${paletteShortcut.label} · Esc` : `${paletteShortcut.label} · Esc`}
+      />
+      <Show when={hasGroupTabs()}>
+        <box width="100%" flexDirection="row" overflow="hidden" flexShrink={0}>
+          <Show when={tabStrip().hasLeft}>
+            <text fg={colors.muted} flexShrink={0} wrapMode="none">‹ </text>
+          </Show>
+          <For each={tabStrip().tabs}>
+            {(tab, idx) => (
+              <>
+                <Show when={idx() > 0}>
+                  <text fg={colors.muted} flexShrink={0} wrapMode="none"> | </text>
+                </Show>
+                <box
+                  flexShrink={0}
+                  backgroundColor={tab.active ? colors.inputFocusBg : undefined}
+                  onMouseUp={() => selectGroupTab(tab.index)}
+                >
+                  <text fg={tab.active ? colors.brand : colors.muted} wrapMode="none">
+                    {tab.active ? <strong>{tab.label}</strong> : tab.label}
+                  </text>
+                </box>
+              </>
+            )}
+          </For>
+          <Show when={tabStrip().hasRight}>
+            <text fg={colors.muted} flexShrink={0} wrapMode="none"> ›</text>
+          </Show>
+        </box>
+      </Show>
       <input
         ref={(next: InputRenderable) => {
           filterInput = next
@@ -146,7 +222,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                     {command.title}
                   </text>
                   <Show when={!compact()}>
-                    <text fg={colors.muted} wrapMode="none">
+                    <text fg={colors.muted} flexShrink={0} wrapMode="none">
                       {"  "}
                       {command.group}
                       {command.shortcut ? ` · ${command.shortcut}` : ""}
@@ -157,8 +233,8 @@ export function CommandPalette(props: CommandPaletteProps) {
             }}
           </For>
         </box>
-        <text fg={colors.muted}>
-          {filtered().length} match{filtered().length === 1 ? "" : "es"} · ↑/↓ · Enter
+        <text fg={colors.muted} wrapMode="none">
+          {footerStatus()}
         </text>
       </Show>
     </box>
@@ -167,5 +243,5 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 /** Open the command palette on the dialog stack. */
 export function openCommandPalette(dialog: ReturnType<typeof useDialog>, commands: PaletteCommand[]) {
-  dialog.replace(() => <CommandPalette commands={commands} />)
+  dialog.replace(() => <CommandPalette commands={commands} />, { size: "large" })
 }

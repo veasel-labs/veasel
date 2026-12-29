@@ -86,13 +86,14 @@ function ExecutionHistoryDialog(props: { api: VeaselApiClient }) {
         searchText: `${entry.operation.id} ${entry.operation.error} ${entry.operation.status} ${entry.operation.provider} ${entry.operation.model} ${entry.session_title}`,
       }))
       : loading()
-        ? [{ title: "Searching…", value: "loading", description: "Looking across durable execution history", searchText: "" }]
-        : [{ title: query() ? "No matching executions" : "No executions yet", value: "empty", description: query() ? "Try a session, model, status, operation id, or error" : "Completed and interrupted turns will appear here", searchText: "" }]
+        ? [{ title: "Searching…", value: "loading", description: "Looking across durable execution history", searchText: "", pinned: true, disabled: true }]
+        : [{ title: query() ? "No matching executions" : "No executions yet", value: "empty", description: query() ? "Try a session, model, status, operation id, or error" : "Completed and interrupted turns will appear here", searchText: "", pinned: true, disabled: true }]
     if (nextBefore() && !loading()) result.push({
       title: "Load older executions…",
       value: "__load_older__",
       description: query() ? "Fetch the next matching page" : "Fetch the next page from durable history",
       searchText: "",
+      pinned: true,
     })
     return result
   })
@@ -110,6 +111,7 @@ function ExecutionHistoryDialog(props: { api: VeaselApiClient }) {
     options={options()}
     placeholder="Search all executions…"
     footer={error() ?? (loading() ? "Searching durable history…" : nextBefore() ? "Search all sessions · select Load older to continue · Esc closes" : "Search all sessions · newest first · Esc closes")}
+    remoteFilter={true}
     dismissOnSelect={false}
     onQueryChange={search}
     onSelect={(option) => {
@@ -123,6 +125,8 @@ function ExecutionHistoryDialog(props: { api: VeaselApiClient }) {
         title: "Execution details",
         message: `Session: ${entry.session_title}\n${operationDetails(entry.operation)}`,
         confirmLabel: "close",
+        stacked: true,
+        size: "large",
       })
     }}
   />

@@ -70,14 +70,43 @@ export function DialogExportOptions(props: DialogExportOptionsProps) {
     if (current === "copy" || current === "export") confirm(current)
   }
 
+  const stepFocus = (delta: 1 | -1) => {
+    const order = orderFor(format())
+    const index = order.indexOf(active())
+    const base = index < 0 ? 0 : index
+    const next = order[(base + delta + order.length) % order.length]!
+    setActive(next)
+  }
+
   useKeyboard((key: KeyEvent) => {
-    if (key.name === "tab") {
+    if (key.name === "tab" && !key.ctrl && !key.meta) {
       key.preventDefault()
-      const order = orderFor(format())
-      const index = order.indexOf(active())
-      const next = order[(index < 0 ? 0 : index + 1) % order.length]
-      setActive(next)
+      stepFocus(key.shift ? -1 : 1)
       return
+    }
+    if ((key.name === "down" || key.name === "kpdown") && !key.ctrl && !key.meta && !key.shift) {
+      key.preventDefault()
+      stepFocus(1)
+      return
+    }
+    if ((key.name === "up" || key.name === "kpup") && !key.ctrl && !key.meta && !key.shift) {
+      key.preventDefault()
+      stepFocus(-1)
+      return
+    }
+    if ((key.name === "space" || key.name === " ") && !key.ctrl && !key.meta) {
+      const current = active()
+      if (
+        current === "markdown"
+        || current === "json"
+        || current === "thinking"
+        || current === "tools"
+        || current === "sanitize"
+      ) {
+        key.preventDefault()
+        activate()
+        return
+      }
     }
     // Chord shortcuts for reliable testRender / when Tab focus is awkward.
     if (!key.ctrl && !key.meta && key.name === "x") {
@@ -110,7 +139,7 @@ export function DialogExportOptions(props: DialogExportOptionsProps) {
 
   return (
     <DialogLayout
-      header={<DialogHeader title="Export session" hint="Tab · x export · c copy · Esc" />}
+      header={<DialogHeader title="Export session" hint="Tab/↑/↓ · Space · x · c · Esc" />}
       footer={
         <box flexDirection="row" justifyContent="flex-end" gap={1}>
           <box

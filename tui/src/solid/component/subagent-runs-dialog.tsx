@@ -7,6 +7,7 @@ import { subagentCanCancel, subagentCanIntegrate, subagentRunDetails, subagentRu
 import { openDialogAlert } from "../ui/dialog-alert"
 import { DialogHeader, DialogLayout } from "../ui/dialog"
 import { dialogGeometry } from "../ui/dialog-layout"
+import { scrollBoxMovement } from "../ui/list-navigation"
 import { themedScrollbarOptions, useSolidTheme } from "../theme"
 import { DialogSelect, type DialogSelectOption } from "../ui/dialog-select"
 import { useDialog, type DialogHost } from "../ui/dialog"
@@ -65,7 +66,10 @@ function SubagentRunActions(props: { run: SubagentRunView; api: VeaselApiClient;
     dismissOnSelect={false}
     onSelect={(option) => {
       if (option.value === "inspect") {
-        dialog.push(() => <SubagentResultDialog run={state.run()} api={props.api} sessionId={props.sessionId} />)
+        dialog.push(
+          () => <SubagentResultDialog run={state.run()} api={props.api} sessionId={props.sessionId} />,
+          { size: "large" },
+        )
       } else if (option.value === "cancel") {
         const run = state.run()
         void props.api.cancelSubagent(props.sessionId, run.id).then((updated) => {
@@ -78,6 +82,7 @@ function SubagentRunActions(props: { run: SubagentRunView; api: VeaselApiClient;
               title: "Cancellation recorded",
               message: `Run ${updated.id} is ${updated.status}${updated.cancel_requested ? " · cancellation requested" : ""}.`,
               confirmLabel: "close",
+              stacked: true,
             })
           }
         }).catch((error: unknown) => {
@@ -85,6 +90,7 @@ function SubagentRunActions(props: { run: SubagentRunView; api: VeaselApiClient;
             title: "Could not cancel agent",
             message: error instanceof Error ? error.message : "The cancellation request failed.",
             confirmLabel: "close",
+            stacked: true,
           })
         })
       } else if (option.value === "follow-up") {
@@ -103,14 +109,10 @@ function SubagentResultDialog(props: { run: SubagentRunView; api: VeaselApiClien
   const dialog = useDialog()
   const state = useSubagentRunRefresh(props.api, props.sessionId, props.run)
   let scroll: ScrollBoxRenderable | undefined
+  const resultHeight = () => Math.max(2, dialogGeometry(dimensions().width, dimensions().height, 72).contentHeight - 5)
   useKeyboard((key: KeyEvent) => {
-    if (key.name === "up") { key.preventDefault(); scroll?.scrollBy(-1) }
-    else if (key.name === "down") { key.preventDefault(); scroll?.scrollBy(1) }
-    else if (key.name === "pageup") { key.preventDefault(); scroll?.scrollBy(-8) }
-    else if (key.name === "pagedown") { key.preventDefault(); scroll?.scrollBy(8) }
-    else if (key.name === "home") { key.preventDefault(); scroll?.scrollTo(0) }
-    else if (key.name === "end") { key.preventDefault(); scroll?.scrollTo(Number.MAX_SAFE_INTEGER) }
-    else if (key.name === "return" || key.name === "kpenter") { key.preventDefault(); dialog.pop() }
+    if (scrollBoxMovement(key, scroll, Math.max(1, resultHeight() - 1))) return
+    if (key.name === "return" || key.name === "kpenter") { key.preventDefault(); dialog.pop() }
   })
   return <DialogLayout
     header={<DialogHeader title={`Agent · ${state.run().status}`} hint="↑/↓ · PgUp/PgDn · Enter" />}
@@ -119,7 +121,7 @@ function SubagentResultDialog(props: { run: SubagentRunView; api: VeaselApiClien
     <scrollbox
       ref={(next: ScrollBoxRenderable) => { scroll = next }}
       width="100%"
-      height={Math.max(2, dialogGeometry(dimensions().width, dimensions().height, 72).contentHeight - 5)}
+      height={resultHeight()}
       stickyScroll={false}
       verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
     >
@@ -182,14 +184,17 @@ function SubagentRunsDialog(props: SubagentRunsDialogProps) {
     onSelect={(option) => {
       const run = runs().find((item) => item.id === option.value)
       if (!run) return
-      dialog.push(() => <SubagentRunActions
-        run={run}
-        api={props.api}
-        sessionId={props.sessionId}
-        onCancelled={props.onCancelled}
-        onFollowUp={props.onFollowUp}
-        onIntegrate={props.onIntegrate}
-      />)
+      dialog.push(
+        () => <SubagentRunActions
+          run={run}
+          api={props.api}
+          sessionId={props.sessionId}
+          onCancelled={props.onCancelled}
+          onFollowUp={props.onFollowUp}
+          onIntegrate={props.onIntegrate}
+        />,
+        { size: "large" },
+      )
     }}
   />
 }

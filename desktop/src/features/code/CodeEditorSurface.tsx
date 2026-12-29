@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -16,11 +17,18 @@ import { computeWordDiffPair, type WordDiffSegment } from '../focus/diffWord';
 import { parseUnifiedDiff, tokenizeLine } from './syntaxHighlight';
 import styles from './code.module.css';
 
+export interface EditorJumpTarget {
+  line: number;
+  col?: number;
+  seq: number;
+}
+
 interface CodeEditorSurfaceProps {
   path: string;
   content: string;
   language: string;
   readOnly?: boolean;
+  jumpTarget?: EditorJumpTarget | null;
   onChange: (nextContent: string) => void;
   onCursorChange?: (line: number, col: number) => void;
   onSave?: () => void;
@@ -31,6 +39,7 @@ export function CodeEditorSurface({
   content,
   language,
   readOnly = false,
+  jumpTarget = null,
   onChange,
   onCursorChange,
   onSave,
@@ -57,6 +66,34 @@ export function CodeEditorSurface({
       highlightRef.current.scrollLeft = ta.scrollLeft;
     }
   }, []);
+
+  const lastJumpSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!jumpTarget) return;
+    if (lastJumpSeqRef.current === jumpTarget.seq) return;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    lastJumpSeqRef.current = jumpTarget.seq;
+    const allLines = content.split('\n');
+    const clampedLine = Math.max(1, Math.min(jumpTarget.line, Math.max(1, allLines.length)));
+    let offset = 0;
+    for (let i = 0; i < clampedLine - 1; i += 1) {
+      offset += (allLines[i]?.length ?? 0) + 1;
+    }
+    const targetLineLen = allLines[clampedLine - 1]?.length ?? 0;
+    const clampedCol = Math.max(1, Math.min(jumpTarget.col ?? 1, targetLineLen + 1));
+    offset += clampedCol - 1;
+
+    ta.focus();
+    ta.setSelectionRange(offset, offset);
+    const computed = typeof window !== 'undefined' ? window.getComputedStyle(ta) : null;
+    const parsedLineHeight = computed ? Number.parseFloat(computed.lineHeight) : Number.NaN;
+    const lineHeight = Number.isFinite(parsedLineHeight) && parsedLineHeight > 0 ? parsedLineHeight : 20;
+    const viewportOffset = ta.clientHeight > 0 ? ta.clientHeight * 0.3 : 0;
+    ta.scrollTop = Math.max(0, (clampedLine - 1) * lineHeight - viewportOffset);
+    syncScroll();
+    onCursorChange?.(clampedLine, clampedCol);
+  }, [content, jumpTarget, onCursorChange, path, syncScroll]);
 
   const reportCursor = useCallback(
     (event: SyntheticEvent<HTMLTextAreaElement>) => {

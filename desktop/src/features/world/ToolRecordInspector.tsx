@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Button, ErrorState, KeyValue, LoadingState, Mono, Panel, Stack, StatusBadge, type Tone } from '../../ui';
 import type { ToolRecord } from './model/types';
 import styles from './world.module.css';
@@ -28,8 +29,20 @@ export function ToolRecordInspector({
   backLabel = 'Back',
   onRetry,
 }: ToolRecordInspectorProps) {
+  const [copiedHint, setCopiedHint] = useState(false);
   const auth = tool?.authStatus ?? 'unknown';
   const authTone: Tone = auth === 'ready' ? 'ok' : auth === 'signed-out' ? 'warn' : 'idle';
+
+  const handleCopyHint = async () => {
+    if (!tool?.signInHint) return;
+    try {
+      await navigator.clipboard?.writeText(tool.signInHint);
+      setCopiedHint(true);
+      window.setTimeout(() => setCopiedHint(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
+    }
+  };
 
   return (
     <Panel
@@ -69,9 +82,20 @@ export function ToolRecordInspector({
             />
             {tool.authDetail ? <p className={styles.detailEmpty}>{tool.authDetail}</p> : null}
             {tool.signInHint ? (
-              <p className={styles.detailEmpty}>
-                Sign in with <Mono>{tool.signInHint}</Mono>
-              </p>
+              <div className={styles.detailInlineRow}>
+                <p className={styles.detailEmpty}>
+                  Sign in with <Mono>{tool.signInHint}</Mono>
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  aria-label="Copy sign-in hint"
+                  onClick={() => void handleCopyHint()}
+                >
+                  {copiedHint ? 'Copied' : 'Copy'}
+                </Button>
+              </div>
             ) : null}
             {tool.launchBlocker ? <p className={styles.detailEmpty}>{tool.launchBlocker}</p> : null}
           </Stack>

@@ -34,7 +34,7 @@ import {
 } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { formatWhen } from '../../lib/format';
-import { Button, Kbd, PixelIcon } from '../../ui';
+import { Button, ConfirmAction, Kbd, Pagination, PixelIcon, usePagination } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { Markdown } from '../focus/Markdown';
 import styles from './assistant.module.css';
@@ -363,6 +363,7 @@ export function AssistantWorkspace({
   const [isTurnRunning, setIsTurnRunning] = useState(false);
   const [optimisticUserPrompt, setOptimisticUserPrompt] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<NoticeBanner | null>(null);
+  const [receiptsOpen, setReceiptsOpen] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const timelineEndRef = useRef<HTMLDivElement>(null);
@@ -594,8 +595,18 @@ export function AssistantWorkspace({
       ),
     [activityQuery.data?.items],
   );
+  const receiptsPagination = usePagination(toolReceipts, 5, `${session?.id ?? ''}:${toolReceipts.length}`);
 
-  const showSlashHints = draft.trimStart().startsWith('/');
+  const trimmedDraftStart = draft.trimStart();
+  const showSlashHints = trimmedDraftStart.startsWith('/');
+  const filteredSlashCommands = useMemo(() => {
+    if (!showSlashHints) return [];
+    const token = trimmedDraftStart.slice(1).split(/\s+/)[0]?.toLowerCase() ?? '';
+    if (!token) return ASSISTANT_SLASH_COMMANDS;
+    return ASSISTANT_SLASH_COMMANDS.filter(
+      (item) => item.cmd.toLowerCase().includes(token) || item.description.toLowerCase().includes(token),
+    );
+  }, [showSlashHints, trimmedDraftStart]);
   const activeNotice = localNotice ?? externalNotice ?? null;
 
   const dialogueStatus: AssistantDialogueStatus = useMemo(() => {
@@ -782,23 +793,42 @@ export function AssistantWorkspace({
 
         {toolReceipts.length > 0 ? (
           <section className={styles.toolReceipts} aria-label="Tool execution receipts">
-            <p className={styles.toolReceiptsTitle}>Tool Execution Receipts ({toolReceipts.length})</p>
-            {toolReceipts.map((entry) => {
-              const receiptText = entry.detail || entry.summary || entry.detail_json || '(no detail)';
-              return (
-                <details key={entry.id} className={styles.toolReceipt}>
-                  <summary className={styles.toolReceiptSummary}>
-                    <span>{toolDisplayName(entry)}</span>
-                    <span title={entry.created_at}>{formatWhen(entry.created_at)}</span>
-                  </summary>
-                  <div className={styles.toolReceiptHeader}>
-                    <span className={styles.sideItemMono}>{entry.event_kind}</span>
-                    <CopyButton text={receiptText} label={`Copy receipt ${toolDisplayName(entry)}`} />
-                  </div>
-                  <pre className={styles.toolReceiptDetail}>{receiptText}</pre>
-                </details>
-              );
-            })}
+            <button
+              type="button"
+              className={styles.toolReceiptsToggle}
+              aria-expanded={receiptsOpen}
+              onClick={() => setReceiptsOpen((prev) => !prev)}
+            >
+              <span className={styles.toolReceiptsTitle}>Tool receipts ({toolReceipts.length})</span>
+              <span className={styles.sideItemMono}>{receiptsOpen ? 'Hide' : 'Show'}</span>
+            </button>
+            {receiptsOpen ? (
+              <>
+                {receiptsPagination.pageItems.map((entry) => {
+                  const receiptText = entry.detail || entry.summary || entry.detail_json || '(no detail)';
+                  return (
+                    <details key={entry.id} className={styles.toolReceipt}>
+                      <summary className={styles.toolReceiptSummary}>
+                        <span>{toolDisplayName(entry)}</span>
+                        <span title={entry.created_at}>{formatWhen(entry.created_at)}</span>
+                      </summary>
+                      <div className={styles.toolReceiptHeader}>
+                        <span className={styles.sideItemMono}>{entry.event_kind}</span>
+                        <CopyButton text={receiptText} label={`Copy receipt ${toolDisplayName(entry)}`} />
+                      </div>
+                      <pre className={styles.toolReceiptDetail}>{receiptText}</pre>
+                    </details>
+                  );
+                })}
+                <Pagination
+                  pagination={receiptsPagination}
+                  label="Tool receipts"
+                  itemName="receipt"
+                  itemNamePlural="receipts"
+                  compact
+                />
+              </>
+            ) : null}
           </section>
         ) : null}
 
@@ -840,9 +870,9 @@ export function AssistantWorkspace({
             ))}
           </div>
         ) : null}
-        {showSlashHints ? (
+        {showSlashHints && filteredSlashCommands.length > 0 ? (
           <div className={styles.slashHintRow} aria-label="Slash commands">
-            {ASSISTANT_SLASH_COMMANDS.map((item) => (
+            {filteredSlashCommands.map((item) => (
               <button
                 key={item.cmd}
                 type="button"
@@ -1016,7 +1046,7 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
       aria-modal="true"
       aria-label="Veasel Management Assistant"
     >
-      <div className={styles.cutsceneScrim} aria-hidden="true" />
+      <div className={styles.cutsceneScrim} data-testid="assistant-scrim" aria-hidden="true" onClick={onClose} />
 
       <header className={styles.cutsceneTopBar}>
         <div className={styles.cutsceneTopLeft}>
@@ -1048,15 +1078,16 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
           >
             Sync Manifest
           </Button>
-          <Button
+          <ConfirmAction
             size="sm"
-            variant="ghost"
+            label="Reset"
+            title="Reset assistant session?"
+            description="This starts a fresh management assistant session and clears the current conversation timeline."
+            confirmLabel="Reset session"
+            triggerVariant="ghost"
             busy={resetSession.isPending}
-            busyLabel="Resetting"
-            onClick={() => void handleReset()}
-          >
-            Reset
-          </Button>
+            onConfirm={() => void handleReset()}
+          />
           <Button size="sm" variant="ghost" aria-label="Close assistant" onClick={onClose}>
             <span>Close</span>
             <span aria-hidden="true">
@@ -1066,7 +1097,15 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
         </div>
       </header>
 
-      <div className={styles.cutsceneStage}>
+      <div
+        className={styles.cutsceneStage}
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) {
+            onClose();
+          }
+        }}
+      >
         <div className={styles.rpgDock} data-expanded={historyExpanded ? 'true' : 'false'} data-status={meta.status}>
           <div className={styles.rpgCharacterStage}>
             <RpgCompanionPortrait status={meta.status} variant="stage" />

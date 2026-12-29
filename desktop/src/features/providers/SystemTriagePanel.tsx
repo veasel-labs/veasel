@@ -7,6 +7,17 @@ import styles from './providers.module.css';
 
 type TriageAudience = 'all' | 'individual' | 'team' | 'homelab';
 
+function formatByteCount(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(gb >= 100 ? 0 : 2)} GB`;
+}
+
 function statusTone(status: string): 'ok' | 'warn' | 'err' | 'idle' {
   const s = status.toLowerCase();
   if (s === 'ok' || s === 'ready' || s === 'healthy') return 'ok';
@@ -200,7 +211,7 @@ export default function SystemTriagePanel({ focused = false }: { focused?: boole
                     { label: 'Sessions stored', value: String(report.sqlite.sessions_count) },
                     {
                       label: 'DB / WAL size',
-                      value: `${report.sqlite.db_bytes} B / ${report.sqlite.wal_bytes} B`,
+                      value: `${formatByteCount(report.sqlite.db_bytes)} / ${formatByteCount(report.sqlite.wal_bytes)}`,
                     },
                     { label: 'DB path', value: <Mono>{report.sqlite.db_path || 'in-memory'}</Mono> },
                   ]}

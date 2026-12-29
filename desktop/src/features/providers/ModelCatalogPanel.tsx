@@ -77,7 +77,7 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
     [merged.providers, search, scope, configuredSet, data?.profiles],
   );
 
-  const providerPagination = usePagination(filteredProviders, 12, JSON.stringify([search.trim().toLowerCase(), scope]));
+  const providerPagination = usePagination(filteredProviders, 10, JSON.stringify([search.trim().toLowerCase(), scope]));
 
   const selectedProvider = useMemo(() => {
     const safeProviders = merged.providers.filter((p): p is CatalogModelProvider =>
@@ -182,11 +182,17 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
   const selectedProfile = selectedProvider ? data?.profiles?.[selectedProvider.id] : undefined;
   const guidance = selectedProvider ? providerConnectionGuidance(selectedProvider) : undefined;
   const isCliSelected = selectedProvider?.protocol === 'installed-cli';
+  const selectedFilteredIndex = selectedProvider
+    ? filteredProviders.findIndex((p) => p.id === selectedProvider.id)
+    : -1;
+  const selectedProviderPage = selectedFilteredIndex >= 0 ? Math.floor(selectedFilteredIndex / 10) + 1 : null;
+  const showJumpToSelected =
+    selectedProvider !== null && selectedProviderPage !== null && selectedProviderPage !== providerPagination.page;
 
   return (
     <Panel
       title="AI Providers & Models"
-      meta="1:1 TUI /connect parity — 200+ HTTP AI providers and local CLI harnesses, persisted live without restarts"
+      meta="1:1 TUI /connect parity: 200+ HTTP AI providers and local CLI harnesses, persisted live without restarts"
       actions={
         data ? (
           <div className={styles.runtimeHeaderActions}>
@@ -261,6 +267,17 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
 
           <div className={styles.catalogSplit}>
             <div>
+              {showJumpToSelected && selectedProvider && selectedProviderPage ? (
+                <div className={styles.catalogJumpBar}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => providerPagination.setPage(selectedProviderPage)}
+                  >
+                    Jump to selected: {selectedProvider.name} (Page {selectedProviderPage})
+                  </Button>
+                </div>
+              ) : null}
               <div className={styles.catalogList} role="listbox" aria-label="Available AI providers">
                 {providerPagination.pageItems.map((provider) => {
                   const isActive = provider.id === data.active_provider;

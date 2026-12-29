@@ -206,17 +206,20 @@ export function openOpenDialog(
               })
               return
             }
-            dialog.push(() => (
-              <OpenWorktreesPane
-                project={project}
-                worktrees={worktrees}
-                onOpenWorktree={(worktree) => {
-                  dialog.clear()
-                  props.onOpenWorktree(worktree)
-                }}
-                onBack={() => dialog.pop()}
-              />
-            ))
+            dialog.push(
+              () => (
+                <OpenWorktreesPane
+                  project={project}
+                  worktrees={worktrees}
+                  onOpenWorktree={(worktree) => {
+                    dialog.clear()
+                    props.onOpenWorktree(worktree)
+                  }}
+                  onBack={() => dialog.pop()}
+                />
+              ),
+              { size: "large" },
+            )
           }
         }}
       />

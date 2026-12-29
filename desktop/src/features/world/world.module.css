@@ -1200,8 +1200,80 @@
   color: var(--text-muted);
 }
 
+.memoryGraphControls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.memoryGraphControls > * {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.memoryGraphLinkedList {
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.memoryGraphLinkedBtn {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  padding: 0.25rem 0.45rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.memoryGraphLinkedBtn:hover,
+.memoryGraphLinkedBtn:focus-visible {
+  border-color: var(--accent-amber);
+  outline: none;
+}
+
 .detailInspector {
   min-width: 0;
+}
+
+.detailTagList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.detailTagChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-control);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+}
+
+.detailBodyWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.detailBodyActions,
+.detailInlineRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
 
 .detailBody {

@@ -58,6 +58,7 @@ export function openStashDialog(
   openDialogSelect(dialog, {
     title: "Stash",
     placeholder: "Filter stash…",
+    size: "large",
     options: ordered.map((entry) => {
       const lines = entry.text.split("\n").length
       return {

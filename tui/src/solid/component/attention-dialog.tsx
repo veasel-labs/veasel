@@ -27,8 +27,9 @@ export function openAttentionDialog(
   })
 
   openDialogSelect(dialog, {
-    title: "Attention & Approvals Inbox (/v1/attention)",
+    title: "Attention Inbox",
     placeholder: "Filter pending approvals, QA gates, feedback, and dispatches…",
+    size: "large",
     dismissOnSelect: false,
     options,
     onSelect: (option) => {
@@ -49,6 +50,8 @@ export function openAttentionDialog(
       openDialogConfirm(dialog, {
         title: `Decide: ${target.title}`,
         message: details,
+        stacked: true,
+        size: "large",
         label: { confirm: "Approve", cancel: "Reject" },
         onConfirm: () => props.onDecide(target, "approve"),
         onCancel: () => props.onDecide(target, "reject"),

@@ -21,7 +21,7 @@ import {
   type TeamworkRunSnapshot,
 } from '../../data/teamwork';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus, FocusThread } from '../../types/focus';
-import { Button, Dialog, PixelIcon } from '../../ui';
+import { Button, ConfirmAction, Dialog, Pagination, PixelIcon, usePagination } from '../../ui';
 import { MODE_OPTIONS, permissionModeSupported, providerBlocker } from './labels';
 import { Markdown } from './Markdown';
 import { AUTO_CONTEXT_VALUE, resolveAutoContext } from './autoContext';
@@ -924,11 +924,16 @@ export function TeamworkPanel({
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
   const [integrateNotice, setIntegrateNotice] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<'roster' | 'tasks' | 'board'>('roster');
+  const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'active' | 'queued' | 'completed' | 'failed'>('all');
+  const [boardKindFilter, setBoardKindFilter] = useState<string>('all');
   const runId = snapshot?.run.id ?? null;
 
   useEffect(() => {
     setActionError(null);
     setIntegrateNotice(null);
+    setTaskStatusFilter('all');
+    setBoardKindFilter('all');
   }, [threadId, runId]);
 
   const stopMutation = useMutation({
@@ -977,6 +982,55 @@ export function TeamworkPanel({
     },
   });
 
+  const sortedTasks = useMemo(() => (snapshot ? [...snapshot.tasks].sort((a, b) => a.seq - b.seq) : []), [snapshot]);
+  const sortedBoard = useMemo(() => (snapshot ? [...snapshot.board].sort((a, b) => a.seq - b.seq) : []), [snapshot]);
+
+  const taskCounts = useMemo(() => {
+    let active = 0;
+    let queued = 0;
+    let completed = 0;
+    let failed = 0;
+    for (const task of sortedTasks) {
+      if (task.status === 'running' || task.status === 'working' || task.status === 'verifying') active += 1;
+      else if (task.status === 'queued' || task.status === 'waiting') queued += 1;
+      else if (task.status === 'completed') completed += 1;
+      else if (task.status === 'failed' || task.status === 'cancelled') failed += 1;
+    }
+    return { all: sortedTasks.length, active, queued, completed, failed };
+  }, [sortedTasks]);
+
+  const filteredTasks = useMemo(() => {
+    if (taskStatusFilter === 'all') return sortedTasks;
+    if (taskStatusFilter === 'active') {
+      return sortedTasks.filter(
+        (task) => task.status === 'running' || task.status === 'working' || task.status === 'verifying',
+      );
+    }
+    if (taskStatusFilter === 'queued') {
+      return sortedTasks.filter((task) => task.status === 'queued' || task.status === 'waiting');
+    }
+    if (taskStatusFilter === 'completed') {
+      return sortedTasks.filter((task) => task.status === 'completed');
+    }
+    return sortedTasks.filter((task) => task.status === 'failed' || task.status === 'cancelled');
+  }, [sortedTasks, taskStatusFilter]);
+
+  const boardKinds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const post of sortedBoard) {
+      const kind = post.kind || 'update';
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    return Array.from(counts.entries());
+  }, [sortedBoard]);
+
+  const filteredBoard = useMemo(() => {
+    if (boardKindFilter === 'all') return sortedBoard;
+    return sortedBoard.filter((post) => (post.kind || 'update') === boardKindFilter);
+  }, [boardKindFilter, sortedBoard]);
+
+  const boardPagination = usePagination(filteredBoard, 10, `${runId ?? ''}:${boardKindFilter}`);
+
   if (isLoading && !snapshot) {
     return (
       <p className={styles.quiet} role="status">
@@ -1009,14 +1063,12 @@ export function TeamworkPanel({
     );
   }
 
-  const { run, members, tasks, board } = snapshot;
+  const { run, members, tasks } = snapshot;
   const active = isTeamworkActive(run.status);
   const terminal = isTeamworkTerminal(run.status);
   const hasIntegratableImplementer = members.some(
     (member) => member.role === 'implementer' && Boolean(member.subagent_run_id),
   );
-  const sortedTasks = [...tasks].sort((a, b) => a.seq - b.seq);
-  const sortedBoard = [...board].sort((a, b) => a.seq - b.seq);
   const taskTitleById = new Map(tasks.map((task) => [task.id, `#${task.seq}`]));
 
   return (
@@ -1083,16 +1135,17 @@ export function TeamworkPanel({
             </Button>
           ) : null}
           {active ? (
-            <Button
-              variant="secondary"
+            <ConfirmAction
               size="sm"
+              label="Stop Team"
+              title="Stop active teamwork run?"
+              description="Running workers will be cancelled and unintegrated worktree changes may be incomplete."
+              confirmLabel="Stop team"
+              triggerVariant="secondary"
               disabled={stopMutation.isPending}
               busy={stopMutation.isPending}
-              busyLabel="Stopping…"
-              onClick={() => stopMutation.mutate(run.id)}
-            >
-              Stop Team
-            </Button>
+              onConfirm={() => stopMutation.mutate(run.id)}
+            />
           ) : null}
           {terminal && hasIntegratableImplementer ? (
             <Button
@@ -1114,131 +1167,233 @@ export function TeamworkPanel({
         </div>
       </section>
 
-      <section className={styles.teamworkSection} aria-label="Team roster">
-        <h3 className={styles.threadGroup}>Team roster ({members.length})</h3>
-        {members.length === 0 ? (
-          <p className={styles.quiet}>Coordinator is assembling the team…</p>
-        ) : (
-          <ul className={styles.teamworkList}>
-            {members.map((member) => (
-              <li key={member.id} className={styles.teamworkCard} data-status={member.status}>
-                <div className={styles.teamworkCardHead}>
-                  <strong>{member.name}</strong>
-                  <span className={styles.teamworkRoleBadge}>{member.role}</span>
-                  <span className={styles.teamworkStatusPill} data-status={member.status}>
-                    {statusLabel(member.status)}
-                  </span>
-                </div>
-                {member.model ? <p className={styles.teamworkMeta}>{member.model}</p> : null}
-                {member.owned_paths.length > 0 ? (
-                  <p className={styles.teamworkPaths}>{member.owned_paths.join(', ')}</p>
-                ) : null}
-                {member.error ? (
-                  <p className={styles.teamworkNote}>{member.error}</p>
-                ) : member.result_summary ? (
-                  <details className={styles.teamworkDetails}>
-                    <summary>{member.activity || 'View worker output'}</summary>
-                    <Markdown source={member.result_summary} />
-                  </details>
-                ) : member.activity ? (
-                  <p className={styles.teamworkNote}>{member.activity}</p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <div className={styles.teamworkSubTabs} role="tablist" aria-label="Teamwork sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'roster'}
+          className={styles.teamworkSubTab}
+          data-active={subTab === 'roster' || undefined}
+          onClick={() => setSubTab('roster')}
+        >
+          Roster ({members.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'tasks'}
+          className={styles.teamworkSubTab}
+          data-active={subTab === 'tasks' || undefined}
+          onClick={() => setSubTab('tasks')}
+        >
+          Tasks ({sortedTasks.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'board'}
+          className={styles.teamworkSubTab}
+          data-active={subTab === 'board' || undefined}
+          onClick={() => setSubTab('board')}
+        >
+          Board ({sortedBoard.length})
+        </button>
+      </div>
 
-      <section className={styles.teamworkSection} aria-label="Milestones and tasks">
-        <h3 className={styles.threadGroup}>Milestones / Tasks ({sortedTasks.length})</h3>
-        {sortedTasks.length === 0 ? (
-          <p className={styles.quiet}>No tasks planned yet.</p>
-        ) : (
-          <ul className={styles.teamworkList}>
-            {sortedTasks.map((task) => {
-              const canToggleHold =
-                Boolean(task.held) ||
-                task.status === 'queued' ||
-                task.status === 'running' ||
-                task.status === 'verifying';
-              return (
-                <li key={task.id} className={styles.teamworkCard} data-status={task.status}>
+      {subTab === 'roster' ? (
+        <section className={styles.teamworkSection} aria-label="Team roster">
+          <h3 className={styles.threadGroup}>Team roster ({members.length})</h3>
+          {members.length === 0 ? (
+            <p className={styles.quiet}>Coordinator is assembling the team…</p>
+          ) : (
+            <ul className={styles.teamworkList}>
+              {members.map((member) => (
+                <li key={member.id} className={styles.teamworkCard} data-status={member.status}>
                   <div className={styles.teamworkCardHead}>
-                    <strong>
-                      #{task.seq} {task.title}
-                    </strong>
-                    <span className={styles.teamworkRoleBadge}>{task.role}</span>
-                    {task.held ? (
-                      <span
-                        className={styles.teamworkStatusPill}
-                        data-status="waiting"
-                        title={task.hold_reason || 'Held'}
-                      >
-                        Held
-                      </span>
-                    ) : null}
-                    <span className={styles.teamworkStatusPill} data-status={task.status}>
-                      {statusLabel(task.status)}
+                    <strong>{member.name}</strong>
+                    <span className={styles.teamworkRoleBadge}>{member.role}</span>
+                    <span className={styles.teamworkStatusPill} data-status={member.status}>
+                      {statusLabel(member.status)}
                     </span>
                   </div>
-                  <p className={styles.teamworkMeta}>
-                    {task.assigned_member ? `Assignee: ${task.assigned_member}` : 'Unassigned'}
-                    {task.depends_on.length > 0
-                      ? ` · Depends on ${task.depends_on.map((dep) => taskTitleById.get(dep) ?? dep).join(', ')}`
-                      : ''}
-                  </p>
-                  {task.owned_paths.length > 0 ? (
-                    <p className={styles.teamworkPaths}>{task.owned_paths.join(', ')}</p>
+                  {member.model ? <p className={styles.teamworkMeta}>{member.model}</p> : null}
+                  {member.owned_paths.length > 0 ? (
+                    <p className={styles.teamworkPaths}>{member.owned_paths.join(', ')}</p>
                   ) : null}
-                  {task.hold_reason ? <p className={styles.teamworkNote}>Hold: {task.hold_reason}</p> : null}
-                  {task.note ? <p className={styles.teamworkNote}>{task.note}</p> : null}
-                  {canToggleHold ? (
-                    <div className={styles.teamworkActions}>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={taskHoldMutation.isPending}
-                        onClick={() =>
-                          taskHoldMutation.mutate({
-                            teamId: run.id,
-                            taskId: task.id,
-                            hold: !task.held,
-                          })
-                        }
-                      >
-                        {task.held ? 'Release' : 'Hold'}
-                      </Button>
-                    </div>
+                  {member.error ? (
+                    <p className={styles.teamworkNote}>{member.error}</p>
+                  ) : member.result_summary ? (
+                    <details className={styles.teamworkDetails}>
+                      <summary>{member.activity || 'View worker output'}</summary>
+                      <Markdown source={member.result_summary} />
+                    </details>
+                  ) : member.activity ? (
+                    <p className={styles.teamworkNote}>{member.activity}</p>
                   ) : null}
                 </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+              ))}
+            </ul>
+          )}
+        </section>
+      ) : null}
 
-      <section className={styles.teamworkSection} aria-label="Live board feed">
-        <h3 className={styles.threadGroup}>Live board ({sortedBoard.length})</h3>
-        {sortedBoard.length === 0 ? (
-          <p className={styles.quiet}>Board posts will appear here as the team progresses.</p>
-        ) : (
-          <ul className={styles.teamworkBoard}>
-            {sortedBoard.map((post) => (
-              <li key={post.id || post.seq} className={styles.teamworkBoardPost}>
-                <div className={styles.teamworkBoardMeta}>
-                  <span className={styles.teamworkSeq}>#{post.seq}</span>
-                  <span className={styles.teamworkBoardKind}>[{post.kind}]</span>
-                  <strong>{post.author}</strong>
-                </div>
-                <p className={styles.teamworkBoardBody}>{post.body}</p>
-                {post.refs && post.refs.length > 0 ? (
-                  <p className={styles.teamworkPaths}>Refs: {post.refs.join(', ')}</p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {subTab === 'tasks' ? (
+        <section className={styles.teamworkSection} aria-label="Milestones and tasks">
+          <h3 className={styles.threadGroup}>Milestones / Tasks ({sortedTasks.length})</h3>
+          {sortedTasks.length === 0 ? (
+            <p className={styles.quiet}>No tasks planned yet.</p>
+          ) : (
+            <>
+              <div className={styles.filterPillsRow} role="group" aria-label="Filter tasks by status">
+                {(
+                  [
+                    ['all', `All (${taskCounts.all})`],
+                    ['active', `Active (${taskCounts.active})`],
+                    ['queued', `Queued (${taskCounts.queued})`],
+                    ['completed', `Completed (${taskCounts.completed})`],
+                    ['failed', `Failed (${taskCounts.failed})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={styles.filterPill}
+                    aria-pressed={taskStatusFilter === key}
+                    onClick={() => setTaskStatusFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {filteredTasks.length === 0 ? (
+                <p className={styles.quiet}>No {taskStatusFilter} tasks.</p>
+              ) : (
+                <ul className={styles.teamworkList}>
+                  {filteredTasks.map((task) => {
+                    const canToggleHold =
+                      Boolean(task.held) ||
+                      task.status === 'queued' ||
+                      task.status === 'running' ||
+                      task.status === 'verifying';
+                    return (
+                      <li key={task.id} className={styles.teamworkCard} data-status={task.status}>
+                        <div className={styles.teamworkCardHead}>
+                          <strong>
+                            #{task.seq} {task.title}
+                          </strong>
+                          <span className={styles.teamworkRoleBadge}>{task.role}</span>
+                          {task.held ? (
+                            <span
+                              className={styles.teamworkStatusPill}
+                              data-status="waiting"
+                              title={task.hold_reason || 'Held'}
+                            >
+                              Held
+                            </span>
+                          ) : null}
+                          <span className={styles.teamworkStatusPill} data-status={task.status}>
+                            {statusLabel(task.status)}
+                          </span>
+                        </div>
+                        <p className={styles.teamworkMeta}>
+                          {task.assigned_member ? `Assignee: ${task.assigned_member}` : 'Unassigned'}
+                          {task.depends_on.length > 0
+                            ? ` · Depends on ${task.depends_on.map((dep) => taskTitleById.get(dep) ?? dep).join(', ')}`
+                            : ''}
+                        </p>
+                        {task.owned_paths.length > 0 ? (
+                          <p className={styles.teamworkPaths}>{task.owned_paths.join(', ')}</p>
+                        ) : null}
+                        {task.hold_reason ? <p className={styles.teamworkNote}>Hold: {task.hold_reason}</p> : null}
+                        {task.note ? <p className={styles.teamworkNote}>{task.note}</p> : null}
+                        {canToggleHold ? (
+                          <div className={styles.teamworkActions}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={taskHoldMutation.isPending}
+                              onClick={() =>
+                                taskHoldMutation.mutate({
+                                  teamId: run.id,
+                                  taskId: task.id,
+                                  hold: !task.held,
+                                })
+                              }
+                            >
+                              {task.held ? 'Release' : 'Hold'}
+                            </Button>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
+      ) : null}
+
+      {subTab === 'board' ? (
+        <section className={styles.teamworkSection} aria-label="Live board feed">
+          <h3 className={styles.threadGroup}>Live board ({sortedBoard.length})</h3>
+          {sortedBoard.length === 0 ? (
+            <p className={styles.quiet}>Board posts will appear here as the team progresses.</p>
+          ) : (
+            <>
+              <div className={styles.filterPillsRow} role="group" aria-label="Filter board posts by kind">
+                <button
+                  type="button"
+                  className={styles.filterPill}
+                  aria-pressed={boardKindFilter === 'all'}
+                  onClick={() => setBoardKindFilter('all')}
+                >
+                  All ({sortedBoard.length})
+                </button>
+                {boardKinds.map(([kind, count]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={styles.filterPill}
+                    aria-pressed={boardKindFilter === kind}
+                    onClick={() => setBoardKindFilter(kind)}
+                  >
+                    {kind} ({count})
+                  </button>
+                ))}
+              </div>
+              {filteredBoard.length === 0 ? (
+                <p className={styles.quiet}>No {boardKindFilter} posts on the board.</p>
+              ) : (
+                <>
+                  <ul className={styles.teamworkBoard}>
+                    {boardPagination.pageItems.map((post) => (
+                      <li key={post.id || post.seq} className={styles.teamworkBoardPost}>
+                        <div className={styles.teamworkBoardMeta}>
+                          <span className={styles.teamworkSeq}>#{post.seq}</span>
+                          <span className={styles.teamworkBoardKind}>[{post.kind}]</span>
+                          <strong>{post.author}</strong>
+                        </div>
+                        <p className={styles.teamworkBoardBody}>{post.body}</p>
+                        {post.refs && post.refs.length > 0 ? (
+                          <p className={styles.teamworkPaths}>Refs: {post.refs.join(', ')}</p>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                  <Pagination
+                    pagination={boardPagination}
+                    label="Live board"
+                    itemName="post"
+                    itemNamePlural="posts"
+                    compact
+                  />
+                </>
+              )}
+            </>
+          )}
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -480,12 +480,34 @@ function MultiToggleSelect(props: {
     ]
   })
 
+  const toggleItemValue = (value: string) => {
+    setSelected((prev) => (prev.includes(value) ? prev.filter((x) => x !== value) : [...prev, value]))
+  }
+
   return (
     <DialogSelect
       title={props.title}
       placeholder={props.placeholder}
+      footer="Space/Enter toggles · Ctrl+S saves · Esc cancels"
       dismissOnSelect={false}
       options={options()}
+      onKey={(key, ctx) => {
+        if (key.ctrl && !key.meta && key.name === "s") {
+          key.preventDefault()
+          props.dialog.pop()
+          props.onSave(selected())
+          return true
+        }
+        if ((key.name === "space" || key.name === " ") && !key.ctrl && !key.meta && ctx.query.trim() === "") {
+          const active = ctx.active
+          if (active && active.value.startsWith("item:")) {
+            key.preventDefault()
+            toggleItemValue(active.value.slice("item:".length))
+            queueMicrotask(() => ctx.clearInput())
+            return true
+          }
+        }
+      }}
       onSelect={(opt) => {
         if (opt.value === "__done__") {
           props.dialog.pop()
@@ -512,8 +534,7 @@ function MultiToggleSelect(props: {
           return
         }
         if (opt.value.startsWith("item:")) {
-          const val = opt.value.slice("item:".length)
-          setSelected((prev) => (prev.includes(val) ? prev.filter((x) => x !== val) : [...prev, val]))
+          toggleItemValue(opt.value.slice("item:".length))
         }
       }}
     />
@@ -721,7 +742,7 @@ function PersonEditorDialog(props: {
             if (current.permission_mode === "bypass" && !props.bypassConfirmed()) {
               props.dialog.push(() => (
                 <DialogSelect
-                  title="Confirm bypass permission mode?"
+                  title="Confirm bypass mode?"
                   dismissOnSelect={false}
                   options={[
                     { title: "Cancel", value: "cancel", description: "Review permission mode first" },
@@ -739,7 +760,7 @@ function PersonEditorDialog(props: {
                     }
                   }}
                 />
-              ))
+              ), { size: "large" })
               return
             }
             submitCreate()
@@ -859,7 +880,7 @@ function PersonEditorDialog(props: {
                   persistChange({ ...current, role: opt.value }, `role -> ${opt.value}`)
                 }}
               />
-            ))
+            ), { size: "large" })
             return
           }
           case "field:goal": {
@@ -1140,14 +1161,14 @@ function PersonEditorDialog(props: {
                           }
                         }}
                       />
-                    ))
+                    ), { size: "large" })
                     return
                   }
                   props.dialog.pop()
                   persistChange({ ...current, permission_mode: mode }, `permission_mode -> ${mode}`)
                 }}
               />
-            ))
+            ), { size: "large" })
             return
           }
           case "field:allow_tools": {
@@ -1215,7 +1236,7 @@ function PersonEditorDialog(props: {
                   persistChange({ ...current, isolation }, `isolation -> ${isolation}`)
                 }}
               />
-            ))
+            ), { size: "large" })
             return
           }
           case "field:skills": {
@@ -1377,7 +1398,7 @@ function PersonEditorDialog(props: {
                   }
                 }}
               />
-            ))
+            ), { size: "large" })
             return
           }
           case "field:avatar_sprite": {
@@ -1431,14 +1452,14 @@ function PersonEditorDialog(props: {
                   }
                 }}
               />
-            ))
+            ), { size: "large" })
             return
           }
           case "field:avatar_gear": {
             const av = current.avatar ?? {}
             props.dialog.push(() => (
               <DialogSelect
-                title="NPC Outfit, Hat & Accessory"
+                title="NPC Gear"
                 dismissOnSelect={false}
                 options={[
                   ...PERSON_OUTFIT_PRESETS.map((outfit) => ({
@@ -1477,7 +1498,7 @@ function PersonEditorDialog(props: {
                   }
                 }}
               />
-            ))
+            ), { size: "large" })
             return
           }
           case "field:studio_bindings": {

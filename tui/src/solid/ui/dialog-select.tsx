@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { dialogGeometry, wrappedLineCount } from "./dialog-layout"
-import { For, Show, createMemo, createSignal, onMount, type JSX } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onMount, type JSX } from "solid-js"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import type { InputRenderable, KeyEvent } from "@opentui/core"
 import { DialogHeader, useDialog, useDialogContentWidth } from "./dialog"
@@ -8,8 +8,11 @@ import { useSolidTheme } from "../theme"
 import { truncateCellText } from "../text-fit"
 import { listMatchStatus, listMovement, moveListIndex } from "./list-navigation"
 import {
+  extractSelectCategories,
   filterSelectOptions,
+  formatSelectRowSegments,
   groupSelectOptions,
+  visibleCategoryTabs,
   type DialogSelectOption,
 } from "./dialog-select-filter"
 
@@ -22,6 +25,8 @@ export type DialogSelectProps<T = string> = {
   footer?: JSX.Element | string
   /** Flatten categories while filtering (OpenCode default when query non-empty). */
   flatOnFilter?: boolean
+  /** Skip local text matching when results are filtered remotely by the caller. */
+  remoteFilter?: boolean
   /** Currently selected value (shows ● marker). */
   current?: T
   maxVisible?: number
@@ -30,6 +35,15 @@ export type DialogSelectProps<T = string> = {
   onMove?: (option: DialogSelectOption<T>) => void
   /** Fires whenever the local filter changes, for remote-backed catalogs. */
   onQueryChange?: (query: string) => void
+  /** Optional custom key handler; return true to consume the key. */
+  onKey?: (
+    key: KeyEvent,
+    context: {
+      active: DialogSelectOption<T> | undefined
+      query: string
+      clearInput: () => void
+    },
+  ) => boolean | void
   onCancel?: () => void
   /**
    * When false, leave the dialog stack alone after onSelect (caller may
@@ -49,10 +63,36 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const contentWidth = useDialogContentWidth()
   const [query, setQuery] = createSignal("")
   const [selection, setSelected] = createSignal(0)
+  const [categoryIndex, setCategoryIndex] = createSignal(0)
   let filterInput: InputRenderable | undefined
 
-  const filtered = createMemo(() => filterSelectOptions(props.options, query()))
-  const flatOnFilter = () => props.flatOnFilter !== false && query().trim().length > 0
+  const categories = createMemo(() => extractSelectCategories(props.options))
+  const hasCategoryTabs = () => categories().length >= 2
+  const activeCategory = () => {
+    const idx = categoryIndex()
+    if (idx <= 0 || idx > categories().length) return undefined
+    return categories()[idx - 1]
+  }
+
+  createEffect(() => {
+    const maxIdx = categories().length
+    if (categoryIndex() > maxIdx) setCategoryIndex(0)
+  })
+
+  const tabStrip = createMemo(() =>
+    hasCategoryTabs()
+      ? visibleCategoryTabs(categories(), categoryIndex(), contentWidth())
+      : { tabs: [], hasLeft: false, hasRight: false },
+  )
+
+  const filtered = createMemo(() =>
+    filterSelectOptions(props.options, query(), {
+      remoteFilter: props.remoteFilter,
+      category: activeCategory(),
+    }),
+  )
+  const flatOnFilter = () =>
+    Boolean(activeCategory()) || (props.flatOnFilter !== false && query().trim().length > 0)
   const flatMode = () => compact() || flatOnFilter()
   const flat = createMemo(() =>
     groupSelectOptions(filtered(), flatOnFilter()).flatMap(([, options]) => options),
@@ -62,7 +102,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const activeNotice = () => activeOption()?.notice
   const hasFooter = () => Boolean(props.footer) && geometry().contentHeight >= 8
   const activeDescription = () => compact() && geometry().contentHeight >= 8
-    ? activeOption()?.compactDescription
+    ? (activeOption()?.compactDescription ?? activeOption()?.description)
     : undefined
   const noticeRows = () => {
     const notice = activeNotice()
@@ -75,9 +115,12 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     const items = flat()
     const index = selected()
     const gap = compact() ? 0 : 1
-    // Header (with margin), input, position and their gaps around the rows.
-    const chrome = 4 + gap * 3 + (hasFooter() ? 1 + gap : 0)
-      + (noticeRows() ? noticeRows() + gap : 0) + (activeDescription() ? 1 : 0)
+    // Header (with margin), optional category tab strip, input, position and gaps.
+    const chrome = 4 + gap * 3
+      + (hasCategoryTabs() ? 1 + gap : 0)
+      + (hasFooter() ? 1 + gap : 0)
+      + (noticeRows() ? noticeRows() + gap : 0)
+      + (activeDescription() ? 1 : 0)
     const budget = Math.max(1, geometry().contentHeight - chrome)
     const limit = Math.max(1, props.maxVisible ?? visibleDefault)
     let start = index
@@ -105,17 +148,43 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     return { start, end, groups: groupSelectOptions(items.slice(start, end), flatMode()) }
   })
 
+  const firstSelectableIndex = (items: readonly DialogSelectOption<T>[]) => {
+    const idx = items.findIndex((item) => item.disabled !== true)
+    return idx >= 0 ? idx : 0
+  }
+
   const updateQuery = (value: string) => {
     setQuery(value)
-    setSelected(0)
+    setSelected(firstSelectableIndex(flat()))
     props.onQueryChange?.(value)
   }
 
+  const clearInput = () => {
+    filterInput?.setText("")
+    if (query()) updateQuery("")
+  }
+
+  const selectCategoryTab = (nextIndex: number) => {
+    const total = categories().length + 1
+    const normalized = ((nextIndex % total) + total) % total
+    setCategoryIndex(normalized)
+    setSelected(firstSelectableIndex(flat()))
+    const option = activeOption()
+    if (option) props.onMove?.(option)
+  }
+
   const submit = (option = activeOption()) => {
-    if (!option) return
+    if (!option || option.disabled === true) return
     const entry = dialog.stack().at(-1)
     props.onSelect?.(option)
     if (props.dismissOnSelect !== false && dialog.stack().at(-1) === entry) dialog.clear()
+  }
+
+  const statusLine = () => {
+    const pageSize = Math.max(1, window().end - window().start)
+    const parts = [listMatchStatus(selected(), flat().length, pageSize), "PgUp/PgDn"]
+    if (query().length > 0) parts.push("Ctrl+L")
+    return truncateCellText(parts.join(" · "), contentWidth())
   }
 
   onMount(() => {
@@ -123,11 +192,22 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     if (current !== undefined) {
       const index = flat().findIndex((option) => option.value === current)
       if (index >= 0) setSelected(index)
+      else setSelected(firstSelectableIndex(flat()))
+    } else {
+      setSelected(firstSelectableIndex(flat()))
     }
     queueMicrotask(() => filterInput?.focus())
   })
 
   useKeyboard((key: KeyEvent) => {
+    if (props.onKey?.(key, { active: activeOption(), query: query(), clearInput })) {
+      return
+    }
+    if (hasCategoryTabs() && key.name === "tab" && !key.ctrl && !key.meta) {
+      key.preventDefault()
+      selectCategoryTab(categoryIndex() + (key.shift ? -1 : 1))
+      return
+    }
     const movement = listMovement(key)
     if (movement) {
       key.preventDefault()
@@ -142,8 +222,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     }
     if (key.ctrl && key.name === "l" && !key.meta) {
       key.preventDefault()
-      filterInput?.setText("")
-      if (query()) updateQuery("")
+      clearInput()
       return
     }
     if (key.name === "return" || key.name === "kpenter") {
@@ -161,7 +240,38 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
 
   return (
     <box width="100%" flexDirection="column" gap={compact() ? 0 : 1}>
-      <DialogHeader title={props.title} hint="↑/↓ · PgUp/PgDn · Enter · Esc" />
+      <DialogHeader
+        title={props.title}
+        hint={hasCategoryTabs() ? "Tab · ↑/↓ · PgUp/PgDn · Enter · Esc" : "↑/↓ · PgUp/PgDn · Enter · Esc"}
+      />
+      <Show when={hasCategoryTabs()}>
+        <box width="100%" flexDirection="row" overflow="hidden" flexShrink={0}>
+          <Show when={tabStrip().hasLeft}>
+            <text fg={colors.muted} flexShrink={0} wrapMode="none">‹ </text>
+          </Show>
+          <For each={tabStrip().tabs}>
+            {(tab, idx) => (
+              <>
+                <Show when={idx() > 0}>
+                  <text fg={colors.muted} flexShrink={0} wrapMode="none"> | </text>
+                </Show>
+                <box
+                  flexShrink={0}
+                  backgroundColor={tab.active ? colors.inputFocusBg : undefined}
+                  onMouseUp={() => selectCategoryTab(tab.index)}
+                >
+                  <text fg={tab.active ? colors.brand : colors.muted} wrapMode="none">
+                    {tab.active ? <strong>{tab.label}</strong> : tab.label}
+                  </text>
+                </box>
+              </>
+            )}
+          </For>
+          <Show when={tabStrip().hasRight}>
+            <text fg={colors.muted} flexShrink={0} wrapMode="none"> ›</text>
+          </Show>
+        </box>
+      </Show>
       <box
         width="100%"
         flexDirection="row"
@@ -211,12 +321,11 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                   {(option) => {
                     const index = () => flat().indexOf(option)
                     const active = () => index() === selected()
+                    const disabled = () => option.disabled === true
                     const isCurrent = () =>
                       props.current !== undefined && option.value === props.current
-                    const detail = () => flatMode()
-                      ? option.footer ?? option.category ?? option.description
-                      : option.footer ?? option.description
-                    const title = () => truncateCellText(option.title, contentWidth() - 4)
+                    const segments = () =>
+                      formatSelectRowSegments(option, contentWidth(), flatMode(), compact())
                     return (
                       <>
                         <box
@@ -229,16 +338,16 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                           onMouseUp={() => submit(option)}
                         >
                           <text flexGrow={1} flexShrink={0} wrapMode="none">
-                            <span style={{ fg: active() ? colors.brand : colors.muted }}>
+                            <span style={{ fg: disabled() ? colors.muted : active() ? colors.brand : colors.muted }}>
                               <strong>{isCurrent() ? "● " : active() ? "▸ " : "  "}</strong>
                             </span>
-                            <span style={{ fg: active() ? colors.headerTitle : colors.body }}>
-                              {active() ? <strong>{title()}</strong> : title()}
+                            <span style={{ fg: disabled() ? colors.muted : active() ? colors.headerTitle : colors.body }}>
+                              {!disabled() && active() ? <strong>{segments().title}</strong> : segments().title}
                             </span>
                           </text>
-                          <Show when={!compact() && detail()}>
+                          <Show when={!compact() && segments().detail}>
                             <text fg={colors.muted} flexShrink={1} wrapMode="none">
-                              {"  "}{detail()}
+                              {"  "}{segments().detail}
                             </text>
                           </Show>
                         </box>
@@ -256,7 +365,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
           </For>
         </box>
         <text fg={colors.muted} wrapMode="none">
-          {listMatchStatus(selected(), flat().length)} · PgUp/PgDn
+          {statusLine()}
         </text>
       </Show>
       <Show when={hasFooter()}>

@@ -161,4 +161,36 @@ describe('SubagentsPanel', () => {
       }),
     );
   });
+
+  it('filters subagents by status pills and collapses long results behind Show more/Show less', async () => {
+    const longResult = 'A'.repeat(210);
+    const bridge = makeBridge({
+      listSubagents: vi.fn(async () => ({
+        ok: true as const,
+        value: [
+          makeSubagent({ id: 'run-a', agent_id: 'explorer', status: 'running', task: 'Active scan' }),
+          makeSubagent({
+            id: 'run-b',
+            agent_id: 'implementer',
+            status: 'completed',
+            task: 'Done work',
+            result: longResult,
+          }),
+          makeSubagent({ id: 'run-c', agent_id: 'reviewer', status: 'failed', task: 'Failed check', error: 'Boom' }),
+        ],
+      })),
+    });
+
+    const user = userEvent.setup();
+    renderPanel(bridge);
+
+    expect(await screen.findByText('Subagents (3)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show more' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Failed (1)' }));
+    expect(screen.getByText('Failed check')).toBeInTheDocument();
+    expect(screen.queryByText('Active scan')).not.toBeInTheDocument();
+  });
 });

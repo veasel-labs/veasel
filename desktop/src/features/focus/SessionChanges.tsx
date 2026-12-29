@@ -21,7 +21,7 @@ import type {
   FocusProjectRepo,
 } from '../../types/focus';
 import { requestOpenCodeFile } from '../../shell/events';
-import { Button, StatusBadge, type Tone } from '../../ui';
+import { Button, ConfirmAction, Pagination, StatusBadge, usePagination, type Tone } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { discardSessionGitHunk, readSessionWorkspaceFile, stageSessionGitHunk } from '../code/codeApi';
 import { tokenizeLine } from '../code/syntaxHighlight';
@@ -367,6 +367,7 @@ export function DiffLines({
   wrapLines = false,
   hideWhitespace = false,
   searchQuery = '',
+  activeMatchIndex = 0,
   annotations = [],
   editingAnnotation = null,
   editingAnnotationComment = '',
@@ -383,6 +384,7 @@ export function DiffLines({
   wrapLines?: boolean;
   hideWhitespace?: boolean;
   searchQuery?: string;
+  activeMatchIndex?: number;
   annotations?: readonly DiffAnnotation[];
   editingAnnotation?: DiffAnnotationLineTarget | null;
   editingAnnotationComment?: string;
@@ -399,6 +401,24 @@ export function DiffLines({
   );
   const lines = useMemo(() => buildUnifiedLineMeta(effectiveDiff), [effectiveDiff]);
   const needle = searchQuery.trim().toLowerCase();
+  const activeMatchRef = useRef<HTMLDivElement | null>(null);
+  const matchRowIndices = useMemo(() => {
+    if (!needle) return [];
+    const indices: number[] = [];
+    for (const entry of lines) {
+      if (entry.text.toLowerCase().includes(needle)) indices.push(entry.index);
+    }
+    return indices;
+  }, [lines, needle]);
+  const activeMatchLineIdx =
+    matchRowIndices.length > 0 ? matchRowIndices[activeMatchIndex % matchRowIndices.length] : -1;
+
+  useEffect(() => {
+    if (needle && activeMatchRef.current && typeof activeMatchRef.current.scrollIntoView === 'function') {
+      activeMatchRef.current.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeMatchIndex, activeMatchLineIdx, needle]);
+
   const wordSegmentsByIndex = useMemo(() => {
     const map = new Map<number, { segments: readonly WordDiffSegment[]; kind: 'added' | 'removed' }>();
     for (let i = 0; i < lines.length - 1; i += 1) {
@@ -425,6 +445,7 @@ export function DiffLines({
         const isCodeLine = !entry.isHeader;
         const wordInfo = wordSegmentsByIndex.get(entry.index);
         const isSearchMatch = Boolean(needle && entry.text.toLowerCase().includes(needle));
+        const isActiveMatch = isSearchMatch && entry.index === activeMatchLineIdx;
         const target: DiffAnnotationLineTarget = {
           filePath: path,
           lineNumber: entry.lineNumber,
@@ -439,10 +460,12 @@ export function DiffLines({
         return onSelectLine ? (
           <Fragment key={entry.index}>
             <div
+              ref={isActiveMatch ? activeMatchRef : undefined}
               className={styles.diffLineRow}
               data-change={entry.change}
               data-selected={active ? 'true' : undefined}
               data-search-match={isSearchMatch ? 'true' : undefined}
+              data-active-match={isActiveMatch ? 'true' : undefined}
             >
               <button
                 type="button"
@@ -537,6 +560,8 @@ function SplitDiffPreview({
   selectedLine,
   wrapLines = false,
   hideWhitespace = false,
+  searchQuery = '',
+  activeMatchIndex = 0,
   annotations = [],
   editingAnnotation = null,
   editingAnnotationComment = '',
@@ -552,6 +577,8 @@ function SplitDiffPreview({
   selectedLine?: SelectedDiffLine | null;
   wrapLines?: boolean;
   hideWhitespace?: boolean;
+  searchQuery?: string;
+  activeMatchIndex?: number;
   annotations?: readonly DiffAnnotation[];
   editingAnnotation?: DiffAnnotationLineTarget | null;
   editingAnnotationComment?: string;
@@ -569,6 +596,32 @@ function SplitDiffPreview({
   const rows = useMemo(() => buildSplitDiffRows(effectiveDiff), [effectiveDiff]);
   const hunks = useMemo(() => parseDiffHunks(effectiveDiff), [effectiveDiff]);
   const language = useMemo(() => languageFromPath(path), [path]);
+  const needle = searchQuery.trim().toLowerCase();
+  const activeMatchRef = useRef<HTMLDivElement | null>(null);
+  const matchingRowIndices = useMemo(() => {
+    if (!needle) return [];
+    const indices: number[] = [];
+    rows.forEach((row, idx) => {
+      if (row.kind === 'hunk') {
+        if ((row.header ?? '').toLowerCase().includes(needle)) indices.push(idx);
+      } else if (
+        (row.left?.text ?? '').toLowerCase().includes(needle) ||
+        (row.right?.text ?? '').toLowerCase().includes(needle)
+      ) {
+        indices.push(idx);
+      }
+    });
+    return indices;
+  }, [needle, rows]);
+  const activeMatchRowIdx =
+    matchingRowIndices.length > 0 ? matchingRowIndices[activeMatchIndex % matchingRowIndices.length] : -1;
+
+  useEffect(() => {
+    if (needle && activeMatchRef.current && typeof activeMatchRef.current.scrollIntoView === 'function') {
+      activeMatchRef.current.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeMatchIndex, activeMatchRowIdx, needle]);
+
   let currentHunk = hunks[0]?.patchText ?? effectiveDiff;
   return (
     <div
@@ -580,8 +633,16 @@ function SplitDiffPreview({
       {rows.map((row, index) => {
         if (row.kind === 'hunk') {
           currentHunk = hunks.find((h) => h.header === row.header)?.patchText ?? row.header ?? currentHunk;
+          const hunkMatch = Boolean(needle && (row.header ?? '').toLowerCase().includes(needle));
+          const isActiveHunkMatch = hunkMatch && index === activeMatchRowIdx;
           return (
-            <div key={`hunk-${index}`} className={styles.splitDiffHunk}>
+            <div
+              key={`hunk-${index}`}
+              ref={isActiveHunkMatch ? activeMatchRef : undefined}
+              className={styles.splitDiffHunk}
+              data-search-match={hunkMatch ? 'true' : undefined}
+              data-active-match={isActiveHunkMatch ? 'true' : undefined}
+            >
               {row.header}
             </div>
           );
@@ -589,6 +650,9 @@ function SplitDiffPreview({
         const hunkPatch = currentHunk;
         const leftLineNum = row.left?.oldLine ?? row.left?.newLine ?? index + 1;
         const rightLineNum = row.right?.newLine ?? row.right?.oldLine ?? index + 1;
+        const leftMatch = Boolean(needle && (row.left?.text ?? '').toLowerCase().includes(needle));
+        const rightMatch = Boolean(needle && (row.right?.text ?? '').toLowerCase().includes(needle));
+        const isActiveRowMatch = (leftMatch || rightMatch) && index === activeMatchRowIdx;
         const wordPair =
           row.left?.kind === 'removed' && row.right?.kind === 'added'
             ? computeWordDiffPair(stripDiffPrefix(row.left.text), stripDiffPrefix(row.right.text))
@@ -623,7 +687,12 @@ function SplitDiffPreview({
         );
         return (
           <Fragment key={`row-${index}`}>
-            <div className={styles.splitDiffRow}>
+            <div
+              ref={isActiveRowMatch ? activeMatchRef : undefined}
+              className={styles.splitDiffRow}
+              data-search-match={leftMatch || rightMatch ? 'true' : undefined}
+              data-active-match={isActiveRowMatch ? 'true' : undefined}
+            >
               {row.left && onSelectLine ? (
                 <div
                   className={`${styles.splitDiffCell} ${styles.splitDiffCellButton}`}
@@ -872,6 +941,9 @@ export function SessionChanges({
   const [compareMode, setCompareMode] = useState<'three' | 'two'>('three');
   const [diffSearchOpen, setDiffSearchOpen] = useState(false);
   const [diffSearchQuery, setDiffSearchQuery] = useState('');
+  const [diffSearchIndex, setDiffSearchIndex] = useState(0);
+  const [fileFilterQuery, setFileFilterQuery] = useState('');
+  const [reviewSeverityFilter, setReviewSeverityFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
   const [mdMode, setMdMode] = useState<'preview' | 'diff'>('preview');
   const [hunkBusyIndex, setHunkBusyIndex] = useState<number | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
@@ -1395,6 +1467,50 @@ export function SessionChanges({
     return activeDiffText.split('\n').filter((line) => line.toLowerCase().includes(q)).length;
   }, [activeDiffText, diffSearchQuery]);
 
+  useEffect(() => {
+    setDiffSearchIndex(0);
+  }, [active?.path, diffMode, diffSearchQuery]);
+
+  const allGitChanges = useMemo(() => changes.data?.changes ?? [], [changes.data?.changes]);
+  const nonTestChanges = useMemo(
+    () => (hideTestFiles ? allGitChanges.filter((c) => !isTestFilePath(c.path)) : allGitChanges),
+    [allGitChanges, hideTestFiles],
+  );
+  const hiddenTestCount = allGitChanges.length - nonTestChanges.length;
+  const gitChanges = useMemo(() => {
+    const q = fileFilterQuery.trim().toLowerCase();
+    if (!q) return nonTestChanges;
+    return nonTestChanges.filter((c) => c.path.toLowerCase().includes(q));
+  }, [fileFilterQuery, nonTestChanges]);
+  const changedFilesPagination = usePagination(
+    gitChanges,
+    10,
+    `${threadId}:${effectiveCwd}:${hideTestFiles}:${fileFilterQuery}`,
+  );
+
+  const reviewFindings = useMemo(() => reviewResult?.findings ?? [], [reviewResult?.findings]);
+  const reviewSeverityCounts = useMemo(() => {
+    let high = 0;
+    let medium = 0;
+    let low = 0;
+    for (const f of reviewFindings) {
+      const s = f.severity.toLowerCase();
+      if (s === 'high' || s === 'critical' || s === 'error') high += 1;
+      else if (s === 'medium' || s === 'warn' || s === 'warning') medium += 1;
+      else low += 1;
+    }
+    return { all: reviewFindings.length, high, medium, low };
+  }, [reviewFindings]);
+  const filteredReviewFindings = useMemo(() => {
+    if (reviewSeverityFilter === 'all') return reviewFindings;
+    return reviewFindings.filter((f) => {
+      const s = f.severity.toLowerCase();
+      if (reviewSeverityFilter === 'high') return s === 'high' || s === 'critical' || s === 'error';
+      if (reviewSeverityFilter === 'medium') return s === 'medium' || s === 'warn' || s === 'warning';
+      return s !== 'high' && s !== 'critical' && s !== 'error' && s !== 'medium' && s !== 'warn' && s !== 'warning';
+    });
+  }, [reviewFindings, reviewSeverityFilter]);
+
   const repoSwitcherBar =
     isMultiRepo && onSelectRepo ? (
       <div className={styles.repoSwitcherBar} role="tablist" aria-label="Project repositories">
@@ -1450,9 +1566,6 @@ export function SessionChanges({
     );
   }
 
-  const allGitChanges = changes.data?.changes ?? [];
-  const gitChanges = hideTestFiles ? allGitChanges.filter((c) => !isTestFilePath(c.path)) : allGitChanges;
-  const hiddenTestCount = allGitChanges.length - gitChanges.length;
   const workbenchHeader = projectId ? (
     <div className={styles.changesWorkbenchBar}>
       <Link className={styles.worldToggleLink} to={projectHref ?? `/projects/${encodeURIComponent(projectId)}`}>
@@ -1460,7 +1573,7 @@ export function SessionChanges({
       </Link>
     </div>
   ) : null;
-  const activeEntry = active ? gitChanges.find((entry) => entry.path === active.path) : undefined;
+  const activeEntry = active ? allGitChanges.find((entry) => entry.path === active.path) : undefined;
   const compareActivePath = active?.path ?? compareQuery.data?.files?.[0]?.path ?? `${compareBase}..${compareHead}`;
   const hasCompareOutput = diffScope === 'compare' && Boolean(compareQuery.data);
 
@@ -1491,13 +1604,37 @@ export function SessionChanges({
             </div>
           </div>
           {reviewResult.summary ? <p className={parityStyles.itemMeta}>{reviewResult.summary}</p> : null}
+          {reviewResult.findings.length > 0 ? (
+            <div className={parityStyles.filterPillsRow} role="group" aria-label="Filter findings by severity">
+              {(
+                [
+                  ['all', `All (${reviewSeverityCounts.all})`],
+                  ['high', `High (${reviewSeverityCounts.high})`],
+                  ['medium', `Medium (${reviewSeverityCounts.medium})`],
+                  ['low', `Low (${reviewSeverityCounts.low})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={parityStyles.filterPill}
+                  aria-pressed={reviewSeverityFilter === key}
+                  onClick={() => setReviewSeverityFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {reviewResult.findings.length === 0 ? (
             <p className={parityStyles.noticeOk} role="status">
               No findings detected.
             </p>
+          ) : filteredReviewFindings.length === 0 ? (
+            <p className={parityStyles.itemMeta}>No {reviewSeverityFilter} findings.</p>
           ) : (
             <ul className={parityStyles.itemList}>
-              {reviewResult.findings.map((finding, idx) => (
+              {filteredReviewFindings.map((finding, idx) => (
                 <li key={`${finding.path}:${finding.line}:${idx}`} className={parityStyles.reviewFindingCard}>
                   <div className={parityStyles.itemHead}>
                     <button
@@ -1541,7 +1678,12 @@ export function SessionChanges({
       ) : null}
       <section aria-label="Changes">
         <div className={styles.changesHeaderRow}>
-          <h2 className={styles.threadGroup}>Changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}</h2>
+          <h2 className={styles.threadGroup}>
+            Changes{changes.data?.branch ? ` on ${changes.data.branch}` : ''}
+            {allGitChanges.length > 0
+              ? ` (${gitChanges.length}${gitChanges.length !== allGitChanges.length ? `/${allGitChanges.length}` : ''})`
+              : ''}
+          </h2>
           <div className={styles.diffToolbarGroup}>
             <select
               aria-label="Diff compare scope"
@@ -1586,23 +1728,52 @@ export function SessionChanges({
           </p>
         ) : null}
         {allGitChanges.length > 0 ? (
-          <ul className={styles.changeFilesList}>
-            {gitChanges.map((change) => (
-              <li key={`${change.index}${change.worktree}${change.path}`}>
-                <button
-                  type="button"
-                  className={styles.changeFileRow}
-                  aria-pressed={active?.path === change.path}
-                  onClick={() => setSelected({ path: change.path, staged: change.worktree === ' ' })}
-                >
-                  <span className={styles.changeFilePath} title={change.path}>
-                    {change.path}
-                  </span>
-                  <span className={styles.changeFileStatus}>{describe(change)}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <>
+            {allGitChanges.length > 3 || fileFilterQuery ? (
+              <div className={styles.diffSearchBar}>
+                <input
+                  type="search"
+                  aria-label="Filter changed files"
+                  placeholder="Filter changed files..."
+                  value={fileFilterQuery}
+                  onChange={(event) => setFileFilterQuery(event.target.value)}
+                />
+                <span className={styles.diffSearchCount}>
+                  {gitChanges.length} / {nonTestChanges.length}
+                </span>
+              </div>
+            ) : null}
+            {gitChanges.length === 0 ? (
+              <p className={styles.quiet}>No changed files match your filter.</p>
+            ) : (
+              <>
+                <ul className={styles.changeFilesList}>
+                  {changedFilesPagination.pageItems.map((change) => (
+                    <li key={`${change.index}${change.worktree}${change.path}`}>
+                      <button
+                        type="button"
+                        className={styles.changeFileRow}
+                        aria-pressed={active?.path === change.path}
+                        onClick={() => setSelected({ path: change.path, staged: change.worktree === ' ' })}
+                      >
+                        <span className={styles.changeFilePath} title={change.path}>
+                          {change.path}
+                        </span>
+                        <span className={styles.changeFileStatus}>{describe(change)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <Pagination
+                  pagination={changedFilesPagination}
+                  label="Changed files"
+                  itemName="file"
+                  itemNamePlural="files"
+                  compact
+                />
+              </>
+            )}
+          </>
         ) : null}
         {changes.data?.truncated ? <p className={styles.toolNote}>Only the first changes are listed.</p> : null}
         {active ? (
@@ -1700,11 +1871,47 @@ export function SessionChanges({
               placeholder="Find text in diff..."
               value={diffSearchQuery}
               onChange={(event) => setDiffSearchQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && diffSearchMatchCount > 0) {
+                  event.preventDefault();
+                  setDiffSearchIndex((prev) =>
+                    event.shiftKey
+                      ? (prev - 1 + diffSearchMatchCount) % diffSearchMatchCount
+                      : (prev + 1) % diffSearchMatchCount,
+                  );
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setDiffSearchOpen(false);
+                  setDiffSearchQuery('');
+                }
+              }}
             />
             {diffSearchQuery.trim() ? (
               <span className={styles.diffSearchCount}>
-                {diffSearchMatchCount} match{diffSearchMatchCount === 1 ? '' : 'es'}
+                {diffSearchMatchCount > 0
+                  ? `${(diffSearchIndex % diffSearchMatchCount) + 1} / ${diffSearchMatchCount} match${diffSearchMatchCount === 1 ? '' : 'es'}`
+                  : '0 matches'}
               </span>
+            ) : null}
+            {diffSearchMatchCount > 1 ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Previous diff match"
+                  onClick={() => setDiffSearchIndex((prev) => (prev - 1 + diffSearchMatchCount) % diffSearchMatchCount)}
+                >
+                  Prev
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Next diff match"
+                  onClick={() => setDiffSearchIndex((prev) => (prev + 1) % diffSearchMatchCount)}
+                >
+                  Next
+                </Button>
+              </>
             ) : null}
             <Button
               variant="ghost"
@@ -1802,15 +2009,16 @@ export function SessionChanges({
                         >
                           Stage
                         </button>
-                        <button
-                          type="button"
-                          className={styles.hunkCopyButton}
+                        <ConfirmAction
+                          size="sm"
+                          label="Discard"
+                          title={`Discard hunk ${hunk.index + 1}?`}
+                          description={`This reverts hunk ${hunk.index + 1} in ${active?.path ?? compareActivePath} and cannot be undone.`}
+                          confirmLabel="Discard hunk"
+                          triggerVariant="ghost"
                           disabled={hunkBusyIndex === hunk.index}
-                          onClick={() => void handleStageOrDiscardHunk('discard', hunk.index, hunk.patchText)}
-                          title={`Discard hunk ${hunk.index + 1}`}
-                        >
-                          Discard
-                        </button>
+                          onConfirm={() => void handleStageOrDiscardHunk('discard', hunk.index, hunk.patchText)}
+                        />
                       </div>
                     ))}
                   </div>
@@ -1822,6 +2030,8 @@ export function SessionChanges({
                     selectedLine={selectedLine}
                     wrapLines={wrapLines}
                     hideWhitespace={hideWhitespace}
+                    searchQuery={diffSearchOpen ? diffSearchQuery : ''}
+                    activeMatchIndex={diffSearchIndex}
                     annotations={annotations}
                     editingAnnotation={editingAnnotation}
                     editingAnnotationComment={editingAnnotationComment}
@@ -1840,6 +2050,7 @@ export function SessionChanges({
                     wrapLines={wrapLines}
                     hideWhitespace={hideWhitespace}
                     searchQuery={diffSearchOpen ? diffSearchQuery : ''}
+                    activeMatchIndex={diffSearchIndex}
                     annotations={annotations}
                     editingAnnotation={editingAnnotation}
                     editingAnnotationComment={editingAnnotationComment}

@@ -785,28 +785,37 @@ test.describe('Desktop feature parity E2E', () => {
     await installParityMocks(page, state);
 
     await page.goto('/#/providers');
-    await expect(page.getByRole('heading', { level: 1, name: 'What Veasel can use' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
 
-    // MCP Manager: expand Add MCP server form and add a stdio server
-    await page.getByText('Add MCP server (stdio or streamable-HTTP)').click();
-    await page.getByPlaceholder('docs-mcp').fill('github-mcp');
-    await page.getByLabel('Command', { exact: true }).fill('npx');
-    await page.getByRole('button', { name: 'Add / Save MCP Server' }).click();
+    // MCP Manager: open Add MCP server modal and add a stdio server
+    await page.getByRole('link', { name: /MCP Manager/i }).click();
+    await page.getByRole('button', { name: 'Add MCP server' }).click();
+    const addMcpDialog = page.getByRole('dialog', { name: /Add MCP server/i });
+    await addMcpDialog.getByPlaceholder('docs-mcp').fill('github-mcp');
+    await addMcpDialog.getByLabel('Command', { exact: true }).fill('npx');
+    await addMcpDialog.getByRole('button', { name: 'Add / Save MCP Server' }).click();
     await expect(page.getByText('Saved MCP server "github-mcp".')).toBeVisible();
     await expect(page.getByRole('rowheader', { name: 'github-mcp' })).toBeVisible();
 
-    // Skills: import skill from Git URL with security acknowledgment
-    await page.getByLabel('Git source URL').fill('https://github.com/veasel-labs/skills/tree/main/parity-checker');
-    await page.getByLabel(/Accept unreviewed remote skill/).check();
-    await page.getByRole('button', { name: 'Import Skill' }).click();
+    // Skills: open Import Skill from Git URL modal with security acknowledgment
+    await page.getByRole('link', { name: /Skills/i }).click();
+    await page.getByRole('button', { name: 'Import Skill from Git URL' }).click();
+    const importSkillDialog = page.getByRole('dialog', { name: /Import Skill from Git URL/i });
+    await importSkillDialog
+      .getByLabel('Git source URL')
+      .fill('https://github.com/veasel-labs/skills/tree/main/parity-checker');
+    await importSkillDialog.getByLabel(/Accept unreviewed remote skill/).check();
+    await importSkillDialog.getByRole('button', { name: 'Import Skill' }).click();
     await expect(page.getByText(/Imported "parity-checker"/)).toBeVisible();
 
     // System Triage panel
+    await page.getByRole('link', { name: /System Triage/i }).click();
     const triagePanel = page.getByTestId('system-triage-panel');
     await expect(triagePanel).toBeVisible();
     await expect(triagePanel).toContainText('WAL healthy');
 
     // Agent Presets: Seed Defaults
+    await page.getByRole('link', { name: /Agent Presets/i }).click();
     await page.getByRole('button', { name: 'Seed Defaults' }).click();
     await expect(page.getByText('Seeded 1 default preset(s).')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Code Reviewer' })).toBeVisible();
@@ -859,9 +868,13 @@ test.describe('Desktop feature parity E2E', () => {
     await page.getByRole('tab', { name: 'ATIF Evals' }).click();
     const evalPanel = page.getByTestId('eval-inspector-panel');
     await expect(evalPanel).toBeVisible();
-    await evalPanel
+    await evalPanel.getByRole('button', { name: /Inline JSON/i }).click();
+    const inlineJsonDialog = page.getByRole('dialog', { name: /Inline ATIF Trace & Suite JSON/i });
+    await inlineJsonDialog
       .getByLabel('Inline ATIF trace JSON (optional alternative to trace path)')
       .fill('{"schema_version":"ATIF-v1.8","session_id":"s1","steps":[]}');
+    await inlineJsonDialog.getByRole('button', { name: 'Done' }).click();
+    await expect(inlineJsonDialog).toBeHidden();
     await evalPanel.getByRole('button', { name: 'Inspect Trace' }).click();
     await expect(evalPanel).toContainText('claude-sonnet-4-5');
 

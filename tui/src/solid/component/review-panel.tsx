@@ -27,6 +27,8 @@ import {
 } from "../../review-diff"
 import { noticeSegments, type TranscriptSegment } from "../../transcript"
 import { DialogHeader, useDialog } from "../ui/dialog"
+import { dialogGeometry } from "../ui/dialog-layout"
+import { scrollBoxMovement } from "../ui/list-navigation"
 import { useSolidTheme, solidToneBold, solidToneFg, themedScrollbarOptions } from "../theme"
 import {
   formatSolidReviewBody,
@@ -198,9 +200,10 @@ export function ReviewPanel(props: ReviewPanelProps) {
   })
 
   const bodySegments = createMemo(() => noticeSegments(bodyText(), { cols: dimensions().width }))
-  const bodyViewportHeight = () => dimensions().height <= 12
-    ? Math.max(4, dimensions().height - 8)
-    : Math.max(8, dimensions().height - 14)
+  const bodyViewportHeight = () => {
+    const { contentHeight } = dialogGeometry(dimensions().width, dimensions().height, 72)
+    return Math.max(4, contentHeight - (dimensions().height <= 12 ? 5 : 8))
+  }
   const bodyPageStep = () => Math.max(1, bodyViewportHeight() - 1)
 
   const diffTheme = () => diffRenderableTheme(colors)
@@ -246,24 +249,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
     // Shell/MCP bodies use the native scrollbox. Preserve the patch diff's
     // existing PageUp/PageDown behavior instead of intercepting those keys.
     const bodyCanPage = current()?.kind !== "patch"
-    if (bodyCanPage && key.name === "pageup") {
-      key.preventDefault()
-      bodyScroll?.scrollBy(-bodyPageStep())
-      return
-    }
-    if (bodyCanPage && key.name === "pagedown") {
-      key.preventDefault()
-      bodyScroll?.scrollBy(bodyPageStep())
-      return
-    }
-    if (bodyCanPage && key.name === "home") {
-      key.preventDefault()
-      bodyScroll?.scrollTo(0)
-      return
-    }
-    if (bodyCanPage && key.name === "end") {
-      key.preventDefault()
-      bodyScroll?.scrollTo(Number.MAX_SAFE_INTEGER)
+    if (bodyCanPage && scrollBoxMovement(key, bodyScroll, bodyPageStep())) {
       return
     }
     // Toggle closed with the same chord that opened the panel.

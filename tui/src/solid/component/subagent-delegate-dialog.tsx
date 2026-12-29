@@ -33,6 +33,7 @@ export function openSubagentDelegateDialog(dialog: DialogHost, props: SubagentDe
   openDialogSelect(dialog, {
     title: "Choose agent role",
     placeholder: "Filter roles…",
+    size: "large",
     options: props.roles.map((role) => ({
       title: role.id,
       value: role.id,
@@ -49,6 +50,7 @@ function chooseTarget(dialog: DialogHost, props: SubagentDelegateDialogProps, ag
   openDialogSelect(dialog, {
     title: "Choose model",
     placeholder: "Filter providers and models…",
+    size: "large",
     options: [
       ...(props.catalogFailures ?? []).map((failure) => ({
         title: `Retry ${failure.providerId} · ${catalogFailureReason(failure.detail)}`,

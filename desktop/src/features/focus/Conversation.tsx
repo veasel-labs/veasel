@@ -1150,10 +1150,17 @@ export function Conversation({
     return items;
   }, [people, projects, skillsList, thread.id, threads, workspaceFiles]);
 
-  const triggerSuggestions = useMemo(() => {
+  const allTriggerMatches = useMemo(() => {
     if (!activeTriggerMatch) return [];
-    return filterComposerSuggestions(allSuggestions, activeTriggerMatch.trigger, activeTriggerMatch.query, 10);
+    return filterComposerSuggestions(
+      allSuggestions,
+      activeTriggerMatch.trigger,
+      activeTriggerMatch.query,
+      Number.MAX_SAFE_INTEGER,
+    );
   }, [activeTriggerMatch, allSuggestions]);
+
+  const triggerSuggestions = useMemo(() => allTriggerMatches.slice(0, 25), [allTriggerMatches]);
 
   const clampedTriggerIndex =
     triggerSuggestions.length === 0 ? 0 : Math.min(triggerIndex, triggerSuggestions.length - 1);
@@ -2179,6 +2186,7 @@ export function Conversation({
           trigger={activeTriggerMatch?.trigger ?? null}
           query={activeTriggerMatch?.query ?? ''}
           items={triggerSuggestions}
+          totalCount={allTriggerMatches.length}
           activeIndex={clampedTriggerIndex}
           onHover={setTriggerIndex}
           onSelect={selectTriggerSuggestion}

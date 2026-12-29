@@ -37,12 +37,14 @@ import {
   Field,
   KeyValue,
   PageHeader,
+  Pagination,
   Panel,
   Select,
   Stack,
   StatusBadge,
   TextArea,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
@@ -56,7 +58,9 @@ import SocialView from '../social/SocialView';
 import styles from './projects.module.css';
 
 type WorkbenchTab =
-  'overview' | 'engineering' | 'research' | 'creative' | 'social' | 'feedback' | 'artifacts' | 'goals';
+  'overview' | 'engineering' | 'research' | 'creative' | 'social' | 'feedback' | 'artifacts' | 'goals' | 'access';
+
+type FeedbackStatusFilter = 'all' | 'pending' | 'approved' | 'rejected';
 
 const ARTIFACT_KINDS: readonly ArtifactKind[] = [
   'code_diff',
@@ -423,6 +427,7 @@ export default function ProjectWorkbench() {
   const unstageMutation = useProjectGitUnstage(workspace, projectId, activeRepo);
   const commitMutation = useProjectGitCommit(workspace, projectId, activeRepo);
   const [commitMessage, setCommitMessage] = useState('');
+  const [gitFileFilter, setGitFileFilter] = useState('');
 
   // --- Research & Memory ---
   const [memorySearch, setMemorySearch] = useState('');
@@ -510,13 +515,17 @@ export default function ProjectWorkbench() {
     kind: artifactKindFilter || undefined,
     q: artifactSearch.trim() || undefined,
   });
-  const artifacts = Array.isArray(artifactsQuery.data?.artifacts) ? artifactsQuery.data.artifacts : [];
+  const artifacts = useMemo(
+    () => (Array.isArray(artifactsQuery.data?.artifacts) ? artifactsQuery.data.artifacts : []),
+    [artifactsQuery.data?.artifacts],
+  );
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactRecord | null>(null);
   const [nativeNotice, setNativeNotice] = useState<string | null>(null);
 
   const [newArtTitle, setNewArtTitle] = useState('');
   const [newArtKind, setNewArtKind] = useState<ArtifactKind>('research_report');
   const [newArtPath, setNewArtPath] = useState('');
+  const [registerArtifactOpen, setRegisterArtifactOpen] = useState(false);
   const createArtifact = useMutation({
     mutationFn: () =>
       requireClient(client).upsertProjectArtifact(projectId, {
@@ -529,17 +538,23 @@ export default function ProjectWorkbench() {
       await queryClient.invalidateQueries({ queryKey: qk.domain('artifacts') });
       setNewArtTitle('');
       setNewArtPath('');
+      setRegisterArtifactOpen(false);
       pushReceipt({ tone: 'ok', title: 'Registered project artifact' });
     },
   });
 
   // --- Feedback & Growth tab ---
   const feedbackQuery = useFeedbackList({ project_id: projectId });
-  const feedbackItems = Array.isArray(feedbackQuery.data?.items) ? feedbackQuery.data.items : [];
+  const feedbackItems = useMemo(
+    () => (Array.isArray(feedbackQuery.data?.items) ? feedbackQuery.data.items : []),
+    [feedbackQuery.data?.items],
+  );
   const [fbSource, setFbSource] = useState('youtube_comment');
   const [fbAuthor, setFbAuthor] = useState('');
   const [fbBody, setFbBody] = useState('');
   const [fbNote, setFbNote] = useState('');
+  const [fbStatusFilter, setFbStatusFilter] = useState<FeedbackStatusFilter>('all');
+  const [fbSearch, setFbSearch] = useState('');
 
   const ingestFeedback = useMutation({
     mutationFn: () =>
@@ -760,6 +775,64 @@ export default function ProjectWorkbench() {
     },
   });
 
+  const projectMemories = useMemo(
+    () => (Array.isArray(projectMemoriesQuery.data?.memories) ? projectMemoriesQuery.data.memories : []),
+    [projectMemoriesQuery.data],
+  );
+  const filteredWorkspaceMemory = useMemo(() => {
+    const entries = Array.isArray(memoryQuery.data?.entries) ? memoryQuery.data.entries : [];
+    const q = memorySearch.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((e) => (e.title ?? '').toLowerCase().includes(q) || (e.body ?? '').toLowerCase().includes(q));
+  }, [memoryQuery.data, memorySearch]);
+
+  const researchArtifacts = useMemo(
+    () => artifacts.filter((a) => a.kind === 'research_report' || a.kind === 'document' || a.kind === 'benchmark'),
+    [artifacts],
+  );
+
+  const feedbackCounts = useMemo(() => {
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    for (const item of feedbackItems) {
+      if (item.status === 'pending_review' || item.status === 'pending') pending += 1;
+      else if (item.status === 'approved' || item.status === 'linked' || item.status === 'resolved') approved += 1;
+      else if (item.status === 'rejected') rejected += 1;
+    }
+    return { all: feedbackItems.length, pending, approved, rejected };
+  }, [feedbackItems]);
+
+  const filteredFeedbackItems = useMemo(() => {
+    const q = fbSearch.trim().toLowerCase();
+    return feedbackItems.filter((item) => {
+      if (fbStatusFilter === 'pending' && item.status !== 'pending_review' && item.status !== 'pending') return false;
+      if (
+        fbStatusFilter === 'approved' &&
+        item.status !== 'approved' &&
+        item.status !== 'linked' &&
+        item.status !== 'resolved'
+      ) {
+        return false;
+      }
+      if (fbStatusFilter === 'rejected' && item.status !== 'rejected') return false;
+      if (!q) return true;
+      return `${item.author ?? ''} ${item.source ?? ''} ${item.classification ?? ''} ${item.sanitized_payload ?? ''} ${item.raw_summary ?? ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [fbSearch, fbStatusFilter, feedbackItems]);
+
+  const attentionPagination = usePagination(attentionItems, 5, projectId);
+  const activityPagination = usePagination(activityItems, 6, projectId);
+  const boardIssuesPagination = usePagination(boardIssues, 6, projectId);
+  const projectMemoriesPagination = usePagination(projectMemories, 6, `${projectId}:${projectMemorySearch}`);
+  const workspaceMemoryPagination = usePagination(filteredWorkspaceMemory, 8, `${projectId}:${memorySearch}`);
+  const researchArtifactsPagination = usePagination(researchArtifacts, 6, projectId);
+  const feedbackPagination = usePagination(filteredFeedbackItems, 6, `${projectId}:${fbStatusFilter}:${fbSearch}`);
+  const artifactsPagination = usePagination(artifacts, 8, `${projectId}:${artifactKindFilter}:${artifactSearch}`);
+  const intentsPagination = usePagination(projectIntents, 6, projectId);
+
   const handleOpenArtifactNative = async (artifact: ArtifactRecord) => {
     setNativeNotice(null);
     const targetPath = artifact.abs_path || artifact.rel_path;
@@ -858,6 +931,7 @@ export default function ProjectWorkbench() {
             ['feedback', `Feedback & Growth (${feedbackItems.length})`],
             ['artifacts', `Artifacts (${artifacts.length})`],
             ['goals', `Goals & Intents (${projectIntents.length})`],
+            ['access', 'Access'],
           ] as const
         ).map(([idKey, label]) => (
           <button
@@ -912,20 +986,29 @@ export default function ProjectWorkbench() {
                   Mission Control.
                 </EmptyState>
               ) : (
-                <ul className={styles.list}>
-                  {attentionItems.map((item) => (
-                    <li key={item.id} className={styles.card}>
-                      <div className={styles.cardHeader}>
-                        <strong>{item.title}</strong>
-                        <StatusBadge tone="warn" label={item.kind} />
-                      </div>
-                      <p className={styles.notice}>{item.summary}</p>
-                      <Button size="sm" onClick={() => navigate(href('/mission-control'))}>
-                        Review in Mission Control
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <ul className={styles.list}>
+                    {attentionPagination.pageItems.map((item) => (
+                      <li key={item.id} className={styles.card}>
+                        <div className={styles.cardHeader}>
+                          <strong>{item.title}</strong>
+                          <StatusBadge tone="warn" label={item.kind} />
+                        </div>
+                        <p className={styles.notice}>{item.summary}</p>
+                        <Button size="sm" onClick={() => navigate(href('/mission-control'))}>
+                          Review in Mission Control
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                  <Pagination
+                    pagination={attentionPagination}
+                    label="Project attention"
+                    itemName="item"
+                    itemNamePlural="items"
+                    compact
+                  />
+                </>
               )}
             </Panel>
           </div>
@@ -978,8 +1061,6 @@ export default function ProjectWorkbench() {
             </Panel>
           </div>
 
-          <ProjectSharingPanel projectId={projectId} />
-
           <Panel
             title="Project Activity & Board"
             meta={`${activityItems.length} recent ${activityItems.length === 1 ? 'event' : 'events'} · ${boardIssues.length} board ${boardIssues.length === 1 ? 'issue' : 'issues'}`}
@@ -1001,18 +1082,27 @@ export default function ProjectWorkbench() {
                 ) : activityItems.length === 0 ? (
                   <EmptyState title="No activity replay entries recorded for this project yet." />
                 ) : (
-                  <ul className={styles.list}>
-                    {activityItems.slice(0, 6).map((item) => (
-                      <li key={item.id} className={styles.card}>
-                        <div className={styles.cardHeader}>
-                          <strong>{item.title}</strong>
-                          <StatusBadge tone="info" label={item.event_kind} />
-                        </div>
-                        {item.summary ? <p className={styles.notice}>{item.summary}</p> : null}
-                        <span className={styles.meta}>{item.created_at}</span>
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <ul className={styles.list}>
+                      {activityPagination.pageItems.map((item) => (
+                        <li key={item.id} className={styles.card}>
+                          <div className={styles.cardHeader}>
+                            <strong>{item.title}</strong>
+                            <StatusBadge tone="info" label={item.event_kind} />
+                          </div>
+                          {item.summary ? <p className={styles.notice}>{item.summary}</p> : null}
+                          <span className={styles.meta}>{item.created_at}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination
+                      pagination={activityPagination}
+                      label="Recent activity"
+                      itemName="event"
+                      itemNamePlural="events"
+                      compact
+                    />
+                  </>
                 )}
               </div>
 
@@ -1023,28 +1113,37 @@ export default function ProjectWorkbench() {
                 ) : boardIssues.length === 0 ? (
                   <EmptyState title="No board issues linked to this project yet." />
                 ) : (
-                  <ul className={styles.list}>
-                    {boardIssues.slice(0, 6).map((issue) => (
-                      <li key={issue.id} className={styles.card}>
-                        <div className={styles.cardHeader}>
-                          <strong>{issue.title}</strong>
-                          <ButtonRow>
-                            <StatusBadge tone={statusTone(issue.status)} label={issue.status.replace('_', ' ')} />
-                            <StatusBadge
-                              tone={issue.priority === 'urgent' || issue.priority === 'high' ? 'warn' : 'idle'}
-                              label={issue.priority}
-                            />
-                          </ButtonRow>
-                        </div>
-                        <div className={styles.splitMetaRow}>
-                          <span className={styles.meta}>
-                            {issue.assignee_preset_id ? `@${issue.assignee_preset_id}` : 'Unassigned'}
-                          </span>
-                          {issue.wakeup_at ? <StatusBadge tone="info" label="Wakeup" live /> : null}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <ul className={styles.list}>
+                      {boardIssuesPagination.pageItems.map((issue) => (
+                        <li key={issue.id} className={styles.card}>
+                          <div className={styles.cardHeader}>
+                            <strong>{issue.title}</strong>
+                            <ButtonRow>
+                              <StatusBadge tone={statusTone(issue.status)} label={issue.status.replace('_', ' ')} />
+                              <StatusBadge
+                                tone={issue.priority === 'urgent' || issue.priority === 'high' ? 'warn' : 'idle'}
+                                label={issue.priority}
+                              />
+                            </ButtonRow>
+                          </div>
+                          <div className={styles.splitMetaRow}>
+                            <span className={styles.meta}>
+                              {issue.assignee_preset_id ? `@${issue.assignee_preset_id}` : 'Unassigned'}
+                            </span>
+                            {issue.wakeup_at ? <StatusBadge tone="info" label="Wakeup" live /> : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination
+                      pagination={boardIssuesPagination}
+                      label="Board issues"
+                      itemName="issue"
+                      itemNamePlural="issues"
+                      compact
+                    />
+                  </>
                 )}
               </div>
             </div>
@@ -1144,18 +1243,37 @@ export default function ProjectWorkbench() {
                         const untrackedFiles = Array.isArray(gitStatusQuery.data.untracked)
                           ? gitStatusQuery.data.untracked
                           : [];
+                        const totalChanged = stagedFiles.length + unstagedFiles.length + untrackedFiles.length;
+                        const fileQuery = gitFileFilter.trim().toLowerCase();
+                        const filterList = <T extends { path: string }>(items: readonly T[]) =>
+                          fileQuery ? items.filter((item) => item.path.toLowerCase().includes(fileQuery)) : items;
+                        const filteredStaged = filterList(stagedFiles);
+                        const filteredUnstaged = filterList(unstagedFiles);
+                        const filteredUntracked = filterList(untrackedFiles);
+                        const totalFiltered =
+                          filteredStaged.length + filteredUnstaged.length + filteredUntracked.length;
                         return (
                           <div className={styles.list}>
-                            {stagedFiles.length === 0 && unstagedFiles.length === 0 && untrackedFiles.length === 0 ? (
+                            {totalChanged > 0 ? (
+                              <TextInput
+                                value={gitFileFilter}
+                                onChange={(event) => setGitFileFilter(event.target.value)}
+                                placeholder="Filter changed files..."
+                                aria-label="Filter changed files"
+                              />
+                            ) : null}
+                            {totalChanged === 0 ? (
                               <EmptyState title="Working tree clean." />
+                            ) : totalFiltered === 0 ? (
+                              <EmptyState title="No changed files match that filter." />
                             ) : null}
                             {(['staged', 'unstaged', 'untracked'] as const).map((group) => {
                               const list =
                                 group === 'staged'
-                                  ? stagedFiles
+                                  ? filteredStaged
                                   : group === 'unstaged'
-                                    ? unstagedFiles
-                                    : untrackedFiles;
+                                    ? filteredUnstaged
+                                    : filteredUntracked;
                               if (list.length === 0) return null;
                               return (
                                 <div key={group} className={styles.card}>
@@ -1369,8 +1487,7 @@ export default function ProjectWorkbench() {
 
                   {projectMemoriesQuery.isPending ? (
                     <Skeleton variant="row" label="Loading project memories" />
-                  ) : (Array.isArray(projectMemoriesQuery.data?.memories) ? projectMemoriesQuery.data.memories : [])
-                      .length === 0 ? (
+                  ) : projectMemories.length === 0 ? (
                     <EmptyState
                       title={
                         projectMemorySearch.trim()
@@ -1379,33 +1496,39 @@ export default function ProjectWorkbench() {
                       }
                     />
                   ) : (
-                    <ul className={styles.list}>
-                      {(Array.isArray(projectMemoriesQuery.data?.memories)
-                        ? projectMemoriesQuery.data.memories
-                        : []
-                      ).map((mem) => (
-                        <li key={mem.id} className={styles.card}>
-                          <div className={styles.cardHeader}>
-                            <strong>{mem.title}</strong>
-                            <ButtonRow>
-                              <StatusBadge
-                                tone={mem.pinned ? 'warn' : 'info'}
-                                label={mem.pinned ? `${mem.kind} · pinned` : mem.kind}
-                              />
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={deleteProjectMemoryMutation.isPending}
-                                onClick={() => deleteProjectMemoryMutation.mutate(mem.id)}
-                              >
-                                Delete
-                              </Button>
-                            </ButtonRow>
-                          </div>
-                          <p className={styles.notice}>{mem.body_md}</p>
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      <ul className={styles.list}>
+                        {projectMemoriesPagination.pageItems.map((mem) => (
+                          <li key={mem.id} className={styles.card}>
+                            <div className={styles.cardHeader}>
+                              <strong>{mem.title}</strong>
+                              <ButtonRow>
+                                <StatusBadge
+                                  tone={mem.pinned ? 'warn' : 'info'}
+                                  label={mem.pinned ? `${mem.kind} · pinned` : mem.kind}
+                                />
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={deleteProjectMemoryMutation.isPending}
+                                  onClick={() => deleteProjectMemoryMutation.mutate(mem.id)}
+                                >
+                                  Delete
+                                </Button>
+                              </ButtonRow>
+                            </div>
+                            <p className={styles.notice}>{mem.body_md}</p>
+                          </li>
+                        ))}
+                      </ul>
+                      <Pagination
+                        pagination={projectMemoriesPagination}
+                        label="Project memories"
+                        itemName="memory"
+                        itemNamePlural="memories"
+                        compact
+                      />
+                    </>
                   )}
                 </div>
 
@@ -1483,41 +1606,65 @@ export default function ProjectWorkbench() {
                     />
                   )}
                 </Field>
-                {(Array.isArray(memoryQuery.data?.entries) ? memoryQuery.data.entries : [])
-                  .filter(
-                    (e) =>
-                      !memorySearch.trim() ||
-                      (e.title ?? '').toLowerCase().includes(memorySearch.toLowerCase()) ||
-                      (e.body ?? '').toLowerCase().includes(memorySearch.toLowerCase()),
-                  )
-                  .slice(0, 12)
-                  .map((entry) => (
-                    <div key={entry.id} className={styles.card}>
-                      <div className={styles.cardHeader}>
-                        <strong>{entry.title}</strong>
-                        <StatusBadge tone="info" label={entry.kind} />
+                {filteredWorkspaceMemory.length === 0 ? (
+                  <EmptyState
+                    title={
+                      memorySearch.trim()
+                        ? 'No workspace memory entries match that filter.'
+                        : 'No workspace memory yet.'
+                    }
+                  />
+                ) : (
+                  <>
+                    {workspaceMemoryPagination.pageItems.map((entry) => (
+                      <div key={entry.id} className={styles.card}>
+                        <div className={styles.cardHeader}>
+                          <strong>{entry.title}</strong>
+                          <StatusBadge tone="info" label={entry.kind} />
+                        </div>
+                        <p className={styles.notice}>{entry.snippet}</p>
+                        <span className={styles.meta}>{entry.provenance?.file ?? ''}</span>
                       </div>
-                      <p className={styles.notice}>{entry.snippet}</p>
-                      <span className={styles.meta}>{entry.provenance?.file ?? ''}</span>
-                    </div>
-                  ))}
+                    ))}
+                    <Pagination
+                      pagination={workspaceMemoryPagination}
+                      label="Workspace memory"
+                      itemName="entry"
+                      itemNamePlural="entries"
+                      compact
+                    />
+                  </>
+                )}
               </div>
             </Panel>
 
-            <Panel title="Research Reports & Documents" meta="Project artifacts">
-              <ul className={styles.list}>
-                {artifacts
-                  .filter((a) => a.kind === 'research_report' || a.kind === 'document' || a.kind === 'benchmark')
-                  .map((art) => (
-                    <li key={art.id} className={styles.card}>
-                      <div className={styles.cardHeader}>
-                        <strong>{art.title}</strong>
-                        <StatusBadge tone="info" label={art.kind} />
-                      </div>
-                      <span className={styles.meta}>{art.rel_path}</span>
-                    </li>
-                  ))}
-              </ul>
+            <Panel title="Research Reports & Documents" meta={`${researchArtifacts.length} artifacts`}>
+              {researchArtifacts.length === 0 ? (
+                <EmptyState title="No research reports, documents, or benchmarks registered yet.">
+                  Register research artifacts in the Artifacts tab to track reports and benchmarks here.
+                </EmptyState>
+              ) : (
+                <>
+                  <ul className={styles.list}>
+                    {researchArtifactsPagination.pageItems.map((art) => (
+                      <li key={art.id} className={styles.card}>
+                        <div className={styles.cardHeader}>
+                          <strong>{art.title}</strong>
+                          <StatusBadge tone="info" label={art.kind} />
+                        </div>
+                        <span className={styles.meta}>{art.rel_path}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <Pagination
+                    pagination={researchArtifactsPagination}
+                    label="Research artifacts"
+                    itemName="artifact"
+                    itemNamePlural="artifacts"
+                    compact
+                  />
+                </>
+              )}
             </Panel>
           </div>
         </Stack>
@@ -1601,7 +1748,10 @@ export default function ProjectWorkbench() {
             </div>
           </Panel>
 
-          <Panel title="Feedback Triage & Follow-Up Traceability" meta={`${feedbackItems.length} item(s)`}>
+          <Panel
+            title="Feedback Triage & Follow-Up Traceability"
+            meta={`${filteredFeedbackItems.length} of ${feedbackItems.length} item(s)`}
+          >
             {feedbackItems.length === 0 ? (
               <EmptyState title="No feedback items yet.">
                 Ingest YouTube comments, X mentions, or community notes to classify bugs/requests and generate
@@ -1609,68 +1759,113 @@ export default function ProjectWorkbench() {
               </EmptyState>
             ) : (
               <div className={styles.list}>
-                <Field label="Operator decision note (optional)">
-                  {(control) => (
-                    <TextInput
-                      {...control}
-                      value={fbNote}
-                      placeholder="Fix shipped in v0.5.3"
-                      onChange={(event) => setFbNote(event.target.value)}
-                    />
-                  )}
-                </Field>
-                <ul className={styles.list}>
-                  {feedbackItems.map((item: FeedbackItemRecord) => (
-                    <li key={item.id} className={styles.card}>
-                      <div className={styles.cardHeader}>
-                        <strong>
-                          {item.author || 'Anonymous'} · {item.source}
-                        </strong>
-                        <StatusBadge tone={statusTone(item.status)} label={item.status} />
-                      </div>
-                      <div className={styles.badgeRow}>
-                        <span className={styles.chip}>{item.classification}</span>
-                        <span className={styles.chip}>
-                          conf:
-                          {typeof item.confidence === 'number' && Number.isFinite(item.confidence)
-                            ? item.confidence.toFixed(2)
-                            : '0.00'}
-                        </span>
-                        <span className={styles.chip}>duplicates:{item.duplicate_count ?? 0}</span>
-                        {item.follow_up_draft_id ? (
-                          <span className={styles.chip}>follow_up_draft_id:{item.follow_up_draft_id}</span>
-                        ) : null}
-                      </div>
-                      <pre className={styles.sanitizedBox}>{item.sanitized_payload || item.raw_summary}</pre>
-                      <ButtonRow>
-                        {item.status === 'pending_review' ? (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={() => decideFeedback.mutate({ fid: item.id, decision: 'approve' })}
-                            >
-                              Approve Proposal
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              onClick={() => decideFeedback.mutate({ fid: item.id, decision: 'reject' })}
-                            >
-                              Reject
-                            </Button>
-                          </>
-                        ) : null}
-                        {(item.status === 'approved' || item.status === 'linked' || item.status === 'resolved') &&
-                        !item.follow_up_draft_id ? (
-                          <Button size="sm" onClick={() => draftFollowup.mutate(item.id)}>
-                            Draft Follow-Up Reply
-                          </Button>
-                        ) : null}
-                      </ButtonRow>
-                    </li>
+                <div className={styles.filterRow} role="group" aria-label="Filter feedback by status">
+                  {(
+                    [
+                      ['all', `All (${feedbackCounts.all})`],
+                      ['pending', `Pending (${feedbackCounts.pending})`],
+                      ['approved', `Approved (${feedbackCounts.approved})`],
+                      ['rejected', `Rejected (${feedbackCounts.rejected})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={styles.filterPill}
+                      aria-pressed={fbStatusFilter === key}
+                      onClick={() => setFbStatusFilter(key)}
+                    >
+                      {label}
+                    </button>
                   ))}
-                </ul>
+                </div>
+                <div className={styles.formGrid}>
+                  <Field label="Search feedback">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        value={fbSearch}
+                        placeholder="Search author, source, summary..."
+                        onChange={(event) => setFbSearch(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                  <Field label="Operator decision note (optional)">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        value={fbNote}
+                        placeholder="Fix shipped in v0.5.3"
+                        onChange={(event) => setFbNote(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                </div>
+                {filteredFeedbackItems.length === 0 ? (
+                  <EmptyState title="No feedback items match this filter." />
+                ) : (
+                  <>
+                    <ul className={styles.list}>
+                      {feedbackPagination.pageItems.map((item: FeedbackItemRecord) => (
+                        <li key={item.id} className={styles.card}>
+                          <div className={styles.cardHeader}>
+                            <strong>
+                              {item.author || 'Anonymous'} · {item.source}
+                            </strong>
+                            <StatusBadge tone={statusTone(item.status)} label={item.status} />
+                          </div>
+                          <div className={styles.badgeRow}>
+                            <span className={styles.chip}>{item.classification}</span>
+                            <span className={styles.chip}>
+                              conf:
+                              {typeof item.confidence === 'number' && Number.isFinite(item.confidence)
+                                ? item.confidence.toFixed(2)
+                                : '0.00'}
+                            </span>
+                            <span className={styles.chip}>duplicates:{item.duplicate_count ?? 0}</span>
+                            {item.follow_up_draft_id ? (
+                              <span className={styles.chip}>follow_up_draft_id:{item.follow_up_draft_id}</span>
+                            ) : null}
+                          </div>
+                          <pre className={styles.sanitizedBox}>{item.sanitized_payload || item.raw_summary}</pre>
+                          <ButtonRow>
+                            {item.status === 'pending_review' ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  onClick={() => decideFeedback.mutate({ fid: item.id, decision: 'approve' })}
+                                >
+                                  Approve Proposal
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  onClick={() => decideFeedback.mutate({ fid: item.id, decision: 'reject' })}
+                                >
+                                  Reject
+                                </Button>
+                              </>
+                            ) : null}
+                            {(item.status === 'approved' || item.status === 'linked' || item.status === 'resolved') &&
+                            !item.follow_up_draft_id ? (
+                              <Button size="sm" onClick={() => draftFollowup.mutate(item.id)}>
+                                Draft Follow-Up Reply
+                              </Button>
+                            ) : null}
+                          </ButtonRow>
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination
+                      pagination={feedbackPagination}
+                      label="Feedback items"
+                      itemName="item"
+                      itemNamePlural="items"
+                      compact
+                    />
+                  </>
+                )}
               </div>
             )}
           </Panel>
@@ -1680,7 +1875,15 @@ export default function ProjectWorkbench() {
       {tab === 'artifacts' ? (
         <div className={styles.columns}>
           <Stack>
-            <Panel title="Unified FTS5 Artifact Index" meta={`${artifacts.length} indexed`}>
+            <Panel
+              title="Unified FTS5 Artifact Index"
+              meta={`${artifacts.length} indexed`}
+              actions={
+                <Button size="sm" variant="primary" onClick={() => setRegisterArtifactOpen(true)}>
+                  + Register Artifact
+                </Button>
+              }
+            >
               <div className={styles.list}>
                 <div className={styles.formGrid}>
                   <Field label="Search artifacts (FTS5)">
@@ -1714,79 +1917,37 @@ export default function ProjectWorkbench() {
                 {artifacts.length === 0 ? (
                   <EmptyState title="No artifacts match." />
                 ) : (
-                  <ul className={styles.list}>
-                    {artifacts.map((art) => (
-                      <li key={art.id} className={styles.card}>
-                        <div className={styles.cardHeader}>
-                          <strong>{art.title}</strong>
-                          <StatusBadge tone="info" label={art.kind} />
-                        </div>
-                        <span className={styles.meta}>
-                          {art.rel_path} · {art.mime}
-                        </span>
-                        <ButtonRow>
-                          <Button size="sm" onClick={() => setSelectedArtifact(art)}>
-                            Preview
-                          </Button>
-                          <Button size="sm" onClick={() => void handleOpenArtifactNative(art)}>
-                            Open in Native App
-                          </Button>
-                        </ButtonRow>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </Panel>
-
-            <Panel title="Register Artifact" meta="POST /v1/projects/:id/artifacts">
-              <div className={styles.list}>
-                <div className={styles.formGrid}>
-                  <Field label="Title">
-                    {(control) => (
-                      <TextInput
-                        {...control}
-                        value={newArtTitle}
-                        placeholder="Launch teaser cut"
-                        onChange={(event) => setNewArtTitle(event.target.value)}
-                      />
-                    )}
-                  </Field>
-                  <Field label="Kind">
-                    {(control) => (
-                      <Select
-                        {...control}
-                        value={newArtKind}
-                        onChange={(event) => setNewArtKind(event.target.value as ArtifactKind)}
-                      >
-                        {ARTIFACT_KINDS.map((k) => (
-                          <option key={k} value={k}>
-                            {k}
-                          </option>
-                        ))}
-                      </Select>
-                    )}
-                  </Field>
-                </div>
-                <Field label="Relative or workspace-contained path">
-                  {(control) => (
-                    <TextInput
-                      {...control}
-                      mono
-                      value={newArtPath}
-                      placeholder="exports/teaser.mp4"
-                      onChange={(event) => setNewArtPath(event.target.value)}
+                  <>
+                    <ul className={styles.list}>
+                      {artifactsPagination.pageItems.map((art) => (
+                        <li key={art.id} className={styles.card}>
+                          <div className={styles.cardHeader}>
+                            <strong>{art.title}</strong>
+                            <StatusBadge tone="info" label={art.kind} />
+                          </div>
+                          <span className={styles.meta}>
+                            {art.rel_path} · {art.mime}
+                          </span>
+                          <ButtonRow>
+                            <Button size="sm" onClick={() => setSelectedArtifact(art)}>
+                              Preview
+                            </Button>
+                            <Button size="sm" onClick={() => void handleOpenArtifactNative(art)}>
+                              Open in Native App
+                            </Button>
+                          </ButtonRow>
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination
+                      pagination={artifactsPagination}
+                      label="Project artifacts"
+                      itemName="artifact"
+                      itemNamePlural="artifacts"
+                      compact
                     />
-                  )}
-                </Field>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={!newArtTitle.trim() || !newArtPath.trim()}
-                  onClick={() => createArtifact.mutate()}
-                >
-                  Register Artifact
-                </Button>
+                  </>
+                )}
               </div>
             </Panel>
           </Stack>
@@ -1873,24 +2034,99 @@ export default function ProjectWorkbench() {
             {projectIntents.length === 0 ? (
               <EmptyState title="No intents scoped to this project yet." />
             ) : (
-              <ul className={styles.list}>
-                {projectIntents.map((intent) => (
-                  <li key={intent.id} className={styles.card}>
-                    <div className={styles.cardHeader}>
-                      <strong>{intent.title}</strong>
-                      <StatusBadge tone={intent.status === 'active' ? 'ok' : 'idle'} label={intent.status} />
-                    </div>
-                    <p className={styles.notice}>{intent.natural_language_spec}</p>
-                    <span className={styles.meta}>
-                      priority:{intent.priority} · scope:{intent.scope}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <ul className={styles.list}>
+                  {intentsPagination.pageItems.map((intent) => (
+                    <li key={intent.id} className={styles.card}>
+                      <div className={styles.cardHeader}>
+                        <strong>{intent.title}</strong>
+                        <StatusBadge tone={intent.status === 'active' ? 'ok' : 'idle'} label={intent.status} />
+                      </div>
+                      <p className={styles.notice}>{intent.natural_language_spec}</p>
+                      <span className={styles.meta}>
+                        priority:{intent.priority} · scope:{intent.scope}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <Pagination
+                  pagination={intentsPagination}
+                  label="Project goals"
+                  itemName="intent"
+                  itemNamePlural="intents"
+                  compact
+                />
+              </>
             )}
           </Panel>
         </div>
       ) : null}
+
+      {tab === 'access' ? <ProjectSharingPanel projectId={projectId} /> : null}
+
+      <Dialog
+        open={registerArtifactOpen}
+        onClose={() => setRegisterArtifactOpen(false)}
+        title="Register Artifact"
+        description="Index a workspace-contained artifact file under this project."
+        footer={
+          <ButtonRow>
+            <Button size="sm" variant="ghost" onClick={() => setRegisterArtifactOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!newArtTitle.trim() || !newArtPath.trim()}
+              busy={createArtifact.isPending}
+              onClick={() => createArtifact.mutate()}
+            >
+              Register Artifact
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <div className={styles.list}>
+          <div className={styles.formGrid}>
+            <Field label="Title">
+              {(control) => (
+                <TextInput
+                  {...control}
+                  value={newArtTitle}
+                  placeholder="Launch teaser cut"
+                  onChange={(event) => setNewArtTitle(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Kind">
+              {(control) => (
+                <Select
+                  {...control}
+                  value={newArtKind}
+                  onChange={(event) => setNewArtKind(event.target.value as ArtifactKind)}
+                >
+                  {ARTIFACT_KINDS.map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          </div>
+          <Field label="Relative or workspace-contained path">
+            {(control) => (
+              <TextInput
+                {...control}
+                mono
+                value={newArtPath}
+                placeholder="exports/teaser.mp4"
+                onChange={(event) => setNewArtPath(event.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      </Dialog>
 
       <Dialog
         open={pushConfirmOpen}

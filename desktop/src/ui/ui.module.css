@@ -70,7 +70,7 @@
   color: var(--action-secondary-fg);
   box-shadow: var(--hearth-bevel);
 }
-.button[data-variant='secondary']:hover:not(:disabled) {
+.button[data-variant='secondary']:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--action-secondary-bg-hover);
   border-color: var(--hearth-border-strong);
 }
@@ -80,7 +80,7 @@
   border-color: transparent;
   color: var(--text-secondary);
 }
-.button[data-variant='ghost']:hover:not(:disabled) {
+.button[data-variant='ghost']:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--surface-hover);
   color: var(--text-primary);
 }
@@ -160,13 +160,24 @@
   width: 3.5rem;
 }
 
-.paginationControls .button[aria-disabled='true'] {
+.pagination[data-compact='true'] {
+  gap: var(--space-1);
+}
+
+.pagination[data-compact='true'] .paginationRange,
+.pagination[data-compact='true'] .paginationJump {
+  font-size: var(--text-xs);
+}
+
+.paginationControls .button[aria-disabled='true'],
+.paginationControls .button[aria-disabled='true']:hover {
   cursor: default;
   background: var(--surface-raised);
   border-color: var(--border-default);
   color: var(--text-muted);
   box-shadow: none;
   transform: none;
+  opacity: 0.7;
 }
 
 /* ---------- Page header ---------- */
@@ -708,6 +719,10 @@
   width: min(44rem, calc(100vw - 2 * var(--space-6)));
 }
 
+.dialog[data-size='xl'] {
+  width: min(56rem, calc(100vw - 2 * var(--space-6)));
+}
+
 .dialog::backdrop {
   background: var(--surface-overlay);
   backdrop-filter: blur(6px);
@@ -721,13 +736,47 @@
 }
 
 .dialogHeader {
-  padding: var(--space-5) var(--space-5) var(--space-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .dialogTitle {
   font-size: var(--text-lg);
   font-weight: 600;
   color: var(--text-primary);
+  margin: 0;
+  min-width: 0;
+}
+
+.dialogClose {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dialogClose:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.dialogClose:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .dialogBody {

@@ -332,13 +332,16 @@ describe('SocialView', () => {
     const user = userEvent.setup();
     renderSocial();
 
-    // Live linter flags em-dash, double-hyphen, and AI-hype words on default Review Inbox tab
-    const copyBox = await screen.findByLabelText('Post copy');
+    // Live linter flags em-dash, double-hyphen, and AI-hype words in Compose Draft Campaign dialog
+    await user.click(await screen.findByRole('button', { name: '+ Compose Draft' }));
+    const composeDialog = await screen.findByRole('dialog', { name: 'Compose Draft Campaign' });
+    const copyBox = within(composeDialog).getByLabelText('Post copy');
     await user.type(copyBox, 'Let us delve into this game-changer — fast -- now');
-    const warnList = screen.getByRole('list', { name: 'Live editorial warnings' });
+    const warnList = within(composeDialog).getByRole('list', { name: 'Live editorial warnings' });
     expect(within(warnList).getByText(/Em dash/i)).toBeInTheDocument();
     expect(within(warnList).getByText(/Double-hyphen/i)).toBeInTheDocument();
     expect(within(warnList).getByText(/Generic AI hype phrase "delve"/i)).toBeInTheDocument();
+    await user.click(within(composeDialog).getByRole('button', { name: 'Cancel' }));
 
     // Review Inbox Approve uses approval_revision_hash (never content_hash) & renders honest status pills
     expect(screen.getAllByText('simulated').length).toBeGreaterThan(0);
@@ -356,7 +359,7 @@ describe('SocialView', () => {
     });
 
     // Switch to YouTube Tier-1 & Quota tab and verify aligned request/response + checkpoint fields
-    await user.click(screen.getByRole('tab', { name: 'YouTube Tier-1 & Quota' }));
+    await user.click(screen.getByRole('tab', { name: /YouTube Tier-1 & Quota/i }));
     await user.click(screen.getByRole('button', { name: 'Estimate YouTube Quota' }));
     await waitFor(() => {
       expect(socialState.estimateYouTubeQuota).toHaveBeenCalledWith(
@@ -372,7 +375,7 @@ describe('SocialView', () => {
     expect(screen.getByText('yes / 1 / yes')).toBeInTheDocument();
 
     // Switch to X Wizard, Cost & Adapters tab
-    await user.click(screen.getByRole('tab', { name: 'X Wizard, Cost & Adapters' }));
+    await user.click(screen.getByRole('tab', { name: /X Wizard, Cost & Adapters/i }));
     expect(await screen.findByText(/Consumer X subscriptions/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Unverified \/ Draft-Only/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/auto_reply_enabled: false/i).length).toBeGreaterThan(0);
@@ -384,7 +387,7 @@ describe('SocialView', () => {
     expect(await screen.findByText('$0.210 USD')).toBeInTheDocument();
 
     // Switch to Persistent Intent Stack tab & preview/apply NL Intent Diff
-    await user.click(screen.getByRole('tab', { name: 'Persistent Intent Stack' }));
+    await user.click(screen.getByRole('tab', { name: /Persistent Intent Stack/i }));
     await user.selectOptions(screen.getByLabelText(/Target intent/i), 'int_1');
     const nlInput = screen.getByLabelText(/Natural-language instruction/i);
     await user.type(nlInput, 'pause social posting');
@@ -394,6 +397,25 @@ describe('SocialView', () => {
     await waitFor(() => {
       expect(socialState.applyIntentDiff).toHaveBeenCalledWith('int_1', 'pause social posting');
     });
+  });
+
+  it('supports Review Inbox sticky filters, Calendar grouping toggle, and modal YouTube comment ingestion', async () => {
+    const user = userEvent.setup();
+    renderSocial();
+
+    expect(await screen.findByText('HorneroOS 0.9')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Calendar' }));
+    expect(screen.getByText(/Unscheduled \(4\)/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Search campaigns'), 'Veasel Launch');
+    expect(screen.getByText('Veasel Launch Demo')).toBeInTheDocument();
+    expect(screen.queryByText('HorneroOS 0.9')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /YouTube Tier-1 & Quota/i }));
+    await user.click(screen.getByRole('button', { name: 'Ingest Comment' }));
+    const commentDialog = await screen.findByRole('dialog', { name: /Ingest YouTube Comment: Veasel Launch Demo/i });
+    expect(within(commentDialog).getByLabelText('Comment text')).toBeInTheDocument();
+    await user.click(within(commentDialog).getByRole('button', { name: 'Cancel' }));
   });
 
   it('renders cleanly when social endpoints omit optional arrays on campaigns, experiments, NL diffs, and cost estimates', async () => {
@@ -416,16 +438,16 @@ describe('SocialView', () => {
       renderSocial();
       expect(await screen.findByText('Partial Camp')).toBeInTheDocument();
 
-      await user.click(screen.getByRole('tab', { name: 'X Wizard, Cost & Adapters' }));
+      await user.click(screen.getByRole('tab', { name: /X Wizard, Cost & Adapters/i }));
       await user.click(screen.getByRole('button', { name: 'Estimate Pre-Flight Cost' }));
       expect(await screen.findByText('$0.000 USD')).toBeInTheDocument();
 
-      await user.click(screen.getByRole('tab', { name: 'Persistent Intent Stack' }));
+      await user.click(screen.getByRole('tab', { name: /Persistent Intent Stack/i }));
       await user.type(screen.getByLabelText(/Natural-language instruction/i), 'pause');
       await user.click(screen.getByRole('button', { name: 'Preview NL Diff' }));
       expect(await screen.findByText('Blocked fail-closed')).toBeInTheDocument();
 
-      await user.click(screen.getByRole('tab', { name: 'Metrics, A/B & Loops' }));
+      await user.click(screen.getByRole('tab', { name: /Metrics, A\/B & Loops/i }));
       expect(await screen.findByText('A/B Experiments')).toBeInTheDocument();
     } finally {
       socialState.partialMode = false;
@@ -439,13 +461,13 @@ describe('SocialView', () => {
       renderSocial();
       expect(await screen.findByText('YT Null Checkpoints')).toBeInTheDocument();
 
-      await user.click(screen.getByRole('tab', { name: 'Persistent Intent Stack' }));
+      await user.click(screen.getByRole('tab', { name: /Persistent Intent Stack/i }));
       expect(await screen.findByText('Intent without constraints')).toBeInTheDocument();
 
-      await user.click(screen.getByRole('tab', { name: 'X Wizard, Cost & Adapters' }));
+      await user.click(screen.getByRole('tab', { name: /X Wizard, Cost & Adapters/i }));
       expect(await screen.findByText(/X \(Tier 1\)/)).toBeInTheDocument();
 
-      await user.click(screen.getByRole('tab', { name: 'YouTube Tier-1 & Quota' }));
+      await user.click(screen.getByRole('tab', { name: /YouTube Tier-1 & Quota/i }));
       expect(await screen.findByText('YT Null Checkpoints')).toBeInTheDocument();
     } finally {
       socialState.partialNestedMode = false;

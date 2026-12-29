@@ -20,11 +20,13 @@ import {
   KeyValue,
   Mono,
   PageHeader,
+  Pagination,
   Panel,
   Select,
   Stack,
   StatusBadge,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
@@ -104,14 +106,46 @@ export default function StudiosView() {
   const [newSurfaces, setNewSurfaces] = useState('/creative');
 
   const [uninstallResult, setUninstallResult] = useState<StudioUninstallResult | null>(null);
+  const [doctorFilter, setDoctorFilter] = useState<'all' | 'issues' | 'ready'>('all');
 
   const packsQuery = useWorkspacePacks(workspace);
   const activatePack = useActivateWorkspacePack(workspace);
   const projectsQuery = useProjects(workspace);
   const linkProject = useLinkProject(workspace);
-  const packs = Array.isArray(packsQuery.data?.packs) ? packsQuery.data.packs : [];
-  const linkedProjects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : [];
-  const doctorChecks = Array.isArray(doctorQuery.data?.checks) ? doctorQuery.data.checks : [];
+  const packs = useMemo(
+    () => (Array.isArray(packsQuery.data?.packs) ? packsQuery.data.packs : []),
+    [packsQuery.data?.packs],
+  );
+  const linkedProjects = useMemo(
+    () => (Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []),
+    [projectsQuery.data?.projects],
+  );
+  const doctorChecks = useMemo(
+    () => (Array.isArray(doctorQuery.data?.checks) ? doctorQuery.data.checks : []),
+    [doctorQuery.data?.checks],
+  );
+
+  const isDoctorCheckReady = (state: string) => state === 'ready-verified' || state === 'available';
+  const doctorReadyCount = useMemo(
+    () => doctorChecks.filter((c) => isDoctorCheckReady(c.state)).length,
+    [doctorChecks],
+  );
+  const doctorIssuesCount = doctorChecks.length - doctorReadyCount;
+  const filteredDoctorChecks = useMemo(() => {
+    if (doctorFilter === 'ready') return doctorChecks.filter((c) => isDoctorCheckReady(c.state));
+    if (doctorFilter === 'issues') return doctorChecks.filter((c) => !isDoctorCheckReady(c.state));
+    return doctorChecks;
+  }, [doctorChecks, doctorFilter]);
+
+  const doctorPagination = usePagination(filteredDoctorChecks, 8, `${activeStudioId}:${doctorFilter}`);
+  const packsPagination = usePagination(packs, 6, workspace);
+
+  const handleCopyCommand = async (cmd: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(cmd).catch(() => undefined);
+      pushReceipt({ tone: 'ok', title: 'Copied remediation command' });
+    }
+  };
 
   const invalidateStudios = async () => {
     await queryClient.invalidateQueries({ queryKey: qk.domain('studios') });
@@ -517,36 +551,54 @@ export default function StudiosView() {
             >
               {packsQuery.data ? (
                 packs.length > 0 ? (
-                  <ul className={styles.packList} aria-label="Workspace context packs">
-                    {packs.map((pack) => {
-                      const active = packsQuery.data.active_pack === pack.path;
-                      return (
-                        <li key={pack.path} className={styles.packRow}>
-                          <div className={styles.packInfo}>
-                            <span className={styles.packTitle}>{pack.name}</span>
-                            <span className={styles.packMeta}>{pack.description || pack.path}</span>
-                          </div>
-                          <Button
-                            size="sm"
-                            variant={active ? 'secondary' : 'primary'}
-                            disabled={active || activatePack.isPending}
-                            onClick={() => activatePack.mutate(pack.path)}
-                          >
-                            {active ? 'Active' : 'Activate'}
-                          </Button>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                  <Stack>
+                    <ul className={styles.packList} aria-label="Workspace context packs">
+                      {packsPagination.pageItems.map((pack) => {
+                        const active = packsQuery.data.active_pack === pack.path;
+                        return (
+                          <li key={pack.path} className={styles.packRow}>
+                            <div className={styles.packInfo}>
+                              <span className={styles.packTitle}>{pack.name}</span>
+                              <span className={styles.packMeta}>{pack.description || pack.path}</span>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant={active ? 'secondary' : 'primary'}
+                              disabled={active || activatePack.isPending}
+                              onClick={() => activatePack.mutate(pack.path)}
+                            >
+                              {active ? 'Active' : 'Activate'}
+                            </Button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <Pagination pagination={packsPagination} label="Workspace packs" itemName="pack" compact />
+                  </Stack>
                 ) : (
                   <p className={styles.notice}>No workspace packs found in {workspace || 'workspace'}.</p>
                 )
               ) : null}
               {projectsQuery.data ? (
-                <p className={styles.notice}>
-                  Linked repositories ({linkedProjects.length}):{' '}
-                  {linkedProjects.map((p) => p.name).join(', ') || 'None yet'}
-                </p>
+                linkedProjects.length === 0 ? (
+                  <p className={styles.notice}>Linked repositories (0): None yet</p>
+                ) : (
+                  <Stack>
+                    <p className={styles.notice}>Linked repositories ({linkedProjects.length}):</p>
+                    <div className={styles.chipRow} aria-label="Linked repositories">
+                      {linkedProjects.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          className={styles.projectChipBtn}
+                          onClick={() => navigate(href('/projects'))}
+                        >
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+                  </Stack>
+                )
               ) : null}
             </Panel>
           </Stack>
@@ -607,28 +659,73 @@ export default function StudiosView() {
                   ) : null}
                 </div>
 
-                <ul className={styles.checkList} aria-label="Doctor diagnostic checks">
-                  {doctorChecks.map((chk) => (
-                    <li key={chk.id} className={styles.checkRow}>
-                      <div className={styles.checkHeader}>
-                        <div className={styles.checkMeta}>
-                          <BrandMark brand={chk.id} size={14} tinted />
-                          <Mono>{chk.id}</Mono>
-                          <span className={styles.chip}>{chk.category}</span>
-                        </div>
-                        <div className={styles.checkMeta}>
-                          {chk.requires_sudo ? <StatusBadge tone="warn" label="Manual / sudo required" /> : null}
-                          <StatusBadge tone={doctorStateTone(chk.state)} label={chk.state} />
-                        </div>
-                      </div>
-                      <p className={styles.checkDetail}>
-                        {chk.detail}
-                        {chk.path ? ` (${chk.path})` : ''}
-                      </p>
-                      {chk.remediation ? <p className={styles.remediation}>{chk.remediation}</p> : null}
-                    </li>
-                  ))}
-                </ul>
+                <div className={styles.filterBar} role="group" aria-label="Filter doctor checks">
+                  <button
+                    type="button"
+                    className={styles.filterPill}
+                    data-active={doctorFilter === 'all'}
+                    onClick={() => setDoctorFilter('all')}
+                  >
+                    All ({doctorChecks.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.filterPill}
+                    data-active={doctorFilter === 'issues'}
+                    onClick={() => setDoctorFilter('issues')}
+                  >
+                    Issues ({doctorIssuesCount})
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.filterPill}
+                    data-active={doctorFilter === 'ready'}
+                    onClick={() => setDoctorFilter('ready')}
+                  >
+                    Ready ({doctorReadyCount})
+                  </button>
+                </div>
+
+                {filteredDoctorChecks.length === 0 ? (
+                  <p className={styles.notice}>No diagnostic checks match this filter.</p>
+                ) : (
+                  <>
+                    <ul className={styles.checkList} aria-label="Doctor diagnostic checks">
+                      {doctorPagination.pageItems.map((chk) => (
+                        <li key={chk.id} className={styles.checkRow}>
+                          <div className={styles.checkHeader}>
+                            <div className={styles.checkMeta}>
+                              <BrandMark brand={chk.id} size={14} tinted />
+                              <Mono>{chk.id}</Mono>
+                              <span className={styles.chip}>{chk.category}</span>
+                            </div>
+                            <div className={styles.checkMeta}>
+                              {chk.requires_sudo ? <StatusBadge tone="warn" label="Manual / sudo required" /> : null}
+                              <StatusBadge tone={doctorStateTone(chk.state)} label={chk.state} />
+                            </div>
+                          </div>
+                          <p className={styles.checkDetail}>
+                            {chk.detail}
+                            {chk.path ? ` (${chk.path})` : ''}
+                          </p>
+                          {chk.remediation ? (
+                            <div className={styles.remediationRow}>
+                              <p className={styles.remediation}>{chk.remediation}</p>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => void handleCopyCommand(chk.remediation!)}
+                              >
+                                Copy
+                              </Button>
+                            </div>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination pagination={doctorPagination} label="Studio doctor checks" itemName="check" compact />
+                  </>
+                )}
               </Stack>
             ) : null}
           </Panel>
@@ -741,7 +838,14 @@ export default function StudiosView() {
                       />
                     </div>
                     <p className={styles.checkDetail}>{step.detail}</p>
-                    {step.command ? <p className={styles.remediation}>{step.command}</p> : null}
+                    {step.command ? (
+                      <div className={styles.remediationRow}>
+                        <p className={styles.remediation}>{step.command}</p>
+                        <Button size="sm" variant="ghost" onClick={() => void handleCopyCommand(step.command!)}>
+                          Copy
+                        </Button>
+                      </div>
+                    ) : null}
                   </li>
                 ))}
               </ul>

@@ -251,3 +251,69 @@ fn test_model_role_router_explicit_role_and_env_config() {
 	sanitized := model_role_router_config_from_env()
 	assert sanitized.architect_model == ''
 }
+
+fn test_plan_first_role_route_routes_complex_multifile_tasks_through_architect_first() {
+	primary := sample_primary_model_config()
+	cfg := ModelRoleRouterConfig{
+		architect_model: 'claude-opus-4-6'
+		editor_model:    'claude-haiku-4-5'
+	}
+
+	// Complex multi-file task -> architect (plan) -> implementer -> reviewer.
+	complex := plan_first_role_route(primary, cfg, PlanFirstTaskProfile{
+		prompt:       'Refactor storage and API routing across modules'
+		target_files: ['store.v', 'api.v', 'teamwork.v']
+		cross_module: true
+	})
+	assert complex.plan_first
+	assert complex.complexity_score >= 4
+	assert complex.stages.len == 3
+	assert complex.stages[0].stage_name == 'plan'
+	assert complex.stages[0].role == 'architect'
+	assert complex.stages[0].model_role == .architect
+	assert complex.stages[0].selected_model == 'claude-opus-4-6'
+	assert complex.stages[0].read_only
+	assert complex.stages[0].requires_approval
+	assert complex.stages[1].stage_name == 'implement'
+	assert complex.stages[1].role == 'implementer'
+	assert complex.stages[1].model_role == .editor
+	assert complex.stages[1].selected_model == 'claude-haiku-4-5'
+	assert !complex.stages[1].read_only
+	assert complex.stages[2].stage_name == 'review'
+	assert complex.stages[2].role == 'reviewer'
+	assert complex.stages[2].model_role == .architect
+	assert complex.stages[2].selected_model == 'claude-opus-4-6'
+	assert complex.stages[2].read_only
+
+	// Pre-approved plan clears approval gate on the plan stage.
+	approved := plan_first_role_route(primary, cfg, PlanFirstTaskProfile{
+		prompt:        'High-risk auth change'
+		target_files:  ['api_auth.v']
+		high_risk:     true
+		plan_approved: true
+	})
+	assert approved.plan_first
+	assert !approved.stages[0].requires_approval
+
+	// Simple single-file fix skips plan stage and goes implementer -> reviewer.
+	simple := plan_first_role_route(primary, cfg, PlanFirstTaskProfile{
+		prompt:       'Fix typo in comment'
+		target_files: ['README.md']
+	})
+	assert !simple.plan_first
+	assert simple.stages.len == 2
+	assert simple.stages[0].stage_name == 'implement'
+	assert simple.stages[0].role == 'implementer'
+	assert simple.stages[1].stage_name == 'review'
+	assert simple.stages[1].role == 'reviewer'
+
+	// Unconfigured overrides fall back cleanly to primary model.
+	fallback := plan_first_role_route(primary, ModelRoleRouterConfig{}, PlanFirstTaskProfile{
+		prompt:       'Multi-file migration'
+		target_files: ['a.v', 'b.v', 'c.v']
+	})
+	assert fallback.plan_first
+	assert fallback.stages[0].selected_model == primary.model
+	assert fallback.stages[1].selected_model == primary.model
+	assert fallback.stages[2].selected_model == primary.model
+}

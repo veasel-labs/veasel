@@ -395,3 +395,59 @@ fn test_runner_node_token_scoping_atomic_claim_drain_stale_and_confined_executio
 	a1_after_sweep := store.get_runner_node(node_a1_id) or { panic(err) }
 	assert a1_after_sweep.status == 'offline'
 }
+
+fn test_runner_capabilities_summary_normalizes_platform_gpu_clis_and_concurrency() {
+	gpu_node := RunnerNode{
+		id:                  'node-gpu-1'
+		os:                  'macOS'
+		arch:                'aarch64'
+		labels:              ['GPU', 'metal', '  linux-like ', 'gpu']
+		capabilities:        ['steerable', 'remote_sync', 'seatbelt', 'cow_reflink', 'cli:codex',
+			'cli:claude']
+		providers:           ['Claude', 'gemini', 'claude']
+		active_runs:         1
+		max_concurrent_runs: 4
+		last_heartbeat_at:   1700000000
+	}
+	summary := runner_capabilities_summary(gpu_node)
+	assert summary.node_id == 'node-gpu-1'
+	assert summary.os == 'darwin'
+	assert summary.arch == 'arm64'
+	assert summary.has_gpu
+	assert 'gpu' in summary.gpu_labels
+	assert 'metal' in summary.gpu_labels
+	assert summary.labels == ['gpu', 'linux-like', 'metal']
+	assert summary.available_clis == ['claude', 'codex', 'gemini']
+	assert summary.max_concurrency == 4
+	assert summary.active_runs == 1
+	assert summary.available_slots == 3
+	assert summary.steerable
+	assert summary.polling
+	assert summary.remote_branch_sync
+	assert summary.heartbeat
+	assert summary.os_sandbox
+	assert summary.cow_reflink
+
+	// Minimal/negative values normalize safely without underflow.
+	minimal_node := RunnerNode{
+		id:                  'node-cpu-min'
+		os:                  'win32'
+		arch:                'x86_64'
+		labels:              ['cpu']
+		capabilities:        ['no_polling']
+		active_runs:         5
+		max_concurrent_runs: -2
+		last_heartbeat_at:   0
+	}
+	min_summary := runner_capabilities_summary(minimal_node)
+	assert min_summary.os == 'windows'
+	assert min_summary.arch == 'amd64'
+	assert !min_summary.has_gpu
+	assert min_summary.gpu_labels.len == 0
+	assert min_summary.available_clis.len == 0
+	assert min_summary.max_concurrency == 0
+	assert min_summary.available_slots == 0
+	assert !min_summary.polling
+	assert !min_summary.heartbeat
+	assert !min_summary.steerable
+}

@@ -5,6 +5,7 @@ export type CommandMode = 'all' | 'actions' | 'threads' | 'files' | 'fleets';
 
 export type PaletteAction =
   | { type: 'navigate'; path: DestinationPath }
+  | { type: 'reload-view' }
   | { type: 'toggle-assistant' }
   | { type: 'toggle-world-focus' }
   | { type: 'focus-thread'; threadId: string }
@@ -107,6 +108,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     keys: ['Ctrl', 'P'],
     keywords: ['code', 'file', 'quick', 'open', 'fuzzy', 'search'],
     action: { type: 'code-quick-open' },
+  },
+  {
+    id: 'view:reload',
+    group: 'Session',
+    title: 'Reload current view',
+    hint: 'Refresh active queries and live workspace data in place',
+    keys: ['Alt', 'R'],
+    keywords: ['reload', 'refresh', 'sync', 'live', 'update', 'view'],
+    action: { type: 'reload-view' },
   },
   {
     id: 'assistant:toggle',
@@ -439,6 +449,7 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
 
 export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string }> = [
   { keys: ['Ctrl', 'K'], action: 'Open the command palette' },
+  { keys: ['Alt', 'R'], action: 'Reload current view' },
   { keys: ['Ctrl', 'Shift', 'A'], action: 'Toggle Veasel Management Assistant' },
   { keys: ['Alt', 'W'], action: 'Toggle between World and Focus' },
   { keys: ['Alt', 'Shift', 'W'], action: 'Cycle Focus reading width (Standard / Wide / Full)' },

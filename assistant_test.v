@@ -685,14 +685,17 @@ fn test_assistant_scoping_security_and_offtopic_refusal() {
 	assert req.messages[0].content.contains('veasel_inspect_path')
 	assert req.messages[0].content.contains('veasel_github_inspect')
 	assert req.messages[0].content.contains('veasel_dispatch_session')
+	assert req.messages[0].content.contains('veasel_list_social_opportunities')
+	assert req.messages[0].content.contains('veasel_create_social_campaign')
+	assert req.messages[0].content.contains('veasel_reconcile_social')
 
-	// Tool schema contains ONLY the 26 veasel_* tools (11 readonly + 15 write) and ZERO workspace_*/subagent_*/agent_skill_* tools.
+	// Tool schema contains ONLY the 31 veasel_* tools (14 readonly + 17 write) and ZERO workspace_*/subagent_*/agent_skill_* tools.
 	expected_names := veasel_assistant_tool_names()
-	assert veasel_assistant_readonly_tool_names().len == 11
-	assert veasel_assistant_write_tool_names().len == 15
-	assert expected_names.len == 26
+	assert veasel_assistant_readonly_tool_names().len == 14
+	assert veasel_assistant_write_tool_names().len == 17
+	assert expected_names.len == 31
 	actual_names := req.tools.map(it.function.name)
-	assert actual_names.len == 26
+	assert actual_names.len == 31
 	for expected in expected_names {
 		assert expected in actual_names
 	}
@@ -745,11 +748,17 @@ fn test_assistant_scoping_security_and_offtopic_refusal() {
 	decide_edit := env.app.assistant_cli_approval_decider(false, facts_edit)
 	for allowed_name in ['veasel_overview', 'veasel_upsert_project',
 		'mcp__veasel-assistant__veasel_overview', 'mcp__veasel-assistant__veasel_upsert_project',
-		'veasel-assistant/veasel_sync_manifest', 'veasel-assistant:veasel_delete_project'] {
+		'mcp__veasel_assistant.veasel_overview', 'mcp__veasel_assistant.veasel_list_projects',
+		'mcp__veasel_assistant.veasel_list_social_opportunities',
+		'mcp__veasel_assistant.veasel_create_social_campaign',
+		'mcp__veasel-assistant.veasel_reconcile_social', 'veasel_assistant.veasel_list_social_campaigns',
+		'veasel-assistant.veasel_create_social_opportunity', 'mcp_veasel_assistant.veasel_overview',
+		'mcp_veasel-assistant.veasel_upsert_project', 'veasel-assistant/veasel_sync_manifest',
+		'veasel-assistant:veasel_delete_project'] {
 		assert decide_edit('req-1', allowed_name, '{}'), 'expected ${allowed_name} allowed in edit mode'
 	}
 	for denied_name in ['Bash', 'Edit', 'Write', 'Read', 'run_command', 'workspace_propose_file_edit',
-		'mcp__other__tool'] {
+		'mcp__other__tool', 'mcp__veasel_assistant.Bash', 'mcp__other.veasel_overview'] {
 		assert !decide_edit('req-2', denied_name, '{}'), 'expected ${denied_name} denied'
 	}
 
@@ -757,8 +766,15 @@ fn test_assistant_scoping_security_and_offtopic_refusal() {
 	decide_plan := env.app.assistant_cli_approval_decider(true, facts_plan)
 	assert decide_plan('req-3', 'veasel_overview', '{}')
 	assert decide_plan('req-4', 'mcp__veasel-assistant__veasel_list_projects', '{}')
+	assert decide_plan('req-4b', 'mcp__veasel_assistant.veasel_overview', '{}')
+	assert decide_plan('req-4c', 'mcp__veasel_assistant.veasel_list_social_opportunities', '{}')
+	assert decide_plan('req-4d', 'mcp__veasel-assistant.veasel_reconcile_social', '{}')
+	assert decide_plan('req-4e', 'veasel_assistant.veasel_list_social_campaigns', '{}')
 	assert !decide_plan('req-5', 'veasel_upsert_project', '{}')
 	assert !decide_plan('req-6', 'mcp__veasel-assistant__veasel_upsert_project', '{}')
+	assert !decide_plan('req-6b', 'mcp__veasel_assistant.veasel_upsert_project', '{}')
+	assert !decide_plan('req-6c', 'mcp__veasel_assistant.veasel_create_social_campaign', '{}')
+	assert !decide_plan('req-6d', 'mcp_veasel-assistant.veasel_create_social_opportunity', '{}')
 	assert !decide_plan('req-7', 'veasel-assistant/veasel_sync_manifest', '{}')
 	assert !decide_plan('req-8', 'Bash', '{}')
 	assert !decide_plan('req-9', 'Read', '{}')
@@ -905,14 +921,14 @@ fn test_assistant_cli_parsing_and_mcp_jsonrpc_roundtrip() {
 		executor)
 	assert !notif_send && notif_resp == ''
 
-	// tools/list returns all 26 veasel_* tools
+	// tools/list returns all 31 veasel_* tools
 	list_resp, list_send := handle_assistant_mcp_frame('{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
 		executor)
 	assert list_send
 	list_map := json2.decode[map[string]json2.Any](list_resp) or { panic(err) }
 	list_res := (list_map['result'] or { panic('missing result') }).as_map()
 	tools_arr := (list_res['tools'] or { panic('missing tools') }).as_array()
-	assert tools_arr.len == 26
+	assert tools_arr.len == 31
 	mut mcp_names := []string{}
 	for item in tools_arr {
 		tm := item.as_map()
@@ -2003,4 +2019,226 @@ fn test_assistant_message_session_targeting_auto_title_and_ui_context() {
 	bad_target := env.http_req(.post, '/v1/assistant/messages',
 		'{"session_id":"missing-session","content":"Hello"}', {})
 	assert bad_target.status_code == 404
+}
+
+fn test_assistant_social_studio_mcp_tools_and_review_gate() {
+	mut env := new_assistant_test_env('veasel-asst-social', true)
+	defer { env.close() }
+
+	mut st := env.store
+	ws_dir := os.join_path(env.root, 'social-ws')
+	os.mkdir_all(ws_dir) or { panic(err) }
+
+	// Seed a public social-enabled project so fail-closed allowlist permits veasel-labs/veasel.
+	_ = st.upsert_universal_project(UniversalProject{
+		id:                'veasel'
+		name:              'Veasel'
+		kind:              'engineering'
+		public_visibility: 'public'
+		social_enabled:    true
+		target:            ws_dir
+		repositories:      [
+			ProjectRepositorySpec{
+				name:       'veasel'
+				owner:      'veasel-labs'
+				path:       ws_dir
+				remote_url: 'https://github.com/veasel-labs/veasel'
+			},
+		]
+	}) or { panic(err) }
+
+	sess_resp := json2.decode[AssistantSessionResponse](env.http_req(.get, '/v1/assistant/session',
+		'', {}).body) or { panic(err) }
+	sess := sess_resp.session
+
+	// 1. veasel_create_social_opportunity enforces fail-closed allowlist and private URL blocks.
+	_, bad_opp_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_opportunity',
+		json2.encode({
+			'source_kind': json2.Any('github')
+			'source_ref':  json2.Any('private-org/secret-repo')
+			'title':       json2.Any('Unlisted repo work')
+			'workspace':   json2.Any(ws_dir)
+		}), sess)
+	assert !bad_opp_ok
+
+	_, bad_url_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_opportunity',
+		json2.encode({
+			'source_kind': json2.Any('github')
+			'source_ref':  json2.Any('veasel-labs/veasel')
+			'title':       json2.Any('Clean title')
+			'urls':        json2.Any([
+				json2.Any('https://github.com/veasel-labs/veasel'),
+				json2.Any('https://github.com/nanlabs/private-thing'),
+			])
+			'workspace':   json2.Any(ws_dir)
+		}), sess)
+	assert !bad_url_ok
+
+	opp1_res, opp1_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_opportunity',
+		json2.encode({
+			'source_kind':     json2.Any('github')
+			'source_ref':      json2.Any('veasel-labs/veasel')
+			'project_id':      json2.Any('veasel')
+			'title':           json2.Any('Veasel ships review-gated Social MCP tools')
+			'summary':         json2.Any('Added readonly and draft-only Social Studio tools.')
+			'relevance_score': json2.Any(88.5)
+			'urls':            json2.Any([
+				json2.Any('https://github.com/veasel-labs/veasel/commit/abc123'),
+			])
+			'commit_sha':      json2.Any('abc123')
+			'author':          json2.Any('ulisesjcf')
+			'workspace':       json2.Any(ws_dir)
+		}), sess)
+	assert opp1_ok, opp1_res
+	assert opp1_res.contains('"status":"discovered"')
+	assert opp1_res.contains('abc123')
+
+	opp2_res, opp2_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_opportunity',
+		json2.encode({
+			'source_kind':     json2.Any('trend')
+			'project_id':      json2.Any('veasel')
+			'title':           json2.Any('Local-first agent workflows')
+			'relevance_score': json2.Any(70.0)
+			'workspace':       json2.Any(ws_dir)
+		}), sess)
+	assert opp2_ok, opp2_res
+
+	// 2. veasel_list_social_opportunities filters by status/source_kind and honors limit.
+	opp_list_res, opp_list_ok := execute_veasel_assistant_tool(env.app, 'veasel_list_social_opportunities',
+		'{"status":"discovered","source_kind":"github","limit":10}', sess)
+	assert opp_list_ok, opp_list_res
+	assert opp_list_res.contains('"count":1')
+	assert opp_list_res.contains('abc123')
+
+	opp_lim_res, opp_lim_ok := execute_veasel_assistant_tool(env.app, 'veasel_list_social_opportunities',
+		'{"limit":1}', sess)
+	assert opp_lim_ok, opp_lim_res
+	assert opp_lim_res.contains('"total":2')
+	assert opp_lim_res.contains('"count":1')
+
+	// 3. veasel_create_social_campaign enforces editorial lint, private checks, and strict review gate.
+	em_dash := '\u2014'
+	bad_em_res, bad_em_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_campaign',
+		json2.encode({
+			'platform':    json2.Any('x')
+			'title':       json2.Any('Bad em dash post')
+			'body':        json2.Any('Veasel ships fast ' + em_dash + ' try it at https://github.com/veasel-labs/veasel')
+			'source_urls': json2.Any([json2.Any('https://github.com/veasel-labs/veasel')])
+			'workspace':   json2.Any(ws_dir)
+		}), sess)
+	assert !bad_em_ok
+	assert bad_em_res.contains('em_dash')
+
+	bad_priv_res, bad_priv_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_campaign',
+		json2.encode({
+			'platform':    json2.Any('x')
+			'title':       json2.Any('Leaked client mention')
+			'body':        json2.Any('Built this at NaNLABS today.')
+			'source_urls': json2.Any([json2.Any('https://github.com/veasel-labs/veasel')])
+			'workspace':   json2.Any(ws_dir)
+		}), sess)
+	assert !bad_priv_ok
+	assert bad_priv_res.contains('blocked') || bad_priv_res.contains('private_source_leak')
+
+	// Invalid scheduled_at fails cleanly before persisting.
+	_, bad_sched_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_campaign',
+		json2.encode({
+			'platform':     json2.Any('x')
+			'title':        json2.Any('Bad time')
+			'body':         json2.Any('Clean update from https://github.com/veasel-labs/veasel')
+			'scheduled_at': json2.Any('not-a-timestamp')
+			'source_urls':  json2.Any([json2.Any('https://github.com/veasel-labs/veasel')])
+			'workspace':    json2.Any(ws_dir)
+		}), sess)
+	assert !bad_sched_ok
+
+	// Default submit_for_review=true transitions draft -> review_pending (even if status="published" is injected).
+	cmp1_res, cmp1_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_campaign',
+		json2.encode({
+			'platform':         json2.Any('x')
+			'title':            json2.Any('Review-gated Social MCP launch')
+			'body':             json2.Any('Veasel now exposes review-gated Social Studio MCP tools: https://github.com/veasel-labs/veasel')
+			'scheduled_at':     json2.Any('2026-12-30T15:00:00Z')
+			'provider_adapter': json2.Any('buffer')
+			'source_urls':      json2.Any([json2.Any('https://github.com/veasel-labs/veasel')])
+			'content_category': json2.Any('release')
+			'status':           json2.Any('published')
+			'workspace':        json2.Any(ws_dir)
+		}), sess)
+	assert cmp1_ok, cmp1_res
+	assert cmp1_res.contains('"status":"review_pending"')
+	assert cmp1_res.contains('"review_gated":true')
+	assert cmp1_res.contains('"submitted_for_review":true')
+
+	// Confirm the review_pending campaign is visible in Attention Center.
+	att_res, att_ok := execute_veasel_assistant_tool(env.app, 'veasel_list_attention',
+		'{"kind":"social_publish","status":"pending"}', sess)
+	assert att_ok, att_res
+	assert att_res.contains('Review-gated Social MCP launch')
+
+	// submit_for_review=false keeps campaign strictly in draft.
+	cmp2_res, cmp2_ok := execute_veasel_assistant_tool(env.app, 'veasel_create_social_campaign',
+		json2.encode({
+			'platform':          json2.Any('linkedin')
+			'title':             json2.Any('LinkedIn engineering draft')
+			'body':              json2.Any('Short technical note on ACP control-plane tooling: https://github.com/veasel-labs/veasel')
+			'source_urls':       json2.Any([json2.Any('https://github.com/veasel-labs/veasel')])
+			'submit_for_review': json2.Any(false)
+			'workspace':         json2.Any(ws_dir)
+		}), sess)
+	assert cmp2_ok, cmp2_res
+	assert cmp2_res.contains('"status":"draft"')
+	assert cmp2_res.contains('"submitted_for_review":false')
+
+	// 4. veasel_list_social_campaigns filters by status and respects limit.
+	cmp_rp_res, cmp_rp_ok := execute_veasel_assistant_tool(env.app, 'veasel_list_social_campaigns',
+		'{"status":"review_pending","limit":10}', sess)
+	assert cmp_rp_ok, cmp_rp_res
+	assert cmp_rp_res.contains('"count":1')
+	assert cmp_rp_res.contains('Review-gated Social MCP launch')
+
+	cmp_all_res, cmp_all_ok := execute_veasel_assistant_tool(env.app, 'veasel_list_social_campaigns',
+		'{"limit":1}', sess)
+	assert cmp_all_ok, cmp_all_res
+	assert cmp_all_res.contains('"total":2')
+	assert cmp_all_res.contains('"count":1')
+
+	// 5. veasel_reconcile_social aggregates global_pause, accounts, external_schedules, and active campaigns.
+	_ = st.upsert_social_account('x-main', 'x', 'ulisesjcf', false) or { panic(err) }
+	_ = st.import_external_schedule(SocialExternalScheduleInput{
+		provider:     'buffer'
+		external_id:  'buf-post-1'
+		platform:     'x'
+		body:         'External scheduled post from Buffer.'
+		scheduled_at: '2026-12-31T12:00:00Z'
+		status:       'scheduled'
+	}) or { panic(err) }
+
+	rec_res, rec_ok := execute_veasel_assistant_tool(env.app, 'veasel_reconcile_social', '{}', sess)
+	assert rec_ok, rec_res
+	assert rec_res.contains('"global_pause":')
+	assert rec_res.contains('"accounts":')
+	assert rec_res.contains('x-main')
+	assert rec_res.contains('"external_schedules":')
+	assert rec_res.contains('buf-post-1')
+	assert rec_res.contains('"scheduled_campaigns":')
+	assert rec_res.contains('Review-gated Social MCP launch')
+	assert rec_res.contains('LinkedIn engineering draft')
+	assert !rec_res.contains('access_token')
+	assert !rec_res.contains('api_key')
+
+	// 6. Plan mode allows readonly social tools and blocks write social tools via /v1/assistant/tools/execute.
+	env.app.set_assistant_turn_plan_mode(sess.id, true)
+	defer { env.app.set_assistant_turn_plan_mode(sess.id, false) }
+	for ro_social in ['veasel_list_social_opportunities', 'veasel_list_social_campaigns',
+		'veasel_reconcile_social'] {
+		r := env.http_req(.post, '/v1/assistant/tools/execute',
+			'{"name":"${ro_social}","arguments":{},"session_id":"${sess.id}"}', {})
+		assert r.status_code == 200, 'expected ${ro_social} allowed in plan mode: ${r.body}'
+	}
+	for wr_social in ['veasel_create_social_opportunity', 'veasel_create_social_campaign'] {
+		r := env.http_req(.post, '/v1/assistant/tools/execute',
+			'{"name":"${wr_social}","arguments":{},"session_id":"${sess.id}"}', {})
+		assert r.status_code == 403, 'expected ${wr_social} blocked in plan mode: ${r.body}'
+	}
 }

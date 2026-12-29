@@ -2,7 +2,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 import type { Job, JobRegistry } from '../api';
 import { qk } from '../query/keys';
-import { applyBusEvent, applyLiveEvent, MAX_LIVE_LINES } from './applyEvent';
+import { applyBusEvent, applyLiveEvent, BUS_TYPE_FILTER, MAX_LIVE_LINES } from './applyEvent';
 
 const job: Job = {
   id: 'job_1',
@@ -146,5 +146,68 @@ describe('applyBusEvent', () => {
     });
     expect(queryClient.getQueryData<JobRegistry>(qk.jobs.list())?.[job.id]?.status).toBe('failed');
     expect(queryClient.getQueryState(qk.jobs.list())?.isInvalidated).toBe(true);
+  });
+
+  it('subscribes to autopilot, board, goal, task, and session prefixes and invalidates their domains', () => {
+    for (const prefix of ['autopilot.', 'board.', 'goal.', 'task.', 'session.']) {
+      expect(BUS_TYPE_FILTER).toContain(prefix);
+    }
+
+    const queryClient = client();
+    queryClient.setQueryData(qk.automations.list(), { ok: true, automations: [] });
+    queryClient.setQueryData(qk.board.issues(), { ok: true, issues: [] });
+    queryClient.setQueryData(['mission-control', 'goals'], []);
+    queryClient.setQueryData(['mission-control', 'tasks', 'all'], []);
+    queryClient.setQueryData(qk.people.sessions(), { ok: true, sessions: [] });
+    queryClient.setQueryData(['focus', 'operations'], []);
+    queryClient.setQueryData(qk.attention.list(), { ok: true, items: [] });
+
+    const baseEvent = { seq: 10, boot: 'b', at: '', subject: '', status: 'ok', exit_code: 0, ref: '', message: '' };
+
+    applyBusEvent(queryClient, { ...baseEvent, type: 'autopilot.run.finished' });
+    expect(queryClient.getQueryState(qk.automations.list())?.isInvalidated).toBe(true);
+
+    applyBusEvent(queryClient, { ...baseEvent, type: 'board.issue.updated' });
+    expect(queryClient.getQueryState(qk.board.issues())?.isInvalidated).toBe(true);
+
+    applyBusEvent(queryClient, { ...baseEvent, type: 'goal.progressed' });
+    expect(queryClient.getQueryState(['mission-control', 'goals'])?.isInvalidated).toBe(true);
+
+    applyBusEvent(queryClient, { ...baseEvent, type: 'task.completed' });
+    expect(queryClient.getQueryState(['mission-control', 'tasks', 'all'])?.isInvalidated).toBe(true);
+
+    applyBusEvent(queryClient, { ...baseEvent, type: 'session.updated' });
+    expect(queryClient.getQueryState(qk.people.sessions())?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(['focus', 'operations'])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(qk.attention.list())?.isInvalidated).toBe(true);
+  });
+
+  it('invalidates mission-control, board, automations, and session domains on backend.resync', () => {
+    const queryClient = client();
+    queryClient.setQueryData(qk.automations.list(), { ok: true, automations: [] });
+    queryClient.setQueryData(qk.board.issues(), { ok: true, issues: [] });
+    queryClient.setQueryData(['mission-control', 'goals'], []);
+    queryClient.setQueryData(['mission-control', 'tasks', 'all'], []);
+    queryClient.setQueryData(['focus', 'operations'], []);
+    queryClient.setQueryData(['assistant', 'state'], { ok: true });
+
+    applyBusEvent(queryClient, {
+      seq: 11,
+      boot: 'b',
+      type: 'backend.resync',
+      at: '',
+      subject: 'serve',
+      status: 'ok',
+      exit_code: 0,
+      ref: '',
+      message: 'refetch',
+    });
+
+    expect(queryClient.getQueryState(qk.automations.list())?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(qk.board.issues())?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(['mission-control', 'goals'])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(['mission-control', 'tasks', 'all'])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(['focus', 'operations'])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(['assistant', 'state'])?.isInvalidated).toBe(true);
   });
 });

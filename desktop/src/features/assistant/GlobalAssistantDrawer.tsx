@@ -46,6 +46,7 @@ import { Button, ConfirmAction, Kbd, Pagination, PixelIcon, usePagination } from
 import { Skeleton } from '../../ui/primitives';
 import { Markdown } from '../focus/Markdown';
 import { AssistantSessionsPanel } from './AssistantSessionsPanel';
+import { useSelectedCompanionMascot, type CompanionMascotSpec } from './CompanionMascot';
 import { UNIVERSAL_QUICK_ACTIONS, useLiveAssistantUIContext, type QuickActionItem } from './assistantContext';
 import styles from './assistant.module.css';
 
@@ -73,9 +74,6 @@ interface NoticeBanner {
   tone: 'ok' | 'err';
   text: string;
 }
-
-const COMPANION_PRIMARY_SRC = './veasel-companion.png';
-const COMPANION_FALLBACK_SRC = './world-art/portrait-architect.webp';
 
 function manifestChipInfo(state: VeaselAssistantState | undefined): {
   label: string;
@@ -1011,19 +1009,22 @@ export function AssistantWorkspace({
 
 function RpgCompanionPortrait({
   status,
+  mascot,
   variant = 'stage',
 }: {
   status: AssistantDialogueStatus;
+  mascot: CompanionMascotSpec;
   variant?: 'stage' | 'inline';
 }) {
-  const [src, setSrc] = useState(COMPANION_PRIMARY_SRC);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const src = failedSrc === mascot.src ? mascot.fallback : mascot.src;
 
   return (
     <div
       className={variant === 'inline' ? styles.rpgInlineAvatar : styles.rpgPortraitStage}
       data-status={status}
       role={variant === 'stage' ? 'img' : undefined}
-      aria-label={variant === 'stage' ? 'Veasel Companion' : undefined}
+      aria-label={variant === 'stage' ? `${mascot.label} Companion` : undefined}
       aria-hidden={variant === 'inline' ? 'true' : undefined}
     >
       <div className={styles.rpgPortraitAura} aria-hidden="true" />
@@ -1033,8 +1034,8 @@ function RpgCompanionPortrait({
         alt=""
         decoding="async"
         onError={() => {
-          if (src !== COMPANION_FALLBACK_SRC) {
-            setSrc(COMPANION_FALLBACK_SRC);
+          if (src !== mascot.fallback) {
+            setFailedSrc(mascot.src);
           }
         }}
       />
@@ -1045,6 +1046,7 @@ function RpgCompanionPortrait({
 
 export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { client } = useBackend();
+  const { mascot } = useSelectedCompanionMascot();
   const navigate = useNavigate();
   const { href } = useSessionContext();
   const { sessions, activeSessionId, activeSummary, setActiveSessionId } = useResolvedAssistantSessions({
@@ -1321,16 +1323,16 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
       >
         <div className={styles.rpgDock} data-expanded={historyExpanded ? 'true' : 'false'} data-status={meta.status}>
           <div className={styles.rpgCharacterStage}>
-            <RpgCompanionPortrait status={meta.status} variant="stage" />
+            <RpgCompanionPortrait status={meta.status} mascot={mascot} variant="stage" />
           </div>
 
           <div className={styles.rpgFrame}>
             <div className={styles.rpgNameplateTab} data-status={meta.status}>
-              <RpgCompanionPortrait status={meta.status} variant="inline" />
+              <RpgCompanionPortrait status={meta.status} mascot={mascot} variant="inline" />
               <span className={styles.rpgNameplateStar} aria-hidden="true">
                 ✦
               </span>
-              <span className={styles.rpgNameplateLabel}>VEASEL · ASSISTANT</span>
+              <span className={styles.rpgNameplateLabel}>{`${mascot.label.toUpperCase()} · ASSISTANT`}</span>
               {showCustomTitle ? <span className={styles.rpgChatTitlePill}>{activeTitle}</span> : null}
               <span className={styles.rpgStatusPill} data-status={meta.status}>
                 <span className={styles.rpgStatusDot} aria-hidden="true" />

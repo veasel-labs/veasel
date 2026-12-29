@@ -652,4 +652,50 @@ fn test_copilot_scoped_flags_and_non_interactive_cli_approval_decider() {
 	}
 	assert decide('92', 'Bash', '{"command":' + json2.encode('cd ${repo} && cat local.txt') + '}')
 	assert !decide('93', 'Bash', '{"command":' + json2.encode('cd ${repo} && cat escape_link') + '}')
+
+	// Muse ACP dot-separated MCP tool names (mcp__veasel_assistant.veasel_*) in accept-edits and plan modes
+	assert decide('94', 'mcp__veasel_assistant.veasel_overview', '{}')
+	assert decide('95', 'mcp__veasel_assistant.veasel_list_social_opportunities', '{}')
+	assert decide('96', 'mcp__veasel_assistant.veasel_create_social_campaign', '{}')
+	assert decide('97', 'mcp__veasel-assistant.veasel_reconcile_social', '{}')
+	assert decide('98', 'veasel_assistant.veasel_list_social_campaigns', '{}')
+	assert decide('99', 'mcp_veasel_assistant.veasel_create_social_opportunity', '{}')
+	assert !decide('100', 'mcp__veasel_assistant.Bash', '{}')
+	assert !decide('101', 'mcp__other.veasel_overview', '{}')
+
+	assert decide_plan('102', 'mcp__veasel_assistant.veasel_overview', '{}')
+	assert decide_plan('103', 'mcp__veasel_assistant.veasel_list_social_opportunities', '{}')
+	assert decide_plan('104', 'mcp__veasel_assistant.veasel_list_social_campaigns', '{}')
+	assert decide_plan('105', 'mcp__veasel_assistant.veasel_reconcile_social', '{}')
+	assert !decide_plan('106', 'mcp__veasel_assistant.veasel_create_social_campaign', '{}')
+	assert !decide_plan('107', 'mcp__veasel_assistant.veasel_create_social_opportunity', '{}')
+	assert !decide_plan('108', 'mcp__veasel_assistant.veasel_upsert_project', '{}')
+}
+
+fn test_muse_acp_spawn_args_trust_workspace_for_control_plane_mcp() {
+	muse := provider_cli_by_id('muse') or { panic('missing muse spec') }
+
+	// Without assistant_mode or enable_control_plane_mcp, --trust-workspace is not injected.
+	plain_args := build_acp_spawn_args(muse, 'accept-edits', CliAssistantContext{}, []string{})
+	assert plain_args == ['acp']
+	assert '--trust-workspace' !in plain_args
+
+	// With enable_control_plane_mcp, --trust-workspace is appended so muse acp starts mcpServers.
+	cp_args := build_acp_spawn_args(muse, 'accept-edits', CliAssistantContext{
+		enable_control_plane_mcp: true
+	}, []string{})
+	assert cp_args == ['acp', '--trust-workspace']
+
+	// With assistant_mode in plan mode, --disable-write/--disable-shell and --trust-workspace are both present.
+	asst_plan_args := build_acp_spawn_args(muse, 'plan', CliAssistantContext{
+		assistant_mode: true
+	}, []string{})
+	assert asst_plan_args == ['acp', '--disable-write', '--disable-shell', '--trust-workspace']
+
+	// Avoid duplicating --trust-workspace when already supplied in safe_flags.
+	dedup_args := build_acp_spawn_args(muse, 'accept-edits', CliAssistantContext{
+		enable_control_plane_mcp: true
+	}, ['--trust-workspace'])
+	assert dedup_args.filter(it == '--trust-workspace').len == 1
+	assert dedup_args == ['acp', '--trust-workspace']
 }

@@ -632,6 +632,37 @@ fn complete_cli_provider_turn_resumable(messages []ChatMessage,
 		on_text_delta, decide, resume_id, CliAssistantContext{})
 }
 
+fn build_acp_spawn_args(spec ProviderCliSpec, effective_permission_mode string, assistant_ctx CliAssistantContext, safe_flags []string) []string {
+	mut acp_spawn_args := provider_cli_acp_args(spec).clone()
+	if spec.id == 'agy' && effective_permission_mode == 'bypass' && !assistant_ctx.assistant_mode {
+		acp_spawn_args << '--dangerously-skip-permissions'
+	}
+	if spec.id == 'agy' && !assistant_ctx.assistant_mode {
+		for raw_dir in assistant_ctx.project_add_dirs {
+			dir := raw_dir.trim_space()
+			if dir.len > 0 && !dir.contains('\0') {
+				acp_spawn_args << '--add-dir'
+				acp_spawn_args << dir
+			}
+		}
+	}
+	if spec.id == 'muse' && effective_permission_mode == 'plan' {
+		acp_spawn_args << ['--disable-write', '--disable-shell']
+	}
+	if spec.id == 'muse' && (assistant_ctx.assistant_mode || assistant_ctx.enable_control_plane_mcp)
+		&& '--trust-workspace' !in safe_flags && '--trust-workspace' !in acp_spawn_args {
+		acp_spawn_args << '--trust-workspace'
+	}
+	if spec.id == 'copilot-cli' && !assistant_ctx.assistant_mode {
+		acp_spawn_args << copilot_scoped_permission_flags(effective_permission_mode,
+			assistant_ctx.project_add_dirs, assistant_ctx.allow_tools, assistant_ctx.deny_tools)
+	}
+	if safe_flags.len > 0 {
+		acp_spawn_args << safe_flags
+	}
+	return acp_spawn_args
+}
+
 fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	config ModelConfig, cwd string, on_text_delta ProviderTextDeltaFn,
 	decide CliApprovalDecisionFn, resume_id string,
@@ -787,30 +818,8 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 			}
 		}
 		acp_env = worker_cli_child_env(acp_env, config.worker_token)
-		mut acp_spawn_args := provider_cli_acp_args(spec).clone()
-		if spec.id == 'agy' && effective_permission_mode == 'bypass' && !assistant_ctx.assistant_mode {
-			acp_spawn_args << '--dangerously-skip-permissions'
-		}
-		if spec.id == 'agy' && !assistant_ctx.assistant_mode {
-			for raw_dir in assistant_ctx.project_add_dirs {
-				dir := raw_dir.trim_space()
-				if dir.len > 0 && !dir.contains('\0') {
-					acp_spawn_args << '--add-dir'
-					acp_spawn_args << dir
-				}
-			}
-		}
-		if spec.id == 'muse' && effective_permission_mode == 'plan' {
-			acp_spawn_args << ['--disable-write', '--disable-shell']
-		}
-		if spec.id == 'copilot-cli' && !assistant_ctx.assistant_mode {
-			acp_spawn_args << copilot_scoped_permission_flags(effective_permission_mode,
-				assistant_ctx.project_add_dirs, assistant_ctx.allow_tools,
-				assistant_ctx.deny_tools)
-		}
-		if safe_flags.len > 0 {
-			acp_spawn_args << safe_flags
-		}
+		acp_spawn_args := build_acp_spawn_args(spec, effective_permission_mode, assistant_ctx,
+			safe_flags)
 		mcp_servers_json := if assistant_ctx.assistant_mode
 			|| assistant_ctx.enable_control_plane_mcp {
 			assistant_acp_mcp_servers_json(os.executable(), assistant_ctx.veasel_data_dir,

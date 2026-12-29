@@ -4171,7 +4171,8 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		}
 	}
 	if !is_assistant && !has_veasel_project_context_block(input.content) {
-		project_context := app.resolve_session_project_context_for_session(session)
+		project_context := app.resolve_session_project_context_for_session_with_query(session,
+			input.content)
 		inject_universal_project_context_into_messages(mut messages, project_context)
 	}
 	// Sticky hint-free map on system keeps the prompt-cacheable prefix stable

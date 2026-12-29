@@ -1413,27 +1413,39 @@ pub fn format_universal_project_context(proj UniversalProject, active_dir string
 }
 
 fn resolve_session_project_context_in_store(store &Store, directory string) string {
+	return resolve_session_project_context_with_query_in_store(store, directory, '')
+}
+
+fn resolve_session_project_context_with_query_in_store(store &Store, directory string, query_hint string) string {
 	scope := resolve_directory_scope(store, directory)
 	if !scope.matched || scope.project_id.len == 0 {
 		return ''
 	}
 	mut mutable_store := unsafe { store }
 	proj := mutable_store.get_universal_project(scope.project_id) or { return '' }
-	return format_universal_project_context(proj, directory)
+	return combine_project_context_and_memories(mut mutable_store, proj, directory, query_hint)
 }
 
 fn resolve_project_context_by_id_in_store(store &Store, project_id string, active_dir string) string {
+	return resolve_project_context_by_id_with_query_in_store(store, project_id, active_dir, '')
+}
+
+fn resolve_project_context_by_id_with_query_in_store(store &Store, project_id string, active_dir string, query_hint string) string {
 	clean_pid := project_id.trim_space()
 	if clean_pid.len == 0 || store == unsafe { nil } {
 		return ''
 	}
 	mut mutable_store := unsafe { store }
 	proj := mutable_store.get_universal_project(clean_pid) or { return '' }
-	return format_universal_project_context(proj, active_dir)
+	return combine_project_context_and_memories(mut mutable_store, proj, active_dir, query_hint)
 }
 
 fn resolve_session_project_context_for_session_in_store(store &Store, session Session) string {
-	ctx := resolve_session_project_context_in_store(store, session.directory)
+	return resolve_session_project_context_for_session_with_query_in_store(store, session, '')
+}
+
+fn resolve_session_project_context_for_session_with_query_in_store(store &Store, session Session, query_hint string) string {
+	ctx := resolve_session_project_context_with_query_in_store(store, session.directory, query_hint)
 	if ctx.len > 0 {
 		return ctx
 	}
@@ -1452,7 +1464,8 @@ fn resolve_session_project_context_for_session_in_store(store &Store, session Se
 	if rows.len == 0 {
 		return ''
 	}
-	return resolve_project_context_by_id_in_store(store, rows[0].val(0), session.directory)
+	return resolve_project_context_by_id_with_query_in_store(store, rows[0].val(0), session.directory,
+		query_hint)
 }
 
 fn (app &App) resolve_session_project_context(directory string) string {
@@ -1467,10 +1480,20 @@ fn (app &App) resolve_session_project_context_for_session(session Session) strin
 	return resolve_session_project_context_for_session_in_store(app.store, session)
 }
 
+fn (app &App) resolve_session_project_context_for_session_with_query(session Session, query_hint string) string {
+	return resolve_session_project_context_for_session_with_query_in_store(app.store, session,
+		query_hint)
+}
+
 fn has_veasel_project_context_block(text string) bool {
-	start := text.index('<veasel_project_context>') or { return false }
-	end := text.index_after('</veasel_project_context>', start) or { return false }
-	return end > start
+	if start := text.index('<veasel_project_context>') {
+		if end := text.index_after('</veasel_project_context>', start) {
+			if end > start {
+				return true
+			}
+		}
+	}
+	return has_veasel_project_memories_block(text)
 }
 
 // append_universal_project_context appends a formatted <veasel_project_context>

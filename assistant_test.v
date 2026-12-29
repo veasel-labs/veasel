@@ -751,11 +751,10 @@ fn test_assistant_scoping_security_and_offtopic_refusal() {
 		'mcp__veasel_assistant.veasel_overview', 'mcp__veasel_assistant.veasel_list_projects',
 		'mcp__veasel_assistant.veasel_list_social_opportunities',
 		'mcp__veasel_assistant.veasel_create_social_campaign',
-		'mcp__veasel-assistant.veasel_reconcile_social',
-		'veasel_assistant.veasel_list_social_campaigns',
-		'veasel-assistant.veasel_create_social_opportunity',
-		'mcp_veasel_assistant.veasel_overview', 'mcp_veasel-assistant.veasel_upsert_project',
-		'veasel-assistant/veasel_sync_manifest', 'veasel-assistant:veasel_delete_project'] {
+		'mcp__veasel-assistant.veasel_reconcile_social', 'veasel_assistant.veasel_list_social_campaigns',
+		'veasel-assistant.veasel_create_social_opportunity', 'mcp_veasel_assistant.veasel_overview',
+		'mcp_veasel-assistant.veasel_upsert_project', 'veasel-assistant/veasel_sync_manifest',
+		'veasel-assistant:veasel_delete_project'] {
 		assert decide_edit('req-1', allowed_name, '{}'), 'expected ${allowed_name} allowed in edit mode'
 	}
 	for denied_name in ['Bash', 'Edit', 'Write', 'Read', 'run_command', 'workspace_propose_file_edit',
@@ -2067,8 +2066,10 @@ fn test_assistant_social_studio_mcp_tools_and_review_gate() {
 			'source_kind': json2.Any('github')
 			'source_ref':  json2.Any('veasel-labs/veasel')
 			'title':       json2.Any('Clean title')
-			'urls':        json2.Any([json2.Any('https://github.com/veasel-labs/veasel'),
-				json2.Any('https://github.com/nanlabs/private-thing')])
+			'urls':        json2.Any([
+				json2.Any('https://github.com/veasel-labs/veasel'),
+				json2.Any('https://github.com/nanlabs/private-thing'),
+			])
 			'workspace':   json2.Any(ws_dir)
 		}), sess)
 	assert !bad_url_ok

@@ -82,20 +82,21 @@ pub:
 
 struct ChatMessageInput {
 pub:
-	content          string
-	provider         string   @[omitempty]
-	model            string   @[omitempty]
-	permission_mode  string   @[json: 'permission_mode'; omitempty]
-	collect_trace    bool     @[json: 'collect_trace'; omitempty]
-	autonomous       bool     @[json: 'autonomous'; omitempty]
-	execution_policy string   @[json: 'execution_policy'; omitempty]
-	non_interactive  bool     @[json: 'non_interactive'; omitempty]
-	allow_tools      []string @[json: 'allow_tools'; omitempty]
-	deny_tools       []string @[json: 'deny_tools'; omitempty]
-	sandbox_edit     bool     @[json: 'sandbox_edit'; omitempty]
-	allow_mcp        bool     @[json: 'allow_mcp'; omitempty]
-	isolated         bool     @[json: 'isolated'; omitempty]
-	output_schema    string   @[json: 'output_schema'; omitempty]
+	content              string
+	provider             string   @[omitempty]
+	model                string   @[omitempty]
+	permission_mode      string   @[json: 'permission_mode'; omitempty]
+	collect_trace        bool     @[json: 'collect_trace'; omitempty]
+	autonomous           bool     @[json: 'autonomous'; omitempty]
+	execution_policy     string   @[json: 'execution_policy'; omitempty]
+	non_interactive      bool     @[json: 'non_interactive'; omitempty]
+	allow_tools          []string @[json: 'allow_tools'; omitempty]
+	deny_tools           []string @[json: 'deny_tools'; omitempty]
+	sandbox_edit         bool     @[json: 'sandbox_edit'; omitempty]
+	allow_mcp            bool     @[json: 'allow_mcp'; omitempty]
+	isolated             bool     @[json: 'isolated'; omitempty]
+	output_schema        string   @[json: 'output_schema'; omitempty]
+	assistant_ui_context string   @[json: 'assistant_ui_context'; omitempty]
 }
 
 // model_config_for_chat_input resolves a per-turn target without changing the
@@ -913,6 +914,7 @@ fn (app &App) complete_agent_with_operation_and_model_override(mut turn_ctx vcon
 				veasel_data_dir: assistant_default_directory(app)
 				veasel_port:     app.effective_listen_port()
 				snapshot_prompt: snapshot_prompt
+				ui_context:      cli_extract_ui_context_block(messages)
 			}
 		} else {
 			project_dirs := resolve_authorized_project_roots(app.store, session.directory).filter(it != os.real_path(session.directory))
@@ -3658,8 +3660,12 @@ pub fn (app &App) send_session_message(mut ctx Context, id string) veb.Result {
 	if ctx.req.data.len > chat_input_byte_limit() + 1024 {
 		return json_request_error(mut ctx, 'Request body exceeds the size limit')
 	}
-	raw_input := json2.decode[ChatMessageInput](ctx.req.data) or {
+	decoded_input := json2.decode[ChatMessageInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with a content field')
+	}
+	raw_input := ChatMessageInput{
+		...decoded_input
+		assistant_ui_context: ''
 	}
 	for rule in raw_input.allow_tools {
 		_ = parse_execution_tool_rule('allow', rule) or {
@@ -4085,6 +4091,9 @@ fn (app &App) run_session_message_locked(mut turn_ctx vcontext.Context, id strin
 		mut assistant_prompt := veasel_assistant_system_prompt()
 		if policy.plan_mode {
 			assistant_prompt += '\n\nSession Mode: plan (read-only). Only read-only veasel_* tools are enabled; do not claim to apply mutations.'
+		}
+		if input.assistant_ui_context.trim_space().len > 0 {
+			assistant_prompt += '\n\n' + input.assistant_ui_context.trim_space()
 		}
 		assistant_prompt
 	} else {
@@ -6871,6 +6880,26 @@ pub fn (app &App) list_autopilot_runs_route(mut ctx Context, id string) veb.Resu
 		autopilot_id: id
 		runs:         runs
 	})
+}
+
+@['/v1/assistant/sessions'; get]
+pub fn (app &App) list_assistant_sessions(mut ctx Context) veb.Result {
+	return handle_assistant_list_sessions(app, mut ctx)
+}
+
+@['/v1/assistant/sessions'; post]
+pub fn (app &App) create_assistant_session_endpoint(mut ctx Context) veb.Result {
+	return handle_assistant_create_session(app, mut ctx)
+}
+
+@['/v1/assistant/sessions/:id'; patch]
+pub fn (app &App) patch_assistant_session(mut ctx Context, id string) veb.Result {
+	return handle_assistant_patch_session(app, mut ctx, id)
+}
+
+@['/v1/assistant/sessions/:id'; delete]
+pub fn (app &App) delete_assistant_session(mut ctx Context, id string) veb.Result {
+	return handle_assistant_delete_session(app, mut ctx, id)
 }
 
 @['/v1/assistant/session'; get]

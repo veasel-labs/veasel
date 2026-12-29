@@ -484,6 +484,7 @@ pub:
 	veasel_data_dir          string
 	veasel_port              int
 	snapshot_prompt          string
+	ui_context               string
 	project_context          string
 	project_add_dirs         []string
 	allow_tools              []string
@@ -534,6 +535,33 @@ fn cli_extract_project_context_block(messages []ChatMessage) string {
 		}
 	}
 	return ''
+}
+
+fn cli_extract_ui_context_block(messages []ChatMessage) string {
+	start_tag := '<veasel_ui_context>'
+	end_tag := '</veasel_ui_context>'
+	for msg in messages {
+		if start := msg.content.index(start_tag) {
+			if end := msg.content.index_after(end_tag, start) {
+				return msg.content[start..end + end_tag.len].trim_space()
+			}
+		}
+	}
+	return ''
+}
+
+fn assistant_inject_ui_context(prompt string, ui_context string) string {
+	ctx := ui_context.trim_space()
+	if ctx.len == 0 {
+		return prompt
+	}
+	if prompt.contains('<veasel_ui_context>') {
+		return prompt
+	}
+	if prompt.trim_space().len == 0 {
+		return ctx
+	}
+	return ctx + '\n\n' + prompt
 }
 
 fn assistant_inject_snapshot_prompt(prompt string, snapshot_prompt string) string {
@@ -633,6 +661,7 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		mut custom_prompt := cli_transcript_prompt(messages)
 		if assistant_ctx.assistant_mode {
 			custom_prompt = assistant_inject_snapshot_prompt(custom_prompt, assistant_ctx.snapshot_prompt)
+			custom_prompt = assistant_inject_ui_context(custom_prompt, assistant_ctx.ui_context)
 		}
 		if custom_prompt.trim_space().len == 0 {
 			return error('custom harness turn requires a non-empty conversation')
@@ -692,8 +721,13 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 		}
 		prompt = append_universal_project_context(prompt, resolved_proj_ctx)
 	}
-	if assistant_ctx.assistant_mode && assistant_ctx.snapshot_prompt.trim_space().len > 0 {
-		prompt = assistant_inject_snapshot_prompt(prompt, assistant_ctx.snapshot_prompt)
+	if assistant_ctx.assistant_mode {
+		if assistant_ctx.snapshot_prompt.trim_space().len > 0 {
+			prompt = assistant_inject_snapshot_prompt(prompt, assistant_ctx.snapshot_prompt)
+		}
+		if assistant_ctx.ui_context.trim_space().len > 0 {
+			prompt = assistant_inject_ui_context(prompt, assistant_ctx.ui_context)
+		}
 	}
 	if prompt.trim_space().len == 0 {
 		return error('installed-CLI turn requires a non-empty conversation')

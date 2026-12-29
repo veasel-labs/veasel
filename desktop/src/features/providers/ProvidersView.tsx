@@ -22,6 +22,7 @@ import {
   TextInput,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
+import { openAssistantDrawer } from '../../data/assistant';
 import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
 import type {
   ArtifactGCResult,
@@ -598,7 +599,23 @@ export default function ProvidersView() {
             ) : null}
             {providers.data ? (
               cliProviders.length === 0 ? (
-                <EmptyState icon="providers" title="No provider adapters are registered." />
+                <EmptyState
+                  icon="providers"
+                  title="No provider adapters are registered."
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        openAssistantDrawer({
+                          prompt: 'Help me connect and verify an AI provider or coding CLI in Veasel.',
+                        })
+                      }
+                    >
+                      Ask Assistant
+                    </Button>
+                  }
+                />
               ) : filteredCliProviders.length === 0 ? (
                 <EmptyState icon="providers" title="No coding providers match this status filter." />
               ) : (

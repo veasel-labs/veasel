@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { openAssistantDrawer } from '../../data/assistant';
 import { useBackend } from '../../data/backend';
 import { projectIdMatches, resolveScopedProject } from '../../data/projectScope';
 import { useUniversalProjects } from '../../data/unified';
@@ -380,6 +381,17 @@ export function AutopilotsTab() {
                     }}
                   >
                     + New Autopilot
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      openAssistantDrawer({
+                        prompt: 'Help me design and create a safe autonomous autopilot for my projects.',
+                      })
+                    }
+                  >
+                    Ask Assistant
                   </Button>
                 </ButtonRow>
               }

@@ -161,20 +161,21 @@ fn (app &App) resolve_turn_preferences(session Session, input ChatMessageInput) 
 	}
 	return ResolvedTurnPreferences{
 		input:             ChatMessageInput{
-			content:          input.content
-			provider:         if target_source == 'default' { '' } else { provider }
-			model:            if target_source == 'default' { '' } else { model }
-			permission_mode:  permission_mode
-			collect_trace:    input.collect_trace
-			autonomous:       input.autonomous
-			execution_policy: input.execution_policy
-			non_interactive:  input.non_interactive
-			allow_tools:      input.allow_tools
-			deny_tools:       input.deny_tools
-			sandbox_edit:     input.sandbox_edit
-			allow_mcp:        input.allow_mcp
-			isolated:         input.isolated
-			output_schema:    input.output_schema
+			content:              input.content
+			provider:             if target_source == 'default' { '' } else { provider }
+			model:                if target_source == 'default' { '' } else { model }
+			permission_mode:      permission_mode
+			collect_trace:        input.collect_trace
+			autonomous:           input.autonomous
+			execution_policy:     input.execution_policy
+			non_interactive:      input.non_interactive
+			allow_tools:          input.allow_tools
+			deny_tools:           input.deny_tools
+			sandbox_edit:         input.sandbox_edit
+			allow_mcp:            input.allow_mcp
+			isolated:             input.isolated
+			output_schema:        input.output_schema
+			assistant_ui_context: input.assistant_ui_context
 		}
 		target_source:     target_source
 		permission_source: permission_source

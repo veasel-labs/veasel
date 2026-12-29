@@ -26,6 +26,54 @@ pub:
 	studios          []StudioProfile             @[json: 'studios']
 }
 
+pub struct AssistantSessionSummary {
+pub:
+	id                 string @[json: 'id']
+	title              string @[json: 'title']
+	message_count      int    @[json: 'message_count']
+	created_at         string @[json: 'created_at']
+	updated_at         string @[json: 'updated_at']
+	preferred_provider string @[json: 'preferred_provider']
+	preferred_model    string @[json: 'preferred_model']
+	permission_mode    string @[json: 'permission_mode']
+	active_turn        bool   @[json: 'active_turn']
+}
+
+pub struct AssistantSessionsListResponse {
+pub:
+	ok                bool                      @[json: 'ok']
+	sessions          []AssistantSessionSummary @[json: 'sessions']
+	active_session_id string                    @[json: 'active_session_id']
+	state             VeaselAssistantState      @[json: 'state']
+}
+
+pub struct AssistantSessionPatchResponse {
+pub:
+	ok      bool    @[json: 'ok']
+	session Session @[json: 'session']
+}
+
+pub struct AssistantSessionDeleteResponse {
+pub:
+	ok         bool   @[json: 'ok']
+	deleted_id string @[json: 'deleted_id']
+}
+
+pub struct AssistantUIContext {
+pub:
+	route                 string @[json: 'route'; omitempty]
+	view_title            string @[json: 'view_title'; omitempty]
+	active_tab            string @[json: 'active_tab'; omitempty]
+	panel                 string @[json: 'panel'; omitempty]
+	workspace             string @[json: 'workspace'; omitempty]
+	project_id            string @[json: 'project_id'; omitempty]
+	project_name          string @[json: 'project_name'; omitempty]
+	selected_entity_kind  string @[json: 'selected_entity_kind'; omitempty]
+	selected_entity_id    string @[json: 'selected_entity_id'; omitempty]
+	selected_entity_label string @[json: 'selected_entity_label'; omitempty]
+	summary               string @[json: 'summary'; omitempty]
+}
+
 pub struct AssistantSessionResponse {
 pub:
 	ok       bool                 @[json: 'ok']
@@ -179,11 +227,249 @@ pub fn build_veasel_state_snapshot_prompt(app &App) string {
 	return sb.str()
 }
 
-pub fn handle_assistant_get_session(app &App, mut ctx Context) veb.Result {
+fn strip_tag_case_insensitive(raw string, tag string) string {
+	lower_tag := tag.to_lower()
+	if lower_tag.len == 0 {
+		return raw
+	}
+	mut cur := raw
+	for {
+		lower_cur := cur.to_lower()
+		idx := lower_cur.index(lower_tag) or { break }
+		cur = cur[..idx] + cur[idx + lower_tag.len..]
+	}
+	return cur
+}
+
+fn sanitize_assistant_ui_field(raw string, max_len int) string {
+	if raw.len == 0 || max_len <= 0 {
+		return ''
+	}
+	mut cleaned := strip_tag_case_insensitive(raw, '<veasel_ui_context>')
+	cleaned = strip_tag_case_insensitive(cleaned, '</veasel_ui_context>')
+	mut buf := []u8{cap: cleaned.len}
+	mut last_space := true
+	for ch in cleaned {
+		if ch < 32 || ch == 127 {
+			if !last_space {
+				buf << ` `
+				last_space = true
+			}
+			continue
+		}
+		if ch == ` ` {
+			if !last_space {
+				buf << ` `
+				last_space = true
+			}
+			continue
+		}
+		buf << ch
+		last_space = false
+	}
+	mut trimmed := buf.bytestr().trim_space()
+	trimmed = strip_tag_case_insensitive(trimmed, '<veasel_ui_context>')
+	trimmed = strip_tag_case_insensitive(trimmed, '</veasel_ui_context>').trim_space()
+	if trimmed.len == 0 {
+		return ''
+	}
+	runes := trimmed.runes()
+	if runes.len <= max_len {
+		return trimmed
+	}
+	return runes[..max_len].string().trim_space()
+}
+
+pub fn format_assistant_ui_context(ui AssistantUIContext) string {
+	fields := [
+		['route', sanitize_assistant_ui_field(ui.route, 160)],
+		['view_title', sanitize_assistant_ui_field(ui.view_title, 160)],
+		['active_tab', sanitize_assistant_ui_field(ui.active_tab, 160)],
+		['panel', sanitize_assistant_ui_field(ui.panel, 160)],
+		['workspace', sanitize_assistant_ui_field(ui.workspace, 160)],
+		['project_id', sanitize_assistant_ui_field(ui.project_id, 160)],
+		['project_name', sanitize_assistant_ui_field(ui.project_name, 160)],
+		['selected_entity_kind', sanitize_assistant_ui_field(ui.selected_entity_kind, 160)],
+		['selected_entity_id', sanitize_assistant_ui_field(ui.selected_entity_id, 160)],
+		['selected_entity_label', sanitize_assistant_ui_field(ui.selected_entity_label, 160)],
+		['summary', sanitize_assistant_ui_field(ui.summary, 400)],
+	]
+	mut lines := []string{}
+	for pair in fields {
+		if pair[1].len > 0 {
+			lines << '${pair[0]}: ${pair[1]}'
+		}
+	}
+	if lines.len == 0 {
+		return ''
+	}
+	return '<veasel_ui_context>\n' + lines.join('\n') + '\n</veasel_ui_context>'
+}
+
+fn parse_assistant_ui_context(raw map[string]json2.Any) AssistantUIContext {
+	return AssistantUIContext{
+		route:                 assistant_arg_string(raw, 'route')
+		view_title:            assistant_arg_string(raw, 'view_title')
+		active_tab:            assistant_arg_string(raw, 'active_tab')
+		panel:                 assistant_arg_string(raw, 'panel')
+		workspace:             assistant_arg_string(raw, 'workspace')
+		project_id:            assistant_arg_string(raw, 'project_id')
+		project_name:          assistant_arg_string(raw, 'project_name')
+		selected_entity_kind:  assistant_arg_string(raw, 'selected_entity_kind')
+		selected_entity_id:    assistant_arg_string(raw, 'selected_entity_id')
+		selected_entity_label: assistant_arg_string(raw, 'selected_entity_label')
+		summary:               assistant_arg_string(raw, 'summary')
+	}
+}
+
+fn derive_assistant_session_title(content string) string {
+	trimmed := content.trim_space()
+	if trimmed.len == 0 || trimmed.starts_with('/') {
+		return ''
+	}
+	mut first_line := ''
+	for line in trimmed.split_into_lines() {
+		cand := line.trim_space()
+		if cand.len > 0 {
+			first_line = cand
+			break
+		}
+	}
+	if first_line.len == 0 {
+		return ''
+	}
+	mut buf := []u8{cap: first_line.len}
+	mut last_space := true
+	for ch in first_line {
+		if ch < 32 || ch == 127 || ch == ` ` {
+			if !last_space {
+				buf << ` `
+				last_space = true
+			}
+			continue
+		}
+		buf << ch
+		last_space = false
+	}
+	mut single := buf.bytestr().trim_space()
+	if single.len == 0 {
+		return ''
+	}
+	mut sentence_end := -1
+	for idx in 0 .. single.len {
+		ch := single[idx]
+		if ch in [`.`, `?`, `!`] {
+			if idx + 1 == single.len {
+				sentence_end = if ch == `.` { idx } else { idx + 1 }
+				break
+			}
+			if single[idx + 1] == ` ` {
+				sentence_end = if ch == `.` { idx } else { idx + 1 }
+				break
+			}
+		}
+	}
+	if sentence_end > 0 {
+		single = single[..sentence_end].trim_space()
+	}
+	runes := single.runes()
+	if runes.len <= 64 {
+		return single
+	}
+	mut cut := 64
+	for i := 64; i > 32; i-- {
+		if runes[i - 1] == ` ` {
+			cut = i - 1
+			break
+		}
+	}
+	return runes[..cut].string().trim_space()
+}
+
+pub fn handle_assistant_list_sessions(app &App, mut ctx Context) veb.Result {
+	mut store := app.store
+	mut sessions := store.list_assistant_sessions() or {
+		return json_server_error(mut ctx, 'Unable to list assistant sessions: ${err.msg()}')
+	}
+	if sessions.len == 0 {
+		default_dir := assistant_default_directory(app)
+		created := store.get_or_create_assistant_session(default_dir, '', '') or {
+			return json_server_error(mut ctx, 'Unable to initialize assistant session: ${err.msg()}')
+		}
+		sessions = [created]
+	}
+	counts := store.assistant_session_message_counts() or { map[string]int{} }
+	mut summaries := []AssistantSessionSummary{cap: sessions.len}
+	for s in sessions {
+		active_db := store.session_has_active_operation(s.id) or { false }
+		updated := if s.updated_at.len > 0 { s.updated_at } else { s.created_at }
+		summaries << AssistantSessionSummary{
+			id:                 s.id
+			title:              s.title
+			message_count:      counts[s.id] or { 0 }
+			created_at:         s.created_at
+			updated_at:         updated
+			preferred_provider: s.preferred_provider
+			preferred_model:    s.preferred_model
+			permission_mode:    s.permission_mode
+			active_turn:        app.session_has_active_turn(s.id) || active_db
+		}
+	}
+	active_session_id := if summaries.len > 0 { summaries[0].id } else { '' }
+	return ctx.json(AssistantSessionsListResponse{
+		ok:                true
+		sessions:          summaries
+		active_session_id: active_session_id
+		state:             build_veasel_assistant_state(app)
+	})
+}
+
+pub fn handle_assistant_create_session(app &App, mut ctx Context) veb.Result {
+	if ctx.req.data.len > 4096 {
+		return json_request_error(mut ctx, 'Assistant session request exceeds 4 KiB limit')
+	}
+	mut title := ''
+	trimmed_body := ctx.req.data.trim_space()
+	if trimmed_body.len > 0 {
+		fields := json2.decode[map[string]json2.Any](trimmed_body) or {
+			return json_request_error(mut ctx, 'Expected optional JSON object with title')
+		}
+		if raw_title := fields['title'] {
+			if raw_title is string {
+				title = (raw_title as string).trim_space()
+			} else if raw_title !is json2.Null {
+				return json_request_error(mut ctx, 'title must be a string')
+			}
+		}
+	}
 	mut store := app.store
 	default_dir := assistant_default_directory(app)
-	session := store.get_or_create_assistant_session(default_dir, '', '') or {
-		return json_server_error(mut ctx, 'Unable to load assistant session: ${err.msg()}')
+	session := store.create_assistant_session(default_dir, title, '', '') or {
+		return json_server_error(mut ctx, 'Unable to create assistant session: ${err.msg()}')
+	}
+	return ctx.json(AssistantSessionResponse{
+		ok:       true
+		session:  session
+		messages: []ChatTurn{}
+		state:    build_veasel_assistant_state(app)
+	})
+}
+
+pub fn handle_assistant_get_session(app &App, mut ctx Context) veb.Result {
+	mut store := app.store
+	req_session_id := (ctx.query['session_id'] or { '' }).trim_space()
+	session := if req_session_id.len > 0 {
+		store.get_assistant_session_by_id(req_session_id) or {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'assistant session not found'
+			})
+		}
+	} else {
+		default_dir := assistant_default_directory(app)
+		store.get_or_create_assistant_session(default_dir, '', '') or {
+			return json_server_error(mut ctx, 'Unable to load assistant session: ${err.msg()}')
+		}
 	}
 	messages := store.messages_page_for_session(session.id, max_session_history_page_size, 0) or {
 		return json_server_error(mut ctx, 'Unable to read assistant session messages')
@@ -197,14 +483,118 @@ pub fn handle_assistant_get_session(app &App, mut ctx Context) veb.Result {
 	})
 }
 
-pub fn handle_assistant_reset_session(app &App, mut ctx Context) veb.Result {
+pub fn handle_assistant_patch_session(app &App, mut ctx Context, id string) veb.Result {
+	if ctx.req.data.len > 4096 {
+		return json_request_error(mut ctx, 'Assistant session update exceeds 4 KiB limit')
+	}
+	fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON object with title')
+	}
+	raw_title := fields['title'] or {
+		return json_request_error(mut ctx, 'title is required')
+	}
+	if raw_title !is string {
+		return json_request_error(mut ctx, 'title must be a string')
+	}
+	title := (raw_title as string).trim_space()
+	if title.len == 0 || title.runes().len > 120 || has_control_or_nul(title) {
+		return json_request_error(mut ctx, 'title must be 1 to 120 printable characters')
+	}
 	mut store := app.store
+	updated := store.rename_assistant_session(id, title) or {
+		if err.msg() == 'assistant session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'assistant session not found'
+			})
+		}
+		if err.msg().starts_with('title must be') {
+			return json_request_error(mut ctx, err.msg())
+		}
+		return json_server_error(mut ctx, 'Unable to rename assistant session: ${err.msg()}')
+	}
+	return ctx.json(AssistantSessionPatchResponse{
+		ok:      true
+		session: updated
+	})
+}
+
+pub fn handle_assistant_delete_session(app &App, mut ctx Context, id string) veb.Result {
+	mut store := app.store
+	session := store.get_assistant_session_by_id(id) or {
+		ctx.res.set_status(.not_found)
+		return ctx.json(APIError{
+			error: 'assistant session not found'
+		})
+	}
+	active_db := store.session_has_active_operation(session.id) or {
+		return json_server_error(mut ctx, 'Unable to check active assistant session operations')
+	}
+	if app.session_has_active_turn(session.id) || active_db {
+		return json_conflict_error(mut ctx, 'Cannot delete assistant session while a turn is queued, running, or cancelling.')
+	}
+	store.delete_session(session.id) or {
+		if err.msg() == 'session not found' {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'assistant session not found'
+			})
+		}
+		return json_server_error(mut ctx, 'Unable to delete assistant session: ${err.msg()}')
+	}
+	return ctx.json(AssistantSessionDeleteResponse{
+		ok:         true
+		deleted_id: session.id
+	})
+}
+
+pub fn handle_assistant_reset_session(app &App, mut ctx Context) veb.Result {
+	if ctx.req.data.len > 4096 {
+		return json_request_error(mut ctx, 'Assistant reset request exceeds 4 KiB limit')
+	}
+	mut req_session_id := ''
+	trimmed_body := ctx.req.data.trim_space()
+	if trimmed_body.len > 0 {
+		fields := json2.decode[map[string]json2.Any](trimmed_body) or {
+			return json_request_error(mut ctx, 'Expected optional JSON object with session_id')
+		}
+		if raw_sid := fields['session_id'] {
+			if raw_sid is string {
+				req_session_id = (raw_sid as string).trim_space()
+			} else if raw_sid !is json2.Null {
+				return json_request_error(mut ctx, 'session_id must be a string')
+			}
+		}
+	}
+	mut store := app.store
+	default_dir := assistant_default_directory(app)
+	if req_session_id.len > 0 {
+		target := store.get_assistant_session_by_id(req_session_id) or {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'assistant session not found'
+			})
+		}
+		active_db := store.session_has_active_operation(target.id) or {
+			return json_server_error(mut ctx, 'Unable to check active assistant session operations')
+		}
+		if app.session_has_active_turn(target.id) || active_db {
+			return json_conflict_error(mut ctx, 'Cannot reset assistant session while a turn is queued, running, or cancelling.')
+		}
+		session := store.create_assistant_session(default_dir, '', target.preferred_provider,
+			target.preferred_model) or {
+			return json_server_error(mut ctx, 'Unable to reset assistant session: ${err.msg()}')
+		}
+		return ctx.json(AssistantResetResponse{
+			ok:      true
+			session: session
+		})
+	}
 	if current := store.get_assistant_session_unlocked_safe() {
 		if app.session_has_active_turn(current.id) {
 			return json_conflict_error(mut ctx, 'Cannot reset assistant session while a turn is queued, running, or cancelling.')
 		}
 	}
-	default_dir := assistant_default_directory(app)
 	session := store.reset_assistant_session(default_dir, '', '') or {
 		if err.msg() == 'session_busy' {
 			return json_conflict_error(mut ctx, 'Cannot reset assistant session while a turn is queued, running, or cancelling.')
@@ -506,6 +896,25 @@ pub fn handle_assistant_post_message(app &App, mut ctx Context) veb.Result {
 	if ctx.req.data.len > chat_input_byte_limit() + 1024 {
 		return json_request_error(mut ctx, 'Request body exceeds the size limit')
 	}
+	raw_fields := json2.decode[map[string]json2.Any](ctx.req.data) or {
+		return json_request_error(mut ctx, 'Expected JSON with a content field')
+	}
+	mut req_session_id := ''
+	if sid_val := raw_fields['session_id'] {
+		if sid_val is string {
+			req_session_id = (sid_val as string).trim_space()
+		} else if sid_val !is json2.Null {
+			return json_request_error(mut ctx, 'session_id must be a string')
+		}
+	}
+	mut ui_ctx := AssistantUIContext{}
+	if ui_val := raw_fields['ui_context'] {
+		if ui_val is map[string]json2.Any {
+			ui_ctx = parse_assistant_ui_context(ui_val)
+		} else if ui_val !is json2.Null {
+			return json_request_error(mut ctx, 'ui_context must be a JSON object')
+		}
+	}
 	raw_input := json2.decode[ChatMessageInput](ctx.req.data) or {
 		return json_request_error(mut ctx, 'Expected JSON with a content field')
 	}
@@ -536,9 +945,18 @@ pub fn handle_assistant_post_message(app &App, mut ctx Context) veb.Result {
 		return json_request_error(mut ctx, 'permission_mode is invalid')
 	}
 	mut store := app.store
-	default_dir := assistant_default_directory(app)
-	session := store.get_or_create_assistant_session(default_dir, '', '') or {
-		return json_server_error(mut ctx, 'Unable to load assistant session: ${err.msg()}')
+	mut session := if req_session_id.len > 0 {
+		store.get_assistant_session_by_id(req_session_id) or {
+			ctx.res.set_status(.not_found)
+			return ctx.json(APIError{
+				error: 'assistant session not found'
+			})
+		}
+	} else {
+		default_dir := assistant_default_directory(app)
+		store.get_or_create_assistant_session(default_dir, '', '') or {
+			return json_server_error(mut ctx, 'Unable to load assistant session: ${err.msg()}')
+		}
 	}
 	if slash_reply := assistant_deterministic_slash_reply(app, raw_input.content) {
 		persisted := store.append_exchange(session.id, '', raw_input.content, slash_reply,
@@ -551,10 +969,12 @@ pub fn handle_assistant_post_message(app &App, mut ctx Context) veb.Result {
 			model:    'assistant-slash'
 		})
 	}
+	formatted_ui_ctx := format_assistant_ui_context(ui_ctx)
 	eff_perm := assistant_effective_default_permission_mode(app, session, raw_input)
 	effective_raw_input := ChatMessageInput{
 		...raw_input
-		permission_mode: eff_perm
+		permission_mode:      eff_perm
+		assistant_ui_context: formatted_ui_ctx
 	}
 	policy := execution_policy_turn_for_session(session, effective_raw_input)
 	if err_msg := app.execution_policy_forbidden_reason(policy) {
@@ -580,6 +1000,14 @@ pub fn handle_assistant_post_message(app &App, mut ctx Context) veb.Result {
 				no_model_configured_message
 			}
 		})
+	}
+	if session.title == assistant_session_title && !raw_input.content.trim_space().starts_with('/') {
+		auto_title := derive_assistant_session_title(raw_input.content)
+		if auto_title.len > 0 {
+			if renamed := store.rename_assistant_session(session.id, auto_title) {
+				session = renamed
+			}
+		}
 	}
 	requested_id := ctx.req.header.get_custom('X-Veasel-Operation-ID', exact: false) or { '' }
 	if !validate_operation_id(requested_id) {

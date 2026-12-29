@@ -653,4 +653,49 @@ describe('Shell routing for #/library', () => {
     fireEvent.mouseDown(screen.getByRole('button', { name: 'Outside target' }));
     expect(screen.queryByRole('region', { name: 'Provider quota breakdown' })).not.toBeInTheDocument();
   });
+
+  it('renders floating Ask Assistant launcher on normal routes, hides it when open or on /world and /assistant, and wires Command Palette actions', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '#/focus';
+    render(<Shell />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Focus workspace' })).toBeInTheDocument();
+
+    const launcher = screen.getByTestId('floating-assistant-launcher');
+    expect(launcher).toBeInTheDocument();
+    expect(launcher).toHaveTextContent('Ask Veasel');
+
+    // Clicking floating launcher opens Assistant state (TopBar button reflects aria-expanded="true") and hides launcher
+    await user.click(launcher);
+    expect(screen.getByRole('button', { name: 'Assistant' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByTestId('floating-assistant-launcher')).not.toBeInTheDocument();
+
+    // Closing Assistant restores floating launcher
+    await user.click(screen.getByRole('button', { name: 'Assistant' }));
+    expect(screen.getByTestId('floating-assistant-launcher')).toBeInTheDocument();
+
+    // Command Palette includes New Assistant Chat and Open Guided Setup
+    const openAssistantSpy = vi.fn();
+    const openSetupSpy = vi.fn();
+    window.addEventListener('veasel:open-assistant-drawer', openAssistantSpy);
+    window.addEventListener('veasel:open-guided-setup', openSetupSpy);
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const filterInput = await screen.findByRole('textbox', { name: 'Filter commands' });
+    await user.type(filterInput, 'New Assistant Chat');
+    await user.click(screen.getByRole('option', { name: /New Assistant Chat/i }));
+    expect(openAssistantSpy).toHaveBeenCalledTimes(1);
+    expect((openAssistantSpy.mock.calls[0]?.[0] as CustomEvent<{ newChat?: boolean }>).detail).toEqual({
+      newChat: true,
+    });
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const filterInput2 = await screen.findByRole('textbox', { name: 'Filter commands' });
+    await user.type(filterInput2, 'Open Guided Setup');
+    await user.click(screen.getByRole('option', { name: /Open Guided Setup/i }));
+    expect(openSetupSpy).toHaveBeenCalledTimes(1);
+
+    window.removeEventListener('veasel:open-assistant-drawer', openAssistantSpy);
+    window.removeEventListener('veasel:open-guided-setup', openSetupSpy);
+  });
 });

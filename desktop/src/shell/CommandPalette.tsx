@@ -5,7 +5,7 @@ import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/
 import { threadTitle } from '../features/focus/labels';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import { useBackend } from '../data/backend';
-import { toggleAssistantDrawer } from '../data/assistant';
+import { openAssistantDrawer, openGuidedSetup, toggleAssistantDrawer } from '../data/assistant';
 import { useRunnerNodes, useSharedFleets } from '../data/enterprise';
 import { useFocusBridge } from '../data/focus';
 import { useProjects } from '../data/projects';
@@ -201,6 +201,26 @@ const MODE_TABS: ReadonlyArray<{ id: CommandMode; label: string; prefix?: string
   { id: 'fleets', label: 'Fleets', prefix: '@' },
 ];
 
+const EXTRA_ASSISTANT_COMMANDS: readonly PaletteCommand[] = [
+  {
+    id: 'assistant:new-chat',
+    group: 'Session',
+    title: 'New Assistant Chat',
+    hint: 'Open Veasel Assistant and start a fresh conversation thread',
+    keys: ['Alt', 'Shift', 'N'],
+    keywords: ['assistant', 'new', 'chat', 'session', 'thread', 'veasel'],
+    action: { type: 'toggle-assistant' },
+  },
+  {
+    id: 'help:guided-setup',
+    group: 'Help',
+    title: 'Open Guided Setup',
+    hint: 'Live checklist for providers, projects, safety policy, and autopilots',
+    keywords: ['setup', 'guide', 'onboarding', 'checklist', 'assistant', 'start'],
+    action: { type: 'toggle-assistant' },
+  },
+];
+
 /**
  * Global command palette (Ctrl/Cmd+K). Supports mode tabs (`All`, `>` Actions,
  * `#` Threads), frecency boosting, match highlighting, and Code Quick-Open.
@@ -328,7 +348,14 @@ export function CommandPalette() {
   }, [fleet.items, location.search]);
 
   const catalog = useMemo(
-    () => [...visiblePaletteCommands, ...sessionCommands, ...fileCommands, ...enterpriseCommands, ...projectCommands],
+    () => [
+      ...visiblePaletteCommands,
+      ...EXTRA_ASSISTANT_COMMANDS,
+      ...sessionCommands,
+      ...fileCommands,
+      ...enterpriseCommands,
+      ...projectCommands,
+    ],
     [enterpriseCommands, fileCommands, projectCommands, sessionCommands, visiblePaletteCommands],
   );
   const parsedQuery = useMemo(() => parsePaletteQuery(query, mode), [mode, query]);
@@ -380,6 +407,14 @@ export function CommandPalette() {
       return;
     }
     setOpen(false);
+    if (command.id === 'assistant:new-chat') {
+      openAssistantDrawer({ newChat: true });
+      return;
+    }
+    if (command.id === 'help:guided-setup') {
+      openGuidedSetup();
+      return;
+    }
     switch (action.type) {
       case 'navigate':
         navigate(href(action.path));

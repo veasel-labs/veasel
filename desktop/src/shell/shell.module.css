@@ -311,6 +311,99 @@
   line-height: 1;
 }
 
+.liveRefreshControl {
+  display: inline-flex;
+  align-items: center;
+  height: 1.5rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  overflow: hidden;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.liveRefreshControl:hover,
+.liveRefreshControl:focus-within {
+  border-color: var(--hearth-border);
+}
+
+.liveRefreshButton {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.liveRefreshButton:hover {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+}
+
+.liveRefreshButton:focus-visible,
+.liveRefreshSelect:focus-visible {
+  outline: 2px solid var(--accent-amber);
+  outline-offset: -2px;
+}
+
+.liveRefreshIcon {
+  flex: none;
+}
+
+.liveRefreshIcon[data-spinning='true'] {
+  color: var(--accent-amber);
+  animation: liveRefreshSpin 0.7s linear infinite;
+}
+
+@keyframes liveRefreshSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liveRefreshIcon[data-spinning='true'] {
+    animation: none;
+  }
+}
+
+.liveRefreshSelect {
+  height: 100%;
+  padding: 0 0.35rem;
+  border: 0;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-family: var(--font-figures);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.liveRefreshSelect:hover {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+}
+
+.liveRefreshSelect option {
+  background: var(--surface-panel);
+  color: var(--text-primary);
+}
+
 .dot {
   flex: none;
   width: 6px;
@@ -425,102 +518,6 @@
 .setupGuidePill:hover {
   background: var(--accent-amber-subtle);
   border-color: var(--accent-amber);
-}
-
-/* ---------- Always-Available Floating Assistant Launcher ---------- */
-
-.floatingAssistantPill {
-  position: fixed;
-  right: var(--space-4);
-  bottom: calc(var(--statusbar-height) + var(--space-3));
-  z-index: calc(var(--z-dock) + 5);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 2.75rem;
-  max-width: calc(100vw - 2 * var(--space-4));
-  padding: 0 var(--space-3-5, 0.875rem);
-  border: 1.5px solid var(--hearth-border-strong);
-  border-radius: 999px;
-  background: linear-gradient(180deg, var(--surface-chrome-raised) 0%, var(--surface-panel) 100%);
-  color: var(--text-primary);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  line-height: 1;
-  box-shadow:
-    0 10px 28px rgba(0, 0, 0, 0.38),
-    var(--hearth-bevel);
-  cursor: pointer;
-  transition:
-    transform var(--duration-fast) var(--ease-standard),
-    border-color var(--duration-fast) var(--ease-standard),
-    background-color var(--duration-fast) var(--ease-standard),
-    box-shadow var(--duration-fast) var(--ease-standard);
-}
-
-.floatingAssistantPill:hover {
-  transform: translateY(-1px);
-  border-color: var(--accent-amber);
-  box-shadow:
-    0 14px 32px rgba(0, 0, 0, 0.45),
-    0 0 0 1px color-mix(in srgb, var(--accent-amber) 35%, transparent);
-}
-
-.floatingAssistantIcon {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 999px;
-  background: var(--accent-amber-subtle);
-  color: var(--accent-amber);
-  flex: none;
-}
-
-.floatingAssistantDot {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  border: 1.5px solid var(--surface-panel);
-  background: var(--status-ok-fg);
-}
-
-.floatingAssistantDot[data-tone='warn'] {
-  background: var(--accent-amber);
-}
-
-.floatingAssistantLabel {
-  white-space: nowrap;
-}
-
-.floatingAssistantBadge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.125rem;
-  height: 1.125rem;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--accent-amber);
-  color: var(--accent-gold-on);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.floatingAssistantKbd {
-  padding: 2px 5px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xs);
-  background: var(--surface-sunken);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.2;
 }
 
 /* ---------- Slim 44px Left Icon Rail ---------- */
@@ -1311,6 +1308,11 @@
     display: none;
   }
 
+  .liveRefreshSelect {
+    padding: 0 0.25rem;
+    font-size: var(--text-2xs);
+  }
+
   .content {
     padding: var(--space-4) var(--space-4) var(--space-6);
   }
@@ -1387,21 +1389,13 @@
 
   .healthPill,
   .setupGuidePill,
-  .topBarRight .limitsChipWrap {
+  .topBarRight .limitsChipWrap,
+  .liveRefreshSelect {
     display: none;
   }
 
-  .floatingAssistantPill {
-    right: var(--space-3);
-    bottom: calc(var(--statusbar-height) + var(--space-2));
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-    padding: 0 var(--space-2-5, 0.625rem);
-    gap: var(--space-1-5);
-  }
-
-  .floatingAssistantKbd {
-    display: none;
+  .liveRefreshButton {
+    border-right: 0;
   }
 
   .agentRibbon {

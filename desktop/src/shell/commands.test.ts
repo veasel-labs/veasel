@@ -40,6 +40,7 @@ describe('command palette routes', () => {
         case 'navigate':
           expect(paths.has(command.action.path), command.id).toBe(true);
           break;
+        case 'reload-view':
         case 'toggle-assistant':
         case 'toggle-world-focus':
           break;
@@ -110,6 +111,16 @@ describe('command palette routes', () => {
     expect(SHORTCUTS).toContainEqual({
       keys: ['Ctrl', 'Shift', 'A'],
       action: 'Toggle Veasel Management Assistant',
+    });
+
+    expect(PALETTE_COMMANDS.find((command) => command.id === 'view:reload')).toMatchObject({
+      title: 'Reload current view',
+      keys: ['Alt', 'R'],
+      action: { type: 'reload-view' },
+    });
+    expect(SHORTCUTS).toContainEqual({
+      keys: ['Alt', 'R'],
+      action: 'Reload current view',
     });
 
     const veaselMatches = filterCommands(PALETTE_COMMANDS, 'veasel').map((command) => command.id);

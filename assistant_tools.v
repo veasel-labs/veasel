@@ -15,6 +15,7 @@ pub fn veasel_assistant_system_prompt() string {
 Capabilities & Delegation:
 - Read-only inspection: Use veasel_inspect_path to list directories or read bounded UTF-8 snippets inside linked project repos/directories, ~/.dotfiles, ~/.ai-workspace, and ~/.config/veasel. Use veasel_github_inspect for read-only GitHub org/repo/PR/issue inventory via the local gh CLI.
 - Full management CRUD: Manage projects (including archiving via status="archived"), project links, project groups, project memories, people (veasel_manage_person), goals and work tasks (veasel_manage_work), plugin component toggles (veasel_manage_plugins), presets, automations, attention item decisions (veasel_resolve_attention), non-secret config, and declarative manifest sync (veasel_sync_manifest).
+- Social Studio (review-gated): Inspect social opportunities (veasel_list_social_opportunities), campaigns (veasel_list_social_campaigns), and calendar/provider reconciliation (veasel_reconcile_social); submit opportunities (veasel_create_social_opportunity) and review-gated campaign drafts (veasel_create_social_campaign). Social campaigns created via these tools only ever enter draft or review_pending status for human review and are never auto-published.
 - Cross-project delegation: Use veasel_dispatch_session to create or reuse a workspace session scoped to a target project or linked directory and enqueue a durable /focus turn (permission_mode limited to ask, accept-edits, or plan; never bypass).
 
 Strict Scope & Refusal Rule:
@@ -50,6 +51,9 @@ pub fn veasel_assistant_readonly_tool_names() []string {
 		'veasel_discover_local_repos',
 		'veasel_inspect_path',
 		'veasel_github_inspect',
+		'veasel_list_social_opportunities',
+		'veasel_list_social_campaigns',
+		'veasel_reconcile_social',
 	]
 }
 
@@ -70,6 +74,8 @@ pub fn veasel_assistant_write_tool_names() []string {
 		'veasel_manage_plugins',
 		'veasel_resolve_attention',
 		'veasel_dispatch_session',
+		'veasel_create_social_opportunity',
+		'veasel_create_social_campaign',
 	]
 }
 
@@ -124,7 +130,7 @@ pub fn is_veasel_assistant_tool(name string) bool {
 
 pub fn veasel_assistant_tools() []AgentToolDefinition {
 	return [
-		// --- Read/Query (9) ---
+		// --- Read/Query (14) ---
 		AgentToolDefinition{
 			name:        'veasel_overview'
 			description: 'Get live Veasel system summary: version, data_dir, manifest sync status, counts (projects, groups, repos, sessions, presets, automations, attention), active provider/model, execution policy, studios, project summaries, and usage.'
@@ -304,7 +310,62 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 				required:   ['action']
 			}
 		},
-		// --- Write/Management (15) ---
+		AgentToolDefinition{
+			name:        'veasel_list_social_opportunities'
+			description: 'List Social Studio opportunities from SQLite, optionally filtered by status and source_kind.'
+			parameters:  ToolParameters{
+				properties: {
+					'status':      ToolParameter{
+						type:        'string'
+						description: 'Optional opportunity status filter: discovered, proposed, accepted, dismissed, or drafted.'
+					}
+					'source_kind': ToolParameter{
+						type:        'string'
+						description: 'Optional source_kind filter: github, trend, competitor, etc.'
+					}
+					'limit':       ToolParameter{
+						type:        'integer'
+						description: 'Maximum opportunities to return (1-200, default 50).'
+					}
+				}
+				required:   []string{}
+			}
+		},
+		AgentToolDefinition{
+			name:        'veasel_list_social_campaigns'
+			description: 'List Social Studio campaigns from SQLite, optionally filtered by status.'
+			parameters:  ToolParameters{
+				properties: {
+					'status': ToolParameter{
+						type:        'string'
+						description: 'Optional campaign status filter: draft, review_pending, approved, scheduled, published, etc.'
+					}
+					'limit':  ToolParameter{
+						type:        'integer'
+						description: 'Maximum campaigns to return (1-200, default 50).'
+					}
+				}
+				required:   []string{}
+			}
+		},
+		AgentToolDefinition{
+			name:        'veasel_reconcile_social'
+			description: 'Read-only Social Studio calendar and provider reconciliation summary: global_pause, accounts (non-secret), external_schedules, and active draft/review_pending/approved/scheduled campaigns.'
+			parameters:  ToolParameters{
+				properties: {
+					'provider': ToolParameter{
+						type:        'string'
+						description: 'Optional external schedule provider filter (e.g. buffer, x, linkedin).'
+					}
+					'platform': ToolParameter{
+						type:        'string'
+						description: 'Optional platform filter (e.g. x, linkedin, buffer, youtube).'
+					}
+				}
+				required:   []string{}
+			}
+		},
+		// --- Write/Management (17) ---
 		AgentToolDefinition{
 			name:           'veasel_upsert_project'
 			description:    'Create or update a Veasel project in SQLite. When updating an existing project by id, omitted optional fields preserve their current values.'
@@ -523,6 +584,16 @@ pub fn veasel_assistant_tools() []AgentToolDefinition {
 				required:   ['prompt']
 			}
 		},
+		AgentToolDefinition{
+			name:           'veasel_create_social_opportunity'
+			description:    'Create a structured Social Studio opportunity record in SQLite, enforcing fail-closed public_source_allowlist and blocked-pattern rules.'
+			raw_parameters: '{"type":"object","properties":{"source_kind":{"type":"string","description":"Source kind such as github, trend, or competitor (default github)."},"source_ref":{"type":"string","description":"Public source reference matching public_source_allowlist (e.g. owner/repo)."},"title":{"type":"string","description":"Concise opportunity title."},"summary":{"type":"string","description":"Opportunity summary."},"project_id":{"type":"string","description":"Optional Veasel project ID."},"relevance_score":{"type":"number","description":"Relevance score (0-100)."},"score":{"type":"number","description":"Alias for relevance_score."},"urls":{"type":"array","items":{"type":"string"},"description":"Supporting public URLs."},"source_url":{"type":"string","description":"Primary public source URL."},"commit_sha":{"type":"string","description":"Optional git commit SHA."},"author":{"type":"string","description":"Optional author handle or name."},"category":{"type":"string","description":"Optional content category."},"brand_id":{"type":"string","description":"Optional brand profile ID (default default)."},"status":{"type":"string","enum":["discovered","proposed","accepted","dismissed","drafted"]},"workspace":{"type":"string","description":"Optional workspace directory for brand allowlist loading."}},"required":["title"]}'
+		},
+		AgentToolDefinition{
+			name:           'veasel_create_social_campaign'
+			description:    'Create a strictly review-gated Social Studio campaign draft in SQLite. Runs editorial brand lint, em-dash, private-repo, blocked-pattern, and duplicate checks. Only ever leaves campaigns in draft or review_pending (never approves, schedules live, or publishes).'
+			raw_parameters: '{"type":"object","properties":{"platform":{"type":"string","description":"Target social platform (e.g. x, linkedin, buffer, youtube, github-discussions, bluesky, mastodon, discord)."},"account_id":{"type":"string","description":"Optional social account ID."},"brand_id":{"type":"string","description":"Optional brand profile ID (default default)."},"intent_id":{"type":"string","description":"Optional linked intent ID."},"creative_project_id":{"type":"string","description":"Optional creative project ID."},"title":{"type":"string","description":"Campaign title."},"body":{"type":"string","description":"Campaign post copy (must pass editorial lint with zero em-dashes or private references)."},"source_ref":{"type":"string","description":"Public source reference matching public_source_allowlist (e.g. owner/repo)."},"scheduled_at":{"type":"string","description":"Optional proposed RFC 3339 timestamp slot for review (does not schedule live)."},"provider_adapter":{"type":"string","description":"Optional delivery adapter override (e.g. buffer, x, linkedin)."},"source_urls":{"type":"array","items":{"type":"string"},"description":"Public artifact or repo URLs grounding claims."},"content_category":{"type":"string","description":"Optional content category."},"media_paths":{"type":"array","items":{"type":"string"},"description":"Optional media file paths."},"visibility":{"type":"string","description":"Optional visibility setting (default private)."},"idempotency_key":{"type":"string","description":"Optional explicit idempotency key."},"workspace":{"type":"string","description":"Optional workspace directory for brand profile loading."},"submit_for_review":{"type":"boolean","description":"Submit draft to review_pending in Review Inbox / Attention Center (default true)."}},"required":["platform","title","body"]}'
+		},
 	]
 }
 
@@ -588,6 +659,19 @@ fn assistant_arg_int(args map[string]json2.Any, key string, fallback int) int {
 			i64 { return int(v) }
 			f64 { return int(v) }
 			string { return v.int() }
+			else {}
+		}
+	}
+	return fallback
+}
+
+fn assistant_arg_f64(args map[string]json2.Any, key string, fallback f64) f64 {
+	if v := args[key] {
+		match v {
+			f64 { return v }
+			int { return f64(v) }
+			i64 { return f64(v) }
+			string { return v.f64() }
 			else {}
 		}
 	}
@@ -708,6 +792,15 @@ pub fn execute_veasel_assistant_tool(app &App, name string, args_json string, se
 		'veasel_github_inspect' {
 			return execute_veasel_github_inspect(args)
 		}
+		'veasel_list_social_opportunities' {
+			return execute_veasel_list_social_opportunities(app, args)
+		}
+		'veasel_list_social_campaigns' {
+			return execute_veasel_list_social_campaigns(app, args)
+		}
+		'veasel_reconcile_social' {
+			return execute_veasel_reconcile_social(app, args)
+		}
 		'veasel_upsert_project' {
 			return execute_veasel_upsert_project(app, args)
 		}
@@ -752,6 +845,12 @@ pub fn execute_veasel_assistant_tool(app &App, name string, args_json string, se
 		}
 		'veasel_dispatch_session' {
 			return execute_veasel_dispatch_session(app, args)
+		}
+		'veasel_create_social_opportunity' {
+			return execute_veasel_create_social_opportunity(app, args, sess)
+		}
+		'veasel_create_social_campaign' {
+			return execute_veasel_create_social_campaign(app, args, sess)
 		}
 		else {
 			return encode_agent_tool_error('Unknown assistant tool: ${name}'), false
@@ -3694,6 +3793,325 @@ fn execute_veasel_dispatch_session(app &App, args map[string]json2.Any) (string,
 	}), true
 }
 
+fn assistant_resolve_social_workspace(app &App, args map[string]json2.Any, sess Session) string {
+	ws_arg := assistant_arg_string(args, 'workspace')
+	if ws_arg.len > 0 {
+		return expand_project_path(ws_arg, '')
+	}
+	project_id := assistant_arg_string(args, 'project_id')
+	if project_id.len > 0 {
+		mut store := app.store
+		if proj := store.get_universal_project(project_id) {
+			if proj.target.trim_space().len > 0 {
+				return proj.target.trim_space()
+			}
+		}
+	}
+	if sess.directory.trim_space().len > 0 {
+		return sess.directory.trim_space()
+	}
+	candidates := resolve_default_workspace_candidates()
+	if candidates.len > 0 {
+		return candidates[0]
+	}
+	return ''
+}
+
+fn derive_social_source_ref_from_urls(urls []string) string {
+	for raw in urls {
+		trimmed := raw.trim_space()
+		if trimmed.len == 0 {
+			continue
+		}
+		low := trimmed.to_lower()
+		for prefix in ['https://github.com/', 'http://github.com/', 'github.com/'] {
+			if low.starts_with(prefix) {
+				mut rest := trimmed[prefix.len..]
+				if q_idx := rest.index('?') {
+					rest = rest[..q_idx]
+				}
+				if h_idx := rest.index('#') {
+					rest = rest[..h_idx]
+				}
+				parts := rest.trim('/').split('/').filter(it.len > 0)
+				if parts.len >= 2 {
+					mut repo_name := parts[1]
+					if repo_name.to_lower().ends_with('.git') {
+						repo_name = repo_name[..repo_name.len - 4]
+					}
+					return '${parts[0]}/${repo_name}'
+				}
+			}
+		}
+		return trimmed
+	}
+	return ''
+}
+
+fn execute_veasel_list_social_opportunities(app &App, args map[string]json2.Any) (string, bool) {
+	status := assistant_arg_string(args, 'status').to_lower()
+	source_kind := assistant_arg_string(args, 'source_kind').to_lower()
+	mut limit := assistant_arg_int(args, 'limit', 50)
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 200 {
+		limit = 200
+	}
+	mut store := app.store
+	all_items := store.list_social_opportunities(status, source_kind) or {
+		return encode_agent_tool_error('Unable to list social opportunities: ${err.msg()}'), false
+	}
+	items := if all_items.len > limit { all_items[..limit] } else { all_items }
+	payload := {
+		'ok':            json2.Any(true)
+		'total':         json2.Any(all_items.len)
+		'count':         json2.Any(items.len)
+		'opportunities': json2.decode[json2.Any](json2.encode(items)) or {
+			json2.Any([]json2.Any{})
+		}
+	}
+	return json2.encode(payload), true
+}
+
+fn execute_veasel_list_social_campaigns(app &App, args map[string]json2.Any) (string, bool) {
+	status := assistant_arg_string(args, 'status').to_lower()
+	mut limit := assistant_arg_int(args, 'limit', 50)
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 200 {
+		limit = 200
+	}
+	mut store := app.store
+	all_items := store.list_social_campaigns_filtered(status) or {
+		return encode_agent_tool_error('Unable to list social campaigns: ${err.msg()}'), false
+	}
+	items := if all_items.len > limit { all_items[..limit] } else { all_items }
+	payload := {
+		'ok':        json2.Any(true)
+		'total':     json2.Any(all_items.len)
+		'count':     json2.Any(items.len)
+		'campaigns': json2.decode[json2.Any](json2.encode(items)) or { json2.Any([]json2.Any{}) }
+	}
+	return json2.encode(payload), true
+}
+
+fn execute_veasel_reconcile_social(app &App, args map[string]json2.Any) (string, bool) {
+	provider := assistant_arg_string(args, 'provider').to_lower()
+	platform := assistant_arg_string(args, 'platform').to_lower()
+	mut store := app.store
+	pause_status := store.get_social_global_pause() or {
+		return encode_agent_tool_error('Unable to read social global pause: ${err.msg()}'), false
+	}
+	all_accounts := store.list_social_accounts() or {
+		return encode_agent_tool_error('Unable to list social accounts: ${err.msg()}'), false
+	}
+	accounts := if platform.len > 0 {
+		all_accounts.filter(it.platform.to_lower() == platform)
+	} else {
+		all_accounts
+	}
+	ext_schedules := store.list_external_schedules(provider, platform, '') or {
+		return encode_agent_tool_error('Unable to list external social schedules: ${err.msg()}'), false
+	}
+	all_campaigns := store.list_social_campaigns_filtered('') or {
+		return encode_agent_tool_error('Unable to list social campaigns: ${err.msg()}'), false
+	}
+	mut scheduled_campaigns := []SocialCampaignItem{}
+	for c in all_campaigns {
+		if c.status !in ['draft', 'review_pending', 'approved', 'scheduled'] {
+			continue
+		}
+		if platform.len > 0 && c.platform.to_lower() != platform {
+			continue
+		}
+		scheduled_campaigns << c
+	}
+	payload := {
+		'ok':                  json2.Any(true)
+		'global_pause':        json2.decode[json2.Any](json2.encode(pause_status)) or {
+			json2.Any(map[string]json2.Any{})
+		}
+		'accounts':            json2.decode[json2.Any](json2.encode(accounts)) or {
+			json2.Any([]json2.Any{})
+		}
+		'external_schedules':  json2.decode[json2.Any](json2.encode(ext_schedules)) or {
+			json2.Any([]json2.Any{})
+		}
+		'scheduled_campaigns': json2.decode[json2.Any](json2.encode(scheduled_campaigns)) or {
+			json2.Any([]json2.Any{})
+		}
+		'counts':              json2.Any({
+			'accounts':            json2.Any(accounts.len)
+			'external_schedules':  json2.Any(ext_schedules.len)
+			'scheduled_campaigns': json2.Any(scheduled_campaigns.len)
+		})
+	}
+	return json2.encode(payload), true
+}
+
+fn execute_veasel_create_social_opportunity(app &App, args map[string]json2.Any, sess Session) (string, bool) {
+	ws := assistant_resolve_social_workspace(app, args, sess)
+	source_kind := assistant_arg_string(args, 'source_kind')
+	mut source_ref := assistant_arg_string(args, 'source_ref')
+	project_id := assistant_arg_string(args, 'project_id')
+	title := assistant_arg_string(args, 'title')
+	summary := assistant_arg_string(args, 'summary')
+	commit_sha := assistant_arg_string(args, 'commit_sha')
+	author := assistant_arg_string(args, 'author')
+	category := assistant_arg_string(args, 'category')
+	brand_id := assistant_arg_string(args, 'brand_id')
+	status := assistant_arg_string(args, 'status')
+	urls := assistant_arg_string_list(args, 'urls')
+	mut source_url := assistant_arg_string(args, 'source_url')
+	if source_url.len == 0 && urls.len > 0 {
+		for u in urls {
+			if u.trim_space().len > 0 {
+				source_url = u.trim_space()
+				break
+			}
+		}
+	}
+	mut store := app.store
+	if source_ref.len == 0 && project_id.len > 0 {
+		if proj := store.get_universal_project(project_id) {
+			if proj.public_visibility == 'public' && proj.social_enabled {
+				if proj.repositories.len > 0 {
+					r := proj.repositories[0]
+					if r.owner.trim_space().len > 0 && r.name.trim_space().len > 0 {
+						source_ref = '${r.owner.trim_space()}/${r.name.trim_space()}'
+					} else if r.remote_url.trim_space().len > 0 {
+						source_ref = r.remote_url.trim_space()
+					} else if r.name.trim_space().len > 0 {
+						source_ref = r.name.trim_space()
+					}
+				}
+				if source_ref.len == 0 {
+					source_ref = proj.id
+				}
+			}
+		}
+	}
+	if source_ref.len == 0 && urls.len > 0 {
+		source_ref = derive_social_source_ref_from_urls(urls)
+	}
+	policy := store.get_social_policy() or { SocialPolicy{} }
+	if author.len > 0 && (is_private_or_forbidden_source_ref(author)
+		|| matches_social_blocked_patterns(author, policy.blocked_patterns)) {
+		return encode_agent_tool_error('opportunity author rejected by private or blocked pattern policy'), false
+	}
+	mut clean_urls := []string{cap: urls.len}
+	for raw_u in urls {
+		u := raw_u.trim_space()
+		if u.len == 0 {
+			continue
+		}
+		if is_private_or_forbidden_source_ref(u)
+			|| matches_social_blocked_patterns(u, policy.blocked_patterns) {
+			return encode_agent_tool_error('opportunity url "${u}" rejected by private or blocked pattern policy'), false
+		}
+		clean_urls << u
+	}
+	score := if 'relevance_score' in args {
+		assistant_arg_f64(args, 'relevance_score', 0.0)
+	} else {
+		assistant_arg_f64(args, 'score', 0.0)
+	}
+	mut evidence := map[string]json2.Any{}
+	if project_id.len > 0 {
+		evidence['project_id'] = json2.Any(project_id)
+	}
+	if author.len > 0 {
+		evidence['author'] = json2.Any(author)
+	}
+	if clean_urls.len > 0 {
+		evidence['urls'] = json2.Any(clean_urls.map(json2.Any(it)))
+	}
+	evidence_json := if evidence.len > 0 { json2.encode(evidence) } else { '{}' }
+	rec := store.create_social_opportunity(ws, SocialOpportunityInput{
+		source_kind:   source_kind
+		source_ref:    source_ref
+		source_url:    source_url
+		commit_sha:    commit_sha
+		title:         title
+		summary:       summary
+		category:      category
+		score:         score
+		status:        status
+		evidence_json: evidence_json
+		brand_id:      brand_id
+	}) or { return encode_agent_tool_error(err.msg()), false }
+	payload := {
+		'ok':          json2.Any(true)
+		'opportunity': json2.decode[json2.Any](json2.encode(rec)) or {
+			json2.Any(map[string]json2.Any{})
+		}
+	}
+	return json2.encode(payload), true
+}
+
+fn execute_veasel_create_social_campaign(app &App, args map[string]json2.Any, sess Session) (string, bool) {
+	ws := assistant_resolve_social_workspace(app, args, sess)
+	platform := assistant_arg_string(args, 'platform')
+	account_id := assistant_arg_string(args, 'account_id')
+	brand_id := assistant_arg_string(args, 'brand_id')
+	intent_id := assistant_arg_string(args, 'intent_id')
+	creative_project_id := assistant_arg_string(args, 'creative_project_id')
+	title := assistant_arg_string(args, 'title')
+	body := assistant_arg_string(args, 'body')
+	scheduled_at := assistant_arg_string(args, 'scheduled_at')
+	provider_adapter := assistant_arg_string(args, 'provider_adapter')
+	content_category := assistant_arg_string(args, 'content_category')
+	visibility := assistant_arg_string(args, 'visibility')
+	idempotency_key := assistant_arg_string(args, 'idempotency_key')
+	source_urls := assistant_arg_string_list(args, 'source_urls')
+	media_paths := assistant_arg_string_list(args, 'media_paths')
+	mut source_ref := assistant_arg_string(args, 'source_ref')
+	if source_ref.len == 0 && source_urls.len > 0 {
+		source_ref = derive_social_source_ref_from_urls(source_urls)
+	}
+	submit_for_review := assistant_arg_bool(args, 'submit_for_review', true)
+	if scheduled_at.len > 0 {
+		_ := time.parse_rfc3339(scheduled_at) or {
+			return encode_agent_tool_error('scheduled_at must be RFC 3339'), false
+		}
+	}
+	mut store := app.store
+	created := store.create_social_campaign_with_meta(ws, platform, account_id, brand_id, intent_id,
+		creative_project_id, title, body, media_paths, source_ref, idempotency_key,
+		SocialCampaignCreateMeta{
+			provider_adapter: provider_adapter
+			source_urls:      source_urls
+			content_category: content_category
+			visibility:       visibility
+		}) or { return encode_agent_tool_error(err.msg()), false }
+	// Safety invariant: MCP campaign creation ONLY ever leaves a campaign in draft
+	// or review_pending (never approves, schedules live, or publishes).
+	mut final_item := created
+	if submit_for_review {
+		final_item = store.transition_social_campaign(created.id, ['draft', 'proposed'],
+			'review_pending', scheduled_at, '') or {
+			return encode_agent_tool_error(err.msg()), false
+		}
+		store.publish_system_event('attention.updated', EventData{
+			campaign_id:  final_item.id
+			attention_id: 'social_publish:default:${final_item.id}'
+			status:       'review_pending'
+		})
+	} else if scheduled_at.len > 0 {
+		final_item = store.transition_social_campaign(created.id, ['draft'], 'draft', scheduled_at,
+			'') or { return encode_agent_tool_error(err.msg()), false }
+	}
+	payload := {
+		'ok':                   json2.Any(true)
+		'review_gated':         json2.Any(true)
+		'submitted_for_review': json2.Any(submit_for_review)
+		'campaign':             json2.decode[json2.Any](json2.encode(final_item)) or {
+			json2.Any(map[string]json2.Any{})
+		}
+	}
+	return json2.encode(payload), true
+}
+
 const workspace_control_plane_allowed_tools = [
 	'veasel_overview',
 	'veasel_list_projects',
@@ -3705,6 +4123,9 @@ const workspace_control_plane_allowed_tools = [
 	'veasel_list_attention',
 	'veasel_discover_local_repos',
 	'veasel_github_inspect',
+	'veasel_list_social_opportunities',
+	'veasel_list_social_campaigns',
+	'veasel_reconcile_social',
 	'veasel_upsert_project',
 	'veasel_update_project_links',
 	'veasel_manage_project_group',
@@ -3717,14 +4138,16 @@ const workspace_control_plane_allowed_tools = [
 	'veasel_manage_work',
 	'veasel_manage_plugins',
 	'veasel_dispatch_session',
+	'veasel_create_social_opportunity',
+	'veasel_create_social_campaign',
 	'github_triage',
 ]
 
 pub fn workspace_control_plane_tool_definition() AgentToolDefinition {
 	return AgentToolDefinition{
 		name:           'workspace_control_plane'
-		description:    'Inspect or manage Veasel projects, scheduled loops/automations (create/update/trigger), presets, people, non-secret model/runtime config, manifest sync, GitHub issue/PR inspection and safe non-private triage (labels/comments), or multi-repo session dispatch directly from a workspace prompt.'
-		raw_parameters: '{"type":"object","properties":{"tool":{"type":"string","enum":["veasel_overview","veasel_list_projects","veasel_get_project","veasel_list_project_groups","veasel_list_sessions","veasel_get_session","veasel_get_config","veasel_list_attention","veasel_discover_local_repos","veasel_github_inspect","veasel_upsert_project","veasel_update_project_links","veasel_manage_project_group","veasel_update_config","veasel_manage_preset","veasel_manage_automation","veasel_manage_project_memory","veasel_sync_manifest","veasel_manage_person","veasel_manage_work","veasel_manage_plugins","veasel_dispatch_session","github_triage"],"description":"Control-plane action to run."},"arguments":{"type":"object","description":"JSON arguments for the chosen control-plane tool. For github_triage: {repo, issue_number, comment?, add_labels?, remove_labels?}."}},"required":["tool"]}'
+		description:    'Inspect or manage Veasel projects, scheduled loops/automations (create/update/trigger), presets, people, non-secret model/runtime config, manifest sync, review-gated Social Studio opportunities/campaigns/reconciliation, GitHub issue/PR inspection and safe non-private triage (labels/comments), or multi-repo session dispatch directly from a workspace prompt.'
+		raw_parameters: '{"type":"object","properties":{"tool":{"type":"string","enum":["veasel_overview","veasel_list_projects","veasel_get_project","veasel_list_project_groups","veasel_list_sessions","veasel_get_session","veasel_get_config","veasel_list_attention","veasel_discover_local_repos","veasel_github_inspect","veasel_list_social_opportunities","veasel_list_social_campaigns","veasel_reconcile_social","veasel_upsert_project","veasel_update_project_links","veasel_manage_project_group","veasel_update_config","veasel_manage_preset","veasel_manage_automation","veasel_manage_project_memory","veasel_sync_manifest","veasel_manage_person","veasel_manage_work","veasel_manage_plugins","veasel_dispatch_session","veasel_create_social_opportunity","veasel_create_social_campaign","github_triage"],"description":"Control-plane action to run."},"arguments":{"type":"object","description":"JSON arguments for the chosen control-plane tool. For github_triage: {repo, issue_number, comment?, add_labels?, remove_labels?}."}},"required":["tool"]}'
 	}
 }
 

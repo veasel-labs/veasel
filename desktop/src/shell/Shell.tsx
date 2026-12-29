@@ -6,6 +6,7 @@ import {
   OPEN_ASSISTANT_DRAWER_EVENT,
   OPEN_GUIDED_SETUP_EVENT,
   TOGGLE_ASSISTANT_DRAWER_EVENT,
+  openAssistantDrawer,
   useAssistantState,
 } from '../data/assistant';
 import { useBackend, useHealth } from '../data/backend';
@@ -36,6 +37,7 @@ import {
   useAppearance,
   VISUAL_REGISTER_OPTIONS,
 } from '../design/theme';
+import { CompanionMascot } from '../features/assistant/CompanionMascot';
 import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDrawer';
 import { GuidedSetupModal, useGuidedSetupDismissed } from '../features/assistant/GuidedSetupModal';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
@@ -66,6 +68,7 @@ import {
 } from './events';
 import { HOME_PATH } from './home';
 import { LimitsChip } from './LimitsChip';
+import { LiveRefreshControl } from './LiveRefreshControl';
 import { SelfHostedAuthGate } from './SelfHostedAuthGate';
 import styles from './shell.module.css';
 import { TerminalDock } from './TerminalDock';
@@ -517,6 +520,8 @@ function TopBar({
           <span className={styles.healthLabel}>{health.label}</span>
         </span>
 
+        {queryClient ? <LiveRefreshControl /> : null}
+
         <button
           type="button"
           className={styles.assistantButton}
@@ -664,6 +669,31 @@ function StatusBar() {
 function RedirectTo({ path }: { path: string }) {
   const { href } = useSessionContext();
   return <Navigate to={href(path)} replace />;
+}
+
+function ShellCompanionMascotWithState({
+  pathname,
+  needsYouCount,
+  onOpenAssistant,
+  onOpenGuidedSetup,
+}: {
+  pathname: string;
+  needsYouCount: number;
+  onOpenAssistant: (prompt?: string) => void;
+  onOpenGuidedSetup: () => void;
+}) {
+  const stateQuery = useAssistantState();
+  const state = stateQuery.data?.state;
+  return (
+    <CompanionMascot
+      pathname={pathname}
+      needsYouCount={needsYouCount}
+      projectCount={state?.project_count}
+      modelReady={state?.model_ready}
+      onOpenAssistant={onOpenAssistant}
+      onOpenGuidedSetup={onOpenGuidedSetup}
+    />
+  );
 }
 
 function FocusOperationsSync() {
@@ -974,25 +1004,33 @@ function ShellFrame() {
       </div>
       <StatusBar />
       {showFloatingLauncher ? (
-        <button
-          type="button"
-          className={styles.floatingAssistantPill}
-          data-testid="floating-assistant-launcher"
-          title="Ask Veasel Assistant (Ctrl+Shift+A)"
-          onClick={() => setAssistantOpen(true)}
-        >
-          <span className={styles.floatingAssistantIcon} aria-hidden="true">
-            <VectorIcon name="assistant" size={16} />
-            <span className={styles.floatingAssistantDot} data-tone={fleet.counts.needs_you > 0 ? 'warn' : 'ok'} />
-          </span>
-          <span className={styles.floatingAssistantLabel}>Ask Veasel</span>
-          {fleet.counts.needs_you > 0 ? (
-            <span className={styles.floatingAssistantBadge} aria-label={`${fleet.counts.needs_you} pending`}>
-              {fleet.counts.needs_you > 9 ? '9+' : fleet.counts.needs_you}
-            </span>
-          ) : null}
-          <kbd className={styles.floatingAssistantKbd}>Ctrl+Shift+A</kbd>
-        </button>
+        queryClient ? (
+          <ShellCompanionMascotWithState
+            pathname={location.pathname}
+            needsYouCount={fleet.counts.needs_you}
+            onOpenAssistant={(prompt) => {
+              if (prompt) {
+                openAssistantDrawer({ prompt });
+              } else {
+                setAssistantOpen(true);
+              }
+            }}
+            onOpenGuidedSetup={() => setGuidedSetupOpen(true)}
+          />
+        ) : (
+          <CompanionMascot
+            pathname={location.pathname}
+            needsYouCount={fleet.counts.needs_you}
+            onOpenAssistant={(prompt) => {
+              if (prompt) {
+                openAssistantDrawer({ prompt });
+              } else {
+                setAssistantOpen(true);
+              }
+            }}
+            onOpenGuidedSetup={() => setGuidedSetupOpen(true)}
+          />
+        )
       ) : null}
       {queryClient ? <GlobalAssistantDrawer open={assistantOpen} onClose={() => setAssistantOpen(false)} /> : null}
       {queryClient ? <GuidedSetupModal open={guidedSetupOpen} onClose={() => setGuidedSetupOpen(false)} /> : null}

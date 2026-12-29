@@ -444,6 +444,7 @@ describe('GlobalAssistantDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    window.sessionStorage.clear();
     MockEventSource.instances = [];
     assistantMocks.resetFixtures();
     assistantMocks.focusStore.current = new FocusStore(noopFocusBridge());
@@ -1215,5 +1216,23 @@ describe('GlobalAssistantDrawer', () => {
     await waitFor(() => {
       expect(composer.value).toContain('connect and verify an AI provider');
     });
+  });
+
+  it('syncs companion mascot selection from the Clippy launcher into the Assistant drawer portrait and nameplate', async () => {
+    const user = userEvent.setup();
+    renderShell('#/focus');
+
+    const switcher = await screen.findByTestId('companion-mascot-picker-trigger');
+    await user.click(switcher);
+    await user.click(screen.getByTestId('companion-option-owl'));
+
+    const launcher = screen.getByTestId('floating-assistant-launcher');
+    expect(launcher).toHaveAttribute('data-mascot-id', 'owl');
+    await user.click(launcher);
+
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+    expect(within(drawer).getByText('PIP · ASSISTANT')).toBeInTheDocument();
+    const portrait = within(drawer).getByRole('img', { name: 'Pip Companion' });
+    expect(portrait.querySelector('img')).toHaveAttribute('src', './world-art/critter-owl.webp');
   });
 });

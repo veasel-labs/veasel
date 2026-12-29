@@ -131,6 +131,7 @@ function makeThread(overrides: Partial<FocusThread> = {}): FocusThread {
 describe('Shell routing for #/library', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     delete document.documentElement.dataset.chatWidth;
     initAppearance();
     document.title = 'Veasel';
@@ -673,6 +674,18 @@ describe('Shell routing for #/library', () => {
     // Closing Assistant restores floating launcher
     await user.click(screen.getByRole('button', { name: 'Assistant' }));
     expect(screen.getByTestId('floating-assistant-launcher')).toBeInTheDocument();
+
+    // Navigating to /world hides the floating Clippy launcher
+    await user.keyboard('g');
+    await user.keyboard('w');
+    await waitFor(() => {
+      expect(screen.queryByTestId('floating-assistant-launcher')).not.toBeInTheDocument();
+    });
+
+    // Returning to /focus brings the mascot launcher back
+    await user.keyboard('g');
+    await user.keyboard('f');
+    expect(await screen.findByTestId('floating-assistant-launcher')).toBeInTheDocument();
 
     // Command Palette includes New Assistant Chat and Open Guided Setup
     const openAssistantSpy = vi.fn();

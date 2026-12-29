@@ -3067,8 +3067,10 @@ fn assistant_cli_tool_base_name(tool_name string) string {
 		return trimmed
 	}
 	lower := trimmed.to_lower()
-	for prefix in ['mcp__veasel-assistant__', 'mcp__veasel_assistant__', 'veasel-assistant/',
-		'veasel-assistant:', 'veasel-assistant_', 'mcp_veasel-assistant_'] {
+	for prefix in ['mcp__veasel-assistant__', 'mcp__veasel_assistant__', 'mcp__veasel_assistant.',
+		'mcp__veasel-assistant.', 'veasel-assistant/', 'veasel-assistant:', 'veasel-assistant_',
+		'veasel-assistant.', 'veasel_assistant.', 'mcp_veasel-assistant_', 'mcp_veasel-assistant.',
+		'mcp_veasel_assistant.'] {
 		if lower.starts_with(prefix) {
 			suffix := trimmed[prefix.len..]
 			if is_veasel_assistant_tool(suffix) {

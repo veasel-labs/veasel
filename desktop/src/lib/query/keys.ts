@@ -29,6 +29,11 @@ export type Domain =
   | 'board'
   | 'automations'
   | 'governance'
+  | 'mission-control'
+  | 'focus'
+  | 'sessions'
+  | 'analytics'
+  | 'assistant'
   | SubFamily;
 
 export const qk = {

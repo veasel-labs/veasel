@@ -47,7 +47,13 @@ import {
   type PaletteCommand,
 } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
-import { requestFocusParityAction, requestOpenCodeFile, requestOpenCodeQuickOpen, toggleFocusRail } from './events';
+import {
+  requestFocusParityAction,
+  requestGlobalReload,
+  requestOpenCodeFile,
+  requestOpenCodeQuickOpen,
+  toggleFocusRail,
+} from './events';
 import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
 
@@ -418,6 +424,9 @@ export function CommandPalette() {
     switch (action.type) {
       case 'navigate':
         navigate(href(action.path));
+        return;
+      case 'reload-view':
+        requestGlobalReload();
         return;
       case 'code-quick-open':
         navigate(href('/code'));

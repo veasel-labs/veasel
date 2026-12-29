@@ -25,7 +25,7 @@ function dropJob(queryClient: QueryClient, jobId: string): void {
 }
 
 export const BUS_TYPE_FILTER =
-  'backend.,job.,loop.,swarm.,memory.,install.,studio.,people.,intent.,creative.,social.,attention.,artifact.,feedback.,project.';
+  'backend.,job.,loop.,swarm.,memory.,install.,studio.,people.,intent.,creative.,social.,attention.,artifact.,feedback.,project.,autopilot.,board.,goal.,task.,session.';
 
 function refetchWorldDomains(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: qk.domain('jobs') });
@@ -43,6 +43,14 @@ function refetchWorldDomains(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: qk.domain('artifacts') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('feedback') });
   void queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('automations') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('board') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('governance') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('mission-control') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('sessions') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('focus') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('analytics') });
+  void queryClient.invalidateQueries({ queryKey: qk.domain('assistant') });
 }
 
 export function applyLiveEvent(queryClient: QueryClient, { jobId, event }: LiveEvent): void {
@@ -108,6 +116,39 @@ export function applyBusEvent(queryClient: QueryClient, event: ApiEvent): void {
   }
   if (event.type.startsWith('project.')) {
     void queryClient.invalidateQueries({ queryKey: qk.domain('projects') });
+    return;
+  }
+  if (event.type.startsWith('autopilot.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('automations') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('governance') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('board.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('board') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('analytics') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('goal.')) {
+    void queryClient.invalidateQueries({ queryKey: ['mission-control', 'goals'] });
+    void queryClient.invalidateQueries({ queryKey: ['mission-control', 'tasks'] });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('task.')) {
+    void queryClient.invalidateQueries({ queryKey: ['mission-control', 'tasks'] });
+    void queryClient.invalidateQueries({ queryKey: ['mission-control', 'goals'] });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('board') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    return;
+  }
+  if (event.type.startsWith('session.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('person-sessions') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('sessions') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('focus') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('assistant') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
     return;
   }
 

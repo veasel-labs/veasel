@@ -6,6 +6,7 @@ export type CommandMode = 'all' | 'actions' | 'threads' | 'files' | 'fleets';
 export type PaletteAction =
   | { type: 'navigate'; path: DestinationPath }
   | { type: 'reload-view' }
+  | { type: 'toggle-live-activity' }
   | { type: 'toggle-assistant' }
   | { type: 'toggle-world-focus' }
   | { type: 'focus-thread'; threadId: string }
@@ -117,6 +118,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     keys: ['Alt', 'R'],
     keywords: ['reload', 'refresh', 'sync', 'live', 'update', 'view'],
     action: { type: 'reload-view' },
+  },
+  {
+    id: 'live-activity:toggle',
+    group: 'Session',
+    title: 'Open Live Activity Observatory',
+    hint: 'Stream live tools, agent turns, autopilots, approvals, and board events in real time',
+    keys: ['Alt', 'L'],
+    keywords: ['live', 'activity', 'observatory', 'sse', 'events', 'stream', 'tools', 'telemetry'],
+    action: { type: 'toggle-live-activity' },
   },
   {
     id: 'assistant:toggle',
@@ -449,6 +459,7 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
 
 export const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; action: string }> = [
   { keys: ['Ctrl', 'K'], action: 'Open the command palette' },
+  { keys: ['Alt', 'L'], action: 'Toggle Live Activity Observatory' },
   { keys: ['Alt', 'R'], action: 'Reload current view' },
   { keys: ['Ctrl', 'Shift', 'A'], action: 'Toggle Veasel Management Assistant' },
   { keys: ['Alt', 'W'], action: 'Toggle between World and Focus' },

@@ -533,7 +533,7 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/providers']}>
+        <MemoryRouter initialEntries={['/providers?panel=all']}>
           <ProvidersView />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -640,7 +640,7 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
 
     render(
       <QueryClientProvider client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/providers']}>
+        <MemoryRouter initialEntries={['/providers?panel=all']}>
           <ProvidersView />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -690,7 +690,7 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/providers']}>
+        <MemoryRouter initialEntries={['/providers?panel=all']}>
           <ProvidersView />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -728,7 +728,7 @@ describe('ProvidersView AI Providers & Models (/connect parity)', () => {
 
     render(
       <QueryClientProvider client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/providers']}>
+        <MemoryRouter initialEntries={['/providers?panel=all']}>
           <ProvidersView />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -998,7 +998,7 @@ describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rot
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/providers']}>
+        <MemoryRouter initialEntries={['/providers?panel=all']}>
           <ProvidersView />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -1112,6 +1112,8 @@ describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rot
     await user.click(within(confirmDialog).getByRole('button', { name: 'Rotate API Token' }));
     expect(await screen.findByText(/API token rotated in \$VEASEL_DATA_DIR\/api-token/i)).toBeInTheDocument();
 
+    expect(screen.queryByRole('region', { name: 'Agent Presets' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: 'Agent Presets' }));
     const presetsPanel = await screen.findByRole('region', { name: 'Agent Presets' });
     expect(await within(presetsPanel).findByText('Reviewer')).toBeInTheDocument();
     await user.click(within(presetsPanel).getByRole('button', { name: 'Seed Defaults' }));
@@ -1119,8 +1121,10 @@ describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rot
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/presets/seed-defaults'))).toBe(true);
     });
 
-    await user.type(within(presetsPanel).getByLabelText('New preset name'), 'Security Auditor');
-    await user.click(within(presetsPanel).getByRole('button', { name: 'Create Preset' }));
+    await user.click(within(presetsPanel).getByRole('button', { name: 'New Preset' }));
+    const presetDialog = screen.getByRole('dialog', { name: 'New Agent Preset' });
+    await user.type(within(presetDialog).getByLabelText('New preset name'), 'Security Auditor');
+    await user.click(within(presetDialog).getByRole('button', { name: 'Create Preset' }));
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/presets'))).toBe(true);
     });

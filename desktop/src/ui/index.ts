@@ -26,6 +26,7 @@ export {
   type Tone,
 } from './primitives';
 export { ConfirmAction, Dialog } from './Dialog';
+export { Pagination, usePagination } from './Pagination';
 export {
   ReceiptsProvider,
   useActionReceipt,

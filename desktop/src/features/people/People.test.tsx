@@ -216,7 +216,7 @@ describe('PeopleView', () => {
 
     // Director has an active running session; Copywriter has Idle
     expect(screen.getAllByText('Running').length).toBeGreaterThan(0);
-    expect(screen.getByText('Idle')).toBeInTheDocument();
+    expect(screen.getAllByText('Idle').length).toBeGreaterThan(0);
 
     // Stop active session via canonical /api/v1/people/sessions/:id/stop
     await user.click(screen.getByRole('button', { name: 'Stop Session' }));

@@ -1190,3 +1190,38 @@ fn test_autopilot_spawn_session_hydrates_preset_and_honors_permission_mode() {
 		}) or { panic(err) }
 	assert store.derive_autopilot_run_status_for_session_turn(sess_multi.id, 'op-ok') == 'succeeded'
 }
+
+fn test_autopilot_dispatch_failures_never_report_success() {
+	tmp := os.join_path(os.temp_dir(), 'veasel-ap-dispatch-${time.now().unix_nano()}')
+	os.mkdir_all(tmp) or { panic(err) }
+	defer { os.rmdir_all(tmp) or {} }
+	mut store := open_store(os.join_path(tmp, 'store.db')) or { panic(err) }
+	defer { store.close() or {} }
+	mut app := new_app(store, os.join_path(tmp, 'plugins'))
+	defer { app.close() }
+	def, _ := store.create_autopilot(AutopilotCreateInput{
+		name:         'Dispatch regression'
+		trigger_kind: 'cron'
+		cron_expr:    '0 1 * * *'
+		mode:         'spawn_session'
+		prompt:       'Check'
+	}) or { panic(err) }
+	_, queued, _ := store.record_autopilot_trigger_attempt(def.id, 'cron', '', '') or { panic(err) }
+	assert queued.status == 'queued'
+	assert queued.finished_at == ''
+	session := store.create_session(SessionInput{
+		title:              'Unavailable provider'
+		directory:          tmp
+		preferred_provider: 'unavailable-test-provider'
+	}) or { panic(err) }
+	// Preference resolution returns false, while a missing session raises an error.
+	for sid in [session.id, 'missing-session'] {
+		res := app.execute_autopilot_trigger(def.id, 'cron', '', sid) or { panic(err) }
+		assert res.run.status == 'failed'
+		assert res.run.finished_at != ''
+		saved := store.get_autopilot_run(def.id, res.run.id) or { panic(err) }
+		assert saved.status == 'failed'
+	}
+	current := store.get_autopilot(def.id) or { panic(err) }
+	assert current.consecutive_failures == 2
+}

@@ -269,11 +269,28 @@
   font-weight: 700;
   padding: 0;
 }
+.referenceToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.referenceFilter {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.referenceFilter input,
+.referenceOption input {
+  accent-color: var(--text-link);
+}
 .referenceOptions {
   display: grid;
-  max-height: 10rem;
-  overflow: auto;
-  scrollbar-gutter: stable;
   gap: 1px;
   margin: 0;
   padding: 2px;
@@ -290,12 +307,18 @@
   background: var(--surface-raised);
   cursor: pointer;
 }
-.referenceOption:hover {
+.referenceOption:hover,
+.referenceOption:focus-within {
   background: var(--surface-hover);
+}
+.referenceOption:has(input:checked) {
+  box-shadow: inset 3px 0 var(--text-link);
+}
+.referenceOption:has(input:disabled) {
+  cursor: default;
 }
 .referenceOption input {
   flex: 0 0 auto;
-  accent-color: var(--text-link);
 }
 .referenceOption span {
   display: grid;
@@ -490,4 +513,21 @@
   .formGrid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.rosterFilters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block-end: var(--space-3);
+}
+
+.rosterFilters > input {
+  flex: 2 1 10rem;
+  width: auto;
+}
+
+.rosterFilters > select {
+  flex: 1 0 7.75rem;
+  width: auto;
 }

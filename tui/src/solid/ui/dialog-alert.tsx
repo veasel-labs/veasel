@@ -9,6 +9,7 @@ export type DialogAlertProps = {
   message: string
   confirmLabel?: string
   onConfirm?: () => void
+  onCancel?: () => void
 }
 
 export function DialogAlert(props: DialogAlertProps) {
@@ -17,14 +18,21 @@ export function DialogAlert(props: DialogAlertProps) {
   const label = () => props.confirmLabel ?? "ok"
 
   const confirm = () => {
+    const entry = dialog.stack().at(-1)
     props.onConfirm?.()
-    dialog.clear()
+    if (dialog.stack().at(-1) === entry) dialog.clear()
   }
 
   useKeyboard((key: KeyEvent) => {
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
       confirm()
+    }
+    if (key.name === "escape" && props.onCancel) {
+      key.preventDefault()
+      const entry = dialog.stack().at(-1)
+      props.onCancel()
+      if (dialog.stack().at(-1) === entry) dialog.pop()
     }
   })
 

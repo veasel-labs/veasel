@@ -38,12 +38,14 @@ import {
   Field,
   Mono,
   PageHeader,
+  Pagination,
   Panel,
   Select,
   Stack,
   StatusBadge,
   TextArea,
   TextInput,
+  usePagination,
   useReceipts,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
@@ -195,6 +197,7 @@ function PersonForm({
       value: skill.key || skill.name,
       label: skill.name,
       detail: `${skill.source} · ${skill.scope}`,
+      searchText: skill.description,
     }),
   );
   const mcpOptions: ReferenceOption[] = (Array.isArray(mcpQuery.data?.servers) ? mcpQuery.data.servers : []).map(
@@ -667,6 +670,8 @@ function PersonForm({
                 options={skillOptions}
                 allowCustom
                 groupLabel="Available Skills"
+                searchPlaceholder="Search skills by name, description, or source"
+                itemName="skill"
                 loading={skillsQuery.isLoading}
                 error={skillsQuery.isError ? errorMessage(skillsQuery.error) : undefined}
                 emptyLabel="No discovered skills in this workspace."
@@ -909,6 +914,8 @@ export default function People() {
   );
 
   const [orgDeptFilter, setOrgDeptFilter] = useState('');
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterStatus, setRosterStatus] = useState('all');
   const [blueprintsOpen, setBlueprintsOpen] = useState(() => params.get('modal') === 'blueprints');
   const [blueprintTab, setBlueprintTab] = useState<'templates' | 'export' | 'import'>('templates');
   const [exportedBlueprintJson, setExportedBlueprintJson] = useState('');
@@ -1175,6 +1182,30 @@ export default function People() {
     }
     return ids;
   }, [backendActiveSessions, workspacePersonSessions]);
+  const normalizedRosterSearch = rosterSearch.trim().toLowerCase();
+  const matchingPeople = visiblePeople.filter((person) => {
+    const matchesSearch = [
+      person.name,
+      person.id,
+      person.role,
+      person.department,
+      person.harness,
+      person.preferred_provider,
+      person.preferred_model,
+    ].some((value) => value?.toLowerCase().includes(normalizedRosterSearch));
+    const active = activePersonIds.has(person.id);
+    const matchesStatus =
+      rosterStatus === 'all' ||
+      (rosterStatus === 'active' && active) ||
+      (rosterStatus === 'idle' && !active && !person.archived) ||
+      (rosterStatus === 'archived' && person.archived);
+    return matchesSearch && matchesStatus;
+  });
+  const rosterPagination = usePagination(
+    matchingPeople,
+    8,
+    JSON.stringify([workspace, scopedProjectId, normalizedRosterSearch, rosterStatus]),
+  );
   const formOpen = creating || editing !== null || importDraft !== null;
 
   useEffect(() => {
@@ -1220,7 +1251,7 @@ export default function People() {
       <PageHeader
         eyebrow="Roster"
         title="People"
-        lede="Durable collaborators in this workspace. Configuration alone stays idle and never fabricates runtime presence or world characters."
+        lede="Configure workspace collaborators and open their live or recent sessions."
         actions={
           <ButtonRow>
             {scopedProjectId ? (
@@ -1404,6 +1435,8 @@ export default function People() {
                             variant="secondary"
                             onClick={() => {
                               setSelectedId(node.person.id);
+                              setRosterSearch('');
+                              setRosterStatus('all');
                               setActiveSubView('roster');
                             }}
                           >
@@ -1434,6 +1467,27 @@ export default function People() {
                     : undefined
                 }
               >
+                {visiblePeople.length > 0 ? (
+                  <div className={styles.rosterFilters}>
+                    <TextInput
+                      type="search"
+                      aria-label="Search People"
+                      placeholder="Search People"
+                      value={rosterSearch}
+                      onChange={(event) => setRosterSearch(event.target.value)}
+                    />
+                    <Select
+                      aria-label="People status"
+                      value={rosterStatus}
+                      onChange={(event) => setRosterStatus(event.target.value)}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="idle">Idle</option>
+                      <option value="archived">Archived</option>
+                    </Select>
+                  </div>
+                ) : null}
                 {list.isPending ? (
                   <div className={styles.roster}>
                     <Skeleton variant="row" label="Loading People…" />
@@ -1458,9 +1512,22 @@ export default function People() {
                       ? `${people.length} total People configured across all projects. Bind a person to ${scopedProjectLabel} or switch to All projects.`
                       : 'Create a reusable collaborator or add the Creative & Social Team template. Idle People do not appear as active workers in the World.'}
                   </EmptyState>
+                ) : matchingPeople.length === 0 ? (
+                  <EmptyState title="No People match these filters.">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setRosterSearch('');
+                        setRosterStatus('all');
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  </EmptyState>
                 ) : (
                   <div className={styles.roster}>
-                    {visiblePeople.map((person) => {
+                    {rosterPagination.pageItems.map((person) => {
                       const isActive = activePersonIds.has(person.id);
                       return (
                         <button
@@ -1468,6 +1535,7 @@ export default function People() {
                           type="button"
                           className={styles.personCard}
                           data-selected={person.id === selected?.id}
+                          aria-pressed={person.id === selected?.id}
                           onClick={() => setSelectedId(person.id)}
                         >
                           <span
@@ -1530,6 +1598,12 @@ export default function People() {
                         </button>
                       );
                     })}
+                    <Pagination
+                      pagination={rosterPagination}
+                      label="People roster pages"
+                      itemName="person"
+                      itemNamePlural="people"
+                    />
                   </div>
                 )}
               </Panel>

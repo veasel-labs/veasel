@@ -1,11 +1,12 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import { Button, TextInput, type FieldControlProps } from '../../ui';
+import { Button, Pagination, TextInput, usePagination, type FieldControlProps } from '../../ui';
 import styles from './people.module.css';
 
 export interface ReferenceOption {
   value: string;
   label: string;
   detail?: string;
+  searchText?: string;
 }
 
 export function ReferenceMultiSelect({
@@ -17,6 +18,8 @@ export function ReferenceMultiSelect({
   allowCustom = false,
   emptyLabel = 'No catalog options are available.',
   groupLabel = 'Available options',
+  searchPlaceholder = 'Search available options',
+  itemName = 'option',
   onChange,
 }: {
   control: FieldControlProps;
@@ -27,22 +30,23 @@ export function ReferenceMultiSelect({
   allowCustom?: boolean;
   emptyLabel?: string;
   groupLabel?: string;
+  searchPlaceholder?: string;
+  itemName?: string;
   onChange: (values: string[]) => void;
 }) {
   const [search, setSearch] = useState('');
+  const [showSelected, setShowSelected] = useState(false);
   const [custom, setCustom] = useState('');
   const selected = useMemo(() => new Set(values), [values]);
-  const filtered = useMemo(() => {
-    const needle = search.trim().toLocaleLowerCase();
-    return options
-      .filter(
-        (option) =>
-          !needle || `${option.label} ${option.value} ${option.detail ?? ''}`.toLocaleLowerCase().includes(needle),
-      )
-      .slice(0, 100);
-  }, [options, search]);
+  const needle = search.trim().toLocaleLowerCase();
+  const filtered = options.filter((option) => {
+    const text = `${option.label} ${option.value} ${option.detail ?? ''} ${option.searchText ?? ''}`;
+    return (!showSelected || selected.has(option.value)) && text.toLocaleLowerCase().includes(needle);
+  });
   const knownValues = new Set(options.map((option) => option.value));
   const unknown = values.filter((value) => !knownValues.has(value));
+  const available = usePagination(filtered, 5, `${showSelected}:${needle}`);
+  const saved = usePagination(unknown, 3);
 
   const toggle = (value: string) => {
     if (selected.has(value)) {
@@ -69,10 +73,16 @@ export function ReferenceMultiSelect({
         onKeyDown={(event) => {
           if (event.key === 'Enter') event.preventDefault();
         }}
-        placeholder="Search available options"
+        placeholder={searchPlaceholder}
       />
-      <div className={styles.referenceMeta} aria-live="polite">
-        {values.length} of 32 selected
+      <div className={styles.referenceToolbar}>
+        <div className={styles.referenceMeta} role="status">
+          {values.length} of 32 selected
+        </div>
+        <label className={styles.referenceFilter}>
+          <input type="checkbox" checked={showSelected} onChange={(event) => setShowSelected(event.target.checked)} />
+          Selected only
+        </label>
       </div>
       {error ? (
         <p className={styles.referenceNotice} role="status">
@@ -83,7 +93,7 @@ export function ReferenceMultiSelect({
         <fieldset className={styles.referenceGroup}>
           <legend className={styles.referenceGroupLabel}>Saved references outside the current catalog</legend>
           <ul className={styles.referenceOptions}>
-            {unknown.map((value) => (
+            {saved.pageItems.map((value) => (
               <li key={value}>
                 <label className={styles.referenceOption} aria-label={`${value}, not in the current catalog`}>
                   <input type="checkbox" checked onChange={() => toggle(value)} />
@@ -95,13 +105,14 @@ export function ReferenceMultiSelect({
               </li>
             ))}
           </ul>
+          <Pagination pagination={saved} label={`Saved ${groupLabel.toLocaleLowerCase()}`} itemName={itemName} />
         </fieldset>
       ) : null}
       <fieldset className={styles.referenceGroup}>
         <legend className={styles.referenceGroupLabel}>{loading ? 'Loading catalog…' : groupLabel}</legend>
         {filtered.length > 0 ? (
           <ul className={styles.referenceOptions}>
-            {filtered.map((option) => (
+            {available.pageItems.map((option) => (
               <li key={option.value}>
                 <label className={styles.referenceOption} aria-label={option.label}>
                   <input
@@ -118,9 +129,16 @@ export function ReferenceMultiSelect({
               </li>
             ))}
           </ul>
-        ) : (
-          <p className={styles.referenceEmpty}>{search ? 'No options match this search.' : emptyLabel}</p>
-        )}
+        ) : !loading && !error ? (
+          <p className={styles.referenceEmpty} role="status">
+            {needle
+              ? `No ${itemName}s match this search.`
+              : showSelected
+                ? `No catalog ${itemName}s selected.`
+                : emptyLabel}
+          </p>
+        ) : null}
+        <Pagination pagination={available} label={groupLabel} itemName={itemName} />
       </fieldset>
       {allowCustom ? (
         <div className={styles.referenceCustom}>

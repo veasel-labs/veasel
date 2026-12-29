@@ -34,21 +34,21 @@ export function openSkillDialog(
   dialog: ReturnType<typeof useDialog>,
   props: SkillDialogProps,
 ) {
-  const maxName = Math.max(0, ...props.skills.map((skill) => skill.key.length))
   openDialogSelect(dialog, {
     title: "Skills",
     placeholder: "Filter skills…",
     size: "large",
     options: props.skills.map((skill) => ({
-      title: skill.key.padEnd(maxName),
+      title: skill.key,
       value: skill.key,
       description: skill.description.replace(/\s+/g, " ").trim(),
+      compactDescription: skill.description.replace(/\s+/g, " ").trim(),
       searchText: `${skill.key} ${skill.description}`,
     })),
     onSelect: (option) => {
       const skill = props.skills.find((item) => item.key === option.value)
       if (skill) props.onSelect(skill)
     },
-    footer: "Enter inserts $skill into the composer path next",
+    footer: "Enter inserts the skill into the composer",
   })
 }

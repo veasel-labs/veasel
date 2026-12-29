@@ -7,13 +7,17 @@ import { FocusStore } from '../../data/focus';
 import type {
   AssistantActivityPage,
   AssistantChatTurn,
+  AssistantCreateSessionInput,
+  AssistantDeleteSessionResponse,
   AssistantManifestSyncResponse,
+  AssistantRenameSessionResponse,
   AssistantResetResponse,
   AssistantSendMessageInput,
   AssistantSendMessageResponse,
   AssistantSession,
   AssistantSessionOperation,
   AssistantSessionResponse,
+  AssistantSessionsListResponse,
   AssistantStateResponse,
   CleanSlateManifest,
   VeaselAssistantState,
@@ -68,16 +72,83 @@ const assistantMocks = vi.hoisted(() => {
   };
 
   let stateSnapshot: VeaselAssistantState = makeState();
-  let currentSession: AssistantSession = { ...baseSession };
-  let messages: AssistantChatTurn[] = [];
+  let sessionsMap = new Map<string, { session: AssistantSession; messages: AssistantChatTurn[] }>();
+  let activeSessionId = baseSession.id;
+  let sessionSeq = 2;
   let turnSeq = 1;
 
-  const getAssistantSession = vi.fn(async (): Promise<AssistantSessionResponse> => ({
+  const ensureSession = (id?: string) => {
+    const targetId = id && sessionsMap.has(id) ? id : activeSessionId;
+    const found = sessionsMap.get(targetId);
+    if (found) return found;
+    const first = Array.from(sessionsMap.values())[0];
+    if (first) return first;
+    const fallback = { session: { ...baseSession }, messages: [] as AssistantChatTurn[] };
+    sessionsMap.set(fallback.session.id, fallback);
+    activeSessionId = fallback.session.id;
+    return fallback;
+  };
+
+  const listAssistantSessions = vi.fn(async (): Promise<AssistantSessionsListResponse> => ({
     ok: true,
-    session: currentSession,
-    messages: [...messages],
+    active_session_id: activeSessionId,
     state: stateSnapshot,
+    sessions: Array.from(sessionsMap.values()).map(({ session, messages }) => ({
+      id: session.id,
+      title: session.title,
+      message_count: messages.length,
+      created_at: session.created_at,
+      updated_at: messages.at(-1)?.created_at || session.created_at,
+      preferred_provider: session.preferred_provider,
+      preferred_model: session.preferred_model,
+      permission_mode: session.permission_mode,
+      active_turn: false,
+    })),
   }));
+
+  const createAssistantSession = vi.fn(
+    async (input: AssistantCreateSessionInput = {}): Promise<AssistantSessionResponse> => {
+      const id = `assistant-sess-${sessionSeq++}`;
+      const created: AssistantSession = {
+        ...baseSession,
+        id,
+        title: input.title?.trim() || `Chat ${sessionSeq - 1}`,
+        created_at: '2026-12-17T12:04:00Z',
+      };
+      sessionsMap.set(id, { session: created, messages: [] });
+      activeSessionId = id;
+      return {
+        ok: true,
+        session: created,
+        messages: [],
+        state: stateSnapshot,
+      };
+    },
+  );
+
+  const renameAssistantSession = vi.fn(async (id: string, title: string): Promise<AssistantRenameSessionResponse> => {
+    const entry = ensureSession(id);
+    entry.session = { ...entry.session, title };
+    return { ok: true, session: entry.session };
+  });
+
+  const deleteAssistantSession = vi.fn(async (id: string): Promise<AssistantDeleteSessionResponse> => {
+    sessionsMap.delete(id);
+    if (activeSessionId === id) {
+      activeSessionId = Array.from(sessionsMap.keys())[0] ?? baseSession.id;
+    }
+    return { ok: true, deleted_id: id };
+  });
+
+  const getAssistantSession = vi.fn(async (sessionId?: string): Promise<AssistantSessionResponse> => {
+    const entry = ensureSession(sessionId);
+    return {
+      ok: true,
+      session: entry.session,
+      messages: [...entry.messages],
+      state: stateSnapshot,
+    };
+  });
 
   const getAssistantState = vi.fn(async (): Promise<AssistantStateResponse> => ({
     ok: true,
@@ -86,9 +157,10 @@ const assistantMocks = vi.hoisted(() => {
 
   const sendAssistantMessage = vi.fn(
     async (input: AssistantSendMessageInput): Promise<AssistantSendMessageResponse> => {
+      const entry = ensureSession(input.session_id);
       const userTurn: AssistantChatTurn = {
         id: turnSeq++,
-        session_id: currentSession.id,
+        session_id: entry.session.id,
         role: 'user',
         content: input.content,
         created_at: '2026-12-17T12:01:00Z',
@@ -99,12 +171,12 @@ const assistantMocks = vi.hoisted(() => {
           : `Assistant reply to: ${input.content}`;
       const assistantTurn: AssistantChatTurn = {
         id: turnSeq++,
-        session_id: currentSession.id,
+        session_id: entry.session.id,
         role: 'assistant',
         content: replyContent,
         created_at: '2026-12-17T12:01:01Z',
       };
-      messages = [...messages, userTurn, assistantTurn];
+      entry.messages = [...entry.messages, userTurn, assistantTurn];
       return {
         messages: [userTurn, assistantTurn],
         provider: 'agy',
@@ -123,8 +195,9 @@ const assistantMocks = vi.hoisted(() => {
     }),
   );
 
-  const appendSessionTurns = (turns: AssistantChatTurn[]) => {
-    messages = [...messages, ...turns];
+  const appendSessionTurns = (turns: AssistantChatTurn[], sessionId?: string) => {
+    const entry = ensureSession(sessionId);
+    entry.messages = [...entry.messages, ...turns];
   };
 
   const syncAssistantManifest = vi.fn(async (): Promise<AssistantManifestSyncResponse> => {
@@ -140,13 +213,15 @@ const assistantMocks = vi.hoisted(() => {
   });
 
   const resetAssistantSession = vi.fn(async (): Promise<AssistantResetResponse> => {
-    currentSession = {
+    const fresh: AssistantSession = {
       ...baseSession,
-      id: 'assistant-sess-2',
+      id: `assistant-sess-${sessionSeq++}`,
       created_at: '2026-12-17T12:05:00Z',
     };
-    messages = [];
-    return { ok: true, session: currentSession };
+    sessionsMap.clear();
+    sessionsMap.set(fresh.id, { session: fresh, messages: [] });
+    activeSessionId = fresh.id;
+    return { ok: true, session: fresh };
   });
 
   const listAssistantActivity = vi.fn(async (sessionId: string): Promise<AssistantActivityPage> => ({
@@ -192,13 +267,18 @@ const assistantMocks = vi.hoisted(() => {
 
   const resetFixtures = (stateOverrides: Partial<VeaselAssistantState> = {}) => {
     stateSnapshot = makeState(stateOverrides);
-    currentSession = { ...baseSession };
-    messages = [];
+    sessionsMap = new Map([[baseSession.id, { session: { ...baseSession }, messages: [] }]]);
+    activeSessionId = baseSession.id;
+    sessionSeq = 2;
     turnSeq = 1;
   };
 
   return {
     focusStore,
+    listAssistantSessions,
+    createAssistantSession,
+    renameAssistantSession,
+    deleteAssistantSession,
     getAssistantSession,
     getAssistantState,
     sendAssistantMessage,
@@ -223,6 +303,10 @@ vi.mock('../../data/backend', () => {
     listStudios: async () => ({ ok: true, studios: [] }),
     projects: assistantMocks.projects,
     eventsUrl: () => 'http://127.0.0.1:4097/api/v1/events',
+    listAssistantSessions: assistantMocks.listAssistantSessions,
+    createAssistantSession: assistantMocks.createAssistantSession,
+    renameAssistantSession: assistantMocks.renameAssistantSession,
+    deleteAssistantSession: assistantMocks.deleteAssistantSession,
     getAssistantSession: assistantMocks.getAssistantSession,
     getAssistantState: assistantMocks.getAssistantState,
     sendAssistantMessage: assistantMocks.sendAssistantMessage,
@@ -359,6 +443,7 @@ const originalEventSource = (globalThis as { EventSource?: unknown }).EventSourc
 describe('GlobalAssistantDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     MockEventSource.instances = [];
     assistantMocks.resetFixtures();
     assistantMocks.focusStore.current = new FocusStore(noopFocusBridge());
@@ -428,11 +513,15 @@ describe('GlobalAssistantDrawer', () => {
     expect(within(quickActions).getByRole('button', { name: 'Sync Manifest' })).toBeInTheDocument();
     expect(within(quickActions).getByRole('button', { name: 'Show Config' })).toBeInTheDocument();
 
-    // Click Overview quick action chip -> sends /overview via sendAssistantMessage
+    // Click Overview quick action chip -> sends /overview via sendAssistantMessage with session_id & ui_context
     await user.click(within(quickActions).getByRole('button', { name: 'Overview' }));
     await waitFor(() => {
       expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
-        { content: '/overview' },
+        expect.objectContaining({
+          content: '/overview',
+          session_id: 'assistant-sess-1',
+          ui_context: expect.objectContaining({ route: '/focus', view_title: 'Focus' }),
+        }),
         expect.objectContaining({ preferAsync: expect.any(Boolean) }),
       );
     });
@@ -446,7 +535,11 @@ describe('GlobalAssistantDrawer', () => {
     await user.click(within(drawer).getByRole('button', { name: 'Send' }));
     await waitFor(() => {
       expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
-        { content: 'Show HorneroOS details' },
+        expect.objectContaining({
+          content: 'Show HorneroOS details',
+          session_id: 'assistant-sess-1',
+          ui_context: expect.objectContaining({ route: '/focus', view_title: 'Focus' }),
+        }),
         expect.objectContaining({ preferAsync: expect.any(Boolean) }),
       );
     });
@@ -928,7 +1021,7 @@ describe('GlobalAssistantDrawer', () => {
 
     await waitFor(() => {
       expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
-        { content: 'Line 1\nLine 2' },
+        expect.objectContaining({ content: 'Line 1\nLine 2' }),
         expect.objectContaining({ preferAsync: expect.any(Boolean) }),
       );
     });
@@ -977,5 +1070,150 @@ describe('GlobalAssistantDrawer', () => {
     expect(alert).toHaveTextContent('Backend unreachable');
     expect(within(drawer).getByText('Error')).toBeInTheDocument();
     expect(portrait).toHaveAttribute('data-status', 'error');
+  });
+
+  it('supports multi-chat creation, switching, inline rename, delete, and Share screen context toggle', async () => {
+    const user = userEvent.setup();
+    assistantMocks.appendSessionTurns([
+      {
+        id: 101,
+        session_id: 'assistant-sess-1',
+        role: 'user',
+        content: 'First chat question',
+        created_at: '2026-12-17T12:00:00Z',
+      },
+      {
+        id: 102,
+        session_id: 'assistant-sess-1',
+        role: 'assistant',
+        content: 'First chat answer',
+        created_at: '2026-12-17T12:00:05Z',
+      },
+    ]);
+
+    renderShell('#/focus');
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+    expect(await within(drawer).findByText('First chat answer')).toBeInTheDocument();
+
+    // Create a second chat via + New Chat
+    await user.click(within(drawer).getByRole('button', { name: '+ New Chat' }));
+    await waitFor(() => {
+      expect(assistantMocks.createAssistantSession).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(within(drawer).getByRole('button', { name: 'Chats (2)' })).toBeInTheDocument();
+    });
+
+    // Send a message in the new chat with Share screen context ON
+    const composer = within(drawer).getByLabelText('Message Veasel Management Assistant');
+    await user.type(composer, 'Plan new feature');
+    await user.click(within(drawer).getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: 'Plan new feature',
+          session_id: 'assistant-sess-2',
+          ui_context: expect.objectContaining({ route: '/focus', view_title: 'Focus' }),
+        }),
+        expect.anything(),
+      );
+    });
+
+    // Toggle Share screen context OFF and verify ui_context is omitted
+    const contextToggle = within(drawer).getByRole('switch', { name: /Share screen context/i });
+    expect(contextToggle).toHaveAttribute('aria-checked', 'true');
+    await user.click(contextToggle);
+    expect(contextToggle).toHaveAttribute('aria-checked', 'false');
+
+    await user.type(composer, 'Private note');
+    await user.click(within(drawer).getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      const lastCall = assistantMocks.sendAssistantMessage.mock.calls.at(-1)?.[0];
+      expect(lastCall).toEqual({
+        content: 'Private note',
+        session_id: 'assistant-sess-2',
+      });
+    });
+
+    // Open Chats switcher, rename the new chat, switch back to first chat, and delete second chat
+    await user.click(within(drawer).getByRole('button', { name: 'Chats (2)' }));
+    const chatsPanel = within(drawer).getByLabelText('Assistant chats');
+    await user.click(within(chatsPanel).getByRole('button', { name: 'Rename Chat 2' }));
+    const titleInput = within(chatsPanel).getByLabelText('Chat title');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Release Checklist');
+    await user.click(within(chatsPanel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(assistantMocks.renameAssistantSession).toHaveBeenCalledWith('assistant-sess-2', 'Release Checklist');
+    });
+
+    // Switch back to first chat and verify its messages load
+    await user.click(within(chatsPanel).getByRole('button', { name: /^Veasel Management Assistant/i }));
+    expect(await within(drawer).findByText('First chat answer')).toBeInTheDocument();
+
+    // Reopen Chats switcher and delete Release Checklist
+    await user.click(within(drawer).getByRole('button', { name: 'Chats (2)' }));
+    const chatsPanelAgain = within(drawer).getByLabelText('Assistant chats');
+    const releaseRow = within(chatsPanelAgain).getByText('Release Checklist').closest('li')!;
+    await user.click(within(releaseRow).getByRole('button', { name: 'Delete' }));
+    const confirmDelete = await screen.findByRole('dialog', { name: /Delete "Release Checklist"\?/i });
+    await user.click(within(confirmDelete).getByRole('button', { name: 'Delete chat' }));
+    await waitFor(() => {
+      expect(assistantMocks.deleteAssistantSession).toHaveBeenCalledWith('assistant-sess-2');
+    });
+  });
+
+  it('adapts live screen context pill and contextual quick actions to the active route', async () => {
+    const user = userEvent.setup();
+    renderShell('#/providers?panel=mcp');
+
+    await user.click(await screen.findByRole('button', { name: 'Assistant' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+    expect(within(drawer).getByText(/Viewing: Settings & Providers · MCP Manager/)).toBeInTheDocument();
+    const quickActions = within(drawer).getByRole('group', { name: 'Quick assistant actions' });
+    expect(within(quickActions).getByRole('button', { name: 'Help me connect a provider' })).toBeInTheDocument();
+    expect(within(quickActions).getByRole('button', { name: 'Set up an MCP server' })).toBeInTheDocument();
+    expect(within(quickActions).getByRole('button', { name: 'Run diagnostics' })).toBeInTheDocument();
+
+    await user.click(within(quickActions).getByRole('button', { name: 'Set up an MCP server' }));
+    await waitFor(() => {
+      expect(assistantMocks.sendAssistantMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ui_context: expect.objectContaining({
+            route: '/providers',
+            panel: 'mcp',
+            view_title: 'Settings & Providers',
+          }),
+        }),
+        expect.anything(),
+      );
+    });
+  });
+
+  it('shows TopBar Setup Guide when provider or project is missing and opens Assistant help from GuidedSetupModal', async () => {
+    const user = userEvent.setup();
+    assistantMocks.resetFixtures({ model_ready: false, project_count: 0, repo_count: 0 });
+    renderShell('#/focus');
+
+    const setupPill = await screen.findByRole('button', { name: 'Setup Guide' });
+    await user.click(setupPill);
+
+    const setupDialog = await screen.findByRole('dialog', { name: 'Veasel Guided Setup' });
+    expect(within(setupDialog).getByText('Connect an AI provider or CLI')).toBeInTheDocument();
+    expect(within(setupDialog).getByText('Add or link a Project')).toBeInTheDocument();
+    expect(within(setupDialog).getAllByText('Needs setup').length).toBeGreaterThanOrEqual(2);
+
+    // Click "Ask Assistant" on step 1 -> closes modal and opens Assistant drawer with prefilled prompt
+    await user.click(within(setupDialog).getByRole('button', { name: 'Ask Assistant' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Veasel Guided Setup' })).not.toBeInTheDocument();
+    });
+    const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+    const composer = within(drawer).getByLabelText('Message Veasel Management Assistant') as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(composer.value).toContain('connect and verify an AI provider');
+    });
   });
 });

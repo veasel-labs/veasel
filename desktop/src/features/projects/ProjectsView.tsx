@@ -200,7 +200,28 @@ export default function ProjectsView() {
         ) : null}
 
         {!projectsQuery.isPending && filtered.length === 0 ? (
-          <EmptyState title="No projects match this filter.">
+          <EmptyState
+            title="No projects match this filter."
+            action={
+              <ButtonRow>
+                <Button size="sm" variant="primary" disabled={!client} onClick={() => setCreateOpen(true)}>
+                  New Project
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    openAssistantDrawer({
+                      prompt:
+                        'Discover local git repositories on my machine and help me create or organize Veasel projects.',
+                    })
+                  }
+                >
+                  Ask Assistant
+                </Button>
+              </ButtonRow>
+            }
+          >
             Create a project (including 0-repository creative or research projects) to start tracking work, artifacts,
             and feedback in one workbench.
           </EmptyState>

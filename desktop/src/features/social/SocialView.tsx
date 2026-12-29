@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
+import { openAssistantDrawer } from '../../data/assistant';
 import { requireClient, useBackend } from '../../data/backend';
 import { useContinuousLoops, useEnabledStudioSurfaces } from '../../data/studios';
 import {
@@ -1410,9 +1411,23 @@ export default function SocialView(props: SocialViewProps = {}) {
                   <EmptyState
                     title="No social accounts configured yet."
                     action={
-                      <Button size="sm" variant="primary" onClick={() => setAccountDialogOpen(true)}>
-                        + Add Account
-                      </Button>
+                      <ButtonRow>
+                        <Button size="sm" variant="primary" onClick={() => setAccountDialogOpen(true)}>
+                          + Add Account
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            openAssistantDrawer({
+                              prompt:
+                                'Guide me through setting up X API v2 / xurl, Buffer, or Draft-Only mode in Social Studio.',
+                            })
+                          }
+                        >
+                          Ask Assistant
+                        </Button>
+                      </ButtonRow>
                     }
                   />
                 ) : (

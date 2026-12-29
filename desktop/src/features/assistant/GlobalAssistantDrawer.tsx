@@ -11,14 +11,22 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router';
 import {
+  OPEN_ASSISTANT_DRAWER_EVENT,
   assistantKeys,
   invalidateAssistantDomainQueries,
+  openGuidedSetup,
+  useActiveAssistantSessionId,
   useAssistantActivity,
   useAssistantSession,
+  useAssistantSessions,
   useAssistantState,
+  useCreateAssistantSession,
+  useDeleteAssistantSession,
+  useRenameAssistantSession,
   useResetAssistantSession,
   useSendAssistantMessage,
   useSyncAssistantManifest,
+  type OpenAssistantDrawerDetail,
 } from '../../data/assistant';
 import { useBackend } from '../../data/backend';
 import { useOptionalFocusStore } from '../../data/focus';
@@ -37,27 +45,12 @@ import { formatWhen } from '../../lib/format';
 import { Button, ConfirmAction, Kbd, Pagination, PixelIcon, usePagination } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { Markdown } from '../focus/Markdown';
+import { AssistantSessionsPanel } from './AssistantSessionsPanel';
+import { UNIVERSAL_QUICK_ACTIONS, useLiveAssistantUIContext, type QuickActionItem } from './assistantContext';
 import styles from './assistant.module.css';
 
-export interface QuickActionItem {
-  id: string;
-  label: string;
-  prompt: string;
-}
-
-export const ASSISTANT_QUICK_ACTIONS: readonly QuickActionItem[] = [
-  { id: 'overview', label: 'Overview', prompt: '/overview' },
-  { id: 'projects', label: 'List Projects', prompt: '/projects' },
-  { id: 'sessions', label: 'Sessions', prompt: '/sessions' },
-  {
-    id: 'discover',
-    label: 'Discover Unlinked Repos',
-    prompt: 'Discover unlinked local git repositories and summarize how they map to Veasel projects.',
-  },
-  { id: 'sync-manifest', label: 'Sync Manifest', prompt: '/sync-manifest' },
-  { id: 'config', label: 'Show Config', prompt: '/config' },
-  { id: 'help', label: 'Help', prompt: '/help' },
-];
+export type { QuickActionItem };
+export const ASSISTANT_QUICK_ACTIONS: readonly QuickActionItem[] = UNIVERSAL_QUICK_ACTIONS;
 
 export const ASSISTANT_SLASH_COMMANDS: readonly { cmd: string; description: string }[] = [
   { cmd: '/overview', description: 'Live Veasel health, counts & manifest status' },
@@ -122,6 +115,22 @@ function statusPillLabel(status: AssistantDialogueStatus): string {
     default:
       return 'Ready';
   }
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const selector = [
+    'button:not([disabled])',
+    'a[href]',
+    'input:not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(',');
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+    if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+    return true;
+  });
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
@@ -278,6 +287,38 @@ function extractDeepLinks(
   return out.slice(0, 4);
 }
 
+export function useResolvedAssistantSessions(options: { enabled?: boolean } = {}) {
+  const [storedSessionId, setStoredSessionId] = useActiveAssistantSessionId();
+  const sessionsQuery = useAssistantSessions({ enabled: options.enabled ?? true });
+  const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data?.sessions]);
+
+  const activeSessionId = useMemo(() => {
+    if (storedSessionId && sessions.some((item) => item.id === storedSessionId)) {
+      return storedSessionId;
+    }
+    if (sessionsQuery.data?.active_session_id) {
+      return sessionsQuery.data.active_session_id;
+    }
+    if (sessions.length > 0) {
+      return sessions[0]!.id;
+    }
+    return storedSessionId;
+  }, [sessions, sessionsQuery.data?.active_session_id, storedSessionId]);
+
+  const activeSummary = useMemo(
+    () => sessions.find((item) => item.id === activeSessionId),
+    [activeSessionId, sessions],
+  );
+
+  return {
+    sessions,
+    sessionsQuery,
+    activeSessionId,
+    activeSummary,
+    setActiveSessionId: setStoredSessionId,
+  };
+}
+
 export function AssistantStateChips({
   state,
   compact = false,
@@ -311,6 +352,7 @@ export function AssistantStateChips({
 }
 
 export function AssistantWorkspace({
+  sessionId,
   draft,
   onDraftChange,
   externalNotice,
@@ -323,6 +365,7 @@ export function AssistantWorkspace({
   onMetaChange,
   showStateStrip = true,
 }: {
+  sessionId?: string;
   draft: string;
   onDraftChange: (value: string) => void;
   externalNotice?: NoticeBanner | null;
@@ -340,7 +383,8 @@ export function AssistantWorkspace({
   const { setContext, href } = useSessionContext();
   const focusStore = useOptionalFocusStore();
   const queryClient = useQueryClient();
-  const sessionQuery = useAssistantSession();
+  const { uiContext, contextLabel, quickActions } = useLiveAssistantUIContext();
+  const sessionQuery = useAssistantSession(sessionId);
   const stateQuery = useAssistantState();
   const projectsQuery = useUniversalProjects('', { enabled: typeof client?.projects === 'function' });
   const knownProjects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
@@ -352,12 +396,14 @@ export function AssistantWorkspace({
   const focusThreads = useSyncExternalStore(subscribeFocus, getFocusThreads, getFocusThreads);
   const knownThreadIds = useMemo(() => new Set(focusThreads.map((t) => t.id)), [focusThreads]);
   const session = sessionQuery.data?.session;
+  const effectiveSessionId = sessionId || session?.id;
   const state = stateQuery.data?.state ?? sessionQuery.data?.state;
   const messages = useMemo(() => sessionQuery.data?.messages ?? [], [sessionQuery.data?.messages]);
 
   const activityQuery = useAssistantActivity(session?.id);
   const sendMessage = useSendAssistantMessage();
 
+  const [shareScreenContext, setShareScreenContext] = useState(true);
   const [streamingText, setStreamingText] = useState('');
   const [activeOperationId, setActiveOperationId] = useState<string | null>(null);
   const [isTurnRunning, setIsTurnRunning] = useState(false);
@@ -511,7 +557,7 @@ export function AssistantWorkspace({
           }
         }
         if (typeof client.getAssistantSession === 'function') {
-          const snapshot = await client.getAssistantSession();
+          const snapshot = sessionId ? await client.getAssistantSession(sessionId) : await client.getAssistantSession();
           if (cancelled) return;
           const lastMsg = snapshot.messages.at(-1);
           if (
@@ -519,6 +565,7 @@ export function AssistantWorkspace({
             snapshot.messages.length > baselineMessageCountRef.current &&
             lastMsg?.role === 'assistant'
           ) {
+            queryClient.setQueryData(assistantKeys.session(sessionId), snapshot);
             queryClient.setQueryData(assistantKeys.session(), snapshot);
             settleTurn('completed');
           }
@@ -536,7 +583,7 @@ export function AssistantWorkspace({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [activeOperationId, client, isTurnRunning, queryClient, session?.id, settleTurn]);
+  }, [activeOperationId, client, isTurnRunning, queryClient, session?.id, sessionId, settleTurn]);
 
   const busy = sendMessage.isPending || isTurnRunning;
 
@@ -552,7 +599,11 @@ export function AssistantWorkspace({
       if (rawText === draft) onDraftChange('');
 
       try {
-        const response = await sendMessage.mutateAsync({ content });
+        const response = await sendMessage.mutateAsync({
+          content,
+          ...(effectiveSessionId ? { session_id: effectiveSessionId } : {}),
+          ...(shareScreenContext ? { ui_context: uiContext } : {}),
+        });
         if (isAssistantTurnAccepted(response)) {
           setActiveOperationId(response.operation_id);
           setIsTurnRunning(true);
@@ -568,7 +619,17 @@ export function AssistantWorkspace({
         setLocalNotice({ tone: 'err', text: errorMessage(err) });
       }
     },
-    [busy, draft, messages.length, onClearExternalNotice, onDraftChange, sendMessage],
+    [
+      busy,
+      draft,
+      effectiveSessionId,
+      messages.length,
+      onClearExternalNotice,
+      onDraftChange,
+      sendMessage,
+      shareScreenContext,
+      uiContext,
+    ],
   );
 
   const handleStop = useCallback(async () => {
@@ -641,11 +702,12 @@ export function AssistantWorkspace({
 
       {!isDialogMode ? (
         <div className={styles.quickActions} role="group" aria-label="Quick assistant actions">
-          {ASSISTANT_QUICK_ACTIONS.map((action) => (
+          {quickActions.map((action) => (
             <button
               key={action.id}
               type="button"
               className={styles.quickChip}
+              data-contextual={action.contextual ? 'true' : undefined}
               disabled={busy || !client}
               title={action.prompt}
               onClick={() => void submitPrompt(action.prompt)}
@@ -703,11 +765,11 @@ export function AssistantWorkspace({
 
         {!sessionQuery.isPending && messages.length === 0 && !optimisticUserPrompt ? (
           <div className={styles.emptyCard}>
-            <p className={styles.emptyTitle}>Scoped exclusively to Veasel management &amp; Q&amp;A</p>
+            <p className={styles.emptyTitle}>Always-available Veasel Management Assistant</p>
             <p className={styles.emptyHint}>
-              Ask about projects, repositories, groups, sessions, presets, automations, studios, or configuration - or
-              use deterministic offline commands like <code>/overview</code>, <code>/projects</code>,{' '}
-              <code>/sessions</code>, <code>/config</code>, and <code>/sync-manifest</code>.
+              Ask about projects, providers, MCP servers, autopilots, studios, or configuration - or run deterministic
+              offline commands like <code>/overview</code>, <code>/projects</code>, <code>/sessions</code>,{' '}
+              <code>/config</code>, and <code>/sync-manifest</code>.
             </p>
           </div>
         ) : null}
@@ -850,17 +912,40 @@ export function AssistantWorkspace({
           void submitPrompt(draft);
         }}
       >
+        <div className={styles.contextBarRow} aria-label="Live screen context">
+          <span className={styles.contextPillLabel} title={uiContext.summary}>
+            <span
+              className={styles.contextDot}
+              data-active={shareScreenContext ? 'true' : 'false'}
+              aria-hidden="true"
+            />
+            <span className={styles.contextText}>Viewing: {contextLabel}</span>
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={shareScreenContext}
+            className={styles.contextToggleBtn}
+            data-active={shareScreenContext ? 'true' : 'false'}
+            onClick={() => setShareScreenContext((prev) => !prev)}
+          >
+            <span>Share screen context</span>
+            <span className={styles.contextToggleBadge}>{shareScreenContext ? 'ON' : 'OFF'}</span>
+          </button>
+        </div>
+
         {isDialogMode ? (
           <div
             className={`${styles.quickActions} ${styles.quickActionsDialog}`}
             role="group"
             aria-label="Quick assistant actions"
           >
-            {ASSISTANT_QUICK_ACTIONS.map((action) => (
+            {quickActions.map((action) => (
               <button
                 key={action.id}
                 type="button"
                 className={styles.quickChip}
+                data-contextual={action.contextual ? 'true' : undefined}
                 disabled={busy || !client}
                 title={action.prompt}
                 onClick={() => void submitPrompt(action.prompt)}
@@ -959,20 +1044,61 @@ function RpgCompanionPortrait({
 }
 
 export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { client } = useBackend();
   const navigate = useNavigate();
   const { href } = useSessionContext();
-  const sessionQuery = useAssistantSession();
-  const stateQuery = useAssistantState();
+  const { sessions, activeSessionId, activeSummary, setActiveSessionId } = useResolvedAssistantSessions({
+    enabled: open,
+  });
+  const sessionQuery = useAssistantSession(activeSessionId, { enabled: open });
+  const stateQuery = useAssistantState({ enabled: open });
+  const createSession = useCreateAssistantSession();
+  const renameSession = useRenameAssistantSession();
+  const deleteSession = useDeleteAssistantSession();
   const resetSession = useResetAssistantSession();
   const syncManifest = useSyncAssistantManifest();
   const [draft, setDraft] = useState('');
   const [headerNotice, setHeaderNotice] = useState<NoticeBanner | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [chatsOpen, setChatsOpen] = useState(false);
   const [meta, setMeta] = useState<AssistantWorkspaceMeta>({ status: 'idle', messageCount: 0 });
+  const overlayRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
 
   const state = stateQuery.data?.state ?? sessionQuery.data?.state;
+  const activeTitle = activeSummary?.title || sessionQuery.data?.session.title || 'Veasel Management Assistant';
+
+  const handleNewChat = useCallback(async () => {
+    setHeaderNotice(null);
+    try {
+      const created = await createSession.mutateAsync({});
+      setActiveSessionId(created.session.id);
+      setHistoryExpanded(false);
+      setChatsOpen(false);
+      setHeaderNotice({ tone: 'ok', text: `Started new chat: ${created.session.title || 'New Chat'}.` });
+    } catch (err) {
+      setHeaderNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  }, [createSession, setActiveSessionId]);
+
+  useEffect(() => {
+    const onOpenEvent = (event: Event) => {
+      const detail = (event as CustomEvent<OpenAssistantDrawerDetail | undefined>).detail;
+      if (!detail) return;
+      if (detail.sessionId) {
+        setActiveSessionId(detail.sessionId);
+      }
+      if (detail.newChat) {
+        void handleNewChat();
+      }
+      if (typeof detail.prompt === 'string' && detail.prompt.trim()) {
+        setDraft(detail.prompt);
+      }
+    };
+    window.addEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpenEvent);
+    return () => window.removeEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpenEvent);
+  }, [handleNewChat, setActiveSessionId]);
 
   useLayoutEffect(() => {
     if (open && !wasOpenRef.current) {
@@ -990,25 +1116,89 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const overlay = overlayRef.current;
+      const activeModals = document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]');
+      const hasNestedModal = activeModals.length > 1;
+
       if (event.key === 'Escape') {
+        if (hasNestedModal) return;
         event.preventDefault();
         onClose();
         return;
       }
+
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
+        if (hasNestedModal) return;
         event.preventDefault();
         onClose();
+        return;
+      }
+
+      if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'n') {
+        if (hasNestedModal) return;
+        event.preventDefault();
+        void handleNewChat();
+        return;
+      }
+
+      if (event.key === 'Tab' && overlay && !hasNestedModal) {
+        const focusables = getFocusableElements(overlay);
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const current = document.activeElement as HTMLElement | null;
+        if (!current || !overlay.contains(current)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+          return;
+        }
+        if (event.shiftKey && current === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && current === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, open]);
+  }, [handleNewChat, onClose, open]);
 
   if (!open) return null;
 
   const handleOpenFullView = () => {
     onClose();
     navigate(href('/assistant'));
+  };
+
+  const handleOpenGuidedSetup = () => {
+    onClose();
+    openGuidedSetup();
+  };
+
+  const handleRename = async (id: string, title: string) => {
+    setHeaderNotice(null);
+    try {
+      await renameSession.mutateAsync({ id, title });
+      setHeaderNotice({ tone: 'ok', text: `Renamed chat to "${title}".` });
+    } catch (err) {
+      setHeaderNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setHeaderNotice(null);
+    try {
+      await deleteSession.mutateAsync(id);
+      if (id === activeSessionId) {
+        const next = sessions.find((item) => item.id !== id);
+        setActiveSessionId(next?.id);
+      }
+      setHeaderNotice({ tone: 'ok', text: 'Deleted assistant chat.' });
+    } catch (err) {
+      setHeaderNotice({ tone: 'err', text: errorMessage(err) });
+    }
   };
 
   const handleSyncManifest = async () => {
@@ -1036,9 +1226,11 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
   };
 
   const statusText = statusPillLabel(meta.status);
+  const showCustomTitle = activeTitle && activeTitle !== 'Veasel Management Assistant';
 
   return (
     <aside
+      ref={overlayRef}
       className={styles.cutsceneOverlay}
       data-expanded={historyExpanded ? 'true' : 'false'}
       data-status={meta.status}
@@ -1060,11 +1252,32 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
         <div className={styles.drawerActions}>
           <Button
             size="sm"
+            variant={chatsOpen ? 'secondary' : 'ghost'}
+            aria-expanded={chatsOpen}
+            onClick={() => setChatsOpen((prev) => !prev)}
+          >
+            Chats ({sessions.length || 1})
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            busy={createSession.isPending}
+            busyLabel="Creating"
+            title="Start a new assistant chat (Alt+Shift+N)"
+            onClick={() => void handleNewChat()}
+          >
+            + New Chat
+          </Button>
+          <Button
+            size="sm"
             variant={historyExpanded ? 'secondary' : 'ghost'}
             aria-expanded={historyExpanded}
             onClick={() => setHistoryExpanded((prev) => !prev)}
           >
             History ({meta.messageCount})
+          </Button>
+          <Button size="sm" variant="ghost" onClick={handleOpenGuidedSetup}>
+            Setup Guide
           </Button>
           <Button size="sm" variant="ghost" aria-label="Open Full View" onClick={handleOpenFullView}>
             Full view
@@ -1118,6 +1331,7 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
                 ✦
               </span>
               <span className={styles.rpgNameplateLabel}>VEASEL · ASSISTANT</span>
+              {showCustomTitle ? <span className={styles.rpgChatTitlePill}>{activeTitle}</span> : null}
               <span className={styles.rpgStatusPill} data-status={meta.status}>
                 <span className={styles.rpgStatusDot} aria-hidden="true" />
                 <span>{statusText}</span>
@@ -1125,7 +1339,30 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
             </div>
 
             <div className={styles.rpgMainColumn}>
+              {chatsOpen ? (
+                <div className={styles.drawerChatsPanelWrap}>
+                  <AssistantSessionsPanel
+                    sessions={sessions}
+                    activeSessionId={activeSessionId}
+                    onSelectSession={(id) => {
+                      setActiveSessionId(id);
+                      setChatsOpen(false);
+                    }}
+                    onNewChat={handleNewChat}
+                    onRenameSession={handleRename}
+                    onDeleteSession={handleDelete}
+                    creating={createSession.isPending}
+                    renaming={renameSession.isPending}
+                    deleting={deleteSession.isPending}
+                    canRename={typeof client?.renameAssistantSession === 'function'}
+                    canDelete={typeof client?.deleteAssistantSession === 'function'}
+                    compact
+                  />
+                </div>
+              ) : null}
+
               <AssistantWorkspace
+                sessionId={activeSessionId}
                 draft={draft}
                 onDraftChange={setDraft}
                 externalNotice={headerNotice}
@@ -1144,7 +1381,7 @@ export function GlobalAssistantDrawer({ open, onClose }: { open: boolean; onClos
       </div>
 
       <div className={styles.cutsceneBottomBar} aria-hidden="true">
-        <span className={styles.cutsceneBottomHint}>Press Esc or Ctrl+Shift+A to return to workspace</span>
+        <span className={styles.cutsceneBottomHint}>Esc or Ctrl+Shift+A to close · Alt+Shift+N for new chat</span>
       </div>
     </aside>
   );

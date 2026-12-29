@@ -185,12 +185,16 @@ import type {
   ArtifactGCInput,
   ArtifactGCResult,
   AssistantActivityPage,
+  AssistantCreateSessionInput,
+  AssistantDeleteSessionResponse,
   AssistantManifestSyncResponse,
+  AssistantRenameSessionResponse,
   AssistantResetResponse,
   AssistantSendMessageInput,
   AssistantSendMessageResponse,
   AssistantSessionOperation,
   AssistantSessionResponse,
+  AssistantSessionsListResponse,
   AssistantStateResponse,
   AutomationInput,
   AutomationListResponse,
@@ -1788,8 +1792,26 @@ export class ApiClient {
 
   // --- Global Veasel Management Assistant (/api/v1/assistant/*) ---
 
-  getAssistantSession(): Promise<AssistantSessionResponse> {
-    return this.json('GET', '/api/v1/assistant/session' satisfies PathWith<'get'>);
+  getAssistantSession(sessionId?: string): Promise<AssistantSessionResponse> {
+    return this.json('GET', '/api/v1/assistant/session' satisfies PathWith<'get'>, {
+      query: sessionId ? { session_id: sessionId } : undefined,
+    });
+  }
+
+  listAssistantSessions(): Promise<AssistantSessionsListResponse> {
+    return this.json('GET', '/api/v1/assistant/sessions');
+  }
+
+  createAssistantSession(input: AssistantCreateSessionInput = {}): Promise<AssistantSessionResponse> {
+    return this.json('POST', '/api/v1/assistant/sessions', { body: input });
+  }
+
+  renameAssistantSession(id: string, title: string): Promise<AssistantRenameSessionResponse> {
+    return this.json('PATCH', `/api/v1/assistant/sessions/${encodeURIComponent(id)}`, { body: { title } });
+  }
+
+  deleteAssistantSession(id: string): Promise<AssistantDeleteSessionResponse> {
+    return this.json('DELETE', `/api/v1/assistant/sessions/${encodeURIComponent(id)}`);
   }
 
   resetAssistantSession(): Promise<AssistantResetResponse> {

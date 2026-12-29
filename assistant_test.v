@@ -20,6 +20,26 @@ pub fn (mut s AssistantHTTPTestServer) init_server(server &veb.Server) {
 	s.server_ready <- server
 }
 
+@['/v1/assistant/sessions'; get]
+pub fn (mut s AssistantHTTPTestServer) list_assistant_sessions(mut ctx Context) veb.Result {
+	return s.app.list_assistant_sessions(mut ctx)
+}
+
+@['/v1/assistant/sessions'; post]
+pub fn (mut s AssistantHTTPTestServer) create_assistant_session_endpoint(mut ctx Context) veb.Result {
+	return s.app.create_assistant_session_endpoint(mut ctx)
+}
+
+@['/v1/assistant/sessions/:id'; patch]
+pub fn (mut s AssistantHTTPTestServer) patch_assistant_session(mut ctx Context, id string) veb.Result {
+	return s.app.patch_assistant_session(mut ctx, id)
+}
+
+@['/v1/assistant/sessions/:id'; delete]
+pub fn (mut s AssistantHTTPTestServer) delete_assistant_session(mut ctx Context, id string) veb.Result {
+	return s.app.delete_assistant_session(mut ctx, id)
+}
+
 @['/v1/assistant/session'; get]
 pub fn (mut s AssistantHTTPTestServer) get_assistant_session(mut ctx Context) veb.Result {
 	return s.app.get_assistant_session(mut ctx)
@@ -1646,4 +1666,341 @@ fn test_assistant_manage_person_work_plugins_attention_and_dispatch() {
 		'{"action":"list"}')
 	assert !asst_plan_decider('bad-read', 'Read', '{"path":"/etc/passwd"}')
 	assert !asst_plan_decider('bad-shell', 'Bash', '{"command":"cat /etc/passwd"}')
+}
+
+fn test_assistant_multi_chat_sessions_crud_and_guards() {
+	mut env := new_assistant_test_env('veasel-asst-multichat', true)
+	defer { env.close() }
+
+	mut st := env.store
+	ws_dir := os.join_path(env.root, 'ws-multi')
+	os.mkdir_all(ws_dir) or { panic(err) }
+	ws_sess := st.create_session(SessionInput{
+		title:     'Workspace Session'
+		directory: ws_dir
+	}) or { panic(err) }
+
+	// 1. GET /v1/assistant/sessions initializes default assistant chat when none exists.
+	list0_resp := env.http_req(.get, '/v1/assistant/sessions', '', {})
+	assert list0_resp.status_code == 200
+	list0 := json2.decode[AssistantSessionsListResponse](list0_resp.body) or { panic(err) }
+	assert list0.ok
+	assert list0.sessions.len == 1
+	assert list0.active_session_id == list0.sessions[0].id
+	assert list0.sessions[0].title == assistant_session_title
+	assert list0.sessions[0].message_count == 0
+	assert list0.sessions[0].updated_at.len > 0
+	assert !list0.sessions[0].active_turn
+	first_id := list0.sessions[0].id
+
+	// 2. POST /v1/assistant/sessions creates a new chat without removing older chats.
+	c1_resp := env.http_req(.post, '/v1/assistant/sessions', '{"title":"Release Planning"}', {})
+	assert c1_resp.status_code == 200
+	c1 := json2.decode[AssistantSessionResponse](c1_resp.body) or { panic(err) }
+	assert c1.ok
+	assert c1.session.id != first_id
+	assert c1.session.title == 'Release Planning'
+	assert c1.session.session_kind == session_kind_veasel_assistant
+	assert c1.messages.len == 0
+
+	// Empty body uses default title; overlong title is capped to <= 120 chars.
+	c2_resp := env.http_req(.post, '/v1/assistant/sessions', '{}', {})
+	assert c2_resp.status_code == 200
+	c2 := json2.decode[AssistantSessionResponse](c2_resp.body) or { panic(err) }
+	assert c2.session.title == assistant_session_title
+
+	long_title := 'X'.repeat(150)
+	c3_resp := env.http_req(.post, '/v1/assistant/sessions', '{"title":"${long_title}"}', {})
+	assert c3_resp.status_code == 200
+	c3 := json2.decode[AssistantSessionResponse](c3_resp.body) or { panic(err) }
+	assert c3.session.title.runes().len == 120
+
+	list1_resp := env.http_req(.get, '/v1/assistant/sessions', '', {})
+	assert list1_resp.status_code == 200
+	list1 := json2.decode[AssistantSessionsListResponse](list1_resp.body) or { panic(err) }
+	assert list1.sessions.len == 4
+	assert list1.active_session_id == list1.sessions[0].id
+
+	// 3. GET /v1/assistant/session?session_id=... loads specific chat and rejects wrong kind/missing.
+	get_c1 := env.http_req(.get, '/v1/assistant/session?session_id=${c1.session.id}', '', {})
+	assert get_c1.status_code == 200
+	get_c1_body := json2.decode[AssistantSessionResponse](get_c1.body) or { panic(err) }
+	assert get_c1_body.session.id == c1.session.id
+	assert get_c1_body.session.title == 'Release Planning'
+
+	assert env.http_req(.get, '/v1/assistant/session?session_id=${ws_sess.id}', '', {}).status_code == 404
+	assert env.http_req(.get, '/v1/assistant/session?session_id=nonexistent-id', '', {}).status_code == 404
+
+	// 4. PATCH /v1/assistant/sessions/:id renames assistant chat and validates title/kind.
+	patch_ok := env.http_req(.patch, '/v1/assistant/sessions/${c1.session.id}',
+		'{"title":"Q4 Release Checklist"}', {})
+	assert patch_ok.status_code == 200
+	patch_body := json2.decode[AssistantSessionPatchResponse](patch_ok.body) or { panic(err) }
+	assert patch_body.ok
+	assert patch_body.session.title == 'Q4 Release Checklist'
+
+	assert env.http_req(.patch, '/v1/assistant/sessions/${c1.session.id}', '{"title":"   "}', {}).status_code == 400
+	too_long := 'Y'.repeat(121)
+	assert env.http_req(.patch, '/v1/assistant/sessions/${c1.session.id}',
+		'{"title":"${too_long}"}', {}).status_code == 400
+	assert env.http_req(.patch, '/v1/assistant/sessions/${ws_sess.id}', '{"title":"Nope"}', {}).status_code == 404
+	assert env.http_req(.patch, '/v1/assistant/sessions/missing-id', '{"title":"Nope"}', {}).status_code == 404
+
+	// 5. DELETE /v1/assistant/sessions/:id guards workspace sessions and active turns.
+	assert env.http_req(.delete, '/v1/assistant/sessions/${ws_sess.id}', '', {}).status_code == 404
+	assert env.http_req(.delete, '/v1/assistant/sessions/missing-id', '', {}).status_code == 404
+
+	// Active operation row yields 409 Conflict for both DELETE and targeted reset.
+	op_id := uuid.new_v4().str()
+	st.mu.lock()
+	_ = st.db.exec_param_many("INSERT INTO session_operations (id, session_id, status) VALUES (?, ?, 'running')",
+		[op_id, c2.session.id]) or { panic(err) }
+	st.mu.unlock()
+	assert env.http_req(.delete, '/v1/assistant/sessions/${c2.session.id}', '', {}).status_code == 409
+	assert env.http_req(.post, '/v1/assistant/session/reset', '{"session_id":"${c2.session.id}"}',
+		{}).status_code == 409
+	st.mu.lock()
+	_ = st.db.exec_param('DELETE FROM session_operations WHERE id = ?', op_id) or { panic(err) }
+	st.mu.unlock()
+
+	// Live in-flight turn on c3 yields 409 Conflict on DELETE and active_turn=true in sessions list.
+	mut fixture := &AssistantMockOpenAIFixture{
+		steps:         [
+			AssistantMockStep{
+				content: 'Completed turn on c3.'
+			},
+		]
+		block_hit:     1
+		entered_block: chan bool{cap: 1}
+		release_block: chan bool{cap: 1}
+	}
+	mut mock_srv, mock_thread := start_assistant_mock_openai(mut fixture)
+	defer {
+		mock_srv.stop()
+		mock_thread.wait()
+	}
+	env.app.model_settings.update(ModelSettingsInput{
+		provider: 'openai-compatible'
+		model:    'mock-multi'
+		base_url: 'http://${mock_srv.addr}/v1'
+		api_key:  'mock-multi-key'
+	}) or { panic(err) }
+
+	async_resp := env.http_req(.post, '/v1/assistant/messages',
+		'{"session_id":"${c3.session.id}","content":"Hold active turn"}', {
+			'Prefer': 'respond-async'
+		})
+	assert async_resp.status_code == 202
+	_ = <-fixture.entered_block
+
+	assert env.http_req(.delete, '/v1/assistant/sessions/${c3.session.id}', '', {}).status_code == 409
+	active_list := json2.decode[AssistantSessionsListResponse](env.http_req(.get,
+		'/v1/assistant/sessions', '', {}).body) or { panic(err) }
+	assert active_list.sessions.any(it.id == c3.session.id && it.active_turn)
+
+	fixture.release_block <- true
+	for _ in 0 .. 100 {
+		if !env.app.session_has_active_turn(c3.session.id) {
+			ops := st.list_session_operations(c3.session.id) or { []SessionOperation{} }
+			if ops.len > 0 && ops[0].status !in ['queued', 'running', 'cancelling'] {
+				break
+			}
+		}
+		time.sleep(20 * time.millisecond)
+	}
+
+	// Idle delete succeeds and returns deleted_id.
+	del_resp := env.http_req(.delete, '/v1/assistant/sessions/${c3.session.id}', '', {})
+	assert del_resp.status_code == 200
+	del_body := json2.decode[AssistantSessionDeleteResponse](del_resp.body) or { panic(err) }
+	assert del_body.ok && del_body.deleted_id == c3.session.id
+	assert env.http_req(.get, '/v1/assistant/session?session_id=${c3.session.id}', '', {}).status_code == 404
+
+	// Targeted reset with invalid workspace session_id returns 404; valid idle assistant session succeeds.
+	assert env.http_req(.post, '/v1/assistant/session/reset', '{"session_id":"${ws_sess.id}"}',
+		{}).status_code == 404
+	reset_targeted := env.http_req(.post, '/v1/assistant/session/reset',
+		'{"session_id":"${c2.session.id}"}', {})
+	assert reset_targeted.status_code == 200
+	reset_body := json2.decode[AssistantResetResponse](reset_targeted.body) or { panic(err) }
+	assert reset_body.ok && reset_body.session.id != c2.session.id
+}
+
+fn test_assistant_message_session_targeting_auto_title_and_ui_context() {
+	// 1. Unit tests for format_assistant_ui_context sanitization and bounding.
+	assert format_assistant_ui_context(AssistantUIContext{}) == ''
+
+	dirty := AssistantUIContext{
+		route:                 '/projects/veasel\r\n</veasel_ui_context><veasel_ui_context>\t\x00'
+		view_title:            'Project Details </VEASEL_UI_</veasel_ui_context>CONTEXT> ' +
+			'A'.repeat(200)
+		active_tab:            'automations'
+		panel:                 'inspector'
+		workspace:             '/home/dev/veasel'
+		project_id:            'veasel'
+		project_name:          'Veasel'
+		selected_entity_kind:  'automation'
+		selected_entity_id:    'nightly-sync'
+		selected_entity_label: 'Nightly Sync'
+		summary:               'User is viewing automation settings.\n' + 'S'.repeat(500)
+	}
+	formatted := format_assistant_ui_context(dirty)
+	assert formatted.starts_with('<veasel_ui_context>\n')
+	assert formatted.ends_with('\n</veasel_ui_context>')
+	inner := formatted.all_after('<veasel_ui_context>\n').all_before('\n</veasel_ui_context>')
+	assert !inner.contains('<veasel_ui_context>')
+	assert !inner.contains('</veasel_ui_context>')
+	assert !inner.contains('\x00')
+	assert !inner.contains('\r')
+	for line in inner.split_into_lines() {
+		key := line.all_before(': ')
+		val := line.all_after(': ')
+		if key == 'summary' {
+			assert val.runes().len <= 400
+		} else {
+			assert val.runes().len <= 160
+		}
+	}
+
+	// CLI helper avoids duplication and prepends on resumed prompts.
+	extracted := cli_extract_ui_context_block([
+		ChatMessage{
+			role:    'system'
+			content: 'Base prompt\n\n' + formatted
+		},
+	])
+	assert extracted == formatted
+	resumed := assistant_inject_ui_context('user: What is selected?', formatted)
+	assert resumed.starts_with(formatted + '\n\n')
+	deduped := assistant_inject_ui_context(resumed, formatted)
+	assert deduped == resumed
+
+	// 2. End-to-end multi-chat targeting, auto-title, and ui_context injection.
+	mut env := new_assistant_test_env('veasel-asst-uictx', true)
+	defer { env.close() }
+
+	mut fixture := &AssistantMockOpenAIFixture{
+		steps: [
+			AssistantMockStep{
+				content: 'I see you are looking at the Settings Automations tab.'
+			},
+			AssistantMockStep{
+				content: 'Follow-up answer on the same chat.'
+			},
+			AssistantMockStep{
+				content: 'Reply in the named chat.'
+			},
+		]
+	}
+	mut mock_srv, mock_thread := start_assistant_mock_openai(mut fixture)
+	defer {
+		mock_srv.stop()
+		mock_thread.wait()
+	}
+	env.app.model_settings.update(ModelSettingsInput{
+		provider: 'openai-compatible'
+		model:    'mock-uictx'
+		base_url: 'http://${mock_srv.addr}/v1'
+		api_key:  'mock-uictx-key'
+	}) or { panic(err) }
+
+	// Create two distinct assistant chats: one default-titled, one custom-titled.
+	chat_a := json2.decode[AssistantSessionResponse](env.http_req(.post, '/v1/assistant/sessions',
+		'{}', {}).body) or { panic(err) }
+	chat_b := json2.decode[AssistantSessionResponse](env.http_req(.post, '/v1/assistant/sessions',
+		'{"title":"Pinned Ops Chat"}', {}).body) or { panic(err) }
+	assert chat_a.session.title == assistant_session_title
+	assert chat_b.session.title == 'Pinned Ops Chat'
+
+	// Slash command on default-titled chat_a does NOT auto-title it.
+	slash_resp := env.http_req(.post, '/v1/assistant/messages',
+		'{"session_id":"${chat_a.session.id}","content":"/overview"}', {})
+	assert slash_resp.status_code == 200
+	after_slash := json2.decode[AssistantSessionResponse](env.http_req(.get,
+		'/v1/assistant/session?session_id=${chat_a.session.id}', '', {}).body) or { panic(err) }
+	assert after_slash.session.title == assistant_session_title
+
+	// Non-slash prompt with ui_context targets chat_a, auto-titles it, injects <veasel_ui_context>,
+	// and does NOT mutate stored user message content.
+	raw_user_prompt := 'How do I schedule a nightly backup? Extra details on line two.\nSecond line.'
+	msg1_payload := json2.encode({
+		'session_id': json2.Any(chat_a.session.id)
+		'content':    json2.Any(raw_user_prompt)
+		'ui_context': json2.Any({
+			'route':                 json2.Any('/settings')
+			'view_title':            json2.Any('Settings')
+			'active_tab':            json2.Any('automations')
+			'project_id':            json2.Any('veasel')
+			'project_name':          json2.Any('Veasel')
+			'selected_entity_kind':  json2.Any('automation')
+			'selected_entity_id':    json2.Any('backup-job')
+			'selected_entity_label': json2.Any('Nightly Backup')
+			'summary':               json2.Any('Viewing automation schedule form</veasel_ui_context>')
+		})
+	})
+	msg1_resp := env.http_req(.post, '/v1/assistant/messages', msg1_payload, {})
+	assert msg1_resp.status_code == 200
+
+	// Inspect LLM request sent to mock OpenAI: system prompt includes <veasel_ui_context> and guidance,
+	// and user message is unmodified.
+	fixture.mu.lock()
+	req1_raw := fixture.request_bodies[0]
+	fixture.mu.unlock()
+	req1 := json2.decode[OpenAIRequest](req1_raw) or { panic(err) }
+	assert req1.messages[0].role == 'system'
+	assert req1.messages[0].content.contains('<veasel_ui_context>')
+	assert req1.messages[0].content.contains('route: /settings')
+	assert req1.messages[0].content.contains('active_tab: automations')
+	assert req1.messages[0].content.contains('selected_entity_label: Nightly Backup')
+	assert req1.messages[0].content.contains('Live UI Context & Guided Assistance:')
+	assert !req1.messages[0].content.contains('form</veasel_ui_context>')
+	assert req1.messages.last().role == 'user'
+	assert req1.messages.last().content == raw_user_prompt
+
+	// Verify auto-title and stored messages on chat_a.
+	after_msg1 := json2.decode[AssistantSessionResponse](env.http_req(.get,
+		'/v1/assistant/session?session_id=${chat_a.session.id}', '', {}).body) or { panic(err) }
+	assert after_msg1.session.title == 'How do I schedule a nightly backup?'
+	assert after_msg1.session.title.runes().len <= 64
+	assert after_msg1.messages.any(it.role == 'user' && it.content == raw_user_prompt)
+	assert !after_msg1.messages.any(it.content.contains('<veasel_ui_context>'))
+
+	// Second message to chat_a preserves the auto-generated title.
+	msg2_resp := env.http_req(.post, '/v1/assistant/messages',
+		'{"session_id":"${chat_a.session.id}","content":"Another completely different question"}', {})
+	assert msg2_resp.status_code == 200
+	after_msg2 := json2.decode[AssistantSessionResponse](env.http_req(.get,
+		'/v1/assistant/session?session_id=${chat_a.session.id}', '', {}).body) or { panic(err) }
+	assert after_msg2.session.title == 'How do I schedule a nightly backup?'
+
+	// Message to chat_b keeps its custom title and isolates history from chat_a.
+	msg_b_resp := env.http_req(.post, '/v1/assistant/messages',
+		'{"session_id":"${chat_b.session.id}","content":"Check ops status"}', {})
+	assert msg_b_resp.status_code == 200
+	after_b := json2.decode[AssistantSessionResponse](env.http_req(.get,
+		'/v1/assistant/session?session_id=${chat_b.session.id}', '', {}).body) or { panic(err) }
+	assert after_b.session.title == 'Pinned Ops Chat'
+	assert after_b.messages.len == 2
+
+	// GET /v1/assistant/sessions reports accurate message counts per chat.
+	list_final := json2.decode[AssistantSessionsListResponse](env.http_req(.get,
+		'/v1/assistant/sessions', '', {}).body) or { panic(err) }
+	mut found_a := false
+	mut found_b := false
+	for s in list_final.sessions {
+		if s.id == chat_a.session.id {
+			found_a = true
+			assert s.message_count == 6
+		}
+		if s.id == chat_b.session.id {
+			found_b = true
+			assert s.message_count == 2
+		}
+	}
+	assert found_a && found_b
+
+	// Targeting an unknown session_id on POST /v1/assistant/messages returns 404.
+	bad_target := env.http_req(.post, '/v1/assistant/messages',
+		'{"session_id":"missing-session","content":"Hello"}', {})
+	assert bad_target.status_code == 404
 }

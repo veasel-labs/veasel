@@ -51,14 +51,16 @@ pub:
 	budget         ?PersonBudget      @[omitempty]
 	// Session kind ('workspace' | 'veasel_assistant', migration 68).
 	session_kind string = 'workspace' @[json: 'session_kind']
+	// Last activity timestamp (migration 74).
+	updated_at string @[json: 'updated_at']
 }
 
-const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind"
+const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind, COALESCE(NULLIF(updated_at, ''), created_at)"
 
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 73
+const latest_schema_version = 74
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -201,6 +203,7 @@ fn session_from_row(row sqlite.Row) Session {
 		mcp_servers:        decode_session_string_array_json(row.val(21))
 		budget:             decode_session_budget_json(row.val(22))
 		session_kind:       session_kind
+		updated_at:         row.val(24)
 	}
 }
 
@@ -1685,6 +1688,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate social growth runtime tables: ${err}')
 		}
 	}
+	if current < 74 {
+		migrate_session_updated_at(mut db) or {
+			db.close() or {}
+			return error('unable to migrate session updated_at column: ${err}')
+		}
+	}
 	recover_interrupted_person_sessions(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted person sessions: ${err}')
@@ -2501,7 +2510,7 @@ fn (mut store Store) create_session_unlocked(input SessionInput) !Session {
 	}
 	budget_json := if b := input.budget { json2.encode(b) } else { '{}' }
 	store.db.begin()!
-	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)',
 		[id, input.title, input.directory, input.preferred_provider, input.preferred_model,
 			permission_mode, input.person_id, input.harness, input.custom_command, cli_flags_json,
 			input.system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json,
@@ -2638,13 +2647,160 @@ fn (mut store Store) list_sessions_by_kind_with_options(kind string, include_chi
 }
 
 fn (mut store Store) get_assistant_session_unlocked() !Session {
-	rows := store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE session_kind = ? ORDER BY rowid DESC LIMIT 1',
+	rows := store.db.exec_param("SELECT ${session_columns} FROM sessions WHERE session_kind = ? ORDER BY COALESCE(NULLIF(updated_at, ''), created_at) DESC, rowid DESC LIMIT 1",
 		session_kind_veasel_assistant)!
 	if rows.len == 0 {
 		return error('assistant session not found')
 	}
 	row := rows[0]
 	return session_from_row(row)
+}
+
+fn sanitize_assistant_session_title_for_create(raw string) string {
+	mut clean_bytes := []u8{cap: raw.len}
+	mut last_space := true
+	for ch in raw {
+		if ch < 32 || ch == 127 {
+			if !last_space {
+				clean_bytes << ` `
+				last_space = true
+			}
+			continue
+		}
+		if ch == ` ` {
+			if !last_space {
+				clean_bytes << ` `
+				last_space = true
+			}
+			continue
+		}
+		clean_bytes << ch
+		last_space = false
+	}
+	trimmed := clean_bytes.bytestr().trim_space()
+	if trimmed.len == 0 {
+		return assistant_session_title
+	}
+	runes := trimmed.runes()
+	if runes.len <= 120 {
+		return trimmed
+	}
+	return runes[..120].string().trim_space()
+}
+
+fn (mut store Store) list_assistant_sessions() ![]Session {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	rows := store.db.exec_param("SELECT ${session_columns} FROM sessions WHERE session_kind = ? ORDER BY COALESCE(NULLIF(updated_at, ''), created_at) DESC, rowid DESC",
+		session_kind_veasel_assistant)!
+	mut sessions := []Session{cap: rows.len}
+	for row in rows {
+		sessions << session_from_row(row)
+	}
+	return sessions
+}
+
+fn (mut store Store) create_assistant_session(default_dir string, title string,
+	default_provider string, default_model string) !Session {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	dir := store.resolve_assistant_default_dir(default_dir)
+	clean_title := sanitize_assistant_session_title_for_create(title)
+	return store.create_session_unlocked(SessionInput{
+		title:              clean_title
+		directory:          dir
+		preferred_provider: default_provider.trim_space()
+		preferred_model:    default_model.trim_space()
+		permission_mode:    'accept-edits'
+		session_kind:       session_kind_veasel_assistant
+	})
+}
+
+fn (mut store Store) get_assistant_session_by_id(id string) !Session {
+	trimmed := id.trim_space()
+	if trimmed.len == 0 {
+		return error('assistant session not found')
+	}
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	rows := store.db.exec_param_many('SELECT ${session_columns} FROM sessions WHERE id = ? AND session_kind = ?',
+		[trimmed, session_kind_veasel_assistant])!
+	if rows.len == 0 {
+		return error('assistant session not found')
+	}
+	return session_from_row(rows[0])
+}
+
+fn (mut store Store) rename_assistant_session(id string, title string) !Session {
+	trimmed_title := title.trim_space()
+	if trimmed_title.len == 0 || trimmed_title.runes().len > 120
+		|| has_control_or_nul(trimmed_title) {
+		return error('title must be 1 to 120 printable characters')
+	}
+	trimmed_id := id.trim_space()
+	if trimmed_id.len == 0 {
+		return error('assistant session not found')
+	}
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	existing := store.db.exec_param_many('SELECT id FROM sessions WHERE id = ? AND session_kind = ?',
+		[trimmed_id, session_kind_veasel_assistant])!
+	if existing.len == 0 {
+		return error('assistant session not found')
+	}
+	store.db.begin()!
+	_ = store.db.exec_param_many('UPDATE sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+		[trimmed_title, trimmed_id]) or {
+		store.db.rollback() or {}
+		return error('unable to rename assistant session')
+	}
+	_ = store.db.exec_param2('INSERT INTO events (type, session_id) VALUES (?, ?)', 'session.renamed',
+		trimmed_id) or {
+		store.db.rollback() or {}
+		return error('unable to write session rename event')
+	}
+	store.db.commit() or {
+		store.db.rollback() or {}
+		return error('unable to commit assistant session rename')
+	}
+	store.notify_events_published()
+	rows := store.db.exec_param('SELECT ${session_columns} FROM sessions WHERE id = ?', trimmed_id)!
+	if rows.len != 1 {
+		return error('renamed assistant session could not be read')
+	}
+	return session_from_row(rows[0])
+}
+
+fn (mut store Store) assistant_session_message_counts() !map[string]int {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	rows := store.db.exec_param('SELECT session_id, COUNT(*) FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE session_kind = ?) GROUP BY session_id',
+		session_kind_veasel_assistant)!
+	mut counts := map[string]int{}
+	for row in rows {
+		counts[row.val(0)] = row.val(1).int()
+	}
+	return counts
+}
+
+fn (mut store Store) session_has_active_operation(id string) !bool {
+	store.mu.lock()
+	defer {
+		store.mu.unlock()
+	}
+	rows := store.db.exec_param("SELECT COUNT(*) FROM session_operations WHERE session_id = ? AND status IN ('queued', 'running', 'cancelling')",
+		id)!
+	return rows.len == 1 && rows[0].val(0).int() > 0
 }
 
 fn (mut store Store) resolve_assistant_default_dir(default_dir string) string {
@@ -2756,7 +2912,10 @@ fn (mut store Store) rename_session(id string, title string) !Session {
 		return error('session not found')
 	}
 	store.db.begin()!
-	_ = store.db.exec_param_many('UPDATE sessions SET title = ? WHERE id = ?', [title, id]) or {
+	_ = store.db.exec_param_many('UPDATE sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [
+		title,
+		id,
+	]) or {
 		store.db.rollback() or {}
 		return error('unable to rename session')
 	}
@@ -4269,6 +4428,11 @@ fn (mut store Store) append_exchange_with_outcome(session_id string, operation_i
 			return error('unable to persist chat event')
 		}
 	}
+	_ = store.db.exec_param('UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+		session_id) or {
+		store.db.rollback() or {}
+		return error('unable to update session timestamp')
+	}
 	if operation_id.len > 0 {
 		input_tokens := if usage.reported { usage.input_tokens } else { i64(0) }
 		output_tokens := if usage.reported { usage.output_tokens } else { i64(0) }
@@ -4421,6 +4585,11 @@ fn (mut store Store) record_session_turn_completion_with_outcome(session_id stri
 			store.db.rollback() or {}
 			return error('unable to persist chat event')
 		}
+	}
+	_ = store.db.exec_param('UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+		session_id) or {
+		store.db.rollback() or {}
+		return error('unable to update session timestamp')
 	}
 	if status == 'failed' {
 		_ = store.db.exec_param_many('INSERT INTO events (type, session_id, data) VALUES (?, ?, ?)', [
@@ -5264,5 +5433,15 @@ fn migrate_assistant_session_kind(mut db sqlite.DB) ! {
 	add_column_if_missing(db, 'sessions', 'session_kind', "TEXT NOT NULL DEFAULT 'workspace'")!
 	db.exec('CREATE INDEX IF NOT EXISTS sessions_kind_created ON sessions (session_kind, created_at DESC, id DESC)')!
 	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (68)')!
+	db.commit()!
+}
+
+fn migrate_session_updated_at(mut db sqlite.DB) ! {
+	db.begin()!
+	defer { db.rollback() or {} }
+	add_column_if_missing(db, 'sessions', 'updated_at', "TEXT NOT NULL DEFAULT ''")!
+	db.exec("UPDATE sessions SET updated_at = COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.session_id = sessions.id), created_at) WHERE updated_at = ''")!
+	db.exec('CREATE INDEX IF NOT EXISTS sessions_kind_updated ON sessions (session_kind, updated_at DESC)')!
+	db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (74)')!
 	db.commit()!
 }

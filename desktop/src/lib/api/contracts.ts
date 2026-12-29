@@ -2063,6 +2063,53 @@ export interface AssistantSession {
   session_kind: 'workspace' | 'veasel_assistant' | string;
 }
 
+export interface AssistantUIContext {
+  route?: string;
+  view_title?: string;
+  active_tab?: string;
+  panel?: string;
+  workspace?: string;
+  project_id?: string;
+  project_name?: string;
+  selected_entity_kind?: string;
+  selected_entity_id?: string;
+  selected_entity_label?: string;
+  summary?: string;
+}
+
+export interface AssistantSessionSummary {
+  id: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+  preferred_provider?: string;
+  preferred_model?: string;
+  permission_mode?: string;
+  active_turn?: boolean;
+}
+
+export interface AssistantSessionsListResponse {
+  ok: boolean;
+  sessions: AssistantSessionSummary[];
+  active_session_id: string;
+  state: VeaselAssistantState;
+}
+
+export interface AssistantCreateSessionInput {
+  title?: string;
+}
+
+export interface AssistantRenameSessionResponse {
+  ok: boolean;
+  session: AssistantSession;
+}
+
+export interface AssistantDeleteSessionResponse {
+  ok: boolean;
+  deleted_id: string;
+}
+
 export interface AssistantChatTurn {
   id: number;
   session_id: string;
@@ -2073,6 +2120,8 @@ export interface AssistantChatTurn {
 
 export interface AssistantSendMessageInput {
   content: string;
+  session_id?: string;
+  ui_context?: AssistantUIContext;
   provider?: string;
   model?: string;
   permission_mode?: string;

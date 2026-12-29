@@ -1,12 +1,17 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import {
+  openGuidedSetup,
   useAssistantManifestSummary,
   useAssistantSession,
   useAssistantState,
+  useCreateAssistantSession,
+  useDeleteAssistantSession,
+  useRenameAssistantSession,
   useResetAssistantSession,
   useSyncAssistantManifest,
 } from '../../data/assistant';
+import { useBackend } from '../../data/backend';
 import { useUniversalProjects } from '../../data/unified';
 import { errorMessage } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
@@ -23,17 +28,23 @@ import {
   usePagination,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
-import { AssistantWorkspace } from './GlobalAssistantDrawer';
+import { AssistantSessionsPanel } from './AssistantSessionsPanel';
+import { AssistantWorkspace, useResolvedAssistantSessions } from './GlobalAssistantDrawer';
 import styles from './assistant.module.css';
 
 type SidePaneTab = 'status' | 'catalog';
 
 export default function AssistantView() {
+  const { client } = useBackend();
   const { href } = useSessionContext();
-  const sessionQuery = useAssistantSession();
+  const { sessions, activeSessionId, setActiveSessionId } = useResolvedAssistantSessions();
+  const sessionQuery = useAssistantSession(activeSessionId);
   const stateQuery = useAssistantState();
   const manifestQuery = useAssistantManifestSummary();
   const projectsQuery = useUniversalProjects('');
+  const createSession = useCreateAssistantSession();
+  const renameSession = useRenameAssistantSession();
+  const deleteSession = useDeleteAssistantSession();
   const resetSession = useResetAssistantSession();
   const syncManifest = useSyncAssistantManifest();
 
@@ -60,6 +71,41 @@ export default function AssistantView() {
 
   const groupsPagination = usePagination(filteredGroups, 6, `groups:${sideSearch}`);
   const projectsPagination = usePagination(filteredProjects, 6, `projects:${sideSearch}`);
+
+  const handleNewChat = async () => {
+    setNotice(null);
+    try {
+      const created = await createSession.mutateAsync({});
+      setActiveSessionId(created.session.id);
+      setNotice({ tone: 'ok', text: `Started new chat: ${created.session.title || 'New Chat'}.` });
+    } catch (err) {
+      setNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  };
+
+  const handleRename = async (id: string, title: string) => {
+    setNotice(null);
+    try {
+      await renameSession.mutateAsync({ id, title });
+      setNotice({ tone: 'ok', text: `Renamed chat to "${title}".` });
+    } catch (err) {
+      setNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setNotice(null);
+    try {
+      await deleteSession.mutateAsync(id);
+      if (id === activeSessionId) {
+        const next = sessions.find((item) => item.id !== id);
+        setActiveSessionId(next?.id);
+      }
+      setNotice({ tone: 'ok', text: 'Deleted assistant chat.' });
+    } catch (err) {
+      setNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  };
 
   const handleSyncManifest = async () => {
     setNotice(null);
@@ -89,9 +135,21 @@ export default function AssistantView() {
       <PageHeader
         eyebrow="Global Control Plane"
         title="Veasel Management Assistant"
-        lede="Inspect live Veasel state and manage projects, repositories, groups, sessions, presets, automations, studios, and configuration."
+        lede="Inspect live Veasel state and manage projects, repositories, groups, sessions, presets, automations, studios, and configuration across persistent assistant chats."
         actions={
           <ButtonRow>
+            <Button
+              size="sm"
+              variant="primary"
+              busy={createSession.isPending}
+              busyLabel="Creating"
+              onClick={() => void handleNewChat()}
+            >
+              + New Chat
+            </Button>
+            <Button size="sm" variant="ghost" onClick={openGuidedSetup}>
+              Setup Guide
+            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -118,6 +176,7 @@ export default function AssistantView() {
       <div className={styles.fullGrid}>
         <section className={styles.fullConversationPane} aria-label="Assistant conversation workspace">
           <AssistantWorkspace
+            sessionId={activeSessionId}
             draft={draft}
             onDraftChange={setDraft}
             externalNotice={notice}
@@ -126,6 +185,20 @@ export default function AssistantView() {
         </section>
 
         <aside className={styles.fullSidePane} aria-label="Live Veasel state summary">
+          <AssistantSessionsPanel
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            onSelectSession={setActiveSessionId}
+            onNewChat={handleNewChat}
+            onRenameSession={handleRename}
+            onDeleteSession={handleDelete}
+            creating={createSession.isPending}
+            renaming={renameSession.isPending}
+            deleting={deleteSession.isPending}
+            canRename={typeof client?.renameAssistantSession === 'function'}
+            canDelete={typeof client?.deleteAssistantSession === 'function'}
+          />
+
           <div className={styles.sideTabs} role="tablist" aria-label="Assistant sidebar sections">
             <button
               type="button"

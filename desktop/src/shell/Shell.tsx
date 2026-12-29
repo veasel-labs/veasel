@@ -4,7 +4,9 @@ import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } f
 import {
   CLOSE_ASSISTANT_DRAWER_EVENT,
   OPEN_ASSISTANT_DRAWER_EVENT,
+  OPEN_GUIDED_SETUP_EVENT,
   TOGGLE_ASSISTANT_DRAWER_EVENT,
+  useAssistantState,
 } from '../data/assistant';
 import { useBackend, useHealth } from '../data/backend';
 import { useOrganizations, useRunnerNodes } from '../data/enterprise';
@@ -35,6 +37,7 @@ import {
   VISUAL_REGISTER_OPTIONS,
 } from '../design/theme';
 import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDrawer';
+import { GuidedSetupModal, useGuidedSetupDismissed } from '../features/assistant/GuidedSetupModal';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
 import {
@@ -344,7 +347,29 @@ function ThemeStudioDialog({ open, onClose }: { open: boolean; onClose: () => vo
   );
 }
 
-function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; onToggleAssistant: () => void }) {
+function TopBarSetupGuidePill({ onOpen }: { onOpen: () => void }) {
+  const [dismissed] = useGuidedSetupDismissed();
+  const stateQuery = useAssistantState();
+  const state = stateQuery.data?.state;
+  if (dismissed || !state) return null;
+  if (state.model_ready && state.project_count > 0) return null;
+  return (
+    <button type="button" className={styles.setupGuidePill} onClick={onOpen} title="Open Veasel Guided Setup checklist">
+      <span className={styles.dot} data-tone="warn" aria-hidden="true" />
+      <span>Setup Guide</span>
+    </button>
+  );
+}
+
+function TopBar({
+  assistantOpen,
+  onToggleAssistant,
+  onOpenGuidedSetup,
+}: {
+  assistantOpen: boolean;
+  onToggleAssistant: () => void;
+  onOpenGuidedSetup: () => void;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useContext(QueryClientContext);
@@ -477,6 +502,8 @@ function TopBar({ assistantOpen, onToggleAssistant }: { assistantOpen: boolean; 
             </span>
           ) : null}
         </button>
+
+        {queryClient ? <TopBarSetupGuidePill onOpen={onOpenGuidedSetup} /> : null}
 
         {queryClient ? <LimitsChip /> : null}
 
@@ -697,6 +724,7 @@ function ShellFrame() {
   const fleet = useOptionalFleetAttention();
   const queryClient = useContext(QueryClientContext);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [guidedSetupOpen, setGuidedSetupOpen] = useState(false);
   const [chordPending, setChordPending] = useState(false);
   const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chordPendingRef = useRef(false);
@@ -716,13 +744,16 @@ function ShellFrame() {
     const onOpen = () => setAssistantOpen(true);
     const onClose = () => setAssistantOpen(false);
     const onToggle = () => setAssistantOpen((open) => !open);
+    const onOpenSetup = () => setGuidedSetupOpen(true);
     window.addEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpen);
     window.addEventListener(CLOSE_ASSISTANT_DRAWER_EVENT, onClose);
     window.addEventListener(TOGGLE_ASSISTANT_DRAWER_EVENT, onToggle);
+    window.addEventListener(OPEN_GUIDED_SETUP_EVENT, onOpenSetup);
     return () => {
       window.removeEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpen);
       window.removeEventListener(CLOSE_ASSISTANT_DRAWER_EVENT, onClose);
       window.removeEventListener(TOGGLE_ASSISTANT_DRAWER_EVENT, onToggle);
+      window.removeEventListener(OPEN_GUIDED_SETUP_EVENT, onOpenSetup);
     };
   }, []);
 
@@ -894,12 +925,18 @@ function ShellFrame() {
     return () => window.removeEventListener(TRAY_NAVIGATE_EVENT, onTrayNavigate);
   }, [href, navigate]);
 
+  const showFloatingLauncher = !assistantOpen && location.pathname !== '/assistant' && location.pathname !== '/world';
+
   return (
     <div className={styles.shell} data-destination={location.pathname}>
       <a className={styles.skipLink} href="#main">
         Skip to content
       </a>
-      <TopBar assistantOpen={assistantOpen} onToggleAssistant={() => setAssistantOpen((open) => !open)} />
+      <TopBar
+        assistantOpen={assistantOpen}
+        onToggleAssistant={() => setAssistantOpen((open) => !open)}
+        onOpenGuidedSetup={() => setGuidedSetupOpen(true)}
+      />
       <div className={styles.workspace}>
         <LeftRail />
         <div className={styles.main}>
@@ -936,7 +973,29 @@ function ShellFrame() {
         </div>
       </div>
       <StatusBar />
+      {showFloatingLauncher ? (
+        <button
+          type="button"
+          className={styles.floatingAssistantPill}
+          data-testid="floating-assistant-launcher"
+          title="Ask Veasel Assistant (Ctrl+Shift+A)"
+          onClick={() => setAssistantOpen(true)}
+        >
+          <span className={styles.floatingAssistantIcon} aria-hidden="true">
+            <VectorIcon name="assistant" size={16} />
+            <span className={styles.floatingAssistantDot} data-tone={fleet.counts.needs_you > 0 ? 'warn' : 'ok'} />
+          </span>
+          <span className={styles.floatingAssistantLabel}>Ask Veasel</span>
+          {fleet.counts.needs_you > 0 ? (
+            <span className={styles.floatingAssistantBadge} aria-label={`${fleet.counts.needs_you} pending`}>
+              {fleet.counts.needs_you > 9 ? '9+' : fleet.counts.needs_you}
+            </span>
+          ) : null}
+          <kbd className={styles.floatingAssistantKbd}>Ctrl+Shift+A</kbd>
+        </button>
+      ) : null}
       {queryClient ? <GlobalAssistantDrawer open={assistantOpen} onClose={() => setAssistantOpen(false)} /> : null}
+      {queryClient ? <GuidedSetupModal open={guidedSetupOpen} onClose={() => setGuidedSetupOpen(false)} /> : null}
       <CommandPalette />
       <ChordHud visible={chordPending} />
       <ThreadNotifications />

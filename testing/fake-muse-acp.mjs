@@ -79,6 +79,30 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           ],
         },
       });
+    } else if (text === 'approval-id-only') {
+      notify('session/update', {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tool-2',
+          name: 'command_execution',
+          title: 'bash gh issue list',
+          kind: 'execute',
+          rawInput: { command: 'gh issue list --repo HorneroOS/hornero-shell --limit 5' },
+        },
+      });
+      write({
+        id: 'permission-1',
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          toolCall: { toolCallId: 'tool-2' },
+          options: [
+            { optionId: 'once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+        },
+      });
     } else {
       notify('session/update', {
         sessionId,

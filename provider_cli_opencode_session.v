@@ -100,7 +100,8 @@ pub fn acp_session_configs(provider_id string, model string) []AcpSessionConfig 
 
 // acp_session_configs_for_mode builds the ordered config options for one ACP
 // provider and Veasel permission mode. Muse sessions default to allowAll on the
-// host, so non-bypass modes always force onRequest (ask) or denyUnmatched (plan).
+// host, so non-bypass modes always force onRequest (ask / accept-edits) or
+// denyUnmatched (plan).
 pub fn acp_session_configs_for_mode(provider_id string, model string, permission_mode string) []AcpSessionConfig {
 	mut configs := []AcpSessionConfig{}
 	if provider_id == 'muse' {
@@ -320,6 +321,7 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 	prompt_rpc_id := 3 + config_options.len
 	mut buffer := ''
 	mut acp_tool_names := map[string]string{}
+	mut acp_tool_calls := map[string]map[string]json2.Any{}
 	for {
 		if reason := cli_cancel_reason(cancel) {
 			return error(reason)
@@ -471,7 +473,20 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 							'\n')
 						approvals_denied += 1
 					} else if event.kind == 'approval_request' {
-						tool_call := opencode_cli_map(params, 'toolCall')
+						raw_tool_call := opencode_cli_map(params, 'toolCall')
+						tool_call_id := opencode_cli_string(raw_tool_call, 'toolCallId')
+						mut tool_call := raw_tool_call.clone()
+						if tool_call_id.len > 0 {
+							if cached := acp_tool_calls[tool_call_id] {
+								for key in ['name', 'title', 'kind', 'rawInput', 'args', 'locations'] {
+									if key !in tool_call {
+										if val := cached[key] {
+											tool_call[key] = val
+										}
+									}
+								}
+							}
+						}
 						mut tool_name := opencode_cli_string(tool_call, 'name')
 						if tool_name.len == 0 {
 							tool_name = opencode_cli_string(tool_call, 'title')
@@ -528,6 +543,9 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 					if event.tool_id.len > 0 && acp_tool_names.len < 512 {
 						acp_tool_names[event.tool_id] = tool_name
 					}
+					if event.tool_id.len > 0 && acp_tool_calls.len < 512 {
+						acp_tool_calls[event.tool_id] = update.clone()
+					}
 					emit_cli_tool_event(hooks, CliToolEvent{
 						kind:      'started'
 						call_id:   event.tool_id
@@ -551,6 +569,7 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 							'tool'
 						}
 						acp_tool_names.delete(event.tool_id)
+						acp_tool_calls.delete(event.tool_id)
 						emit_cli_tool_event(hooks, CliToolEvent{
 							kind:      'finished'
 							call_id:   event.tool_id

@@ -105,7 +105,7 @@ describe('Focus / TUI provider and harness parity regressions', () => {
             auth_state: 'verified',
             auth_method: 'meta-oauth',
             account_mode: 'subscription',
-            permission_modes: ['ask', 'plan', 'bypass'],
+            permission_modes: ['ask', 'accept-edits', 'plan', 'bypass'],
             session_resume_verified: true,
             usage_reporting: 'unknown',
             launchable: true,
@@ -129,7 +129,7 @@ describe('Focus / TUI provider and harness parity regressions', () => {
     expect(muse?.authDetail).toBe('Signed in with Meta account · Subscription.');
     expect(muse?.capabilities.sessions).toBe(true);
     expect(muse?.capabilities.resume).toBe(true);
-    expect(muse?.capabilities.permissionModes).toEqual(['ask', 'plan', 'bypass']);
+    expect(muse?.capabilities.permissionModes).toEqual(['ask', 'accept-edits', 'plan', 'bypass']);
     expect(muse?.models.map((m) => m.id)).toContain('muse-spark-1.3');
 
     render(

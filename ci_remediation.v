@@ -280,7 +280,12 @@ fn (app &App) dispatch_follow_up_prompt_to_session(target_session_id string, pro
 	raw_input := ChatMessageInput{
 		content: prompt
 	}
-	resolved := app.resolve_turn_preferences(session, raw_input) or { return false, '' }
+	resolved := app.resolve_turn_preferences(session, raw_input) or {
+		if err.msg().starts_with('session_permission_unsupported:') {
+			return err
+		}
+		return false, ''
+	}
 	input := resolved.input
 	_ := app.model_config_for_chat_input(target_session_id, input) or { return false, '' }
 	operation_id, mut turn_ctx, cancel, _ := app.begin_requested_session_turn(target_session_id,

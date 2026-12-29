@@ -151,6 +151,18 @@ pub fn build_tray_menu(snap TrayLiveSnapshot) []webview.TrayMenuItem {
 		label: 'Open Focus'
 	}
 	items << webview.TrayMenuItem{
+		id:    'nav:/projects'
+		label: 'Open Projects'
+	}
+	items << webview.TrayMenuItem{
+		id:    'nav:/people'
+		label: 'Open People'
+	}
+	items << webview.TrayMenuItem{
+		id:    'nav:/world'
+		label: 'Open World'
+	}
+	items << webview.TrayMenuItem{
 		id:    'nav:/mission-control'
 		label: 'Open Mission Control'
 	}

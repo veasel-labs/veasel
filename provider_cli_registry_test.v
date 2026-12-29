@@ -43,12 +43,12 @@ fn test_provider_cli_registry_is_truthful() {
 			assert spec.supports_mcp
 			assert spec.supports_approvals
 		}
-		// Muse ACP was verified live against Muse Code 1.5.1 (ask, plan,
-		// bypass, session/load resume, and auth.json presence verification).
+		// Muse ACP was verified live against Muse Code 1.5.1 (ask, accept-edits,
+		// plan, bypass, session/load resume, and auth.json presence verification).
 		if spec.id == 'muse' {
 			assert spec.protocol == 'acp'
 			assert spec.auth_status_kind == 'muse-auth'
-			assert spec.permission_modes == ['ask', 'plan', 'bypass']
+			assert spec.permission_modes == ['ask', 'accept-edits', 'plan', 'bypass']
 			assert spec.session_resume_verified
 			assert spec.supports_session_resume
 			assert spec.status == 'verified'
@@ -112,11 +112,9 @@ fn test_validate_provider_cli_launch_fails_closed() {
 	assert opencode_bypass.id == '' // rejected above
 	muse := validate_provider_cli_launch('muse', 'ask') or { panic(err) }
 	assert muse.protocol == 'acp'
+	_ := validate_provider_cli_launch('muse', 'accept-edits') or { panic(err) }
 	_ := validate_provider_cli_launch('muse', 'plan') or { panic(err) }
 	_ := validate_provider_cli_launch('muse', 'bypass') or { panic(err) }
-	if _ := validate_provider_cli_launch('muse', 'accept-edits') {
-		panic('muse must refuse unsupported accept-edits mode')
-	}
 	if _ := validate_provider_cli_launch('nope', 'ask') {
 		panic('unknown provider must refuse to launch')
 	}

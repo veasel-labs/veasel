@@ -8,7 +8,7 @@ import json2
 pub const harness_store_file = 'harness.json'
 pub const max_recent_harnesses = 8
 pub const max_harness_path_length = 4096
-pub const harness_override_vars = ['AGENT_TOOLKIT_WORKSPACE', 'HARNESS_DIR']
+pub const harness_override_vars = ['VEASEL_WORKSPACE_DIR', 'AGENT_TOOLKIT_WORKSPACE', 'HARNESS_DIR']
 
 // HarnessResolution mirrors `HarnessResolution` in `desktop/src/types/desktop-bridge.d.ts`.
 pub struct HarnessResolution {
@@ -166,13 +166,24 @@ fn resolve_candidate_path(cwd string, raw string, home_dir string) string {
 	return os.norm_path(os.join_path(cwd, expanded))
 }
 
+pub fn canonical_veasel_workspace_path(env map[string]string, home_dir string) string {
+	data_dir := canonical_veasel_data_dir(env, home_dir)
+	return os.join_path(data_dir, 'workspace')
+}
+
 pub fn resolve_harness(inputs HarnessInputs) HarnessResolution {
 	dir_check := if inputs.is_directory != unsafe { nil } {
 		inputs.is_directory
 	} else {
 		default_is_directory
 	}
-	default_path := os.join_path(inputs.home_dir, '.ai-workspace')
+	veasel_workspace_path := canonical_veasel_workspace_path(inputs.env, inputs.home_dir)
+	legacy_default_path := os.join_path(inputs.home_dir, '.ai-workspace')
+	default_path := if dir_check(veasel_workspace_path) {
+		veasel_workspace_path
+	} else {
+		legacy_default_path
+	}
 	fallback_path := if inputs.fallback_directory != '' {
 		inputs.fallback_directory
 	} else {

@@ -44,7 +44,21 @@ fn test_resolve_harness_precedence_and_fallback() {
 	assert res_user.source == 'user'
 	assert res_user.path == '/opt/saved'
 
-	// 3. Default ~/.ai-workspace when user choice missing
+	// 3. Canonical ~/.local/share/veasel/workspace wins over legacy ~/.ai-workspace when present
+	res_canonical := resolve_harness(HarnessInputs{
+		env:                map[string]string{}
+		home_dir:           home
+		cwd:                cwd
+		fallback_directory: fallback
+		is_directory:       fn (p string) bool {
+			return p == '/home/tester/.local/share/veasel/workspace'
+				|| p == '/home/tester/.ai-workspace'
+		}
+	})
+	assert res_canonical.source == 'default'
+	assert res_canonical.path == '/home/tester/.local/share/veasel/workspace'
+
+	// 3b. Legacy default ~/.ai-workspace when canonical Veasel workspace does not exist
 	res_def := resolve_harness(HarnessInputs{
 		env:                map[string]string{}
 		home_dir:           home
@@ -56,6 +70,23 @@ fn test_resolve_harness_precedence_and_fallback() {
 	})
 	assert res_def.source == 'default'
 	assert res_def.path == '/home/tester/.ai-workspace'
+
+	// 3c. VEASEL_WORKSPACE_DIR override takes precedence over AGENT_TOOLKIT_WORKSPACE
+	res_veasel_override := resolve_harness(HarnessInputs{
+		env:                {
+			'VEASEL_WORKSPACE_DIR':    '~/veasel-ws'
+			'AGENT_TOOLKIT_WORKSPACE': '~/ws-override'
+		}
+		home_dir:           home
+		cwd:                cwd
+		fallback_directory: fallback
+		is_directory:       fn (p string) bool {
+			return p == '/home/tester/veasel-ws' || p == '/home/tester/ws-override'
+		}
+	})
+	assert res_veasel_override.source == 'override'
+	assert res_veasel_override.path == '/home/tester/veasel-ws'
+	assert res_veasel_override.override_var == 'VEASEL_WORKSPACE_DIR'
 
 	// 4. Fallback isolated dir when nothing exists
 	res_fb := resolve_harness(HarnessInputs{

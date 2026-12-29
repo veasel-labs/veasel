@@ -10,8 +10,9 @@ type DockMode = 'hidden' | 'collapsed' | 'compact' | 'expanded';
 
 function dockMode(pathname: string, available: boolean, sessionCount: number, compactOpen: boolean): DockMode {
   if (!available) return 'hidden';
-  if (pathname === '/terminal') return sessionCount === 0 ? 'collapsed' : 'expanded';
-  return sessionCount === 0 || !compactOpen ? 'collapsed' : 'compact';
+  if (sessionCount === 0) return 'hidden';
+  if (pathname === '/terminal') return 'expanded';
+  return compactOpen ? 'compact' : 'collapsed';
 }
 
 /**

@@ -37,14 +37,23 @@ export function Pagination({
   label,
   itemName = 'result',
   itemNamePlural = `${itemName}s`,
+  compact = false,
+  pageSize,
+  pageSizeOptions,
+  onPageSizeChange,
 }: {
   pagination: PageControls;
   label: string;
   itemName?: string;
   itemNamePlural?: string;
+  compact?: boolean;
+  pageSize?: number;
+  pageSizeOptions?: readonly number[];
+  onPageSizeChange?: (size: number) => void;
 }) {
   const { page, pageCount, firstItem, lastItem, totalItems, setPage } = pagination;
   const pageId = useId();
+  const pageSizeId = useId();
   const [pageEntry, setPageEntry] = useState<{ page: number; count: number; value: string } | null>(null);
   if (totalItems === 0) return null;
   const atStart = page === 1;
@@ -54,63 +63,95 @@ export function Pagination({
     if (/^\d+$/.test(entry)) setPage(Number(entry));
     setPageEntry(null);
   };
+  const showPageSize =
+    !compact &&
+    typeof pageSize === 'number' &&
+    Array.isArray(pageSizeOptions) &&
+    pageSizeOptions.length > 1 &&
+    typeof onPageSizeChange === 'function' &&
+    totalItems > Math.min(...pageSizeOptions);
 
   return (
-    <div className={styles.pagination}>
+    <div className={styles.pagination} data-compact={compact ? 'true' : undefined}>
       <p role="status" aria-atomic="true" className={styles.paginationRange}>
         {pageCount > 1
-          ? `${firstItem}–${lastItem} of ${totalItems} ${itemNamePlural}`
+          ? `${firstItem}-${lastItem} of ${totalItems} ${itemNamePlural}`
           : `${totalItems} ${totalItems === 1 ? itemName : itemNamePlural}`}
       </p>
-      {pageCount > 1 ? (
+      {pageCount > 1 || showPageSize ? (
         <nav aria-label={`${label} pagination`} className={styles.paginationControls}>
-          <Button size="sm" aria-disabled={atStart} onClick={() => !atStart && setPage(page - 1)}>
-            Previous
-          </Button>
-          {pageCount <= 50 ? (
+          {showPageSize ? (
             <div className={styles.paginationJump}>
-              <label htmlFor={pageId}>Page</label>
+              <label htmlFor={pageSizeId}>Per page</label>
               <Select
-                id={pageId}
-                aria-describedby={`${pageId}-total`}
-                value={page}
-                onChange={(event) => setPage(Number(event.target.value))}
+                id={pageSizeId}
+                value={pageSize}
+                onChange={(event) => onPageSizeChange(Number(event.target.value))}
               >
-                {Array.from({ length: pageCount }, (_, index) => (
-                  <option key={index + 1} value={index + 1}>
-                    {index + 1}
+                {pageSizeOptions.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
                   </option>
                 ))}
               </Select>
-              <span id={`${pageId}-total`}>of {pageCount}</span>
             </div>
-          ) : (
-            <div className={styles.paginationJump}>
-              <label htmlFor={pageId}>Page</label>
-              <TextInput
-                className={styles.paginationInput}
-                id={pageId}
-                inputMode="numeric"
-                aria-describedby={`${pageId}-total`}
-                value={pageEntry?.page === page && pageEntry.count === pageCount ? entry : String(page)}
-                onFocus={(event) => event.target.select()}
-                onChange={(event) => setPageEntry({ page, count: pageCount, value: event.target.value })}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    jump();
-                  }
-                }}
-              />
-              <span id={`${pageId}-total`}>of {pageCount}</span>
-              <Button size="sm" onClick={jump}>
-                Go
+          ) : null}
+          {pageCount > 1 ? (
+            <>
+              <Button size="sm" aria-disabled={atStart} onClick={() => !atStart && setPage(page - 1)}>
+                {compact ? 'Prev' : 'Previous'}
               </Button>
-            </div>
-          )}
-          <Button size="sm" aria-disabled={atEnd} onClick={() => !atEnd && setPage(page + 1)}>
-            Next
-          </Button>
+              {compact ? (
+                <span className={styles.paginationJump} aria-live="polite">
+                  {page} / {pageCount}
+                </span>
+              ) : pageCount <= 50 ? (
+                <div className={styles.paginationJump}>
+                  <label htmlFor={pageId}>Page</label>
+                  <Select
+                    id={pageId}
+                    aria-describedby={`${pageId}-total`}
+                    value={page}
+                    onChange={(event) => setPage(Number(event.target.value))}
+                  >
+                    {Array.from({ length: pageCount }, (_, index) => (
+                      <option key={index + 1} value={index + 1}>
+                        {index + 1}
+                      </option>
+                    ))}
+                  </Select>
+                  <span id={`${pageId}-total`}>of {pageCount}</span>
+                </div>
+              ) : (
+                <div className={styles.paginationJump}>
+                  <label htmlFor={pageId}>Page</label>
+                  <TextInput
+                    className={styles.paginationInput}
+                    id={pageId}
+                    inputMode="numeric"
+                    aria-describedby={`${pageId}-total`}
+                    value={pageEntry?.page === page && pageEntry.count === pageCount ? entry : String(page)}
+                    onFocus={(event) => event.target.select()}
+                    onChange={(event) => setPageEntry({ page, count: pageCount, value: event.target.value })}
+                    onBlur={jump}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        jump();
+                      }
+                    }}
+                  />
+                  <span id={`${pageId}-total`}>of {pageCount}</span>
+                  <Button size="sm" onClick={jump}>
+                    Go
+                  </Button>
+                </div>
+              )}
+              <Button size="sm" aria-disabled={atEnd} onClick={() => !atEnd && setPage(page + 1)}>
+                Next
+              </Button>
+            </>
+          ) : null}
         </nav>
       ) : null}
     </div>

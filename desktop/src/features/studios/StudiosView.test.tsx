@@ -301,4 +301,51 @@ describe('StudiosView', () => {
       mockState.listStudiosOverride = null;
     }
   });
+
+  it('filters Studio Doctor checks by All / Issues / Ready and renders linked projects as clickable chips', async () => {
+    const user = userEvent.setup();
+    mockState.studioDoctorOverride = async () => ({
+      ok: true,
+      studio_id: 'creative-studio',
+      overall_state: 'installed-not-configured',
+      checked_at: '2026-12-22T00:00:00Z',
+      hornero: { available: false, ok: false, message: 'native checks' },
+      checks: [
+        {
+          id: 'ffmpeg',
+          category: 'binary',
+          state: 'ready-verified',
+          detail: 'FFmpeg ready',
+          requires_sudo: false,
+        },
+        {
+          id: 'kdenlive',
+          category: 'binary',
+          state: 'installed-not-configured',
+          detail: 'Kdenlive missing MCP bridge',
+          remediation: 'veasel studio setup creative-studio',
+          requires_sudo: false,
+        },
+      ],
+    });
+    try {
+      renderStudios();
+      expect(await screen.findByText('FFmpeg ready')).toBeInTheDocument();
+      expect(screen.getByText('Kdenlive missing MCP bridge')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Issues (1)' }));
+      expect(screen.getByText('Kdenlive missing MCP bridge')).toBeInTheDocument();
+      expect(screen.queryByText('FFmpeg ready')).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Ready (1)' }));
+      expect(screen.getByText('FFmpeg ready')).toBeInTheDocument();
+      expect(screen.queryByText('Kdenlive missing MCP bridge')).not.toBeInTheDocument();
+
+      // Linked repository renders as clickable chip button
+      expect(screen.getByRole('button', { name: 'veasel' })).toBeInTheDocument();
+    } finally {
+      mockState.studioDoctorOverride = null;
+    }
+  });
 });

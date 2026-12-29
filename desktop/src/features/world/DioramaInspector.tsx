@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { Person, PersonStartResponse } from '../../lib/api/contracts';
+import { Pagination, usePagination } from '../../ui';
 import { personNpcAppearance } from '../people/avatar';
 import {
   CREATIVE_STUDIO_WORKSTATIONS,
@@ -61,6 +62,51 @@ export function DioramaInspector({
 }: DioramaInspectorProps) {
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [showAllLineage, setShowAllLineage] = useState(false);
+  const [showAllTools, setShowAllTools] = useState(false);
+
+  const selectionResetKey =
+    selection.kind === 'agent'
+      ? `agent:${selection.sessionId}`
+      : selection.kind === 'forge-station'
+        ? `forge:${selection.stationId}`
+        : selection.kind;
+
+  const selectedAgent = useMemo(
+    () => (selection.kind === 'agent' ? (agents.find((item) => item.id === selection.sessionId) ?? null) : null),
+    [agents, selection],
+  );
+  const agentApprovalsList = useMemo(
+    () => (selectedAgent && Array.isArray(selectedAgent.approvals) ? selectedAgent.approvals : []),
+    [selectedAgent],
+  );
+  const approvalsPagination = usePagination(agentApprovalsList, 3, selectionResetKey);
+
+  const snapshotTeamwork = useMemo(
+    () => (Array.isArray(snapshot.teamwork) ? snapshot.teamwork : []),
+    [snapshot.teamwork],
+  );
+  const allMergeItems = useMemo(
+    () => snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.mergeQueue) ? entry.mergeQueue : [])),
+    [snapshotTeamwork],
+  );
+  const allCiRuns = useMemo(
+    () => snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.ciRemediations) ? entry.ciRemediations : [])),
+    [snapshotTeamwork],
+  );
+  const allWorktrees = useMemo(
+    () => (Array.isArray(snapshot.worktrees) ? snapshot.worktrees : []),
+    [snapshot.worktrees],
+  );
+  const completedMergeItems = useMemo(
+    () => allMergeItems.filter((item) => item.status === 'merged' || item.status === 'completed'),
+    [allMergeItems],
+  );
+
+  const mergeItemsPagination = usePagination(allMergeItems, 5, selectionResetKey);
+  const ciRunsPagination = usePagination(allCiRuns, 5, selectionResetKey);
+  const worktreesPagination = usePagination(allWorktrees, 5, selectionResetKey);
+  const completedMergePagination = usePagination(completedMergeItems, 5, selectionResetKey);
 
   const handleDecision = async (approval: PendingApprovalItem, decision: 'approve' | 'reject') => {
     setBusyApprovalId(approval.id);
@@ -81,10 +127,15 @@ export function DioramaInspector({
     const tone = toneForAgentStatus(agent.status, agent.attention.state);
     const statusLabel = statusLabelForAgent(agent.status, agent.attention.state);
     const modelLabel = agent.thread.resolvedModel ?? agent.thread.model ?? 'Default model';
-    const activeGoals = (Array.isArray(snapshot.goals) ? snapshot.goals : []).slice(0, 3);
+    const allActiveGoals = Array.isArray(snapshot.goals) ? snapshot.goals : [];
     const teamworkTasks = Array.isArray(agent.teamwork?.snapshot?.tasks) ? agent.teamwork.snapshot.tasks : [];
-    const agentApprovals = Array.isArray(agent.approvals) ? agent.approvals : [];
-    const activeTasks = teamworkTasks.filter((task) => task.status !== 'completed').slice(0, 3);
+    const agentApprovals = agentApprovalsList;
+    const allActiveTasks = teamworkTasks.filter((task) => task.status !== 'completed');
+    const visibleActiveTasks = showAllLineage ? allActiveTasks : allActiveTasks.slice(0, 3);
+    const visibleActiveGoals = showAllLineage ? allActiveGoals : allActiveGoals.slice(0, 3);
+    const hiddenLineageCount = Math.max(0, allActiveTasks.length - 3) + Math.max(0, allActiveGoals.length - 3);
+    const visibleTools = showAllTools ? detectedToolLabels : detectedToolLabels.slice(0, 6);
+    const hiddenToolsCount = Math.max(0, detectedToolLabels.length - 6);
     const appearance = agent.appearance ?? appearanceFromArchetype(agent.archetype.id, agent.archetype.accent);
     const npcState = tone === 'urgent' ? 'attention' : tone === 'working' || tone === 'review' ? 'working' : 'idle';
 
@@ -161,7 +212,7 @@ export function DioramaInspector({
               </p>
             ) : null}
             <ul className={styles.approvalList}>
-              {agentApprovals.slice(0, 3).map((item) => {
+              {approvalsPagination.pageItems.map((item) => {
                 const busy = busyApprovalId === item.id;
                 return (
                   <li key={item.id} className={styles.approvalCard}>
@@ -192,21 +243,22 @@ export function DioramaInspector({
                 );
               })}
             </ul>
+            <Pagination pagination={approvalsPagination} label="Pending approvals" itemName="approval" compact />
           </section>
         ) : null}
 
-        {activeTasks.length > 0 || activeGoals.length > 0 ? (
+        {allActiveTasks.length > 0 || allActiveGoals.length > 0 ? (
           <section className={styles.inspectorSection} aria-label="Goal and task lineage">
             <h3 className={styles.inspectorSectionTitle}>Quest & Goal Lineage</h3>
             <ul className={styles.lineageList}>
-              {activeTasks.map((task) => (
+              {visibleActiveTasks.map((task) => (
                 <li key={task.id} className={styles.lineageItem}>
                   <span className={styles.lineageTag}>Task</span>
                   <span className={styles.lineageText}>{task.title || task.id}</span>
                   <span className={styles.lineageState}>{task.status}</span>
                 </li>
               ))}
-              {activeGoals.map((goal) => (
+              {visibleActiveGoals.map((goal) => (
                 <li key={goal.id} className={styles.lineageItem}>
                   <span className={styles.lineageTag}>Goal</span>
                   <span className={styles.lineageText}>{goal.title}</span>
@@ -216,19 +268,39 @@ export function DioramaInspector({
                 </li>
               ))}
             </ul>
+            {hiddenLineageCount > 0 ? (
+              <button
+                type="button"
+                className={styles.inspectorMoreBtn}
+                onClick={() => setShowAllLineage((prev) => !prev)}
+              >
+                {showAllLineage ? 'Show fewer' : `+${hiddenLineageCount} more`}
+              </button>
+            ) : null}
           </section>
         ) : null}
 
         <section className={styles.inspectorSection} aria-label="Equipped tools and harnesses">
           <h3 className={styles.inspectorSectionTitle}>Equipped Inventory</h3>
           {detectedToolLabels.length > 0 ? (
-            <div className={styles.inventoryChips}>
-              {detectedToolLabels.slice(0, 6).map((label) => (
-                <span key={label} className={styles.inventoryChip}>
-                  {label}
-                </span>
-              ))}
-            </div>
+            <>
+              <div className={styles.inventoryChips}>
+                {visibleTools.map((label) => (
+                  <span key={label} className={styles.inventoryChip}>
+                    {label}
+                  </span>
+                ))}
+              </div>
+              {hiddenToolsCount > 0 ? (
+                <button
+                  type="button"
+                  className={styles.inspectorMoreBtn}
+                  onClick={() => setShowAllTools((prev) => !prev)}
+                >
+                  {showAllTools ? 'Show fewer' : `+${hiddenToolsCount} more`}
+                </button>
+              ) : null}
+            </>
           ) : (
             <p className={styles.inspectorEmptyNote}>No CLI harnesses detected yet.</p>
           )}
@@ -254,7 +326,7 @@ export function DioramaInspector({
             Open in Focus
           </Link>
           {agent.personId ? (
-            <Link className={styles.secondaryActionBtn} to={href('/people')}>
+            <Link className={styles.secondaryActionBtn} to={href('/people', { person: agent.personId })}>
               Edit Person
             </Link>
           ) : null}
@@ -560,7 +632,10 @@ export function DioramaInspector({
               Project Workbench
             </Link>
           ) : null}
-          <Link className={styles.secondaryActionBtn} to={href('/people')}>
+          <Link
+            className={styles.secondaryActionBtn}
+            to={seat.personId ? href('/people', { person: seat.personId }) : href('/people')}
+          >
             Edit Person
           </Link>
           {seat.workstationId === 'social-dispatch-desk' ? (
@@ -658,7 +733,7 @@ export function DioramaInspector({
         />
 
         <div className={styles.inspectorActions}>
-          <Link className={styles.primaryActionBtn} to={href('/people')}>
+          <Link className={styles.primaryActionBtn} to={href('/people', { person: person.id })}>
             Edit Person
           </Link>
           <Link className={styles.secondaryActionBtn} to={href('/focus')}>
@@ -737,13 +812,6 @@ export function DioramaInspector({
   const station = FORGE_STATIONS.find((item) => item.id === selection.stationId);
   if (!station) return null;
 
-  const snapshotTeamwork = Array.isArray(snapshot.teamwork) ? snapshot.teamwork : [];
-  const allMergeItems = snapshotTeamwork.flatMap((entry) => (Array.isArray(entry.mergeQueue) ? entry.mergeQueue : []));
-  const allCiRuns = snapshotTeamwork.flatMap((entry) =>
-    Array.isArray(entry.ciRemediations) ? entry.ciRemediations : [],
-  );
-  const completedMergeItems = allMergeItems.filter((item) => item.status === 'merged' || item.status === 'completed');
-
   return (
     <aside
       className={styles.inspectorPanel}
@@ -773,17 +841,26 @@ export function DioramaInspector({
             Merge Queue (<span className={styles.tabular}>{allMergeItems.length}</span>)
           </h3>
           {allMergeItems.length > 0 ? (
-            <ul className={styles.lineageList}>
-              {allMergeItems.slice(0, 5).map((item) => (
-                <li key={item.id} className={styles.lineageItem}>
-                  <span className={styles.lineageTag}>PR</span>
-                  <span className={styles.lineageText}>{item.branch || item.member_id || item.id}</span>
-                  <span className={styles.lineageState}>{item.status}</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className={styles.lineageList}>
+                {mergeItemsPagination.pageItems.map((item) => (
+                  <li key={item.id} className={styles.lineageItem}>
+                    <span className={styles.lineageTag}>PR</span>
+                    <span className={styles.lineageText}>{item.branch || item.member_id || item.id}</span>
+                    <span className={styles.lineageState}>{item.status}</span>
+                  </li>
+                ))}
+              </ul>
+              <Pagination
+                pagination={mergeItemsPagination}
+                label="Merge queue"
+                itemName="branch"
+                itemNamePlural="branches"
+                compact
+              />
+            </>
           ) : (
-            <p className={styles.inspectorEmptyNote}>The anvil is clear — no branches currently queued for merge.</p>
+            <p className={styles.inspectorEmptyNote}>The anvil is clear: no branches currently queued for merge.</p>
           )}
         </section>
       ) : null}
@@ -794,48 +871,47 @@ export function DioramaInspector({
             CI & Build Checks (<span className={styles.tabular}>{allCiRuns.length}</span>)
           </h3>
           {allCiRuns.length > 0 ? (
-            <ul className={styles.lineageList}>
-              {allCiRuns.slice(0, 5).map((run) => (
-                <li key={run.id} className={styles.lineageItem}>
-                  <span className={styles.lineageTag}>CI</span>
-                  <span className={styles.lineageText}>{run.pr_ref || run.id}</span>
-                  <span className={styles.lineageState}>{run.status}</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className={styles.lineageList}>
+                {ciRunsPagination.pageItems.map((run) => (
+                  <li key={run.id} className={styles.lineageItem}>
+                    <span className={styles.lineageTag}>CI</span>
+                    <span className={styles.lineageText}>{run.pr_ref || run.id}</span>
+                    <span className={styles.lineageState}>{run.status}</span>
+                  </li>
+                ))}
+              </ul>
+              <Pagination pagination={ciRunsPagination} label="CI checks" itemName="run" compact />
+            </>
           ) : (
-            <p className={styles.inspectorEmptyNote}>Hearth is steady — no active CI remediation runs.</p>
+            <p className={styles.inspectorEmptyNote}>Hearth is steady: no active CI remediation runs.</p>
           )}
         </section>
       ) : null}
 
       {station.id === 'smithing-bench' ? (
         <section className={styles.inspectorSection} aria-label="Active git worktrees">
-          {(() => {
-            const worktrees = Array.isArray(snapshot.worktrees) ? snapshot.worktrees : [];
-            return (
-              <>
-                <h3 className={styles.inspectorSectionTitle}>
-                  Active Worktrees (<span className={styles.tabular}>{worktrees.length}</span>)
-                </h3>
-                {worktrees.length > 0 ? (
-                  <ul className={styles.lineageList}>
-                    {worktrees.slice(0, 5).map((wt) => (
-                      <li key={wt.path} className={styles.lineageItem}>
-                        <span className={styles.lineageTag}>WT</span>
-                        <span className={styles.lineageText} title={wt.path}>
-                          {wt.branch || wt.path}
-                        </span>
-                        <span className={styles.lineageState}>{wt.sessionTitle}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className={styles.inspectorEmptyNote}>No isolated git worktrees detected for active sessions.</p>
-                )}
-              </>
-            );
-          })()}
+          <h3 className={styles.inspectorSectionTitle}>
+            Active Worktrees (<span className={styles.tabular}>{allWorktrees.length}</span>)
+          </h3>
+          {allWorktrees.length > 0 ? (
+            <>
+              <ul className={styles.lineageList}>
+                {worktreesPagination.pageItems.map((wt) => (
+                  <li key={wt.path} className={styles.lineageItem}>
+                    <span className={styles.lineageTag}>WT</span>
+                    <span className={styles.lineageText} title={wt.path}>
+                      {wt.branch || wt.path}
+                    </span>
+                    <span className={styles.lineageState}>{wt.sessionTitle}</span>
+                  </li>
+                ))}
+              </ul>
+              <Pagination pagination={worktreesPagination} label="Active worktrees" itemName="worktree" compact />
+            </>
+          ) : (
+            <p className={styles.inspectorEmptyNote}>No isolated git worktrees detected for active sessions.</p>
+          )}
         </section>
       ) : null}
 
@@ -845,15 +921,18 @@ export function DioramaInspector({
             Tempered & Merged (<span className={styles.tabular}>{completedMergeItems.length}</span>)
           </h3>
           {completedMergeItems.length > 0 ? (
-            <ul className={styles.lineageList}>
-              {completedMergeItems.slice(0, 5).map((item) => (
-                <li key={item.id} className={styles.lineageItem}>
-                  <span className={styles.lineageTag}>Done</span>
-                  <span className={styles.lineageText}>{item.branch || item.member_id || item.id}</span>
-                  <span className={styles.lineageState}>{item.status}</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className={styles.lineageList}>
+                {completedMergePagination.pageItems.map((item) => (
+                  <li key={item.id} className={styles.lineageItem}>
+                    <span className={styles.lineageTag}>Done</span>
+                    <span className={styles.lineageText}>{item.branch || item.member_id || item.id}</span>
+                    <span className={styles.lineageState}>{item.status}</span>
+                  </li>
+                ))}
+              </ul>
+              <Pagination pagination={completedMergePagination} label="Merged artifacts" itemName="artifact" compact />
+            </>
           ) : (
             <p className={styles.inspectorEmptyNote}>No recently merged refinery items in this session.</p>
           )}

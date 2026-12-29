@@ -142,6 +142,7 @@ export function openCliProviderDialog(
   openDialogSelect(dialog, {
     title: "Choose session runner",
     placeholder: "Filter installed CLI providers…",
+    size: "large",
     current: props.current ?? "",
     options: cliProviderOptions(props.providers, props.permissionMode, {
       includeCustom: props.includeCustom,

@@ -123,10 +123,7 @@ export function openMcpDialog(
           source: server.transport,
           context: statusLabel(server.status),
           error: server.error,
-          onClose: () => {
-            // Return to the list after Esc from details.
-            openMcpDialog(dialog, props)
-          },
+          stacked: true,
         })
         return
       }

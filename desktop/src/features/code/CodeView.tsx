@@ -7,7 +7,7 @@ import { useSessionContext } from '../../shell/useSessionContext';
 import { resolveScopedProject, threadMatchesProject } from '../../data/projectScope';
 import type { ProjectListEntry } from '../../lib/api';
 import { consumePendingOpenCodeQuickOpen, OPEN_CODE_QUICK_OPEN_EVENT } from '../../shell/events';
-import { Button, PixelIcon, StatusBadge, useReceipts } from '../../ui';
+import { Button, Pagination, PixelIcon, StatusBadge, usePagination, useReceipts } from '../../ui';
 import { Skeleton, Stack } from '../../ui/primitives';
 import { NewSessionDialog } from '../terminal/NewSessionDialog';
 import { TerminalHost, TerminalTabs } from '../terminal/TerminalHost';
@@ -255,6 +255,8 @@ export default function CodeView() {
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+  const jumpSeqRef = useRef(0);
+  const [jumpTarget, setJumpTarget] = useState<{ path: string; line: number; col?: number; seq: number } | null>(null);
 
   // Diff viewer & hunk staging state
   const [diffMode, setDiffMode] = useState(false);
@@ -279,6 +281,7 @@ export default function CodeView() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('diagnostics');
   const [lspDiagnostics, setLspDiagnostics] = useState<LspDiagnosticItem[]>([]);
+  const [diagSeverityFilter, setDiagSeverityFilter] = useState<'all' | 'error' | 'warning' | 'info'>('all');
   const [workbenchNotices, setWorkbenchNotices] = useState<string[]>([]);
   const [extHostStatus, setExtHostStatus] = useState<ExtensionHostStatus | null>(null);
   const [extCatalog, setExtCatalog] = useState<ExtensionCatalogEntry[]>([]);
@@ -425,19 +428,37 @@ export default function CodeView() {
 
   const activeTab = useMemo(() => tabs.find((tab) => tab.path === activeTabPath) ?? null, [activeTabPath, tabs]);
 
+  const jumpToLocation = useCallback(
+    (filePath: string, line: number, col?: number) => {
+      const targetLine = Math.max(1, line);
+      const targetCol = Math.max(1, col ?? 1);
+      setDiffMode(false);
+      setPtyMode(false);
+      void openFile(filePath).then(() => {
+        if (/\.(?:md|mdx)$/i.test(filePath)) {
+          setMdViewMode('code');
+        }
+        jumpSeqRef.current += 1;
+        setCursor({ line: targetLine, col: targetCol });
+        setJumpTarget({ path: filePath, line: targetLine, col: targetCol, seq: jumpSeqRef.current });
+      });
+    },
+    [openFile],
+  );
+
   useEffect(() => {
     if (!requestedFile || !selectedSessionId) return;
     const key = `${selectedSessionId}:${requestedFile}:${requestedLine ?? ''}:${requestedCol ?? ''}`;
     if (autoOpenedFileRef.current === key) return;
     autoOpenedFileRef.current = key;
-    void openFile(requestedFile).then(() => {
-      if (requestedLine) {
-        const lineNum = Math.max(1, Number.parseInt(requestedLine, 10) || 1);
-        const colNum = Math.max(1, Number.parseInt(requestedCol ?? '1', 10) || 1);
-        setCursor({ line: lineNum, col: colNum });
-      }
-    });
-  }, [openFile, requestedCol, requestedFile, requestedLine, selectedSessionId]);
+    if (requestedLine) {
+      const lineNum = Math.max(1, Number.parseInt(requestedLine, 10) || 1);
+      const colNum = Math.max(1, Number.parseInt(requestedCol ?? '1', 10) || 1);
+      jumpToLocation(requestedFile, lineNum, colNum);
+    } else {
+      void openFile(requestedFile);
+    }
+  }, [jumpToLocation, openFile, requestedCol, requestedFile, requestedLine, selectedSessionId]);
 
   const activeTabDirty = Boolean(activeTab && !activeTab.loading && activeTab.content !== activeTab.savedContent);
   const activeTabGitChange = activeTab ? changesByPath.get(activeTab.path) : undefined;
@@ -698,6 +719,12 @@ export default function CodeView() {
     }
   }, [quickOpenVisible]);
 
+  useEffect(() => {
+    if (!quickOpenVisible) return;
+    const el = document.getElementById(`quick-open-item-${quickOpenIndex}`);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [quickOpenIndex, quickOpenTab, quickOpenVisible]);
+
   const handleStageHunk = useCallback(
     async (hunk: UnifiedDiffHunk, nextStaged: boolean) => {
       if (!selectedSessionId || !activeTab) return;
@@ -862,7 +889,48 @@ export default function CodeView() {
     return base.filter((p) => p.toLowerCase().includes(q));
   }, [explorerMode, explorerQuery, files, gitChanges]);
 
+  const effectiveExpandedDirs = useMemo(() => {
+    if (!explorerQuery.trim() && explorerMode !== 'changed') return expandedDirs;
+    const merged = new Set(expandedDirs);
+    for (const filePath of visibleFiles) {
+      const parts = filePath.split('/');
+      let prefix = '';
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        prefix = prefix ? `${prefix}/${parts[i]}` : (parts[i] ?? '');
+        if (prefix) merged.add(prefix);
+      }
+    }
+    return merged;
+  }, [expandedDirs, explorerMode, explorerQuery, visibleFiles]);
+
   const treeNodes = useMemo(() => buildFileTree(visibleFiles, changesByPath), [changesByPath, visibleFiles]);
+
+  const repoSearchPagination = usePagination(
+    repoSearchResults,
+    20,
+    `${explorerQuery}:${searchCaseSensitive}:${searchWholeWord}:${searchRegex}`,
+  );
+  const extCatalogPagination = usePagination(extCatalog, 10, `${extCatalog.length}`);
+
+  const diagCounts = useMemo(() => {
+    let error = 0;
+    let warning = 0;
+    let info = 0;
+    for (const item of lspDiagnostics) {
+      if (item.severity === 'error') error += 1;
+      else if (item.severity === 'warning') warning += 1;
+      else info += 1;
+    }
+    return { all: lspDiagnostics.length, error, warning, info };
+  }, [lspDiagnostics]);
+
+  const filteredDiagnostics = useMemo(() => {
+    if (diagSeverityFilter === 'all') return lspDiagnostics;
+    if (diagSeverityFilter === 'info') {
+      return lspDiagnostics.filter((item) => item.severity !== 'error' && item.severity !== 'warning');
+    }
+    return lspDiagnostics.filter((item) => item.severity === diagSeverityFilter);
+  }, [diagSeverityFilter, lspDiagnostics]);
 
   const quickOpenMatches = useMemo(() => filterQuickOpenFiles(files, quickOpenQuery, 50), [files, quickOpenQuery]);
 
@@ -1205,23 +1273,30 @@ export default function CodeView() {
               ) : repoSearchResults.length === 0 ? (
                 <p className={styles.explorerEmpty}>No matches found.</p>
               ) : (
-                <div role="list" aria-label="Repository search results">
-                  {repoSearchResults.map((hit, idx) => (
-                    <button
-                      key={`${hit.path}:${hit.line}:${idx}`}
-                      type="button"
-                      className={styles.quickOpenItem}
-                      onClick={() =>
-                        void openFile(hit.path).then(() => setCursor({ line: hit.line, col: hit.col ?? 1 }))
-                      }
-                    >
-                      <span>{hit.preview}</span>
-                      <span className={styles.quickOpenDir}>
-                        {hit.path}:{hit.line}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <div role="list" aria-label="Repository search results">
+                    {repoSearchPagination.pageItems.map((hit, idx) => (
+                      <button
+                        key={`${hit.path}:${hit.line}:${idx}`}
+                        type="button"
+                        className={styles.quickOpenItem}
+                        onClick={() => jumpToLocation(hit.path, hit.line, hit.col ?? 1)}
+                      >
+                        <span>{hit.preview}</span>
+                        <span className={styles.quickOpenDir}>
+                          {hit.path}:{hit.line}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <Pagination
+                    pagination={repoSearchPagination}
+                    label="Repository search"
+                    itemName="match"
+                    itemNamePlural="matches"
+                    compact
+                  />
+                </>
               )
             ) : filesLoading ? (
               <div className={styles.explorerEmpty}>
@@ -1244,7 +1319,7 @@ export default function CodeView() {
               <TreeBranch
                 nodes={treeNodes}
                 depth={0}
-                expandedDirs={expandedDirs}
+                expandedDirs={effectiveExpandedDirs}
                 activePath={activeTabPath}
                 onToggleDir={toggleDir}
                 onOpenFile={(filePath) => void openFile(filePath)}
@@ -1508,6 +1583,7 @@ export default function CodeView() {
                   path={activeTab.path}
                   content={activeTab.content}
                   language={activeLanguage}
+                  jumpTarget={jumpTarget && jumpTarget.path === activeTab.path ? jumpTarget : null}
                   onChange={(nextContent) =>
                     setTabs((prev) => prev.map((t) => (t.path === activeTab.path ? { ...t, content: nextContent } : t)))
                   }
@@ -1523,6 +1599,7 @@ export default function CodeView() {
                 path={activeTab.path}
                 content={activeTab.content}
                 language={activeLanguage}
+                jumpTarget={jumpTarget && jumpTarget.path === activeTab.path ? jumpTarget : null}
                 onChange={(nextContent) =>
                   setTabs((prev) => prev.map((t) => (t.path === activeTab.path ? { ...t, content: nextContent } : t)))
                 }
@@ -1744,54 +1821,91 @@ export default function CodeView() {
                         No VS Code extensions discovered in configured extension directories.
                       </p>
                     ) : (
-                      <div className={styles.diagnosticsList}>
-                        {extCatalog.map((ext) => {
-                          const isActivated = extHostStatus?.activated_ids.includes(ext.id) ?? false;
-                          return (
-                            <div key={ext.id} className={styles.diagnosticRow}>
-                              <StatusBadge
-                                tone={
-                                  isActivated
-                                    ? 'ok'
-                                    : ext.compatibility === 'incompatible' ||
-                                        ext.compatibility === 'unsupported_webview'
-                                      ? 'warn'
-                                      : 'idle'
-                                }
-                                label={isActivated ? 'active' : ext.compatibility}
-                              />
-                              <span>
-                                {ext.display_name || ext.id} ({ext.version})
-                              </span>
-                              {ext.compatibility === 'requires_exthost' && !isActivated ? (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  disabled={extBusy}
-                                  onClick={() => void handleActivateExtension(ext.id)}
-                                >
-                                  Activate
-                                </Button>
-                              ) : null}
-                            </div>
-                          );
-                        })}
-                      </div>
+                      <>
+                        <div className={styles.diagnosticsList}>
+                          {extCatalogPagination.pageItems.map((ext) => {
+                            const isActivated = extHostStatus?.activated_ids.includes(ext.id) ?? false;
+                            return (
+                              <div key={ext.id} className={styles.diagnosticRow}>
+                                <StatusBadge
+                                  tone={
+                                    isActivated
+                                      ? 'ok'
+                                      : ext.compatibility === 'incompatible' ||
+                                          ext.compatibility === 'unsupported_webview'
+                                        ? 'warn'
+                                        : 'idle'
+                                  }
+                                  label={isActivated ? 'active' : ext.compatibility}
+                                />
+                                <span>
+                                  {ext.display_name || ext.id} ({ext.version})
+                                </span>
+                                {ext.compatibility === 'requires_exthost' && !isActivated ? (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={extBusy}
+                                    onClick={() => void handleActivateExtension(ext.id)}
+                                  >
+                                    Activate
+                                  </Button>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <Pagination
+                          pagination={extCatalogPagination}
+                          label="Extensions"
+                          itemName="extension"
+                          itemNamePlural="extensions"
+                          compact
+                        />
+                      </>
                     )}
                   </div>
                 ) : (
                   <div className={styles.diagnosticsList}>
-                    {lspDiagnostics.map((item, idx) => (
-                      <div key={`${item.path}-${item.line}-${idx}`} className={styles.diagnosticRow}>
+                    {lspDiagnostics.length > 0 ? (
+                      <div className={styles.diagFilterBar} role="group" aria-label="Filter diagnostics by severity">
+                        {(
+                          [
+                            { id: 'all', label: `All (${diagCounts.all})` },
+                            { id: 'error', label: `Errors (${diagCounts.error})` },
+                            { id: 'warning', label: `Warnings (${diagCounts.warning})` },
+                            { id: 'info', label: `Info (${diagCounts.info})` },
+                          ] as const
+                        ).map((pill) => (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            className={styles.diagFilterPill}
+                            aria-pressed={diagSeverityFilter === pill.id}
+                            onClick={() => setDiagSeverityFilter(pill.id)}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    {filteredDiagnostics.map((item, idx) => (
+                      <button
+                        key={`${item.path}-${item.line}-${idx}`}
+                        type="button"
+                        className={styles.diagnosticRowBtn}
+                        onClick={() => jumpToLocation(item.path, item.line, item.col)}
+                        title={`Jump to ${item.path}:${item.line}:${item.col}`}
+                      >
                         <StatusBadge
                           tone={item.severity === 'error' ? 'err' : item.severity === 'warning' ? 'warn' : 'info'}
                           label={item.severity}
                         />
-                        <span>
+                        <span className={styles.diagnosticLoc}>
                           {item.path}:{item.line}:{item.col}
                         </span>
-                        <span>{item.message}</span>
-                      </div>
+                        <span className={styles.diagnosticMsg}>{item.message}</span>
+                      </button>
                     ))}
                     {workbenchNotices.map((notice, idx) => (
                       <div key={`notice-${idx}`} className={styles.diagnosticRow}>
@@ -1799,11 +1913,13 @@ export default function CodeView() {
                         <span>{notice}</span>
                       </div>
                     ))}
-                    {lspDiagnostics.length === 0 && workbenchNotices.length === 0 ? (
+                    {filteredDiagnostics.length === 0 && workbenchNotices.length === 0 ? (
                       <p className={styles.explorerEmpty}>
-                        {capabilities.lsp
-                          ? 'No diagnostics reported by /v1/lsp/diagnostics.'
-                          : 'No workbench errors. Backend LSP (/v1/lsp/*) is not active on this server yet - diagnostics will populate automatically when enabled.'}
+                        {lspDiagnostics.length > 0
+                          ? `No ${diagSeverityFilter} diagnostics.`
+                          : capabilities.lsp
+                            ? 'No diagnostics reported by /v1/lsp/diagnostics.'
+                            : 'No workbench errors. Backend LSP (/v1/lsp/*) is not active on this server yet - diagnostics will populate automatically when enabled.'}
                       </p>
                     ) : null}
                   </div>
@@ -1888,6 +2004,13 @@ export default function CodeView() {
                   {tabKey === 'files' ? 'Files' : tabKey === 'search' ? 'Search' : 'Commands'}
                 </button>
               ))}
+              <span className={styles.quickOpenMatchCount} role="status" aria-live="polite">
+                {quickOpenTab === 'files'
+                  ? `${quickOpenMatches.length} of ${files.length} files`
+                  : quickOpenTab === 'search'
+                    ? `${quickOpenSearchMatches.length} matches`
+                    : `${quickOpenCommands.length} commands`}
+              </span>
             </div>
             <input
               ref={quickOpenInputRef}
@@ -1928,7 +2051,7 @@ export default function CodeView() {
                   } else if (quickOpenTab === 'search' && quickOpenSearchMatches[quickOpenIndex]) {
                     const chosen = quickOpenSearchMatches[quickOpenIndex];
                     setQuickOpenVisible(false);
-                    void openFile(chosen.path).then(() => setCursor({ line: chosen.line, col: 1 }));
+                    jumpToLocation(chosen.path, chosen.line, 1);
                   } else if (quickOpenTab === 'commands' && quickOpenCommands[quickOpenIndex]) {
                     setQuickOpenVisible(false);
                     quickOpenCommands[quickOpenIndex].run();
@@ -1977,6 +2100,7 @@ export default function CodeView() {
                     return (
                       <button
                         key={match.path}
+                        id={`quick-open-item-${idx}`}
                         type="button"
                         role="option"
                         aria-selected={idx === quickOpenIndex}
@@ -2008,6 +2132,7 @@ export default function CodeView() {
                   quickOpenSearchMatches.map((hit, idx) => (
                     <button
                       key={`${hit.path}:${hit.line}:${idx}`}
+                      id={`quick-open-item-${idx}`}
                       type="button"
                       role="option"
                       aria-selected={idx === quickOpenIndex}
@@ -2016,7 +2141,7 @@ export default function CodeView() {
                       onMouseEnter={() => setQuickOpenIndex(idx)}
                       onClick={() => {
                         setQuickOpenVisible(false);
-                        void openFile(hit.path).then(() => setCursor({ line: hit.line, col: 1 }));
+                        jumpToLocation(hit.path, hit.line, 1);
                       }}
                     >
                       <span>{hit.preview}</span>
@@ -2032,6 +2157,7 @@ export default function CodeView() {
                 quickOpenCommands.map((cmd, idx) => (
                   <button
                     key={cmd.id}
+                    id={`quick-open-item-${idx}`}
                     type="button"
                     role="option"
                     aria-selected={idx === quickOpenIndex}

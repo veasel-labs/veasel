@@ -1,10 +1,11 @@
 /** @jsxImportSource @opentui/solid */
-import { For, Show, createMemo } from "solid-js"
+import { For, Show } from "solid-js"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
-import type { KeyEvent } from "@opentui/core"
+import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { dialogGeometry, wrappedLineCount } from "../ui/dialog-layout"
-import { useSolidTheme } from "../theme"
+import { scrollBoxMovement } from "../ui/list-navigation"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 
 export type HighlightEntry = {
   title: string
@@ -24,15 +25,10 @@ export function highlightsDialogCompact(columns: number, rows: number): boolean 
 export const highlightWrappedLines = wrappedLineCount
 
 /**
- * Entries that fit the dialog at this terminal size, charged by wrapped
- * height (title + body + bottom margin) against the shared dialog
+ * Entries that fit the initial viewport at this terminal size, charged by
+ * wrapped height (title + body + bottom margin) against the shared dialog
  * content height at the large dialog's content width, less DialogLayout
- * chrome (header, footer, two gaps, bottom padding = 5). One line is
- * reserved for the "+N more" summary whenever entries are truncated,
- * so hidden highlights are acknowledged instead of silently dropped.
- * When even the first entry exceeds the box (32x12), zero entries are
- * shown and the summary stands alone; forcing one entry painted it
- * over the footer and the bottom border.
+ * chrome (header, footer, two gaps, bottom padding = 5).
  */
 export function highlightsVisibleCount(
   entries: HighlightEntry[],
@@ -85,16 +81,18 @@ export function HighlightsDialog(props: { entries: HighlightEntry[] }) {
   const colors = useSolidTheme()
   const dialog = useDialog()
   const dimensions = useTerminalDimensions()
+  let scroll: ScrollBoxRenderable | undefined
+
   const compact = () => highlightsDialogCompact(dimensions().width, dimensions().height)
-  const visibleEntries = createMemo(() =>
-    props.entries.slice(
-      0,
-      highlightsVisibleCount(props.entries, dimensions().width, dimensions().height),
-    ),
-  )
-  const hiddenCount = () => props.entries.length - visibleEntries().length
+  const hiddenCount = () =>
+    Math.max(0, props.entries.length - highlightsVisibleCount(props.entries, dimensions().width, dimensions().height))
+  const scrollHeight = () => {
+    const budget = Math.max(1, dialogGeometry(dimensions().width, dimensions().height, 72).contentHeight - 6)
+    return Math.max(1, budget - (hiddenCount() > 0 ? 1 : 0))
+  }
 
   useKeyboard((key: KeyEvent) => {
+    if (scrollBoxMovement(key, scroll, Math.max(1, scrollHeight() - 1))) return
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
       dialog.clear()
@@ -103,26 +101,40 @@ export function HighlightsDialog(props: { entries: HighlightEntry[] }) {
 
   return (
     <DialogLayout
-      header={<DialogHeader title="What's new" hint="Enter · Esc" />}
+      header={<DialogHeader title="What's new" hint="↑/↓ · PgUp/Dn · Enter · Esc" />}
       footer={<text fg={colors.muted}>Tip LiveApp highlights · Enter closes</text>}
     >
-      <For each={visibleEntries()}>
-        {(entry) => (
-          <box flexDirection="column" flexShrink={0} marginBottom={compact() ? 0 : 1}>
-            <text fg={colors.headerTitle} flexShrink={0}>
-              {entry.title}
-            </text>
-            <text fg={colors.muted} wrapMode="word" flexShrink={0}>
-              {entry.body}
-            </text>
+      <box width="100%" flexDirection="column">
+        <scrollbox
+          ref={(next: ScrollBoxRenderable) => {
+            scroll = next
+          }}
+          width="100%"
+          maxHeight={scrollHeight()}
+          stickyScroll={false}
+          verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
+        >
+          <box width="100%" flexDirection="column">
+            <For each={props.entries}>
+              {(entry) => (
+                <box flexDirection="column" flexShrink={0} marginBottom={compact() ? 0 : 1}>
+                  <text fg={colors.headerTitle} flexShrink={0}>
+                    {entry.title}
+                  </text>
+                  <text fg={colors.muted} wrapMode="word" flexShrink={0}>
+                    {entry.body}
+                  </text>
+                </box>
+              )}
+            </For>
           </box>
-        )}
-      </For>
-      <Show when={hiddenCount() > 0}>
-        <text fg={colors.muted} flexShrink={0}>
-          +{hiddenCount()} more · enlarge the terminal to read
-        </text>
-      </Show>
+        </scrollbox>
+        <Show when={hiddenCount() > 0}>
+          <text fg={colors.muted} wrapMode="none" flexShrink={0}>
+            +{hiddenCount()} more · ↑/↓ or PgUp/PgDn to scroll
+          </text>
+        </Show>
+      </box>
     </DialogLayout>
   )
 }

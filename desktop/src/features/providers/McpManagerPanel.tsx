@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   authorizeMcpOAuth,
@@ -24,10 +24,12 @@ import {
   Button,
   ButtonRow,
   ConfirmAction,
+  Dialog,
   EmptyState,
   ErrorState,
   Field,
   Mono,
+  Pagination,
   Panel,
   Select,
   Stack,
@@ -35,6 +37,7 @@ import {
   Table,
   TextArea,
   TextInput,
+  usePagination,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import styles from './providers.module.css';
@@ -69,11 +72,26 @@ export default function McpManagerPanel({
   onRetry: () => void;
 }) {
   const queryClient = useQueryClient();
-  const mcpServers = Array.isArray(mcpData?.servers) ? mcpData.servers : [];
+  const mcpServers = useMemo(() => (Array.isArray(mcpData?.servers) ? mcpData.servers : []), [mcpData?.servers]);
   const mcpImportPaths = Array.isArray(mcpData?.import_paths) ? mcpData.import_paths : [];
 
   const [notice, setNotice] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Modal state
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [credsModalOpen, setCredsModalOpen] = useState(false);
+  const [registryModalOpen, setRegistryModalOpen] = useState(false);
+
+  // Server table filters
+  const [serverSearch, setServerSearch] = useState('');
+  const [serverScopeFilter, setServerScopeFilter] = useState('all');
+  const [serverTransportFilter, setServerTransportFilter] = useState('all');
+  const [serverStatusFilter, setServerStatusFilter] = useState('all');
+
+  // Credentials table filters
+  const [credSearch, setCredSearch] = useState('');
+  const [credTypeFilter, setCredTypeFilter] = useState('all');
 
   // Add MCP Server form state
   const [serverName, setServerName] = useState('');
@@ -116,7 +134,56 @@ export default function McpManagerPanel({
     queryFn: () => fetchMcpCredentials(),
     retry: false,
   });
-  const credentials = Array.isArray(credentialsQuery.data?.credentials) ? credentialsQuery.data.credentials : [];
+  const credentials = useMemo(
+    () => (Array.isArray(credentialsQuery.data?.credentials) ? credentialsQuery.data.credentials : []),
+    [credentialsQuery.data?.credentials],
+  );
+
+  const serverScopes = useMemo(
+    () => [...new Set(mcpServers.map((server) => server.scope).filter(Boolean))].sort(),
+    [mcpServers],
+  );
+  const serverTransports = useMemo(
+    () => [...new Set(mcpServers.map((server) => server.transport).filter(Boolean))].sort(),
+    [mcpServers],
+  );
+
+  const filteredServers = useMemo(() => {
+    const q = serverSearch.trim().toLowerCase();
+    return mcpServers.filter((server) => {
+      if (serverScopeFilter !== 'all' && server.scope !== serverScopeFilter) return false;
+      if (serverTransportFilter !== 'all' && server.transport !== serverTransportFilter) return false;
+      if (serverStatusFilter === 'enabled' && !server.enabled) return false;
+      if (serverStatusFilter === 'disabled' && server.enabled) return false;
+      if (!q) return true;
+      const haystack =
+        `${server.name} ${server.scope} ${server.transport} ${server.command ?? ''} ${server.url_origin ?? ''} ${server.credential ?? ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [mcpServers, serverScopeFilter, serverSearch, serverStatusFilter, serverTransportFilter]);
+
+  const serversPagination = usePagination(
+    filteredServers,
+    8,
+    JSON.stringify([serverSearch.trim().toLowerCase(), serverScopeFilter, serverTransportFilter, serverStatusFilter]),
+  );
+
+  const filteredCredentials = useMemo(() => {
+    const q = credSearch.trim().toLowerCase();
+    return credentials.filter((cred) => {
+      if (credTypeFilter === 'oauth' && !cred.oauth_refresh) return false;
+      if (credTypeFilter === 'static' && cred.oauth_refresh) return false;
+      if (!q) return true;
+      const headers = Array.isArray(cred.header_names) ? cred.header_names.join(' ') : '';
+      return `${cred.name} ${headers}`.toLowerCase().includes(q);
+    });
+  }, [credSearch, credTypeFilter, credentials]);
+
+  const credentialsPagination = usePagination(
+    filteredCredentials,
+    6,
+    JSON.stringify([credSearch.trim().toLowerCase(), credTypeFilter]),
+  );
 
   const invalidateMcp = () =>
     Promise.all([
@@ -162,6 +229,7 @@ export default function McpManagerPanel({
       setHttpUrl('');
       setHttpCredential('');
       setHttpHeaders('');
+      setAddModalOpen(false);
       await invalidateMcp();
     },
     onError: (err) => {
@@ -320,7 +388,23 @@ export default function McpManagerPanel({
   };
 
   return (
-    <Panel title="MCP servers" meta="Manage stdio and streamable-HTTP servers, credentials, OAuth PKCE, and registry">
+    <Panel
+      title="MCP servers"
+      meta="Manage stdio and streamable-HTTP servers, credentials, OAuth PKCE, and registry"
+      actions={
+        <ButtonRow>
+          <Button size="sm" variant="secondary" onClick={() => setRegistryModalOpen(true)}>
+            Registry
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setCredsModalOpen(true)}>
+            Credentials &amp; OAuth ({credentials.length})
+          </Button>
+          <Button size="sm" variant="primary" onClick={() => setAddModalOpen(true)}>
+            Add MCP server
+          </Button>
+        </ButtonRow>
+      }
+    >
       <Stack>
         {notice ? (
           <p className={styles.summary} role="status">
@@ -358,91 +442,142 @@ export default function McpManagerPanel({
 
         {mcpData ? (
           mcpServers.length > 0 ? (
-            <Table caption="Discovered MCP server configuration">
-              <thead>
-                <tr>
-                  <th scope="col">Server</th>
-                  <th scope="col">Scope</th>
-                  <th scope="col">Transport</th>
-                  <th scope="col">State</th>
-                  <th scope="col">Declared access</th>
-                </tr>
-              </thead>
-              <tbody>
-                {mcpServers.map((server) => {
-                  const envKeys = Array.isArray(server.env_keys) ? server.env_keys : [];
-                  const headerNames = Array.isArray(server.header_names) ? server.header_names : [];
-                  return (
-                    <tr key={`${server.scope}:${server.name}`}>
-                      <th scope="row">{server.name}</th>
-                      <td>{server.scope}</td>
-                      <td>{server.transport}</td>
-                      <td>
-                        <StatusBadge
-                          tone={server.enabled ? 'ok' : 'idle'}
-                          label={server.enabled ? 'Enabled in config' : 'Disabled'}
-                        />
-                        {server.scope !== 'project-import' ? (
-                          <div className={styles.serverAction}>
-                            <ButtonRow>
-                              <ConfirmAction
-                                label={server.enabled ? 'Disable' : 'Enable'}
-                                triggerVariant="ghost"
-                                size="sm"
-                                variant={server.enabled ? 'danger' : 'primary'}
-                                title={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}?`}
-                                description={
-                                  server.enabled
-                                    ? 'This keeps the configuration but prevents this server from being offered to future sessions. Existing session permissions are unchanged.'
-                                    : 'This makes the configured server available to future sessions. It does not approve or trust the server for any session.'
-                                }
-                                confirmLabel={server.enabled ? 'Disable server' : 'Enable server'}
-                                busy={
-                                  toggleMcp.isPending &&
-                                  toggleMcp.variables?.server.name === server.name &&
-                                  toggleMcp.variables.server.scope === server.scope
-                                }
-                                onConfirm={() => toggleMcp.mutate({ server, enabled: !server.enabled })}
+            <Stack>
+              <div className={styles.filterRow}>
+                <TextInput
+                  type="search"
+                  aria-label="Search MCP servers"
+                  placeholder="Search by server name, command, or origin"
+                  value={serverSearch}
+                  onChange={(event) => setServerSearch(event.target.value)}
+                />
+                <Select
+                  aria-label="Filter MCP servers by scope"
+                  value={serverScopeFilter}
+                  onChange={(event) => setServerScopeFilter(event.target.value)}
+                >
+                  <option value="all">All scopes</option>
+                  {serverScopes.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  aria-label="Filter MCP servers by transport"
+                  value={serverTransportFilter}
+                  onChange={(event) => setServerTransportFilter(event.target.value)}
+                >
+                  <option value="all">All transports</option>
+                  {serverTransports.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  aria-label="Filter MCP servers by status"
+                  value={serverStatusFilter}
+                  onChange={(event) => setServerStatusFilter(event.target.value)}
+                >
+                  <option value="all">All statuses</option>
+                  <option value="enabled">Enabled</option>
+                  <option value="disabled">Disabled</option>
+                </Select>
+              </div>
+              {filteredServers.length === 0 ? (
+                <EmptyState title="No MCP servers match these filters." />
+              ) : (
+                <>
+                  <Table caption="Discovered MCP server configuration">
+                    <thead>
+                      <tr>
+                        <th scope="col">Server</th>
+                        <th scope="col">Scope</th>
+                        <th scope="col">Transport</th>
+                        <th scope="col">State</th>
+                        <th scope="col">Declared access</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {serversPagination.pageItems.map((server) => {
+                        const envKeys = Array.isArray(server.env_keys) ? server.env_keys : [];
+                        const headerNames = Array.isArray(server.header_names) ? server.header_names : [];
+                        return (
+                          <tr key={`${server.scope}:${server.name}`}>
+                            <th scope="row">{server.name}</th>
+                            <td>{server.scope}</td>
+                            <td>{server.transport}</td>
+                            <td>
+                              <StatusBadge
+                                tone={server.enabled ? 'ok' : 'idle'}
+                                label={server.enabled ? 'Enabled in config' : 'Disabled'}
                               />
-                              <ConfirmAction
-                                label="Remove"
-                                triggerVariant="ghost"
-                                size="sm"
-                                variant="danger"
-                                title={`Remove MCP server ${server.name}?`}
-                                description={`Deletes ${server.name} from ${server.scope} MCP configuration.`}
-                                confirmLabel="Remove server"
-                                busy={deleteMcp.isPending && deleteMcp.variables?.name === server.name}
-                                onConfirm={() => deleteMcp.mutate(server)}
-                              />
-                            </ButtonRow>
-                          </div>
-                        ) : null}
-                      </td>
-                      <td>
-                        {server.transport === 'streamable-http'
-                          ? (server.url_origin ?? 'Origin not reported')
-                          : (server.command?.split(/[\\/]/).at(-1) ?? 'Command not reported')}
-                        {server.credential ? (
-                          <small className={styles.description}>Credential reference: {server.credential}</small>
-                        ) : null}
-                        {envKeys.length > 0 ? (
-                          <small className={styles.description}>Environment names: {envKeys.join(', ')}</small>
-                        ) : null}
-                        {headerNames.length > 0 ? (
-                          <small className={styles.description}>Header names: {headerNames.join(', ')}</small>
-                        ) : null}
-                        {server.scope === 'project-import' ? (
-                          <small className={styles.description}>
-                            Read-only import from {server.config_file ?? 'a supported project config'}
-                          </small>
-                        ) : null}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </Table>
+                              {server.scope !== 'project-import' ? (
+                                <div className={styles.serverAction}>
+                                  <ButtonRow>
+                                    <ConfirmAction
+                                      label={server.enabled ? 'Disable' : 'Enable'}
+                                      triggerVariant="ghost"
+                                      size="sm"
+                                      variant={server.enabled ? 'danger' : 'primary'}
+                                      title={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}?`}
+                                      description={
+                                        server.enabled
+                                          ? 'This keeps the configuration but prevents this server from being offered to future sessions. Existing session permissions are unchanged.'
+                                          : 'This makes the configured server available to future sessions. It does not approve or trust the server for any session.'
+                                      }
+                                      confirmLabel={server.enabled ? 'Disable server' : 'Enable server'}
+                                      busy={
+                                        toggleMcp.isPending &&
+                                        toggleMcp.variables?.server.name === server.name &&
+                                        toggleMcp.variables.server.scope === server.scope
+                                      }
+                                      onConfirm={() => toggleMcp.mutate({ server, enabled: !server.enabled })}
+                                    />
+                                    <ConfirmAction
+                                      label="Remove"
+                                      triggerVariant="ghost"
+                                      size="sm"
+                                      variant="danger"
+                                      title={`Remove MCP server ${server.name}?`}
+                                      description={`Deletes ${server.name} from ${server.scope} MCP configuration.`}
+                                      confirmLabel="Remove server"
+                                      busy={deleteMcp.isPending && deleteMcp.variables?.name === server.name}
+                                      onConfirm={() => deleteMcp.mutate(server)}
+                                    />
+                                  </ButtonRow>
+                                </div>
+                              ) : null}
+                            </td>
+                            <td>
+                              {server.transport === 'streamable-http'
+                                ? (server.url_origin ?? 'Origin not reported')
+                                : (server.command?.split(/[\\/]/).at(-1) ?? 'Command not reported')}
+                              {server.credential ? (
+                                <small className={styles.description}>Credential reference: {server.credential}</small>
+                              ) : null}
+                              {envKeys.length > 0 ? (
+                                <small className={styles.description}>Environment names: {envKeys.join(', ')}</small>
+                              ) : null}
+                              {headerNames.length > 0 ? (
+                                <small className={styles.description}>Header names: {headerNames.join(', ')}</small>
+                              ) : null}
+                              {server.scope === 'project-import' ? (
+                                <small className={styles.description}>
+                                  Read-only import from {server.config_file ?? 'a supported project config'}
+                                </small>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </Table>
+                  <Pagination pagination={serversPagination} label="MCP servers" itemName="server" />
+                </>
+              )}
+            </Stack>
           ) : (
             <EmptyState icon="settings" title="No MCP servers were discovered." />
           )
@@ -451,9 +586,41 @@ export default function McpManagerPanel({
           <p className={styles.summary}>Read-only project sources: {mcpImportPaths.join(', ')}</p>
         ) : null}
 
-        <details className={styles.mcpSubSection}>
-          <summary>Add MCP server (stdio or streamable-HTTP)</summary>
-          <form className={styles.policyLayout} onSubmit={handleAddServerSubmit}>
+        <Dialog
+          open={addModalOpen}
+          onClose={() => setAddModalOpen(false)}
+          title="Add MCP server"
+          description="Configure a stdio or streamable-HTTP MCP server for user or project scope."
+          size="wide"
+          footer={
+            <ButtonRow>
+              <Button size="sm" variant="ghost" onClick={() => setAddModalOpen(false)}>
+                Cancel
+              </Button>
+              {serverTransport === 'streamable-http' && httpUrl.trim() ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={validateMutation.isPending}
+                  onClick={() => validateMutation.mutate()}
+                >
+                  Validate URL via Registry
+                </Button>
+              ) : null}
+              <Button
+                type="submit"
+                form="add-mcp-server-form"
+                size="sm"
+                variant="primary"
+                busy={addMcp.isPending}
+                disabled={!serverName.trim() || (serverTransport === 'stdio' ? !stdioCommand.trim() : !httpUrl.trim())}
+              >
+                Add / Save MCP Server
+              </Button>
+            </ButtonRow>
+          }
+        >
+          <form id="add-mcp-server-form" className={styles.policyLayout} onSubmit={handleAddServerSubmit}>
             <div className={styles.runtimeBudgetGrid}>
               <Field label="Server name">
                 {(control) => (
@@ -581,89 +748,109 @@ export default function McpManagerPanel({
                 </Field>
               </div>
             )}
-
-            <ButtonRow>
-              <Button
-                type="submit"
-                size="sm"
-                variant="primary"
-                busy={addMcp.isPending}
-                disabled={!serverName.trim() || (serverTransport === 'stdio' ? !stdioCommand.trim() : !httpUrl.trim())}
-              >
-                Add / Save MCP Server
-              </Button>
-              {serverTransport === 'streamable-http' && httpUrl.trim() ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  busy={validateMutation.isPending}
-                  onClick={() => validateMutation.mutate()}
-                >
-                  Validate URL via Registry
-                </Button>
-              ) : null}
-            </ButtonRow>
           </form>
-        </details>
+        </Dialog>
 
-        <details className={styles.mcpSubSection}>
-          <summary>Named HTTP credentials &amp; OAuth PKCE ({credentials.length})</summary>
+        <Dialog
+          open={credsModalOpen}
+          onClose={() => setCredsModalOpen(false)}
+          title="Named HTTP credentials & OAuth PKCE"
+          description="Manage write-only MCP HTTP header credentials and OAuth 2.1 PKCE token flows."
+          size="wide"
+          footer={
+            <Button size="sm" variant="ghost" onClick={() => setCredsModalOpen(false)}>
+              Close
+            </Button>
+          }
+        >
           <Stack>
             {credentials.length > 0 ? (
-              <Table caption="Named MCP HTTP credentials">
-                <thead>
-                  <tr>
-                    <th scope="col">Credential</th>
-                    <th scope="col">Header names</th>
-                    <th scope="col">OAuth</th>
-                    <th scope="col">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {credentials.map((cred) => (
-                    <tr key={cred.name}>
-                      <th scope="row">
-                        <Mono>{cred.name}</Mono>
-                      </th>
-                      <td>{(Array.isArray(cred.header_names) ? cred.header_names : []).join(', ') || 'None'}</td>
-                      <td>{cred.oauth_refresh ? <StatusBadge tone="ok" label="Refresh ready" /> : 'Static'}</td>
-                      <td>
-                        <ButtonRow>
-                          {cred.oauth_refresh ? (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                busy={oauthRefreshMutation.isPending}
-                                onClick={() => oauthRefreshMutation.mutate(cred.name)}
-                              >
-                                Refresh OAuth
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                busy={oauthRevokeMutation.isPending}
-                                onClick={() => oauthRevokeMutation.mutate(cred.name)}
-                              >
-                                Revoke OAuth
-                              </Button>
-                            </>
-                          ) : null}
-                          <ConfirmAction
-                            label="Delete"
-                            size="sm"
-                            variant="danger"
-                            title={`Delete MCP credential ${cred.name}?`}
-                            description="Removes the stored credential headers and any associated OAuth refresh token."
-                            confirmLabel="Delete credential"
-                            onConfirm={() => removeCredMutation.mutate(cred.name)}
-                          />
-                        </ButtonRow>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
+              <Stack>
+                <div className={styles.filterRow}>
+                  <TextInput
+                    type="search"
+                    aria-label="Search MCP credentials"
+                    placeholder="Search credentials or header names"
+                    value={credSearch}
+                    onChange={(event) => setCredSearch(event.target.value)}
+                  />
+                  <Select
+                    aria-label="Filter credentials by OAuth type"
+                    value={credTypeFilter}
+                    onChange={(event) => setCredTypeFilter(event.target.value)}
+                  >
+                    <option value="all">All credential types</option>
+                    <option value="oauth">OAuth refresh ready</option>
+                    <option value="static">Static headers</option>
+                  </Select>
+                </div>
+                {filteredCredentials.length === 0 ? (
+                  <p className={styles.summary}>No credentials match these filters.</p>
+                ) : (
+                  <>
+                    <Table caption="Named MCP HTTP credentials">
+                      <thead>
+                        <tr>
+                          <th scope="col">Credential</th>
+                          <th scope="col">Header names</th>
+                          <th scope="col">OAuth</th>
+                          <th scope="col">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {credentialsPagination.pageItems.map((cred) => (
+                          <tr key={cred.name}>
+                            <th scope="row">
+                              <Mono>{cred.name}</Mono>
+                            </th>
+                            <td>{(Array.isArray(cred.header_names) ? cred.header_names : []).join(', ') || 'None'}</td>
+                            <td>{cred.oauth_refresh ? <StatusBadge tone="ok" label="Refresh ready" /> : 'Static'}</td>
+                            <td>
+                              <ButtonRow>
+                                {cred.oauth_refresh ? (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      busy={oauthRefreshMutation.isPending}
+                                      onClick={() => oauthRefreshMutation.mutate(cred.name)}
+                                    >
+                                      Refresh OAuth
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      busy={oauthRevokeMutation.isPending}
+                                      onClick={() => oauthRevokeMutation.mutate(cred.name)}
+                                    >
+                                      Revoke OAuth
+                                    </Button>
+                                  </>
+                                ) : null}
+                                <ConfirmAction
+                                  label="Delete"
+                                  size="sm"
+                                  variant="danger"
+                                  title={`Delete MCP credential ${cred.name}?`}
+                                  description="Removes the stored credential headers and any associated OAuth refresh token."
+                                  confirmLabel="Delete credential"
+                                  onConfirm={() => removeCredMutation.mutate(cred.name)}
+                                />
+                              </ButtonRow>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </Table>
+                    <Pagination
+                      pagination={credentialsPagination}
+                      label="MCP credentials"
+                      itemName="credential"
+                      compact
+                    />
+                  </>
+                )}
+              </Stack>
             ) : (
               <p className={styles.summary}>No named MCP HTTP credentials saved yet.</p>
             )}
@@ -850,10 +1037,39 @@ export default function McpManagerPanel({
               </Button>
             </ButtonRow>
           </Stack>
-        </details>
+        </Dialog>
 
-        <details className={styles.mcpSubSection}>
-          <summary>MCP Registry validate &amp; parse server.json</summary>
+        <Dialog
+          open={registryModalOpen}
+          onClose={() => setRegistryModalOpen(false)}
+          title="MCP Registry validate & parse"
+          description="Validate registry policies or parse a server.json payload to prefill the Add MCP server form."
+          size="wide"
+          footer={
+            <ButtonRow>
+              <Button size="sm" variant="ghost" onClick={() => setRegistryModalOpen(false)}>
+                Close
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                busy={validateMutation.isPending}
+                onClick={() => validateMutation.mutate()}
+              >
+                Validate Registry Policy
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!registryJson.trim()}
+                busy={parseMutation.isPending}
+                onClick={() => parseMutation.mutate()}
+              >
+                Parse &amp; Prefill server.json
+              </Button>
+            </ButtonRow>
+          }
+        >
           <Stack>
             <div className={styles.runtimeBudgetGrid}>
               <Field label="Registry server name">
@@ -894,38 +1110,19 @@ export default function McpManagerPanel({
               {(control) => (
                 <TextArea
                   {...control}
-                  rows={3}
+                  rows={4}
                   value={registryJson}
                   placeholder='{"name":"io.example/server","version":"1.0.0","remotes":[{"transport_type":"streamable-http","url":"https://mcp.example.com/mcp"}]}'
                   onChange={(event) => setRegistryJson(event.target.value)}
                 />
               )}
             </Field>
-            <ButtonRow>
-              <Button
-                size="sm"
-                variant="secondary"
-                busy={validateMutation.isPending}
-                onClick={() => validateMutation.mutate()}
-              >
-                Validate Registry Policy
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!registryJson.trim()}
-                busy={parseMutation.isPending}
-                onClick={() => parseMutation.mutate()}
-              >
-                Parse &amp; Prefill server.json
-              </Button>
-            </ButtonRow>
             {validationResult ? (
               <pre className={styles.manifestPre}>{JSON.stringify(validationResult, null, 2)}</pre>
             ) : null}
             {parseResult ? <pre className={styles.manifestPre}>{JSON.stringify(parseResult, null, 2)}</pre> : null}
           </Stack>
-        </details>
+        </Dialog>
       </Stack>
     </Panel>
   );

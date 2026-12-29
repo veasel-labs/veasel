@@ -1,13 +1,18 @@
 /** @jsxImportSource @opentui/solid */
 import { For, createSignal } from "solid-js"
-import { useKeyboard } from "@opentui/solid"
-import type { KeyEvent } from "@opentui/core"
-import { DialogHeader, DialogLayout, useDialog } from "./dialog"
-import { useSolidTheme } from "../theme"
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
+import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
+import { DialogHeader, DialogLayout, dialogWidth, useDialog, type DialogSize } from "./dialog"
+import { dialogGeometry } from "./dialog-layout"
+import { scrollBoxMovement } from "./list-navigation"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 
 export type DialogConfirmProps = {
   title: string
   message: string
+  /** When true, push above the current dialog and pop on dismiss instead of replacing. */
+  stacked?: boolean
+  size?: DialogSize
   onConfirm?: () => void
   onCancel?: () => void
   onClose?: () => void
@@ -27,15 +32,32 @@ function titlecase(value: string): string {
 export function DialogConfirm(props: DialogConfirmProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
+  const dimensions = useTerminalDimensions()
   const [active, setActive] = createSignal<ConfirmChoice>("confirm")
+  let scroll: ScrollBoxRenderable | undefined
+
+  const bodyHeight = () => {
+    const { contentHeight } = dialogGeometry(
+      dimensions().width,
+      dimensions().height,
+      dialogWidth(props.size ?? "medium"),
+    )
+    // Reserve header (2), footer (1), DialogLayout gaps (2), and bottom padding (1).
+    return Math.max(2, contentHeight - 6)
+  }
 
   const finish = (choice: ConfirmChoice) => {
+    const entry = dialog.stack().at(-1)
     if (choice === "confirm") props.onConfirm?.()
     else props.onCancel?.()
-    dialog.clear()
+    if (dialog.stack().at(-1) === entry) {
+      if (props.stacked) dialog.pop()
+      else dialog.clear()
+    }
   }
 
   useKeyboard((key: KeyEvent) => {
+    if (scrollBoxMovement(key, scroll, Math.max(1, bodyHeight() - 1))) return
     if (key.name === "left" || key.name === "right" || key.name === "tab") {
       key.preventDefault()
       setActive((current) => (current === "confirm" ? "cancel" : "confirm"))
@@ -76,7 +98,17 @@ export function DialogConfirm(props: DialogConfirmProps) {
         </box>
       }
     >
-      <text fg={colors.muted}>{props.message}</text>
+      <scrollbox
+        ref={(next: ScrollBoxRenderable) => {
+          scroll = next
+        }}
+        width="100%"
+        maxHeight={bodyHeight()}
+        stickyScroll={false}
+        verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
+      >
+        <text fg={colors.muted} wrapMode="word">{props.message}</text>
+      </scrollbox>
     </DialogLayout>
   )
 }
@@ -85,5 +117,9 @@ export function openDialogConfirm(
   dialog: ReturnType<typeof useDialog>,
   props: DialogConfirmProps,
 ) {
-  dialog.replace(() => <DialogConfirm {...props} />, { onClose: props.onClose })
+  if (props.stacked) {
+    dialog.push(() => <DialogConfirm {...props} />, { onClose: props.onClose, size: props.size })
+    return
+  }
+  dialog.replace(() => <DialogConfirm {...props} />, { onClose: props.onClose, size: props.size })
 }

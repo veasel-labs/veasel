@@ -1004,8 +1004,8 @@ describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rot
       </QueryClientProvider>,
     );
 
-    // Add stdio MCP server
-    await user.click(await screen.findByText('Add MCP server (stdio or streamable-HTTP)'));
+    // Add stdio MCP server (via Dialog modal)
+    await user.click(await screen.findByRole('button', { name: 'Add MCP server' }));
     await user.type(screen.getByLabelText('Server name'), 'new-stdio');
     await user.type(screen.getByLabelText('Command'), 'npx');
     await user.click(screen.getByRole('button', { name: 'Add / Save MCP Server' }));
@@ -1013,8 +1013,8 @@ describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rot
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/mcp-servers'))).toBe(true);
     });
 
-    // OAuth PKCE & Credentials
-    await user.click(screen.getByText(/Named HTTP credentials & OAuth PKCE/i));
+    // OAuth PKCE & Credentials (via Dialog modal)
+    await user.click(await screen.findByRole('button', { name: /Credentials & OAuth/i }));
     await user.click(await screen.findByRole('button', { name: 'Refresh OAuth' }));
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/mcp-oauth/refresh'))).toBe(true);
@@ -1032,8 +1032,10 @@ describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rot
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/mcp-oauth/complete'))).toBe(true);
     });
+    await user.click(screen.getByRole('button', { name: 'Close' }));
 
-    // Skills URL Import & Refresh
+    // Skills URL Import & Refresh (via Dialog modal)
+    await user.click(screen.getByRole('button', { name: 'Import Skill from Git URL' }));
     const importBtn = screen.getByRole('button', { name: 'Import Skill' });
     expect(importBtn).toBeDisabled();
     await user.type(screen.getByLabelText('Git source URL'), 'https://github.com/org/skills');

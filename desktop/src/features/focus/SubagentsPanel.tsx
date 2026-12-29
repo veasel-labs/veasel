@@ -1,13 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { useFocusBridge, useFocusProviders } from '../../data/focus';
 import type { FocusSubagentRun } from '../../types/focus';
-import { Button, EmptyState, PixelIcon, StatusBadge, type Tone } from '../../ui';
+import { Button, EmptyState, Pagination, PixelIcon, StatusBadge, usePagination, type Tone } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import styles from './focus.module.css';
 import parityStyles from './focusParity.module.css';
+
+type SubagentStatusFilter = 'all' | 'active' | 'completed' | 'failed';
+const SUBAGENT_PAGE_SIZE = 6;
+const LONG_RESULT_THRESHOLD = 160;
 
 function subagentTone(status: string): Tone {
   switch (status) {
@@ -50,6 +54,8 @@ export function SubagentsPanel({
   const [delegateRole, setDelegateRole] = useState('implementer');
   const [delegateProvider, setDelegateProvider] = useState('');
   const [delegateModel, setDelegateModel] = useState('');
+  const [statusFilter, setStatusFilter] = useState<SubagentStatusFilter>('all');
+  const [expandedResults, setExpandedResults] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
     if (initialDelegateTask && initialDelegateTask.trim()) {
@@ -149,7 +155,36 @@ export function SubagentsPanel({
     delegateMutation.mutate();
   };
 
-  const runs = subagentsQuery.data ?? [];
+  const runs = useMemo(() => subagentsQuery.data ?? [], [subagentsQuery.data]);
+  const counts = useMemo(() => {
+    let active = 0;
+    let completed = 0;
+    let failed = 0;
+    for (const run of runs) {
+      if (isActiveSubagent(run.status)) active += 1;
+      else if (run.status === 'completed') completed += 1;
+      else if (run.status === 'failed' || run.status === 'cancelled') failed += 1;
+    }
+    return { all: runs.length, active, completed, failed };
+  }, [runs]);
+
+  const filteredRuns = useMemo(() => {
+    if (statusFilter === 'all') return runs;
+    if (statusFilter === 'active') return runs.filter((run) => isActiveSubagent(run.status));
+    if (statusFilter === 'completed') return runs.filter((run) => run.status === 'completed');
+    return runs.filter((run) => run.status === 'failed' || run.status === 'cancelled');
+  }, [runs, statusFilter]);
+
+  const pagination = usePagination(filteredRuns, SUBAGENT_PAGE_SIZE, `${threadId}:${statusFilter}`);
+
+  const toggleResultExpanded = (runId: string) => {
+    setExpandedResults((prev) => {
+      const next = new Set(prev);
+      if (next.has(runId)) next.delete(runId);
+      else next.add(runId);
+      return next;
+    });
+  };
 
   if (!hasSubagentBridge) {
     return (
@@ -281,70 +316,131 @@ export function SubagentsPanel({
           Child runs spawned by this session or Teamwork appear here with live status, model, and merge controls.
         </EmptyState>
       ) : (
-        <ul className={styles.subagentsList}>
-          {runs.map((run) => {
-            const active = isActiveSubagent(run.status);
-            const canCancel = active && !run.cancel_requested && typeof bridge?.cancelSubagent === 'function';
-            const canIntegrate =
-              run.status === 'completed' && !run.outcome_claimed && typeof bridge?.integrateSubagent === 'function';
-            const modelLabel = run.model || run.target_model || run.provider || run.target_provider;
-            return (
-              <li key={run.id} className={styles.subagentCard} data-status={run.status}>
-                <div className={styles.subagentHead}>
-                  <div className={styles.subagentTitleWrap}>
-                    <strong className={styles.subagentAgent}>{run.agent_id}</strong>
-                    {modelLabel ? <span className={styles.subagentModel}>{modelLabel}</span> : null}
-                  </div>
-                  <StatusBadge tone={subagentTone(run.status)} label={run.status} live={active} />
-                </div>
-                <p className={styles.subagentTask}>{run.task || run.requested_title || run.id}</p>
-                {run.error ? (
-                  <p className={styles.proposalError} role="alert">
-                    {run.error}
-                  </p>
-                ) : run.result ? (
-                  <p className={styles.subagentResult}>{run.result}</p>
-                ) : null}
-                <div className={styles.subagentFooter}>
-                  <span className={styles.subagentMeta}>
-                    {run.usage_reported
-                      ? `${run.input_tokens + run.output_tokens} tok`
-                      : run.workspace_ready
-                        ? 'Isolated worktree'
-                        : `Depth ${run.depth}`}
-                  </span>
-                  <div className={styles.subagentActions}>
-                    {run.child_session_id ? (
-                      <Link className={styles.worldToggleLink} to={href('/focus', { thread: run.child_session_id })}>
-                        Open session
-                      </Link>
-                    ) : null}
-                    {canCancel ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={cancelMutation.isPending}
-                        onClick={() => cancelMutation.mutate(run.id)}
-                      >
-                        Cancel
-                      </Button>
-                    ) : null}
-                    {canIntegrate ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={integrateMutation.isPending}
-                        onClick={() => integrateMutation.mutate(run.id)}
-                      >
-                        Integrate
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          <div className={styles.filterPillsRow} role="group" aria-label="Filter subagents by status">
+            {(
+              [
+                ['all', `All (${counts.all})`],
+                ['active', `Active (${counts.active})`],
+                ['completed', `Completed (${counts.completed})`],
+                ['failed', `Failed (${counts.failed})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={styles.filterPill}
+                aria-pressed={statusFilter === key}
+                onClick={() => setStatusFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {filteredRuns.length === 0 ? (
+            <p className={styles.quiet}>No {statusFilter} subagent runs.</p>
+          ) : (
+            <>
+              <ul className={styles.subagentsList}>
+                {pagination.pageItems.map((run) => {
+                  const active = isActiveSubagent(run.status);
+                  const canCancel = active && !run.cancel_requested && typeof bridge?.cancelSubagent === 'function';
+                  const canIntegrate =
+                    run.status === 'completed' &&
+                    !run.outcome_claimed &&
+                    typeof bridge?.integrateSubagent === 'function';
+                  const modelLabel = run.model || run.target_model || run.provider || run.target_provider;
+                  const isLongResult =
+                    Boolean(run.result) &&
+                    (run.result.length > LONG_RESULT_THRESHOLD || run.result.split('\n').length > 3);
+                  const isExpanded = expandedResults.has(run.id);
+                  return (
+                    <li key={run.id} className={styles.subagentCard} data-status={run.status}>
+                      <div className={styles.subagentHead}>
+                        <div className={styles.subagentTitleWrap}>
+                          <strong className={styles.subagentAgent}>{run.agent_id}</strong>
+                          {modelLabel ? <span className={styles.subagentModel}>{modelLabel}</span> : null}
+                        </div>
+                        <StatusBadge tone={subagentTone(run.status)} label={run.status} live={active} />
+                      </div>
+                      <p className={styles.subagentTask}>{run.task || run.requested_title || run.id}</p>
+                      {run.error ? (
+                        <p className={styles.proposalError} role="alert">
+                          {run.error}
+                        </p>
+                      ) : run.result ? (
+                        <div className={styles.subagentResultWrap}>
+                          <p className={styles.subagentResult}>
+                            {isLongResult && !isExpanded
+                              ? `${run.result.slice(0, LONG_RESULT_THRESHOLD)}...`
+                              : run.result}
+                          </p>
+                          {isLongResult ? (
+                            <button
+                              type="button"
+                              className={styles.linkButton}
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleResultExpanded(run.id)}
+                            >
+                              {isExpanded ? 'Show less' : 'Show more'}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className={styles.subagentFooter}>
+                        <span className={styles.subagentMeta}>
+                          {run.usage_reported
+                            ? `${run.input_tokens + run.output_tokens} tok`
+                            : run.workspace_ready
+                              ? 'Isolated worktree'
+                              : `Depth ${run.depth}`}
+                        </span>
+                        <div className={styles.subagentActions}>
+                          {run.child_session_id ? (
+                            <Link
+                              className={styles.worldToggleLink}
+                              to={href('/focus', { thread: run.child_session_id })}
+                            >
+                              Open session
+                            </Link>
+                          ) : null}
+                          {canCancel ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={cancelMutation.isPending}
+                              onClick={() => cancelMutation.mutate(run.id)}
+                            >
+                              Cancel
+                            </Button>
+                          ) : null}
+                          {canIntegrate ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={integrateMutation.isPending}
+                              onClick={() => integrateMutation.mutate(run.id)}
+                            >
+                              Integrate
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <Pagination
+                pagination={pagination}
+                label="Subagents"
+                itemName="subagent"
+                itemNamePlural="subagents"
+                compact
+              />
+            </>
+          )}
+        </>
       )}
     </div>
   );

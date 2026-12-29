@@ -467,8 +467,10 @@ describe('GlobalAssistantDrawer', () => {
       expect(within(stateStrip).getByText('Manifest: synced')).toBeInTheDocument();
     });
 
-    // Reset header button
+    // Reset header button opens confirmation dialog before resetting
     await user.click(within(drawer).getByRole('button', { name: 'Reset' }));
+    const confirmResetDialog = await screen.findByRole('dialog', { name: 'Reset assistant session?' });
+    await user.click(within(confirmResetDialog).getByRole('button', { name: 'Reset session' }));
     await waitFor(() => {
       expect(assistantMocks.resetAssistantSession).toHaveBeenCalledTimes(1);
     });
@@ -484,6 +486,7 @@ describe('GlobalAssistantDrawer', () => {
     });
     expect(await screen.findByRole('heading', { level: 1, name: 'Veasel Management Assistant' })).toBeInTheDocument();
     const stateSummary = screen.getByLabelText('Live Veasel state summary');
+    await user.click(within(stateSummary).getByRole('tab', { name: /Projects & Groups/i }));
     expect(await within(stateSummary).findByText('Core Platforms & Research')).toBeInTheDocument();
     expect(await within(stateSummary).findByRole('link', { name: 'HorneroOS' })).toBeInTheDocument();
   });
@@ -693,6 +696,8 @@ describe('GlobalAssistantDrawer', () => {
     await user.click(copyCodeBtn);
     expect(writeText).toHaveBeenCalledWith('v test .');
 
+    const receiptsToggle = await within(drawer).findByRole('button', { name: /Tool receipts \(1\)/i });
+    await user.click(receiptsToggle);
     const copyReceiptBtn = await within(drawer).findByRole('button', { name: 'Copy receipt list_projects' });
     await user.click(copyReceiptBtn);
     expect(writeText).toHaveBeenCalledWith('{"count":10}');
@@ -810,10 +815,17 @@ describe('GlobalAssistantDrawer', () => {
     });
     expect(triggerBtn).toHaveFocus();
 
-    // Reopen and close via Close button
+    // Reopen and close via Close button, then verify scrim click-to-dismiss
     await user.click(triggerBtn);
     const reopened = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
     await user.click(within(reopened).getByRole('button', { name: 'Close assistant' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
+    });
+
+    await user.click(triggerBtn);
+    const reopenedForScrim = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+    fireEvent.click(within(reopenedForScrim).getByTestId('assistant-scrim'));
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Veasel Management Assistant' })).not.toBeInTheDocument();
     });
@@ -902,9 +914,11 @@ describe('GlobalAssistantDrawer', () => {
 
     const composer = within(drawer).getByLabelText('Message Veasel Management Assistant');
 
-    // Typing "/" shows slash hint pills
-    await user.type(composer, '/');
-    expect(within(drawer).getByLabelText('Slash commands')).toBeInTheDocument();
+    // Typing "/" shows slash hint pills and filters by what user types after "/"
+    await user.type(composer, '/pro');
+    const slashRow = within(drawer).getByLabelText('Slash commands');
+    expect(within(slashRow).getByRole('button', { name: '/projects' })).toBeInTheDocument();
+    expect(within(slashRow).queryByRole('button', { name: '/help' })).not.toBeInTheDocument();
     await user.clear(composer);
 
     // Shift+Enter inserts newline without submitting; Enter submits

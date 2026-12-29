@@ -56,7 +56,15 @@ function UsageDashboardDialog(props: { api: VeaselApiClient }) {
     dismissOnSelect={false}
     onSelect={(option) => {
       const model = summary()?.models.find((item) => `${item.provider}\0${item.model}` === option.value)
-      if (model) openDialogAlert(dialog, { title: "Usage details", message: modelDetails(model), confirmLabel: "close" })
+      if (model) {
+        openDialogAlert(dialog, {
+          title: "Usage details",
+          message: modelDetails(model),
+          confirmLabel: "close",
+          stacked: true,
+          size: "large",
+        })
+      }
     }}
   />
 }

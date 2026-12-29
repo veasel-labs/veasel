@@ -1,9 +1,11 @@
 /** @jsxImportSource @opentui/solid */
 import { For, createSignal } from "solid-js"
-import { useKeyboard } from "@opentui/solid"
-import type { KeyEvent } from "@opentui/core"
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
+import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
-import { useSolidTheme } from "../theme"
+import { dialogGeometry } from "../ui/dialog-layout"
+import { scrollBoxMovement } from "../ui/list-navigation"
+import { themedScrollbarOptions, useSolidTheme } from "../theme"
 
 export type UpdateDialogState =
   | { type: "current"; version: string }
@@ -38,7 +40,15 @@ type UpdateChoice = "skip" | "install"
 export function UpdateDialog(props: UpdateDialogProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
+  const dimensions = useTerminalDimensions()
   const [active, setActive] = createSignal<UpdateChoice>("install")
+  let scroll: ScrollBoxRenderable | undefined
+
+  const notesHeight = () => {
+    const { contentHeight } = dialogGeometry(dimensions().width, dimensions().height, 56)
+    // Reserve header (2), version line + gap (2), footer + gaps + padding (4).
+    return Math.max(2, contentHeight - 8)
+  }
 
   const finish = (choice: UpdateChoice) => {
     if (choice === "install") props.onInstall?.()
@@ -48,6 +58,9 @@ export function UpdateDialog(props: UpdateDialogProps) {
 
   useKeyboard((key: KeyEvent) => {
     const state = props.state
+    if (state.type === "available" && scrollBoxMovement(key, scroll, Math.max(1, notesHeight() - 1))) {
+      return
+    }
     if (state.type === "checking") return
     if (key.name === "left" || key.name === "right" || key.name === "tab") {
       key.preventDefault()
@@ -74,7 +87,7 @@ export function UpdateDialog(props: UpdateDialogProps) {
 
   return (
     <DialogLayout
-      header={<DialogHeader title={title()} hint="←/→ · Enter · Esc" />}
+      header={<DialogHeader title={title()} hint="↑/↓ · ←/→ · Enter · Esc" />}
       footer={
         props.state.type === "available" ? (
           <box flexDirection="row" justifyContent="flex-end" gap={1}>
@@ -104,14 +117,26 @@ export function UpdateDialog(props: UpdateDialogProps) {
         <text fg={colors.body}>Running {props.state.version}</text>
       ) : (
         <box flexDirection="column" gap={1}>
-          <text fg={colors.body}>Veasel {props.state.version}</text>
-          <For each={props.state.notes}>
-            {(line) => (
-              <text fg={colors.muted} wrapMode="word">
-                • {line}
-              </text>
-            )}
-          </For>
+          <text fg={colors.body} flexShrink={0}>Veasel {props.state.version}</text>
+          <scrollbox
+            ref={(next: ScrollBoxRenderable) => {
+              scroll = next
+            }}
+            width="100%"
+            maxHeight={notesHeight()}
+            stickyScroll={false}
+            verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
+          >
+            <box width="100%" flexDirection="column" gap={1}>
+              <For each={props.state.notes}>
+                {(line) => (
+                  <text fg={colors.muted} wrapMode="word">
+                    • {line}
+                  </text>
+                )}
+              </For>
+            </box>
+          </scrollbox>
         </box>
       )}
     </DialogLayout>

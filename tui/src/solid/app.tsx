@@ -458,6 +458,14 @@ function AppShell(props: SolidAppProps) {
           agent: activeAgent(),
           variant: activeVariant() ?? "default",
           mcpServers: demoMcpServers(),
+          onOpenMcp: () =>
+            openMcpDialog(dialog, {
+              servers: demoMcpServers(),
+              onSelect: (server) => {
+                toast.info(`MCP · ${server.name} (${server.status})`, "MCP")
+                setComposerFocused(true)
+              },
+            }),
         })
       },
       showRuns: () => {

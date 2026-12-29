@@ -1,6 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useBackend } from '../../data/backend';
+import { resolveScopedProject } from '../../data/projectScope';
+import { useUniversalProjects } from '../../data/unified';
 import type { GoalAdmission, GoalTaskProjectionItem, GoalTaskReceiptProjection } from '../../lib/api/contracts';
+import { useSessionContext } from '../../shell/useSessionContext';
 import {
   Button,
   ButtonRow,
@@ -10,13 +14,16 @@ import {
   Field,
   KeyValue,
   Mono,
+  Pagination,
   Panel,
   Select,
   StatusBadge,
   TextArea,
   TextInput,
+  usePagination,
   useReceipts,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import {
   acceptGoalTask,
   acceptGoalTaskArtifact,
@@ -60,10 +67,27 @@ const SAMPLE_GOAL_TEMPLATE = JSON.stringify(
 );
 
 export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
+  const { client } = useBackend();
+  const { context, setContext } = useSessionContext();
   const qc = useQueryClient();
   const { push: pushReceipt } = useReceipts();
 
+  const scopedProjectId = context.project?.trim() ?? '';
+  const projectsQuery = useUniversalProjects(context.workspace, {
+    enabled: typeof client?.projects === 'function',
+  });
+  const scopedProject = useMemo(
+    () => resolveScopedProject(projectsQuery.data?.projects ?? [], scopedProjectId),
+    [projectsQuery.data?.projects, scopedProjectId],
+  );
+  const [ignoreProjectScope, setIgnoreProjectScope] = useState(false);
+  const effectiveProjectScope = ignoreProjectScope ? '' : scopedProjectId;
+
   const [selectedGoalId, setSelectedGoalId] = useState(initialGoalId);
+  const [goalSearch, setGoalSearch] = useState('');
+  const [goalStatusFilter, setGoalStatusFilter] = useState('all');
+  const [taskSearch, setTaskSearch] = useState('');
+  const [taskStatusFilter, setTaskStatusFilter] = useState('all');
   const [admitOpen, setAdmitOpen] = useState(false);
   const [goalJson, setGoalJson] = useState(SAMPLE_GOAL_TEMPLATE);
 
@@ -85,7 +109,7 @@ export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
   const [artifactDigest, setArtifactDigest] = useState('');
   const [artifactPath, setArtifactPath] = useState('');
 
-  // Receipts state
+  // Receipts modal state
   const [receiptData, setReceiptData] = useState<GoalTaskReceiptProjection | null>(null);
   const [receiptError, setReceiptError] = useState<string | null>(null);
 
@@ -95,9 +119,45 @@ export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
     retry: false,
   });
 
-  const goals = Array.isArray(goalsQuery.data) ? goalsQuery.data : [];
+  const allGoals = useMemo(() => (Array.isArray(goalsQuery.data) ? goalsQuery.data : []), [goalsQuery.data]);
+  const scopedGoals = useMemo(() => {
+    if (!effectiveProjectScope) return allGoals;
+    const needles = [effectiveProjectScope, scopedProject?.id, scopedProject?.name]
+      .filter((v): v is string => Boolean(v && v.trim()))
+      .map((v) => v.trim().toLowerCase());
+    return allGoals.filter((g) => {
+      const hay = `${g.id} ${g.title}`.toLowerCase();
+      return needles.some((n) => hay.includes(n));
+    });
+  }, [allGoals, effectiveProjectScope, scopedProject]);
+
+  const goalStatusOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of scopedGoals) {
+      if (g.status) set.add(g.status);
+    }
+    return Array.from(set).sort();
+  }, [scopedGoals]);
+
+  const filteredGoals = useMemo(() => {
+    const q = goalSearch.trim().toLowerCase();
+    return scopedGoals.filter((g) => {
+      if (goalStatusFilter !== 'all' && g.status !== goalStatusFilter) return false;
+      if (!q) return true;
+      return `${g.id} ${g.title} ${g.status}`.toLowerCase().includes(q);
+    });
+  }, [goalSearch, goalStatusFilter, scopedGoals]);
+
+  const goalsPagination = usePagination(
+    filteredGoals,
+    8,
+    `${effectiveProjectScope}:${goalStatusFilter}:${goalSearch.trim().toLowerCase()}`,
+  );
+
   const activeGoalId =
-    selectedGoalId && goals.some((g) => g.id === selectedGoalId) ? selectedGoalId : (goals[0]?.id ?? '');
+    selectedGoalId && filteredGoals.some((g) => g.id === selectedGoalId)
+      ? selectedGoalId
+      : (filteredGoals[0]?.id ?? '');
 
   const preflightQuery = useQuery({
     queryKey: ['mission-control', 'goals', activeGoalId, 'preflight'],
@@ -187,18 +247,83 @@ export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
     }
   };
 
+  const handleCopyReceipt = async () => {
+    if (!receiptData) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(JSON.stringify(receiptData, null, 2)).catch(() => undefined);
+      pushReceipt({ tone: 'ok', title: 'Copied verifier receipt JSON' });
+    }
+  };
+
   const handleAdmitSubmit = (event: FormEvent) => {
     event.preventDefault();
     admitMutation.mutate();
   };
 
-  const goalTasks = Array.isArray(tasksQuery.data?.tasks) ? tasksQuery.data.tasks : [];
+  const goalTasks = useMemo(
+    () => (Array.isArray(tasksQuery.data?.tasks) ? tasksQuery.data.tasks : []),
+    [tasksQuery.data?.tasks],
+  );
+  const taskStatusOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of goalTasks) {
+      if (t.status) set.add(t.status);
+    }
+    return Array.from(set).sort();
+  }, [goalTasks]);
+  const filteredTasks = useMemo(() => {
+    const q = taskSearch.trim().toLowerCase();
+    return goalTasks.filter((t) => {
+      if (taskStatusFilter !== 'all' && t.status !== taskStatusFilter) return false;
+      if (!q) return true;
+      return `${t.id} ${t.title} ${t.repository ?? ''} ${t.status}`.toLowerCase().includes(q);
+    });
+  }, [goalTasks, taskSearch, taskStatusFilter]);
+
+  const tasksPagination = usePagination(
+    filteredTasks,
+    8,
+    `${activeGoalId}:${taskStatusFilter}:${taskSearch.trim().toLowerCase()}`,
+  );
 
   return (
     <div className={styles.subView}>
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
-          <StatusBadge tone="info" label={`${goals.length} admitted goal${goals.length === 1 ? '' : 's'}`} />
+          <StatusBadge
+            tone="info"
+            label={`${filteredGoals.length} admitted goal${filteredGoals.length === 1 ? '' : 's'}`}
+          />
+          <input
+            type="search"
+            aria-label="Search goals"
+            className={styles.searchInput}
+            placeholder="Search goals..."
+            value={goalSearch}
+            onChange={(e) => setGoalSearch(e.target.value)}
+          />
+          <select
+            aria-label="Filter goals by status"
+            className={styles.compactSelect}
+            value={goalStatusFilter}
+            onChange={(e) => setGoalStatusFilter(e.target.value)}
+          >
+            <option value="all">All statuses</option>
+            {goalStatusOptions.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
+          </select>
+          {effectiveProjectScope ? (
+            <Button size="sm" variant="ghost" onClick={() => setIgnoreProjectScope(true)}>
+              Show all projects
+            </Button>
+          ) : scopedProjectId && ignoreProjectScope ? (
+            <Button size="sm" variant="ghost" onClick={() => setIgnoreProjectScope(false)}>
+              Scope to {scopedProject?.name ?? scopedProjectId}
+            </Button>
+          ) : null}
         </div>
         <div className={styles.toolbarRight}>
           <Button size="sm" variant="primary" onClick={() => setAdmitOpen(true)}>
@@ -210,22 +335,49 @@ export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
       <div className={styles.columns}>
         <div className={styles.column}>
           <Panel title="Admitted Goals" meta="GET /v1/goals">
-            {goalsQuery.isError ? (
+            {goalsQuery.isLoading ? (
+              <div className={styles.list}>
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+              </div>
+            ) : goalsQuery.isError ? (
               <ErrorState title="Unable to load goals" error={goalsQuery.error} />
-            ) : goals.length === 0 ? (
+            ) : filteredGoals.length === 0 ? (
               <EmptyState
-                title="No goals admitted yet."
+                title={
+                  effectiveProjectScope
+                    ? `No goals matched ${scopedProject?.name ?? effectiveProjectScope}.`
+                    : allGoals.length === 0
+                      ? 'No goals admitted yet.'
+                      : 'No goals match these filters.'
+                }
                 action={
-                  <Button size="sm" variant="primary" onClick={() => setAdmitOpen(true)}>
-                    + Admit Goal
-                  </Button>
+                  <ButtonRow>
+                    {effectiveProjectScope ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setIgnoreProjectScope(true);
+                          setContext({ project: '' });
+                        }}
+                      >
+                        Show all projects
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="primary" onClick={() => setAdmitOpen(true)}>
+                      + Admit Goal
+                    </Button>
+                  </ButtonRow>
                 }
               >
-                Admit a Goal v1 or v2 JSON manifest to run repository checkout preflight and fenced task dispatch.
+                {effectiveProjectScope
+                  ? `Showing goals matching ${scopedProject?.name ?? effectiveProjectScope} (${allGoals.length} total across all projects).`
+                  : 'Admit a Goal v1 or v2 JSON manifest to run repository checkout preflight and fenced task dispatch.'}
               </EmptyState>
             ) : (
               <div className={styles.list}>
-                {goals.map((goal) => (
+                {goalsPagination.pageItems.map((goal) => (
                   <div
                     key={goal.id}
                     className={styles.rowCard}
@@ -252,6 +404,7 @@ export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
                     </div>
                   </div>
                 ))}
+                <Pagination pagination={goalsPagination} label="Admitted goals" itemName="goal" compact />
               </div>
             )}
           </Panel>
@@ -261,9 +414,41 @@ export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
           <Panel
             title={activeGoalId ? `Goal Inspector: ${activeGoalId}` : 'Goal Inspector'}
             meta="Preflight, Task DAG, Start / Accept, and Verifier Receipts"
+            actions={
+              activeGoalId ? (
+                <div className={styles.inlineRow}>
+                  <input
+                    type="search"
+                    aria-label="Search goal tasks"
+                    className={styles.compactSelect}
+                    placeholder="Filter tasks..."
+                    value={taskSearch}
+                    onChange={(e) => setTaskSearch(e.target.value)}
+                  />
+                  <select
+                    aria-label="Filter goal tasks by status"
+                    className={styles.compactSelect}
+                    value={taskStatusFilter}
+                    onChange={(e) => setTaskStatusFilter(e.target.value)}
+                  >
+                    <option value="all">All statuses</option>
+                    {taskStatusOptions.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null
+            }
           >
             {!activeGoalId ? (
               <p className={styles.emptyNote}>Select an admitted goal to inspect preflight and tasks.</p>
+            ) : tasksQuery.isLoading ? (
+              <div className={styles.list}>
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+              </div>
             ) : (
               <div className={styles.list}>
                 {preflightQuery.data ? (
@@ -288,92 +473,117 @@ export function GoalsTab({ initialGoalId = '' }: { initialGoalId?: string }) {
                   </div>
                 ) : null}
 
-                {goalTasks.length === 0 ? (
-                  <p className={styles.emptyNote}>No tasks projected for this goal.</p>
-                ) : (
-                  goalTasks.map((task) => {
-                    const deps = Array.isArray(task.depends_on) ? task.depends_on : [];
-                    return (
-                      <div key={task.id} className={styles.rowCard}>
-                        <div className={styles.rowMain}>
-                          <div className={styles.rowTitleLine}>
-                            <StatusBadge
-                              tone={
-                                task.status === 'accepted' || task.status === 'completed'
-                                  ? 'ok'
-                                  : task.status === 'failed'
-                                    ? 'err'
-                                    : 'info'
-                              }
-                              label={task.status}
-                            />
-                            <span className={styles.rowTitle}>{task.title || task.id}</span>
-                          </div>
-                          <span className={styles.rowDetail}>
-                            <Mono>{task.id}</Mono> · attempts: {task.attempt_count}
-                            {deps.length > 0 ? ` · depends_on: ${deps.join(', ')}` : ''}
-                            {task.repository ? ` · repo: ${task.repository}` : ' · non-git'}
-                          </span>
-                        </div>
-                        <div className={styles.rowActions}>
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => {
-                              setStartTarget(task);
-                              setStartTitle(task.title || task.id);
-                              setStartPrompt('');
-                            }}
-                          >
-                            Start Task
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              setAcceptTarget(task);
-                              setAcceptMode(task.repository ? 'git' : 'artifact');
-                              setAcceptAttempt(String(Math.max(1, task.attempt_count || 1)));
-                              setAcceptSha(task.attempts?.[task.attempts.length - 1]?.candidate_sha ?? '');
-                            }}
-                          >
-                            Accept
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => void handleLoadReceipts(task)}>
-                            Receipts
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-
                 {receiptError ? <p className={styles.secretNotice}>{receiptError}</p> : null}
-                {receiptData ? (
-                  <div className={styles.descriptionBox}>
-                    <span className={styles.drawerLabel}>
-                      Verifier Receipt ({receiptData.task_id} attempt #{receiptData.attempt})
-                    </span>
-                    <KeyValue
-                      items={[
-                        {
-                          label: 'Verification verdict',
-                          value: receiptData.verification_receipt?.verdict ?? 'Not recorded',
-                        },
-                        {
-                          label: 'Acceptance decision',
-                          value: receiptData.acceptance_receipt?.decision ?? 'Pending',
-                        },
-                      ]}
-                    />
-                    <pre className={styles.codePre}>{JSON.stringify(receiptData, null, 2)}</pre>
-                  </div>
-                ) : null}
+
+                {filteredTasks.length === 0 ? (
+                  <p className={styles.emptyNote}>
+                    {goalTasks.length === 0
+                      ? 'No tasks projected for this goal.'
+                      : 'No goal tasks match the active filter.'}
+                  </p>
+                ) : (
+                  <>
+                    {tasksPagination.pageItems.map((task) => {
+                      const deps = Array.isArray(task.depends_on) ? task.depends_on : [];
+                      return (
+                        <div key={task.id} className={styles.rowCard}>
+                          <div className={styles.rowMain}>
+                            <div className={styles.rowTitleLine}>
+                              <StatusBadge
+                                tone={
+                                  task.status === 'accepted' || task.status === 'completed'
+                                    ? 'ok'
+                                    : task.status === 'failed'
+                                      ? 'err'
+                                      : 'info'
+                                }
+                                label={task.status}
+                              />
+                              <span className={styles.rowTitle}>{task.title || task.id}</span>
+                            </div>
+                            <span className={styles.rowDetail}>
+                              <Mono>{task.id}</Mono> · attempts: {task.attempt_count}
+                              {deps.length > 0 ? ` · depends_on: ${deps.join(', ')}` : ''}
+                              {task.repository ? ` · repo: ${task.repository}` : ' · non-git'}
+                            </span>
+                          </div>
+                          <div className={styles.rowActions}>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => {
+                                setStartTarget(task);
+                                setStartTitle(task.title || task.id);
+                                setStartPrompt('');
+                              }}
+                            >
+                              Start Task
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                setAcceptTarget(task);
+                                setAcceptMode(task.repository ? 'git' : 'artifact');
+                                setAcceptAttempt(String(Math.max(1, task.attempt_count || 1)));
+                                setAcceptSha(task.attempts?.[task.attempts.length - 1]?.candidate_sha ?? '');
+                              }}
+                            >
+                              Accept
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => void handleLoadReceipts(task)}>
+                              Receipts
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <Pagination pagination={tasksPagination} label="Goal tasks" itemName="task" compact />
+                  </>
+                )}
               </div>
             )}
           </Panel>
         </div>
       </div>
+
+      {/* Verifier Receipt Dialog */}
+      <Dialog
+        open={Boolean(receiptData)}
+        onClose={() => setReceiptData(null)}
+        title={
+          receiptData ? `Verifier Receipt (${receiptData.task_id} attempt #${receiptData.attempt})` : 'Verifier Receipt'
+        }
+        size="wide"
+        footer={
+          <ButtonRow>
+            <Button size="sm" variant="secondary" onClick={() => void handleCopyReceipt()}>
+              Copy JSON
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => setReceiptData(null)}>
+              Close
+            </Button>
+          </ButtonRow>
+        }
+      >
+        {receiptData ? (
+          <div className={styles.list}>
+            <KeyValue
+              items={[
+                {
+                  label: 'Verification verdict',
+                  value: receiptData.verification_receipt?.verdict ?? 'Not recorded',
+                },
+                {
+                  label: 'Acceptance decision',
+                  value: receiptData.acceptance_receipt?.decision ?? 'Pending',
+                },
+              ]}
+            />
+            <pre className={styles.codePre}>{JSON.stringify(receiptData, null, 2)}</pre>
+          </div>
+        ) : null}
+      </Dialog>
 
       <Dialog
         open={admitOpen}

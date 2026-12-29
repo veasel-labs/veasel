@@ -6,6 +6,7 @@ import {
   Button,
   ButtonRow,
   ConfirmAction,
+  Dialog,
   EmptyState,
   ErrorState,
   Field,
@@ -17,6 +18,7 @@ import {
   Select,
   Stack,
   StatusBadge,
+  TextArea,
   TextInput,
 } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
@@ -52,6 +54,17 @@ import SystemTriagePanel from './SystemTriagePanel';
 import { WorkspaceSkillList } from './WorkspaceSkillList';
 
 type ProvidersPanelFilter = 'all' | 'connect' | 'runtime' | 'triage' | 'mcp' | 'skills' | 'presets' | 'storage';
+
+function formatByteCount(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(gb >= 100 ? 0 : 2)} GB`;
+}
 
 function parseProvidersPanel(raw: string | null): ProvidersPanelFilter {
   const val = (raw ?? '').trim().toLowerCase();
@@ -125,7 +138,16 @@ export default function ProvidersView() {
   const skillItems = Array.isArray(skills.data?.skills) ? skills.data.skills : [];
   const skillDiagnostics = Array.isArray(skills.data?.diagnostics) ? skills.data.diagnostics : [];
 
+  // --- Coding CLI filter ---
+  const [cliFilter, setCliFilter] = useState<'all' | 'installed' | 'missing'>('all');
+  const filteredCliProviders = cliProviders.filter((provider) => {
+    if (cliFilter === 'installed') return provider.installed;
+    if (cliFilter === 'missing') return !provider.installed;
+    return true;
+  });
+
   // --- Skills URL Import & Refresh ---
+  const [skillImportModalOpen, setSkillImportModalOpen] = useState(false);
   const [skillImportUrl, setSkillImportUrl] = useState('');
   const [skillGitRef, setSkillGitRef] = useState('main');
   const [skillAcceptUnreviewed, setSkillAcceptUnreviewed] = useState(false);
@@ -143,6 +165,7 @@ export default function ProvidersView() {
       setImportedSkills((prev) => [res.skill, ...prev.filter((item) => item.id !== res.skill.id)]);
       setSkillImportUrl('');
       setSkillAcceptUnreviewed(false);
+      setSkillImportModalOpen(false);
       setSkillNotice(
         `Imported "${res.skill.skill_name}" (SHA-256 ${res.skill.content_sha256.slice(0, 12)}, script_execution: ${res.skill.script_execution}).`,
       );
@@ -524,7 +547,37 @@ export default function ProvidersView() {
         {showSection('connect') ? <ModelCatalogPanel cliProviders={cliProviders} /> : null}
 
         {showSection('connect') ? (
-          <Panel title="Coding providers" meta="Detected on this machine through their supported CLI status contracts">
+          <Panel
+            title="Coding providers"
+            meta="Detected on this machine through their supported CLI status contracts"
+            actions={
+              cliProviders.length > 0 ? (
+                <div
+                  className={styles.catalogScopes}
+                  role="group"
+                  aria-label="Filter coding providers by install status"
+                >
+                  {(
+                    [
+                      ['all', `All (${cliProviders.length})`],
+                      ['installed', `Installed (${cliProviders.filter((p) => p.installed).length})`],
+                      ['missing', `Missing (${cliProviders.filter((p) => !p.installed).length})`],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <Button
+                      key={id}
+                      size="sm"
+                      variant={cliFilter === id ? 'primary' : 'ghost'}
+                      aria-pressed={cliFilter === id}
+                      onClick={() => setCliFilter(id)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+              ) : undefined
+            }
+          >
             {providers.isPending ? (
               <div className={styles.providerGrid}>
                 <Skeleton variant="card" label="Checking installed provider CLIs…" />
@@ -546,10 +599,42 @@ export default function ProvidersView() {
             {providers.data ? (
               cliProviders.length === 0 ? (
                 <EmptyState icon="providers" title="No provider adapters are registered." />
+              ) : filteredCliProviders.length === 0 ? (
+                <EmptyState icon="providers" title="No coding providers match this status filter." />
               ) : (
                 <div className={styles.providerGrid}>
-                  {cliProviders.map((provider) => {
+                  {filteredCliProviders.map((provider) => {
                     const permModes = Array.isArray(provider.permission_modes) ? provider.permission_modes : [];
+                    const quotaSummary = (() => {
+                      const q = quotaByProvider.get(provider.id);
+                      if (!q) return 'Unknown; this status check does not query quota';
+                      if (q.status === 'unavailable') return 'No live quota signal';
+                      const parts: string[] = [];
+                      if (typeof q.window_5h_pct === 'number') parts.push(`5h: ${Math.round(q.window_5h_pct)}%`);
+                      if (typeof q.window_weekly_pct === 'number')
+                        parts.push(`Weekly: ${Math.round(q.window_weekly_pct)}%`);
+                      return parts.length > 0 ? parts.join(', ') : 'No live quota signal';
+                    })();
+                    const probeDetails = provider.installed
+                      ? [
+                          ...(provider.exec ? [{ label: 'Executable', value: <Mono>{provider.exec}</Mono> }] : []),
+                          ...(provider.protocol ? [{ label: 'Adapter', value: provider.protocol }] : []),
+                          ...(provider.launch_reason
+                            ? [{ label: 'Runner availability', value: provider.launch_reason }]
+                            : []),
+                          ...(provider.auth_method ? [{ label: 'Login method', value: provider.auth_method }] : []),
+                          ...(provider.account_mode ? [{ label: 'Account mode', value: provider.account_mode }] : []),
+                          ...(provider.auth_error ? [{ label: 'Status detail', value: provider.auth_error }] : []),
+                          {
+                            label: 'Session resume',
+                            value: provider.session_resume_verified ? 'Verified' : 'Not verified',
+                          },
+                          ...(permModes.length > 0 ? [{ label: 'Permission modes', value: permModes.join(', ') }] : []),
+                          ...(provider.usage_reporting
+                            ? [{ label: 'Usage reporting', value: provider.usage_reporting }]
+                            : []),
+                        ]
+                      : [];
                     return (
                       <article
                         className={styles.provider}
@@ -587,69 +672,15 @@ export default function ProvidersView() {
                                 />
                               ),
                             },
-                            ...(provider.installed && provider.exec
-                              ? [{ label: 'Executable', value: <Mono>{provider.exec}</Mono> }]
-                              : []),
-                            ...(provider.installed && provider.protocol
-                              ? [{ label: 'Adapter', value: provider.protocol }]
-                              : []),
-                            ...(provider.installed && provider.launch_reason
-                              ? [{ label: 'Runner availability', value: provider.launch_reason }]
-                              : []),
-                            ...(provider.installed && provider.auth_method
-                              ? [{ label: 'Login method', value: provider.auth_method }]
-                              : []),
-                            ...(provider.installed && provider.account_mode
-                              ? [{ label: 'Account mode', value: provider.account_mode }]
-                              : []),
-                            ...(provider.installed && provider.auth_error
-                              ? [{ label: 'Status detail', value: provider.auth_error }]
-                              : []),
-                            ...(provider.installed
-                              ? [{ label: 'Last successful probe', value: 'Timestamp not reported by backend' }]
-                              : []),
-                            ...(provider.installed
-                              ? [{ label: 'Model selection', value: 'Not reported by status endpoint' }]
-                              : []),
-                            ...(provider.installed
-                              ? [
-                                  {
-                                    label: 'Session resume',
-                                    value: provider.session_resume_verified ? 'Verified' : 'Not verified',
-                                  },
-                                ]
-                              : []),
-                            ...(provider.installed
-                              ? [
-                                  {
-                                    label: 'Permission modes',
-                                    value: permModes.length > 0 ? permModes.join(', ') : 'Not reported',
-                                  },
-                                ]
-                              : []),
-                            ...(provider.installed
-                              ? [
-                                  {
-                                    label: 'Quota',
-                                    value: (() => {
-                                      const q = quotaByProvider.get(provider.id);
-                                      if (!q) return 'Unknown; this status check does not query quota';
-                                      if (q.status === 'unavailable') return 'No live quota signal';
-                                      const parts: string[] = [];
-                                      if (typeof q.window_5h_pct === 'number')
-                                        parts.push(`5h: ${Math.round(q.window_5h_pct)}%`);
-                                      if (typeof q.window_weekly_pct === 'number')
-                                        parts.push(`Weekly: ${Math.round(q.window_weekly_pct)}%`);
-                                      return parts.length > 0 ? parts.join(', ') : 'No live quota signal';
-                                    })(),
-                                  },
-                                ]
-                              : []),
-                            ...(provider.installed
-                              ? [{ label: 'Usage reporting', value: provider.usage_reporting || 'Not reported' }]
-                              : []),
+                            ...(provider.installed ? [{ label: 'Quota', value: quotaSummary }] : []),
                           ]}
                         />
+                        {probeDetails.length > 0 ? (
+                          <details className={styles.providerDetails}>
+                            <summary>Probe details</summary>
+                            <KeyValue items={probeDetails} />
+                          </details>
+                        ) : null}
                       </article>
                     );
                   })}
@@ -664,7 +695,15 @@ export default function ProvidersView() {
         {showSection('skills') || showSection('mcp') ? (
           <Grid>
             {showSection('skills') ? (
-              <Panel title="Workspace skills" meta={context.workspace || 'User-level skill roots'}>
+              <Panel
+                title="Workspace skills"
+                meta={context.workspace || 'User-level skill roots'}
+                actions={
+                  <Button size="sm" variant="primary" onClick={() => setSkillImportModalOpen(true)}>
+                    Import Skill from Git URL
+                  </Button>
+                }
+              >
                 {skills.isPending ? (
                   <Stack>
                     <Skeleton variant="row" label="Discovering skills…" />
@@ -708,86 +747,100 @@ export default function ProvidersView() {
                   </>
                 ) : null}
 
-                <form className={styles.policyLayout} onSubmit={handleImportSkillSubmit}>
-                  <h3>Import Skill from Git URL</h3>
-                  <div className={styles.runtimeBudgetGrid}>
-                    <Field label="Git source URL">
-                      {(control) => (
-                        <TextInput
-                          {...control}
-                          mono
-                          value={skillImportUrl}
-                          placeholder="https://github.com/org/skills/tree/main/my-skill"
-                          onChange={(event) => setSkillImportUrl(event.target.value)}
-                        />
-                      )}
-                    </Field>
-                    <Field label="Git ref (branch / tag / SHA)">
-                      {(control) => (
-                        <TextInput
-                          {...control}
-                          mono
-                          value={skillGitRef}
-                          placeholder="main"
-                          onChange={(event) => setSkillGitRef(event.target.value)}
-                        />
-                      )}
-                    </Field>
+                {skillNotice ? (
+                  <p className={styles.summary} role="status">
+                    {skillNotice}
+                  </p>
+                ) : null}
+                {importedSkills.length > 0 ? (
+                  <div className={styles.policyCards}>
+                    {importedSkills.map((rec) => (
+                      <article key={rec.id} className={styles.policyCard}>
+                        <header className={styles.policyCardHeader}>
+                          <div>
+                            <h3>{rec.skill_name}</h3>
+                            <span className={styles.description}>
+                              <Mono>{rec.id}</Mono> · SHA-256 {rec.content_sha256.slice(0, 12)}
+                            </span>
+                          </div>
+                          <StatusBadge tone="info" label={`script_execution: ${rec.script_execution}`} />
+                        </header>
+                        <ButtonRow>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            busy={refreshSkillMutation.isPending && refreshSkillMutation.variables === rec.id}
+                            onClick={() => refreshSkillMutation.mutate(rec.id)}
+                          >
+                            Refresh Skill
+                          </Button>
+                        </ButtonRow>
+                      </article>
+                    ))}
                   </div>
-                  <label className={styles.catalogCheckbox}>
-                    <input
-                      type="checkbox"
-                      checked={skillAcceptUnreviewed}
-                      onChange={(event) => setSkillAcceptUnreviewed(event.target.checked)}
-                    />
-                    <span>
-                      Accept unreviewed remote skill (pinned by SHA-256 content hash; script_execution: denied).
-                    </span>
-                  </label>
-                  <ButtonRow>
-                    <Button
-                      type="submit"
-                      size="sm"
-                      variant="primary"
-                      disabled={!skillImportUrl.trim() || !skillAcceptUnreviewed}
-                      busy={importSkillMutation.isPending}
-                    >
-                      Import Skill
-                    </Button>
-                  </ButtonRow>
-                  {skillNotice ? (
-                    <p className={styles.summary} role="status">
-                      {skillNotice}
-                    </p>
-                  ) : null}
-                  {importedSkills.length > 0 ? (
-                    <div className={styles.policyCards}>
-                      {importedSkills.map((rec) => (
-                        <article key={rec.id} className={styles.policyCard}>
-                          <header className={styles.policyCardHeader}>
-                            <div>
-                              <h3>{rec.skill_name}</h3>
-                              <span className={styles.description}>
-                                <Mono>{rec.id}</Mono> · SHA-256 {rec.content_sha256.slice(0, 12)}
-                              </span>
-                            </div>
-                            <StatusBadge tone="info" label={`script_execution: ${rec.script_execution}`} />
-                          </header>
-                          <ButtonRow>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              busy={refreshSkillMutation.isPending && refreshSkillMutation.variables === rec.id}
-                              onClick={() => refreshSkillMutation.mutate(rec.id)}
-                            >
-                              Refresh Skill
-                            </Button>
-                          </ButtonRow>
-                        </article>
-                      ))}
+                ) : null}
+
+                <Dialog
+                  open={skillImportModalOpen}
+                  onClose={() => setSkillImportModalOpen(false)}
+                  title="Import Skill from Git URL"
+                  description="Import an external skill pinned by SHA-256 content hash with script execution denied by default."
+                  size="wide"
+                  footer={
+                    <ButtonRow>
+                      <Button size="sm" variant="ghost" onClick={() => setSkillImportModalOpen(false)}>
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        form="import-skill-url-form"
+                        size="sm"
+                        variant="primary"
+                        disabled={!skillImportUrl.trim() || !skillAcceptUnreviewed}
+                        busy={importSkillMutation.isPending}
+                      >
+                        Import Skill
+                      </Button>
+                    </ButtonRow>
+                  }
+                >
+                  <form id="import-skill-url-form" className={styles.policyLayout} onSubmit={handleImportSkillSubmit}>
+                    <div className={styles.runtimeBudgetGrid}>
+                      <Field label="Git source URL">
+                        {(control) => (
+                          <TextInput
+                            {...control}
+                            mono
+                            value={skillImportUrl}
+                            placeholder="https://github.com/org/skills/tree/main/my-skill"
+                            onChange={(event) => setSkillImportUrl(event.target.value)}
+                          />
+                        )}
+                      </Field>
+                      <Field label="Git ref (branch / tag / SHA)">
+                        {(control) => (
+                          <TextInput
+                            {...control}
+                            mono
+                            value={skillGitRef}
+                            placeholder="main"
+                            onChange={(event) => setSkillGitRef(event.target.value)}
+                          />
+                        )}
+                      </Field>
                     </div>
-                  ) : null}
-                </form>
+                    <label className={styles.catalogCheckbox}>
+                      <input
+                        type="checkbox"
+                        checked={skillAcceptUnreviewed}
+                        onChange={(event) => setSkillAcceptUnreviewed(event.target.checked)}
+                      />
+                      <span>
+                        Accept unreviewed remote skill (pinned by SHA-256 content hash; script_execution: denied).
+                      </span>
+                    </label>
+                  </form>
+                </Dialog>
               </Panel>
             ) : null}
 
@@ -839,9 +892,9 @@ export default function ProvidersView() {
                 hint="Leave blank to re-apply the current exported manifest JSON, or paste a CleanSlateManifest JSON object."
               >
                 {(control) => (
-                  <TextInput
+                  <TextArea
                     {...control}
-                    mono
+                    rows={4}
                     value={manifestJsonInput}
                     placeholder='{"schema_version":1,"project_groups":[],"projects":[],"presets":[],"automations":[]}'
                     onChange={(event) => setManifestJsonInput(event.target.value)}
@@ -867,7 +920,7 @@ export default function ProvidersView() {
                 <KeyValue
                   items={[
                     { label: 'Deleted files', value: String(gcResult.deleted_files) },
-                    { label: 'Reclaimed bytes', value: `${gcResult.reclaimed_bytes} B` },
+                    { label: 'Reclaimed space', value: formatByteCount(gcResult.reclaimed_bytes) },
                     { label: 'TTL window', value: `${gcResult.days} days` },
                     { label: 'Cache dir', value: <Mono>{gcResult.cache_dir}</Mono> },
                   ]}

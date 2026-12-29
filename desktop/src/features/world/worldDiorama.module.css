@@ -1261,7 +1261,7 @@
   position: absolute;
   top: 14px;
   right: 16px;
-  z-index: 25;
+  z-index: 32;
   width: min(360px, calc(100% - 32px));
   max-height: calc(100% - 88px);
   overflow-y: auto;
@@ -1692,7 +1692,7 @@
 
 .npcChatForm {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
 }
 
@@ -1704,7 +1704,32 @@
   border: 1px solid rgba(229, 169, 76, 0.36);
   background: rgba(14, 17, 24, 0.96);
   color: var(--diorama-ink);
+  font-family: inherit;
   font-size: 0.76rem;
+  line-height: 1.4;
+  resize: none;
+  min-height: 32px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.npcChatEarlierBtn {
+  align-self: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 169, 76, 0.32);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--diorama-gold-bright);
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.npcChatEarlierBtn:hover,
+.npcChatEarlierBtn:focus-visible {
+  border-color: var(--diorama-gold-bright);
+  background: rgba(229, 169, 76, 0.14);
+  outline: none;
 }
 
 .npcChatInput::placeholder {
@@ -1915,11 +1940,95 @@
   overflow-x: auto;
 }
 
+.tableSectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
 .tableSectionTitle {
-  margin: 0 0 10px;
+  margin: 0;
   font-family: var(--diorama-font-display);
   font-size: 0.82rem;
   color: var(--diorama-gold-bright);
+}
+
+.tableToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tableFilterInput,
+.tableFilterSelect {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(229, 169, 76, 0.34);
+  background: rgba(14, 17, 24, 0.94);
+  color: var(--diorama-ink);
+  font-size: 0.74rem;
+}
+
+.tableFilterInput {
+  min-width: 160px;
+}
+
+.tableFilterInput:focus-visible,
+.tableFilterSelect:focus-visible {
+  outline: 2px solid var(--diorama-gold-bright);
+  outline-offset: 1px;
+}
+
+.tableViewTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rosterOverflowPill {
+  appearance: none;
+  flex-shrink: 0;
+  align-self: center;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 169, 76, 0.45);
+  background: rgba(229, 169, 76, 0.14);
+  color: var(--diorama-gold-bright);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rosterOverflowPill:hover,
+.rosterOverflowPill:focus-visible {
+  border-color: var(--diorama-gold-bright);
+  background: rgba(229, 169, 76, 0.26);
+  outline: none;
+}
+
+.inspectorMoreBtn {
+  margin-top: 6px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(229, 169, 76, 0.34);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--diorama-gold-bright);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inspectorMoreBtn:hover,
+.inspectorMoreBtn:focus-visible {
+  border-color: var(--diorama-gold-bright);
+  background: rgba(229, 169, 76, 0.14);
+  outline: none;
 }
 
 .accessibleTable {
@@ -2217,6 +2326,11 @@
   mix-blend-mode: multiply;
 }
 
+.worldShell[data-inspector-open='true'] .mmoHudBar,
+.worldShell[data-inspector-open='true'] .mmoMinimap {
+  right: calc(min(360px, 100% - 32px) + 28px);
+}
+
 .mmoHudBar {
   position: absolute;
   top: 10px;
@@ -2228,6 +2342,7 @@
   justify-content: flex-end;
   gap: 8px;
   pointer-events: auto;
+  transition: right 160ms ease;
 }
 
 .mmoHudGroup {
@@ -2303,6 +2418,7 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   overflow: hidden;
   pointer-events: auto;
+  transition: right 160ms ease;
 }
 
 .mmoMinimapHeader {
@@ -2404,7 +2520,7 @@
   position: absolute;
   left: 16px;
   top: 48px;
-  z-index: 26;
+  z-index: 33;
   width: min(26rem, calc(100% - 32px));
   max-height: calc(100% - 120px);
   overflow: auto;

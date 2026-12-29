@@ -26,15 +26,18 @@ import { useSessionContext } from '../../shell/useSessionContext';
 import {
   Button,
   ButtonRow,
+  ConfirmAction,
   Dialog,
   EmptyState,
   ErrorState,
   Field,
+  Pagination,
   Panel,
   Select,
   StatusBadge,
   TextArea,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
@@ -135,6 +138,10 @@ export function OpsBoardTab() {
   const [viewMode, setViewMode] = useState<BoardLayoutMode>('board');
   const projectFilter = context.project?.trim() ?? '';
   const [showCancelled, setShowCancelled] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [priorityFilter, setPriorityFilter] = useState<string>('all');
+  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
   const [showAnalytics, setShowAnalytics] = useState(false);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
   const [draggingIssueId, setDraggingIssueId] = useState<string | null>(null);
@@ -225,10 +232,34 @@ export function OpsBoardTab() {
 
   const visibleColumns = useMemo(() => (showCancelled ? ALL_STATUSES : KANBAN_COLUMNS), [showCancelled]);
 
-  const visibleIssues = useMemo(
-    () => (showCancelled ? issues : issues.filter((iss) => iss.status !== 'cancelled')),
-    [issues, showCancelled],
-  );
+  const assigneeOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const iss of issues) {
+      if (iss.assignee_preset_id) set.add(iss.assignee_preset_id);
+    }
+    return Array.from(set).sort();
+  }, [issues]);
+
+  const visibleIssues = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return issues.filter((iss) => {
+      if (!showCancelled && iss.status === 'cancelled') return false;
+      if (priorityFilter !== 'all' && iss.priority !== priorityFilter) return false;
+      if (assigneeFilter === '__unassigned__' && iss.assignee_preset_id) return false;
+      if (
+        assigneeFilter !== 'all' &&
+        assigneeFilter !== '__unassigned__' &&
+        iss.assignee_preset_id !== assigneeFilter
+      ) {
+        return false;
+      }
+      if (viewMode !== 'board' && statusFilter !== 'all' && iss.status !== statusFilter) return false;
+      if (!q) return true;
+      return [iss.title, iss.id, iss.body, iss.project_id, iss.assignee_preset_id, iss.wakeup_reason]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [assigneeFilter, issues, priorityFilter, searchQuery, showCancelled, statusFilter, viewMode]);
 
   const sortedTableIssues = useMemo(() => {
     const items = [...visibleIssues];
@@ -251,6 +282,20 @@ export function OpsBoardTab() {
       return a.title.localeCompare(b.title);
     });
   }, [visibleIssues]);
+
+  const filterResetKey = JSON.stringify([
+    projectFilter,
+    showCancelled,
+    searchQuery.trim().toLowerCase(),
+    priorityFilter,
+    assigneeFilter,
+    statusFilter,
+    viewMode,
+  ]);
+  const tablePagination = usePagination(sortedTableIssues, 15, `${filterResetKey}:${tableSort.field}:${tableSort.dir}`);
+  const listPagination = usePagination(visibleIssues, 12, filterResetKey);
+  const timelinePagination = usePagination(timelineIssues, 12, filterResetKey);
+  const commentsPagination = usePagination(comments, 10, selectedIssue?.id ?? '');
 
   const mentionItems = useMemo<ComposerSuggestionItem[]>(() => {
     const seen = new Map<string, ComposerSuggestionItem>();
@@ -301,6 +346,17 @@ export function OpsBoardTab() {
   useEffect(() => {
     setSuppressedTargets([]);
   }, [selectedIssueId]);
+
+  useEffect(() => {
+    if (!selectedIssueId) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !createOpen && !rejectionDraft) {
+        setSelectedIssueId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [createOpen, rejectionDraft, selectedIssueId]);
 
   const handleOpenCreate = () => {
     setNewProjectId(projectFilter || context.project || projectOptions[0]?.id || 'veasel');
@@ -554,6 +610,56 @@ export function OpsBoardTab() {
           >
             {showCancelled ? 'Hide Cancelled' : 'Show Cancelled'}
           </button>
+          <input
+            type="search"
+            aria-label="Search board issues"
+            className={styles.searchInput}
+            placeholder="Search issues..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <select
+            aria-label="Filter by priority"
+            className={styles.compactSelect}
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+          >
+            <option value="all">All priorities</option>
+            {PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter by assignee"
+            className={styles.compactSelect}
+            value={assigneeFilter}
+            onChange={(e) => setAssigneeFilter(e.target.value)}
+          >
+            <option value="all">All assignees</option>
+            <option value="__unassigned__">Unassigned</option>
+            {assigneeOptions.map((a) => (
+              <option key={a} value={a}>
+                @{a}
+              </option>
+            ))}
+          </select>
+          {viewMode !== 'board' ? (
+            <select
+              aria-label="Filter by status"
+              className={styles.compactSelect}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="all">All statuses</option>
+              {ALL_STATUSES.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </div>
         <div className={styles.toolbarRight}>
           <Button size="sm" variant="ghost" onClick={() => setSaveViewOpen((v) => !v)}>
@@ -761,7 +867,7 @@ export function OpsBoardTab() {
                 </tr>
               </thead>
               <tbody>
-                {sortedTableIssues.map((issue) => (
+                {tablePagination.pageItems.map((issue) => (
                   <tr key={issue.id} data-selected={selectedIssueId === issue.id || undefined}>
                     <td>
                       <button
@@ -788,39 +894,43 @@ export function OpsBoardTab() {
               </tbody>
             </table>
           </div>
+          <Pagination pagination={tablePagination} label="Ops Board table" itemName="issue" />
         </Panel>
       ) : viewMode === 'timeline' ? (
         <Panel title="Wakeup & Schedule Timeline" meta="Chronological date and wakeup span view">
           {timelineIssues.length === 0 ? (
             <EmptyState title="No scheduled or active issues in timeline." icon="mission" />
           ) : (
-            <ul className={styles.boardTimelineList} aria-label="Ops Board schedule timeline">
-              {timelineIssues.map((issue) => {
-                const spanDate = issue.wakeup_at || issue.updated_at || issue.created_at;
-                return (
-                  <li key={issue.id} className={styles.boardTimelineRow}>
-                    <div className={styles.boardTimelineStamp}>
-                      <span className={styles.mono}>{formatIsoShort(spanDate) || 'Unscheduled'}</span>
-                      {issue.wakeup_at ? <StatusBadge tone="info" label="Wakeup" live /> : null}
-                    </div>
-                    <div className={styles.boardTimelineBar}>
-                      <button
-                        type="button"
-                        className={styles.inlineLinkBtn}
-                        onClick={() => setSelectedIssueId(issue.id)}
-                      >
-                        {issue.title}
-                      </button>
-                      <div className={styles.rowTitleLine}>
-                        <StatusBadge tone={statusTone(issue.status)} label={issue.status.replace('_', ' ')} />
-                        <StatusBadge tone={priorityTone(issue.priority)} label={issue.priority} />
-                        {issue.wakeup_reason ? <span className={styles.rowDetail}>{issue.wakeup_reason}</span> : null}
+            <>
+              <ul className={styles.boardTimelineList} aria-label="Ops Board schedule timeline">
+                {timelinePagination.pageItems.map((issue) => {
+                  const spanDate = issue.wakeup_at || issue.updated_at || issue.created_at;
+                  return (
+                    <li key={issue.id} className={styles.boardTimelineRow}>
+                      <div className={styles.boardTimelineStamp}>
+                        <span className={styles.mono}>{formatIsoShort(spanDate) || 'Unscheduled'}</span>
+                        {issue.wakeup_at ? <StatusBadge tone="info" label="Wakeup" live /> : null}
                       </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+                      <div className={styles.boardTimelineBar}>
+                        <button
+                          type="button"
+                          className={styles.inlineLinkBtn}
+                          onClick={() => setSelectedIssueId(issue.id)}
+                        >
+                          {issue.title}
+                        </button>
+                        <div className={styles.rowTitleLine}>
+                          <StatusBadge tone={statusTone(issue.status)} label={issue.status.replace('_', ' ')} />
+                          <StatusBadge tone={priorityTone(issue.priority)} label={issue.priority} />
+                          {issue.wakeup_reason ? <span className={styles.rowDetail}>{issue.wakeup_reason}</span> : null}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <Pagination pagination={timelinePagination} label="Ops Board timeline" itemName="issue" />
+            </>
           )}
         </Panel>
       ) : (
@@ -839,7 +949,7 @@ export function OpsBoardTab() {
             </EmptyState>
           ) : (
             <div className={styles.list}>
-              {visibleIssues.map((issue) => (
+              {listPagination.pageItems.map((issue) => (
                 <div key={issue.id} className={styles.rowCard}>
                   <div className={styles.rowMain}>
                     <div className={styles.rowTitleLine}>
@@ -880,6 +990,7 @@ export function OpsBoardTab() {
                   </div>
                 </div>
               ))}
+              <Pagination pagination={listPagination} label="Ops Board issues" itemName="issue" />
             </div>
           )}
         </Panel>
@@ -1013,14 +1124,16 @@ export function OpsBoardTab() {
                   >
                     Schedule Wakeup
                   </Button>
-                  <Button
+                  <ConfirmAction
+                    label="Delete Issue"
                     size="sm"
                     variant="danger"
+                    title={`Delete issue "${selectedIssue.title}"?`}
+                    description="Permanently deletes this Ops Board issue and its comment history."
+                    confirmLabel="Delete issue"
                     busy={deleteIssue.isPending}
-                    onClick={() => void handleDeleteIssue(selectedIssue)}
-                  >
-                    Delete Issue
-                  </Button>
+                    onConfirm={() => void handleDeleteIssue(selectedIssue)}
+                  />
                 </ButtonRow>
               </div>
 
@@ -1031,34 +1144,37 @@ export function OpsBoardTab() {
                 ) : comments.length === 0 ? (
                   <p className={styles.emptyNote}>No comments yet. Mention `@preset` to dispatch a wakeup.</p>
                 ) : (
-                  <ul className={styles.commentList}>
-                    {comments.map((comment) => {
-                      const commentMentions = Array.isArray(comment.mentions) ? comment.mentions : [];
-                      return (
-                        <li key={comment.id} className={styles.commentItem}>
-                          <div className={styles.commentMeta}>
-                            <strong>{comment.author_id || comment.author_kind}</strong>
-                            <span className={styles.mono}>{formatIsoShort(comment.created_at)}</span>
-                          </div>
-                          <p className={styles.commentBody}>{comment.body}</p>
-                          {comment.read_by_agent_at ? (
-                            <span className={styles.readReceiptBadge}>
-                              Read by agent {formatIsoShort(comment.read_by_agent_at)}
-                            </span>
-                          ) : null}
-                          {commentMentions.length > 0 ? (
-                            <div className={styles.mentionRow}>
-                              {commentMentions.map((m) => (
-                                <span key={m} className={styles.mentionChip}>
-                                  @{m}
-                                </span>
-                              ))}
+                  <>
+                    <ul className={styles.commentList}>
+                      {commentsPagination.pageItems.map((comment) => {
+                        const commentMentions = Array.isArray(comment.mentions) ? comment.mentions : [];
+                        return (
+                          <li key={comment.id} className={styles.commentItem}>
+                            <div className={styles.commentMeta}>
+                              <strong>{comment.author_id || comment.author_kind}</strong>
+                              <span className={styles.mono}>{formatIsoShort(comment.created_at)}</span>
                             </div>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
+                            <p className={styles.commentBody}>{comment.body}</p>
+                            {comment.read_by_agent_at ? (
+                              <span className={styles.readReceiptBadge}>
+                                Read by agent {formatIsoShort(comment.read_by_agent_at)}
+                              </span>
+                            ) : null}
+                            {commentMentions.length > 0 ? (
+                              <div className={styles.mentionRow}>
+                                {commentMentions.map((m) => (
+                                  <span key={m} className={styles.mentionChip}>
+                                    @{m}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <Pagination pagination={commentsPagination} label="Issue comments" itemName="comment" compact />
+                  </>
                 )}
 
                 <div className={styles.commentComposerWrap}>

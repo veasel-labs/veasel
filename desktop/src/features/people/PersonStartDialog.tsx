@@ -54,7 +54,9 @@ export function PersonStartDialog({
   const [projectName, setProjectName] = useState('');
   const [harness, setHarness] = useState<PersonHarnessId>('veasel');
   const [providerId, setProviderId] = useState('');
+  const [providerFilter, setProviderFilter] = useState('');
   const [modelName, setModelName] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
   const [permissionMode, setPermissionMode] = useState<PersonPermissionMode>('ask');
   const [confirmBypass, setConfirmBypass] = useState(false);
   const [task, setTask] = useState('');
@@ -136,10 +138,39 @@ export function PersonStartDialog({
 
   const effectiveRunnerId = providerId || (harness !== 'veasel' && harness !== 'custom' ? harness : '');
   const chosenProvider = runnerOptions.find((provider) => provider.id === effectiveRunnerId);
+  const filteredRunnerOptions = useMemo(() => {
+    const q = providerFilter.trim().toLowerCase();
+    const list = runnerOptions.filter((option) => {
+      if (option.id === providerId) return true;
+      if (!q) return true;
+      return `${option.display_name || ''} ${option.id} ${option.detail || ''}`.toLowerCase().includes(q);
+    });
+    return [...list].sort((a, b) => {
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      return (a.display_name || a.id).localeCompare(b.display_name || b.id);
+    });
+  }, [providerFilter, providerId, runnerOptions]);
+  const readyRunners = useMemo(() => filteredRunnerOptions.filter((p) => p.available), [filteredRunnerOptions]);
+  const otherCliRunners = useMemo(
+    () => filteredRunnerOptions.filter((p) => !p.available && p.group === 'cli'),
+    [filteredRunnerOptions],
+  );
+  const otherHttpRunners = useMemo(
+    () => filteredRunnerOptions.filter((p) => !p.available && p.group === 'http'),
+    [filteredRunnerOptions],
+  );
+
   const discoveredModels = useMemo(
     () => (Array.isArray(providerModelsQuery.data?.models) ? providerModelsQuery.data.models : []),
     [providerModelsQuery.data],
   );
+  const filteredDiscoveredModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return discoveredModels;
+    return discoveredModels.filter(
+      (entry) => entry.id === modelName || `${entry.name ?? ''} ${entry.id}`.toLowerCase().includes(q),
+    );
+  }, [discoveredModels, modelFilter, modelName]);
   const chosenProject = projects.find((project) => project.name === projectName || project.id === projectName);
   const initialPrompt = person ? personInitialPrompt(person, task) : null;
   const canSendInitialPrompt = chosenProvider ? initialPromptMode(chosenProvider.id) !== 'unsupported' : false;
@@ -166,7 +197,9 @@ export function PersonStartDialog({
     setProjectName(previousSession?.project_id || context.project?.trim() || person.project_bindings?.[0] || '');
     setHarness(person.harness ?? 'veasel');
     setProviderId(previousSession?.provider || person.preferred_provider || '');
+    setProviderFilter('');
     setModelName(previousSession?.model || person.preferred_model || '');
+    setModelFilter('');
     setPermissionMode(person.permission_mode ?? 'ask');
     setConfirmBypass(false);
     setTask(person.goal);
@@ -411,41 +444,61 @@ export function PersonStartDialog({
             </Field>
             <Field label="Provider / Runner">
               {(control) => (
-                <Select
-                  {...control}
-                  value={providerId}
-                  onChange={(event) => {
-                    setProviderId(event.target.value);
-                    setModelName('');
-                  }}
-                >
-                  <option value="">
-                    {person.preferred_provider ||
-                      (harness !== 'veasel' && harness !== 'custom'
-                        ? `Harness (${harness})`
-                        : 'Backend active default')}
-                  </option>
-                  <optgroup label="CLI Harnesses">
-                    {runnerOptions
-                      .filter((p) => p.group === 'cli')
-                      .map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.display_name || provider.id}
-                          {provider.detail ? ` · ${provider.detail}` : ''}
-                        </option>
-                      ))}
-                  </optgroup>
-                  <optgroup label="AI HTTP Providers">
-                    {runnerOptions
-                      .filter((p) => p.group === 'http')
-                      .map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.display_name || provider.id}
-                          {provider.detail ? ` · ${provider.detail}` : ''}
-                        </option>
-                      ))}
-                  </optgroup>
-                </Select>
+                <div className={styles.modelCombo}>
+                  <TextInput
+                    type="search"
+                    aria-label="Filter providers"
+                    placeholder={`Filter ${runnerOptions.length} providers...`}
+                    value={providerFilter}
+                    onChange={(event) => setProviderFilter(event.target.value)}
+                  />
+                  <Select
+                    {...control}
+                    value={providerId}
+                    onChange={(event) => {
+                      setProviderId(event.target.value);
+                      setModelName('');
+                      setModelFilter('');
+                    }}
+                  >
+                    <option value="">
+                      {person.preferred_provider ||
+                        (harness !== 'veasel' && harness !== 'custom'
+                          ? `Harness (${harness})`
+                          : 'Backend active default')}
+                    </option>
+                    {readyRunners.length > 0 ? (
+                      <optgroup label="Configured & Ready">
+                        {readyRunners.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.display_name || provider.id}
+                            {provider.detail ? ` · ${provider.detail}` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                    {otherCliRunners.length > 0 ? (
+                      <optgroup label="Other CLI Harnesses">
+                        {otherCliRunners.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.display_name || provider.id}
+                            {provider.detail ? ` · ${provider.detail}` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                    {otherHttpRunners.length > 0 ? (
+                      <optgroup label="Other AI HTTP Providers">
+                        {otherHttpRunners.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.display_name || provider.id}
+                            {provider.detail ? ` · ${provider.detail}` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                  </Select>
+                </div>
               )}
             </Field>
             <Field label="Permission mode">
@@ -469,18 +522,27 @@ export function PersonStartDialog({
               {(control) => (
                 <div className={styles.modelCombo}>
                   {discoveredModels.length > 0 ? (
-                    <Select
-                      {...control}
-                      value={discoveredModels.some((m) => m.id === modelName) ? modelName : ''}
-                      onChange={(event) => setModelName(event.target.value)}
-                    >
-                      <option value="">{person.preferred_model || 'Runner default'}</option>
-                      {discoveredModels.map((entry) => (
-                        <option key={entry.id} value={entry.id}>
-                          {entry.name && entry.name !== entry.id ? `${entry.name} (${entry.id})` : entry.id}
-                        </option>
-                      ))}
-                    </Select>
+                    <>
+                      <TextInput
+                        type="search"
+                        aria-label="Filter models"
+                        placeholder={`Filter ${discoveredModels.length} models...`}
+                        value={modelFilter}
+                        onChange={(event) => setModelFilter(event.target.value)}
+                      />
+                      <Select
+                        {...control}
+                        value={filteredDiscoveredModels.some((m) => m.id === modelName) ? modelName : ''}
+                        onChange={(event) => setModelName(event.target.value)}
+                      >
+                        <option value="">{person.preferred_model || 'Runner default'}</option>
+                        {filteredDiscoveredModels.map((entry) => (
+                          <option key={entry.id} value={entry.id}>
+                            {entry.name && entry.name !== entry.id ? `${entry.name} (${entry.id})` : entry.id}
+                          </option>
+                        ))}
+                      </Select>
+                    </>
                   ) : null}
                   <TextInput
                     {...(discoveredModels.length === 0 ? control : {})}

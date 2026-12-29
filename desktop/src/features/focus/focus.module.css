@@ -3370,7 +3370,7 @@ button.startRepoPill:hover {
 }
 
 .triggerMenuList {
-  max-height: 14rem;
+  max-height: 18rem;
   margin: 0;
   padding: var(--space-1);
   overflow-y: auto;
@@ -3922,7 +3922,7 @@ button.startRepoPill:hover {
 
   .threads {
     flex: 0 0 auto;
-    max-height: min(26rem, 52vh);
+    max-height: min(30rem, 58vh);
     overflow-y: auto;
     overflow-x: hidden;
     padding: var(--space-1-5) var(--space-3);
@@ -4532,6 +4532,109 @@ button.startRepoPill:hover {
   color: var(--text-muted);
 }
 
-.diffLineRow[data-search-match='true'] {
+.diffLineRow[data-search-match='true'],
+.splitDiffRow[data-search-match='true'],
+.splitDiffHunk[data-search-match='true'] {
   background: var(--accent-amber-subtle);
+}
+
+.diffLineRow[data-active-match='true'],
+.splitDiffRow[data-active-match='true'],
+.splitDiffHunk[data-active-match='true'] {
+  outline: 1px solid var(--accent-amber);
+  outline-offset: -1px;
+}
+
+.threadGroupToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  width: 100%;
+  min-height: 1.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.threadGroupCount {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+}
+
+.inspectorTabBadge {
+  margin-left: 0.3rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.filterPillsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.filterPill {
+  padding: 2px 0.5rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.filterPill[aria-pressed='true'] {
+  border-color: var(--accent-amber);
+  background: var(--surface-selected);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.teamworkSubTabs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.teamworkSubTab {
+  flex: 1;
+  min-height: 1.75rem;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.teamworkSubTab[data-active='true'] {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-chip);
+}
+
+.subagentResultWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
 }

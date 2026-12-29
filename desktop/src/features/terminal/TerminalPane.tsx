@@ -166,6 +166,7 @@ export function TerminalPane({
   const { resolvedTheme } = useAppearance();
   const initialThemeRef = useRef(resolvedTheme);
   const containerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const onMetadataRef = useRef(onMetadata);
@@ -244,6 +245,18 @@ export function TerminalPane({
         : null;
     if (typeof term.attachCustomKeyEventHandler === 'function') {
       term.attachCustomKeyEventHandler((event) => {
+        if (
+          event.type === 'keydown' &&
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          event.key.toLowerCase() === 'f'
+        ) {
+          event.preventDefault();
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+          return false;
+        }
         if (
           event.type === 'keydown' &&
           event.key === 'Enter' &&
@@ -397,8 +410,44 @@ export function TerminalPane({
   }, [bridge, resolvedTheme, session.id]);
 
   useEffect(() => {
-    if (search) searchAddonRef.current?.findNext(search);
+    if (search) {
+      searchAddonRef.current?.findNext(search);
+    } else {
+      searchAddonRef.current?.clearDecorations?.();
+    }
   }, [search]);
+
+  const handleFindNext = () => {
+    if (!search) return;
+    searchAddonRef.current?.findNext(search);
+  };
+
+  const handleFindPrev = () => {
+    if (!search) return;
+    searchAddonRef.current?.findPrevious?.(search);
+  };
+
+  const handleClearSearch = () => {
+    setSearch('');
+    searchAddonRef.current?.clearDecorations?.();
+    termRef.current?.focus();
+  };
+
+  const chromeRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = chromeRef.current;
+    if (!el) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    el.addEventListener('keydown', handleKeyDown);
+    return () => el.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const exited = exitCode !== null;
   const state = sessionState(exitCode, exitReason);
@@ -406,7 +455,7 @@ export function TerminalPane({
   const effectiveCwd = oscPwd || session.cwd;
 
   return (
-    <div className={styles.chrome} role="tabpanel" aria-label={session.agent}>
+    <div ref={chromeRef} className={styles.chrome} role="tabpanel" aria-label={session.agent}>
       <div className={styles.chromeBar}>
         <div className={styles.identity}>
           <StatusBadge tone={state.tone} label={state.label} />
@@ -420,14 +469,62 @@ export function TerminalPane({
           </span>
         </div>
         <div className={styles.controls}>
-          <label className={styles.search}>
-            <span className={styles.searchLabel}>Find</span>
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              aria-label="Find in terminal output"
-            />
-          </label>
+          <div className={styles.search}>
+            <label className={styles.searchField}>
+              <span className={styles.searchLabel}>Find</span>
+              <input
+                ref={searchInputRef}
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    if (event.shiftKey) {
+                      handleFindPrev();
+                    } else {
+                      handleFindNext();
+                    }
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    handleClearSearch();
+                  }
+                }}
+                placeholder="Ctrl+F"
+                aria-label="Find in terminal output"
+              />
+            </label>
+            {search ? (
+              <div className={styles.searchNav}>
+                <button
+                  type="button"
+                  className={styles.searchNavBtn}
+                  onClick={handleFindPrev}
+                  aria-label="Previous terminal match"
+                  title="Previous match (Shift+Enter)"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  className={styles.searchNavBtn}
+                  onClick={handleFindNext}
+                  aria-label="Next terminal match"
+                  title="Next match (Enter)"
+                >
+                  Next
+                </button>
+                <button
+                  type="button"
+                  className={styles.searchNavBtn}
+                  onClick={handleClearSearch}
+                  aria-label="Clear terminal search"
+                  title="Clear search (Esc)"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : null}
+          </div>
           {exited ? (
             <Button size="sm" onClick={onRestart}>
               Restart

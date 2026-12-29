@@ -471,11 +471,13 @@ test.describe('Focus /teamwork end-to-end renderer flows', () => {
     await expect(dialog.getByRole('button', { name: 'Launch Team' })).toBeVisible();
     await dialog.getByRole('button', { name: 'Launch Team' }).click();
 
-    // Inspector switches to Teamwork tab and displays live team state
+    // Inspector switches to Teamwork tab and displays live team state across Roster / Tasks / Board sub-tabs
     const teamworkTab = page.getByRole('tab', { name: 'Teamwork' });
     await expect(teamworkTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('region', { name: 'Team roster' }).getByText('implementer-1')).toBeVisible();
+    await page.getByRole('tab', { name: /Tasks/i }).click();
     await expect(page.getByText('#1 Implement feature module')).toBeVisible();
+    await page.getByRole('tab', { name: /Board/i }).click();
     await expect(page.getByText('[done] Implemented src/feature.ts')).toBeVisible();
 
     // Integrate Changes switches to Working tree and exposes pending proposal

@@ -78,6 +78,7 @@ export function openAgentDialog(
   openDialogSelect(dialog, {
     title: "Select agent",
     placeholder: "Filter agents…",
+    size: "large",
     current: props.current,
     options: props.agents.map((agent) => {
       const title = formatSolidAgentTitle(agent)

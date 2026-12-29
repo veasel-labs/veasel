@@ -607,6 +607,11 @@
   padding-bottom: var(--space-4);
 }
 
+.shell[data-destination='/terminal']:has(.dock[data-mode='expanded']) .content {
+  flex: 0 1 auto;
+  max-height: 45%;
+}
+
 /* ---------- 24px Engineering Status Bar ---------- */
 
 .statusBar {
@@ -896,6 +901,15 @@
 .paletteModePrefix {
   font-family: var(--font-mono);
   color: var(--accent-amber);
+}
+
+.paletteModeCount {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--surface-panel);
 }
 
 .paletteQuickOpen {
@@ -1333,6 +1347,10 @@
 .limitsChip:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+.limitsChip[data-empty='true'] {
+  opacity: 0.72;
 }
 
 .limitsChipLabel {

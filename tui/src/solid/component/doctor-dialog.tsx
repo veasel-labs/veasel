@@ -30,8 +30,10 @@ export function openDoctorDialog(
   }))
 
   openDialogSelect(dialog, {
-    title: `Studio Doctor · ${props.report.studio_id} (${props.report.overall_state})`,
+    title: `Doctor · ${props.report.studio_id}`,
     placeholder: "Filter doctor checks (ffmpeg, kdenlive, blender, pxl, hornero)…",
+    size: "large",
+    footer: `Overall: ${props.report.overall_state} · Enter inspects · Esc closes`,
     dismissOnSelect: false,
     options: [horneroOption, ...checkOptions],
     onSelect: (option) => {
@@ -43,7 +45,8 @@ export function openDoctorDialog(
             (props.report.hornero?.available
               ? "horneroctl is available and integrated."
               : "horneroctl not found; native studio binary and MCP checks remain active."),
-          onConfirm: props.onCancel,
+          stacked: true,
+          size: "large",
         })
         return
       }
@@ -62,7 +65,8 @@ export function openDoctorDialog(
       openDialogAlert(dialog, {
         title: `Doctor · ${check.id}`,
         message: lines.join("\n"),
-        onConfirm: props.onCancel,
+        stacked: true,
+        size: "large",
       })
     },
     onCancel: props.onCancel,

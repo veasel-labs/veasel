@@ -18,16 +18,17 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  Grid,
   KeyValue,
   LoadingState,
   Mono,
   PageHeader,
+  Pagination,
   Panel,
   Select,
   Stack,
   StatusBadge,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
@@ -46,6 +47,18 @@ export const CREATIVE_STAGES: readonly CreativeStage[] = [
   'delivery',
   'archive',
 ];
+
+type CreativeDetailTab = 'overview' | 'sources' | 'render' | 'assets' | 'operations';
+
+const HANDOFF_PLATFORMS = [
+  { id: 'x', label: 'X (Twitter)' },
+  { id: 'youtube', label: 'YouTube (Data API v3)' },
+  { id: 'linkedin', label: 'LinkedIn (Posts API)' },
+  { id: 'buffer', label: 'Buffer (GraphQL)' },
+  { id: 'bluesky', label: 'Bluesky' },
+  { id: 'mastodon', label: 'Mastodon' },
+  { id: 'github-discussions', label: 'GitHub Discussions' },
+] as const;
 
 const NATIVE_EDITABLE_EXTS = new Set(['.kdenlive', '.blend', '.svg', '.kra', '.xcf', '.rpp', '.aup3']);
 
@@ -112,14 +125,33 @@ export default function CreativeView(props: CreativeViewProps = {}) {
     () => (Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : []),
     [projectsQuery.data],
   );
-  const projects = useMemo(() => {
+  const scopedProjects = useMemo(() => {
     if (!projectId) return allProjects;
     const matched = allProjects.filter(
       (p) => p.id === projectId || p.title.toLowerCase().includes(projectId.toLowerCase()),
     );
     return matched.length > 0 ? matched : allProjects;
   }, [allProjects, projectId]);
+
+  const [projectSearch, setProjectSearch] = useState('');
+  const [projectStageFilter, setProjectStageFilter] = useState<string>('all');
+  const projects = useMemo(() => {
+    const q = projectSearch.trim().toLowerCase();
+    return scopedProjects.filter((p) => {
+      if (projectStageFilter !== 'all' && p.stage !== projectStageFilter) return false;
+      if (!q) return true;
+      return `${p.title} ${p.id} ${p.root_path} ${p.stage} ${p.brand_id ?? ''}`.toLowerCase().includes(q);
+    });
+  }, [projectSearch, projectStageFilter, scopedProjects]);
+
+  const projectsPagination = usePagination(
+    projects,
+    8,
+    `${projectId ?? ''}:${projectStageFilter}:${projectSearch.trim().toLowerCase()}`,
+  );
+
   const [selectedId, setSelectedId] = useState<string>('');
+  const [detailTab, setDetailTab] = useState<CreativeDetailTab>('overview');
   const selectedSummary = projects.find((p) => p.id === selectedId) ?? projects[0];
   const activeProjectId = selectedSummary?.id ?? '';
 
@@ -136,19 +168,28 @@ export default function CreativeView(props: CreativeViewProps = {}) {
     [project?.artifacts],
   );
   const projectOperations = useMemo(
-    () => (Array.isArray(project?.operations) ? project.operations : []),
+    () => (Array.isArray(project?.operations) ? [...project.operations].reverse() : []),
     [project?.operations],
   );
 
+  // Modals
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newRoot, setNewRoot] = useState('');
   const [newAspect, setNewAspect] = useState('16:9');
   const [newBrand, setNewBrand] = useState('ulises');
 
+  const [ingestOpen, setIngestOpen] = useState(false);
   const [ingestRelPath, setIngestRelPath] = useState('');
   const [ingestRights, setIngestRights] = useState('authorized-capture');
   const [ingestOrigin, setIngestOrigin] = useState('');
+
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanRoot, setScanRoot] = useState('');
+  const [scanRights, setScanRights] = useState('first-party-oss');
+
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffPlatform, setHandoffPlatform] = useState('x');
 
   const [previewRelPath, setPreviewRelPath] = useState('');
   const [nativeOpenNotice, setNativeOpenNotice] = useState<string | null>(null);
@@ -162,8 +203,6 @@ export default function CreativeView(props: CreativeViewProps = {}) {
 
   const [assetQuery, setAssetQuery] = useState('');
   const [assetRightsFilter, setAssetRightsFilter] = useState('');
-  const [scanRoot, setScanRoot] = useState('');
-  const [scanRights, setScanRights] = useState('first-party-oss');
 
   useEffect(() => {
     if (!project) return;
@@ -183,7 +222,15 @@ export default function CreativeView(props: CreativeViewProps = {}) {
       }),
     enabled: client !== null,
   });
-  const discoveredAssets = Array.isArray(assetsQuery.data?.assets) ? assetsQuery.data.assets : [];
+  const discoveredAssets = useMemo(
+    () => (Array.isArray(assetsQuery.data?.assets) ? assetsQuery.data.assets : []),
+    [assetsQuery.data?.assets],
+  );
+
+  const sourcesPagination = usePagination(projectSources, 8, activeProjectId);
+  const artifactsPagination = usePagination(projectArtifacts, 8, activeProjectId);
+  const operationsPagination = usePagination(projectOperations, 10, activeProjectId);
+  const assetsPagination = usePagination(discoveredAssets, 10, `${assetQuery}:${assetRightsFilter}`);
 
   const renderJobPoll = useQuery({
     queryKey: ['creative', 'render-job', activeProjectId, activeRenderJob?.id ?? ''],
@@ -250,6 +297,7 @@ export default function CreativeView(props: CreativeViewProps = {}) {
       }),
     onSuccess: async () => {
       setIngestRelPath('');
+      setIngestOpen(false);
       await queryClient.invalidateQueries({ queryKey: qk.creative.project(activeProjectId) });
       pushReceipt({ tone: 'ok', title: 'Source ingested with SHA-256 lock' });
     },
@@ -302,24 +350,26 @@ export default function CreativeView(props: CreativeViewProps = {}) {
         rights_status: scanRights,
       }),
     onSuccess: async (res) => {
+      setScanOpen(false);
       await queryClient.invalidateQueries({ queryKey: qk.domain('creative') });
       pushReceipt({ tone: 'ok', title: `Indexed ${res.indexed} asset(s)` });
     },
   });
 
   const handoffToSocial = useMutation({
-    mutationFn: () =>
+    mutationFn: (platform: string) =>
       requireClient(client).createSocialCampaignFromCreative({
         workspace: workspace || undefined,
         creative_project_id: activeProjectId,
-        platform: 'x',
+        platform,
         brand_id: project?.brand_id || 'ulises',
       }),
     onSuccess: async (res) => {
+      setHandoffOpen(false);
       await queryClient.invalidateQueries({ queryKey: qk.domain('social') });
       pushReceipt({
         tone: 'ok',
-        title: 'Created Social Studio draft from creative export',
+        title: `Created Social Studio draft (${handoffPlatform})`,
         detail: res.campaign.title,
       });
     },
@@ -410,60 +460,80 @@ export default function CreativeView(props: CreativeViewProps = {}) {
       ) : null}
 
       <div className={styles.layout}>
-        <Panel title="Projects" meta={`${projects.length} tracked`}>
+        <Panel title="Projects" meta={`${projects.length} of ${scopedProjects.length} tracked`}>
+          <div className={styles.filterStack}>
+            <input
+              type="search"
+              aria-label="Search creative projects"
+              className={styles.searchInput}
+              placeholder="Search projects..."
+              value={projectSearch}
+              onChange={(e) => setProjectSearch(e.target.value)}
+            />
+            <select
+              aria-label="Filter projects by stage"
+              className={styles.compactSelect}
+              value={projectStageFilter}
+              onChange={(e) => setProjectStageFilter(e.target.value)}
+            >
+              <option value="all">All stages</option>
+              {CREATIVE_STAGES.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </div>
           {projects.length === 0 ? (
-            <EmptyState title="No creative projects yet.">
+            <EmptyState
+              title={scopedProjects.length === 0 ? 'No creative projects yet.' : 'No projects match these filters.'}
+            >
               Create a project to initialize `project.json` (schema v2) and track immutable sources, edits, renders, and
               QA receipts.
             </EmptyState>
           ) : (
-            <div className={styles.projectList}>
-              {projects.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={styles.projectCard}
-                  data-selected={p.id === project?.id}
-                  onClick={() => setSelectedId(p.id)}
-                >
-                  <div className={styles.projectCardTop}>
-                    <strong>{p.title}</strong>
-                    <StatusBadge tone={p.stage === 'archive' ? 'ok' : 'info'} label={p.stage} />
-                  </div>
-                  <span className={styles.projectMeta}>{p.root_path}</span>
-                </button>
-              ))}
-            </div>
+            <Stack>
+              <div className={styles.projectList}>
+                {projectsPagination.pageItems.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={styles.projectCard}
+                    data-selected={p.id === project?.id}
+                    onClick={() => setSelectedId(p.id)}
+                  >
+                    <div className={styles.projectCardTop}>
+                      <strong>{p.title}</strong>
+                      <StatusBadge tone={p.stage === 'archive' ? 'ok' : 'info'} label={p.stage} />
+                    </div>
+                    <span className={styles.projectMeta}>{p.root_path}</span>
+                  </button>
+                ))}
+              </div>
+              <Pagination pagination={projectsPagination} label="Creative projects" itemName="project" compact />
+            </Stack>
           )}
         </Panel>
 
         {project ? (
           <Stack>
-            <Panel
-              title={project.title}
-              meta={<Mono>{project.root_path}</Mono>}
-              actions={
+            <div className={styles.stickyProjectHeader}>
+              <div className={styles.projectHeaderTop}>
+                <div>
+                  <h2 className={styles.projectHeaderTitle}>{project.title}</h2>
+                  <div className={styles.projectHeaderSub}>
+                    <Mono>{project.root_path}</Mono>
+                    <StatusBadge tone="info" label={project.stage} />
+                    <span>{project.aspect_ratio || '16:9'}</span>
+                    <span>{project.target_lufs} LUFS</span>
+                  </div>
+                </div>
                 <ButtonRow>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    busy={handoffToSocial.isPending}
-                    onClick={() => handoffToSocial.mutate()}
-                  >
+                  <Button size="sm" variant="secondary" onClick={() => setHandoffOpen(true)}>
                     Handoff to Social
                   </Button>
                 </ButtonRow>
-              }
-            >
-              <KeyValue
-                items={[
-                  { label: 'Current stage', value: <StatusBadge tone="info" label={project.stage} /> },
-                  { label: 'Aspect ratio', value: project.aspect_ratio || '16:9' },
-                  { label: 'Target loudness', value: `${project.target_lufs} LUFS` },
-                  { label: 'Brand', value: project.brand_id || 'Unlinked' },
-                  { label: 'Sources', value: `${projectSources.length} immutable` },
-                ]}
-              />
+              </div>
 
               <section aria-label="11-stage creative lifecycle">
                 <ol className={styles.stepper}>
@@ -488,143 +558,199 @@ export default function CreativeView(props: CreativeViewProps = {}) {
                   })}
                 </ol>
               </section>
-            </Panel>
 
-            <Panel
-              title="Unified In-App Media Preview & Native Launch"
-              meta={effectivePreviewPath || 'Select an artifact or source'}
-              actions={
-                previewRelPath ? (
-                  <Button size="sm" variant="primary" onClick={() => void handleOpenInNativeApp(previewRelPath)}>
-                    {isPxlSourceFile(previewRelPath) ? 'Open .px.js in Code' : 'Open in Native App'}
-                  </Button>
-                ) : null
-              }
-            >
-              <Field
-                label="Preview path (relative to project root)"
-                hint="Served via authenticated byte-range proxy GET /v1/creative/projects/:id/media?path=..."
-              >
-                {(control) => (
-                  <TextInput
-                    {...control}
-                    mono
-                    value={previewRelPath}
-                    placeholder="export/master.mp4 or edit/master.kdenlive or assets/sprite.px.js"
-                    onChange={(event) => setPreviewRelPath(event.target.value)}
+              <div className={styles.subTabBar} role="tablist" aria-label="Creative project sections">
+                {(
+                  [
+                    ['overview', 'Overview & Preview', undefined],
+                    ['sources', 'Sources & Artifacts', projectSources.length + projectArtifacts.length],
+                    ['render', 'Render & QA', activeRenderJob ? 1 : 0],
+                    ['assets', 'Asset Library', discoveredAssets.length],
+                    ['operations', 'Operation Log', projectOperations.length],
+                  ] as const
+                ).map(([id, label, count]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === id}
+                    className={styles.subTab}
+                    onClick={() => setDetailTab(id)}
+                  >
+                    <span>{label}</span>
+                    {typeof count === 'number' ? <span className={styles.subTabCount}>{count}</span> : null}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {detailTab === 'overview' ? (
+              <Stack>
+                <Panel title="Project Metadata" meta={project.id}>
+                  <KeyValue
+                    items={[
+                      { label: 'Current stage', value: <StatusBadge tone="info" label={project.stage} /> },
+                      { label: 'Aspect ratio', value: project.aspect_ratio || '16:9' },
+                      { label: 'Target loudness', value: `${project.target_lufs} LUFS` },
+                      { label: 'Brand', value: project.brand_id || 'Unlinked' },
+                      { label: 'Sources', value: `${projectSources.length} immutable` },
+                      { label: 'Artifacts', value: `${projectArtifacts.length} tracked` },
+                    ]}
                   />
-                )}
-              </Field>
-              {nativeOpenNotice ? (
-                <p className={styles.notice} role="status">
-                  {nativeOpenNotice}
-                </p>
-              ) : null}
-              {isPxlSourceFile(previewRelPath) ? (
-                <p className={styles.notice} role="status">
-                  `.px.js` files open in Code Workbench (`/code`) and preview as rendered PNG (`
-                  {pxlPreviewPngPath(previewRelPath)}`).
-                </p>
-              ) : null}
-              {mediaUrl ? (
-                <div className={styles.mediaBox}>
-                  {mediaKind(effectivePreviewPath) === 'video' ? (
-                    <video className={styles.mediaFrame} controls preload="metadata" src={mediaUrl}>
-                      <track kind="captions" />
-                    </video>
-                  ) : mediaKind(effectivePreviewPath) === 'audio' ? (
-                    <audio controls src={mediaUrl} className={styles.audioPlayer}>
-                      <track kind="captions" />
-                    </audio>
-                  ) : mediaKind(effectivePreviewPath) === 'image' ? (
-                    <img className={styles.mediaFrame} src={mediaUrl} alt={`Preview of ${effectivePreviewPath}`} />
-                  ) : (
-                    <p className={styles.notice}>
-                      Editable native project file: <Mono>{effectivePreviewPath}</Mono>. Use &ldquo;Open in Native
-                      App&rdquo; to launch in Kdenlive / Blender / Inkscape / GIMP / Krita / REAPER.
-                    </p>
-                  )}
-                </div>
-              ) : null}
-            </Panel>
+                </Panel>
 
-            <Grid>
-              <Panel title="Immutable Sources" meta={`${projectSources.length} locked`}>
-                <form
-                  className={styles.toolbar}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (ingestRelPath.trim()) ingestSource.mutate();
-                  }}
+                <Panel
+                  title="Unified In-App Media Preview & Native Launch"
+                  meta={effectivePreviewPath || 'Select an artifact or source'}
+                  actions={
+                    previewRelPath ? (
+                      <Button size="sm" variant="primary" onClick={() => void handleOpenInNativeApp(previewRelPath)}>
+                        {isPxlSourceFile(previewRelPath) ? 'Open .px.js in Code' : 'Open in Native App'}
+                      </Button>
+                    ) : null
+                  }
                 >
-                  <Field label="Relative file path">
+                  <Field
+                    label="Preview path (relative to project root)"
+                    hint="Served via authenticated byte-range proxy GET /v1/creative/projects/:id/media?path=..."
+                  >
                     {(control) => (
                       <TextInput
                         {...control}
                         mono
-                        value={ingestRelPath}
-                        placeholder="sources/capture.mp4"
-                        onChange={(event) => setIngestRelPath(event.target.value)}
+                        value={previewRelPath}
+                        placeholder="export/master.mp4 or edit/master.kdenlive or assets/sprite.px.js"
+                        onChange={(event) => setPreviewRelPath(event.target.value)}
                       />
                     )}
                   </Field>
-                  <Field label="Rights">
-                    {(control) => (
-                      <Select
-                        {...control}
-                        value={ingestRights}
-                        onChange={(event) => setIngestRights(event.target.value)}
-                      >
-                        <option value="first-party-oss">first-party-oss</option>
-                        <option value="authorized-capture">authorized-capture</option>
-                        <option value="cc-licensed">cc-licensed</option>
-                        <option value="unverified-hold">unverified-hold</option>
-                      </Select>
-                    )}
-                  </Field>
-                  <Field label="Origin (optional)">
-                    {(control) => (
-                      <TextInput
-                        {...control}
-                        value={ingestOrigin}
-                        placeholder="HorneroOS capture"
-                        onChange={(event) => setIngestOrigin(event.target.value)}
+                  {nativeOpenNotice ? (
+                    <p className={styles.notice} role="status">
+                      {nativeOpenNotice}
+                    </p>
+                  ) : null}
+                  {isPxlSourceFile(previewRelPath) ? (
+                    <p className={styles.notice} role="status">
+                      `.px.js` files open in Code Workbench (`/code`) and preview as rendered PNG (`
+                      {pxlPreviewPngPath(previewRelPath)}`).
+                    </p>
+                  ) : null}
+                  {mediaUrl ? (
+                    <div className={styles.mediaBox}>
+                      {mediaKind(effectivePreviewPath) === 'video' ? (
+                        <video className={styles.mediaFrame} controls preload="metadata" src={mediaUrl}>
+                          <track kind="captions" />
+                        </video>
+                      ) : mediaKind(effectivePreviewPath) === 'audio' ? (
+                        <audio controls src={mediaUrl} className={styles.audioPlayer}>
+                          <track kind="captions" />
+                        </audio>
+                      ) : mediaKind(effectivePreviewPath) === 'image' ? (
+                        <img className={styles.mediaFrame} src={mediaUrl} alt={`Preview of ${effectivePreviewPath}`} />
+                      ) : (
+                        <p className={styles.notice}>
+                          Editable native project file: <Mono>{effectivePreviewPath}</Mono>. Use &ldquo;Open in Native
+                          App&rdquo; to launch in Kdenlive / Blender / Inkscape / GIMP / Krita / REAPER.
+                        </p>
+                      )}
+                    </div>
+                  ) : null}
+                </Panel>
+              </Stack>
+            ) : null}
+
+            {detailTab === 'sources' ? (
+              <Stack>
+                <Panel
+                  title="Immutable Sources"
+                  meta={`${projectSources.length} locked`}
+                  actions={
+                    <Button size="sm" variant="primary" onClick={() => setIngestOpen(true)}>
+                      + Ingest Source
+                    </Button>
+                  }
+                >
+                  {projectSources.length === 0 ? (
+                    <p className={styles.notice}>No sources ingested yet.</p>
+                  ) : (
+                    <Stack>
+                      <ul className={styles.list}>
+                        {sourcesPagination.pageItems.map((src) => (
+                          <li key={src.id} className={styles.row}>
+                            <div className={styles.rowMain}>
+                              <span className={styles.rowTitle}>{src.rel_path}</span>
+                              <span className={styles.rowDetail}>
+                                sha256:{(src.sha256 ?? '').slice(0, 12)} · {src.size} B · {src.mime}
+                              </span>
+                            </div>
+                            <StatusBadge tone={rightsTone(src.rights_status)} label={src.rights_status} />
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => {
+                                setPreviewRelPath(src.rel_path);
+                                setDetailTab('overview');
+                              }}
+                            >
+                              Preview
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                      <Pagination pagination={sourcesPagination} label="Immutable sources" itemName="source" compact />
+                    </Stack>
+                  )}
+                </Panel>
+
+                <Panel title="Project Artifacts" meta={`${projectArtifacts.length} artifacts`}>
+                  {projectArtifacts.length === 0 ? (
+                    <p className={styles.notice}>No project artifacts recorded yet.</p>
+                  ) : (
+                    <Stack>
+                      <ul className={styles.list} aria-label="Project artifacts">
+                        {artifactsPagination.pageItems.map((art) => (
+                          <li key={art.id} className={styles.row}>
+                            <div className={styles.rowMain}>
+                              <span className={styles.rowTitle}>{art.rel_path}</span>
+                              <span className={styles.rowDetail}>{art.kind}</span>
+                            </div>
+                            <ButtonRow>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setPreviewRelPath(art.rel_path);
+                                  setDetailTab('overview');
+                                }}
+                              >
+                                Preview
+                              </Button>
+                              {isNativeEditableProject(art.rel_path) || isPxlSourceFile(art.rel_path) ? (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => void handleOpenInNativeApp(art.rel_path)}
+                                >
+                                  {isPxlSourceFile(art.rel_path) ? 'Edit in Code' : 'Open Native'}
+                                </Button>
+                              ) : null}
+                            </ButtonRow>
+                          </li>
+                        ))}
+                      </ul>
+                      <Pagination
+                        pagination={artifactsPagination}
+                        label="Project artifacts"
+                        itemName="artifact"
+                        compact
                       />
-                    )}
-                  </Field>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="primary"
-                    busy={ingestSource.isPending}
-                    disabled={!ingestRelPath.trim()}
-                  >
-                    Ingest Source
-                  </Button>
-                </form>
+                    </Stack>
+                  )}
+                </Panel>
+              </Stack>
+            ) : null}
 
-                {projectSources.length === 0 ? (
-                  <p className={styles.notice}>No sources ingested yet.</p>
-                ) : (
-                  <ul className={styles.list}>
-                    {projectSources.map((src) => (
-                      <li key={src.id} className={styles.row}>
-                        <div className={styles.rowMain}>
-                          <span className={styles.rowTitle}>{src.rel_path}</span>
-                          <span className={styles.rowDetail}>
-                            sha256:{(src.sha256 ?? '').slice(0, 12)} · {src.size} B · {src.mime}
-                          </span>
-                        </div>
-                        <StatusBadge tone={rightsTone(src.rights_status)} label={src.rights_status} />
-                        <Button size="sm" variant="ghost" onClick={() => setPreviewRelPath(src.rel_path)}>
-                          Preview
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Panel>
-
+            {detailTab === 'render' ? (
               <Panel title="Render & Export + Objective QA" meta="Backed by durable_jobs.v">
                 <form
                   className={styles.formGrid}
@@ -729,84 +855,162 @@ export default function CreativeView(props: CreativeViewProps = {}) {
                       );
                     })()
                   : null}
+              </Panel>
+            ) : null}
 
-                {projectArtifacts.length > 0 ? (
-                  <ul className={styles.list} aria-label="Project artifacts">
-                    {projectArtifacts.map((art) => (
-                      <li key={art.id} className={styles.row}>
-                        <div className={styles.rowMain}>
-                          <span className={styles.rowTitle}>{art.rel_path}</span>
-                          <span className={styles.rowDetail}>{art.kind}</span>
-                        </div>
-                        <ButtonRow>
-                          <Button size="sm" variant="ghost" onClick={() => setPreviewRelPath(art.rel_path)}>
-                            Preview
-                          </Button>
-                          {isNativeEditableProject(art.rel_path) || isPxlSourceFile(art.rel_path) ? (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => void handleOpenInNativeApp(art.rel_path)}
-                            >
-                              {isPxlSourceFile(art.rel_path) ? 'Edit in Code' : 'Open Native'}
-                            </Button>
-                          ) : null}
-                        </ButtonRow>
-                      </li>
-                    ))}
-                  </ul>
+            {detailTab === 'assets' ? (
+              <Panel
+                title="Project-Aware FTS5 Asset Discovery & Provenance"
+                meta="Indexed in store.v SQLite FTS5"
+                actions={
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setScanRoot(project.root_path || '');
+                      setScanOpen(true);
+                    }}
+                  >
+                    Scan Directory
+                  </Button>
+                }
+              >
+                <div className={styles.toolbar}>
+                  <Field label="Search FTS5 assets">
+                    {(control) => (
+                      <TextInput
+                        {...control}
+                        type="search"
+                        value={assetQuery}
+                        placeholder="Search title, tag, mime, path..."
+                        onChange={(event) => setAssetQuery(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                  <Field label="Rights filter">
+                    {(control) => (
+                      <Select
+                        {...control}
+                        value={assetRightsFilter}
+                        onChange={(event) => setAssetRightsFilter(event.target.value)}
+                      >
+                        <option value="">All rights</option>
+                        <option value="first-party-oss">first-party-oss</option>
+                        <option value="authorized-capture">authorized-capture</option>
+                        <option value="cc-licensed">cc-licensed</option>
+                        <option value="unverified-hold">unverified-hold</option>
+                      </Select>
+                    )}
+                  </Field>
+                </div>
+
+                {assetsQuery.data ? (
+                  discoveredAssets.length === 0 ? (
+                    <p className={styles.notice}>No indexed creative assets match the current query.</p>
+                  ) : (
+                    <Stack>
+                      <ul className={styles.list} aria-label="Discovered creative assets">
+                        {assetsPagination.pageItems.map((asset) => (
+                          <li key={asset.id} className={styles.row}>
+                            <div className={styles.rowMain}>
+                              <span className={styles.rowTitle}>{asset.rel_path}</span>
+                              <span className={styles.rowDetail}>
+                                {asset.mime || 'asset'} · sha256:{(asset.sha256 ?? '').slice(0, 12) || 'unhashed'}
+                                {asset.origin_repo ? ` · origin: ${asset.origin_repo}` : ''}
+                                {asset.duplicate_count && asset.duplicate_count > 1
+                                  ? ` · ${asset.duplicate_count} duplicates`
+                                  : ''}
+                              </span>
+                            </div>
+                            <StatusBadge tone={rightsTone(asset.rights_status)} label={asset.rights_status} />
+                            {asset.project_id === project.id ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setPreviewRelPath(asset.rel_path);
+                                  setDetailTab('overview');
+                                }}
+                              >
+                                Preview
+                              </Button>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                      <Pagination pagination={assetsPagination} label="Asset library" itemName="asset" compact />
+                    </Stack>
+                  )
                 ) : null}
               </Panel>
-            </Grid>
+            ) : null}
 
-            <Panel title="Operation Log & Crash Resume History" meta={`${projectOperations.length} checkpoints`}>
-              {projectOperations.length === 0 ? (
-                <p className={styles.notice}>No operations logged yet.</p>
-              ) : (
-                <ul className={styles.list}>
-                  {projectOperations
-                    .slice(-8)
-                    .reverse()
-                    .map((op) => (
-                      <li key={op.id} className={styles.row}>
-                        <div className={styles.rowMain}>
-                          <span className={styles.rowTitle}>
-                            {op.kind} ({op.stage})
-                          </span>
-                          <span className={styles.rowDetail}>
-                            {op.detail} · {op.timestamp}
-                          </span>
-                        </div>
-                      </li>
-                    ))}
-                </ul>
-              )}
-            </Panel>
+            {detailTab === 'operations' ? (
+              <Panel title="Operation Log & Crash Resume History" meta={`${projectOperations.length} checkpoints`}>
+                {projectOperations.length === 0 ? (
+                  <p className={styles.notice}>No operations logged yet.</p>
+                ) : (
+                  <Stack>
+                    <ul className={styles.list}>
+                      {operationsPagination.pageItems.map((op) => (
+                        <li key={op.id} className={styles.row}>
+                          <div className={styles.rowMain}>
+                            <span className={styles.rowTitle}>
+                              {op.kind} ({op.stage})
+                            </span>
+                            <span className={styles.rowDetail}>
+                              {op.detail} · {op.timestamp}
+                            </span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination pagination={operationsPagination} label="Operation log" itemName="operation" compact />
+                  </Stack>
+                )}
+              </Panel>
+            ) : null}
           </Stack>
         ) : null}
       </div>
 
-      <Panel title="Project-Aware FTS5 Asset Discovery & Provenance" meta="Indexed in store.v SQLite FTS5">
-        <div className={styles.toolbar}>
-          <Field label="Search FTS5 assets">
+      {/* Ingest Source Dialog */}
+      <Dialog
+        open={ingestOpen}
+        onClose={() => setIngestOpen(false)}
+        title="Ingest Immutable Source"
+        description="Hashes and locks a source file under the active creative project root."
+        footer={
+          <ButtonRow>
+            <Button variant="ghost" onClick={() => setIngestOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              busy={ingestSource.isPending}
+              disabled={!ingestRelPath.trim()}
+              onClick={() => ingestSource.mutate()}
+            >
+              Ingest Source
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <div className={styles.formGrid}>
+          <Field label="Relative file path">
             {(control) => (
               <TextInput
                 {...control}
-                type="search"
-                value={assetQuery}
-                placeholder="Search title, tag, mime, path…"
-                onChange={(event) => setAssetQuery(event.target.value)}
+                mono
+                value={ingestRelPath}
+                placeholder="sources/capture.mp4"
+                onChange={(event) => setIngestRelPath(event.target.value)}
               />
             )}
           </Field>
-          <Field label="Rights filter">
+          <Field label="Rights">
             {(control) => (
-              <Select
-                {...control}
-                value={assetRightsFilter}
-                onChange={(event) => setAssetRightsFilter(event.target.value)}
-              >
-                <option value="">All rights</option>
+              <Select {...control} value={ingestRights} onChange={(event) => setIngestRights(event.target.value)}>
                 <option value="first-party-oss">first-party-oss</option>
                 <option value="authorized-capture">authorized-capture</option>
                 <option value="cc-licensed">cc-licensed</option>
@@ -814,6 +1018,42 @@ export default function CreativeView(props: CreativeViewProps = {}) {
               </Select>
             )}
           </Field>
+          <Field label="Origin (optional)">
+            {(control) => (
+              <TextInput
+                {...control}
+                value={ingestOrigin}
+                placeholder="HorneroOS capture"
+                onChange={(event) => setIngestOrigin(event.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      </Dialog>
+
+      {/* Scan Directory Dialog */}
+      <Dialog
+        open={scanOpen}
+        onClose={() => setScanOpen(false)}
+        title="Scan Directory into FTS5 Asset Index"
+        description="Indexes media and native editable files with SHA-256 provenance and rights status."
+        footer={
+          <ButtonRow>
+            <Button variant="ghost" onClick={() => setScanOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              busy={scanAssets.isPending}
+              disabled={!scanRoot.trim() && !project?.root_path}
+              onClick={() => scanAssets.mutate()}
+            >
+              Scan Directory
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <div className={styles.formGrid}>
           <Field label="Scan root directory">
             {(control) => (
               <TextInput
@@ -835,47 +1075,45 @@ export default function CreativeView(props: CreativeViewProps = {}) {
               </Select>
             )}
           </Field>
-          <Button
-            size="sm"
-            variant="secondary"
-            busy={scanAssets.isPending}
-            disabled={!scanRoot.trim() && !project?.root_path}
-            onClick={() => scanAssets.mutate()}
-          >
-            Scan Directory
-          </Button>
         </div>
+      </Dialog>
 
-        {assetsQuery.data ? (
-          discoveredAssets.length === 0 ? (
-            <p className={styles.notice}>No indexed creative assets match the current query.</p>
-          ) : (
-            <ul className={styles.list} aria-label="Discovered creative assets">
-              {discoveredAssets.map((asset) => (
-                <li key={asset.id} className={styles.row}>
-                  <div className={styles.rowMain}>
-                    <span className={styles.rowTitle}>{asset.rel_path}</span>
-                    <span className={styles.rowDetail}>
-                      {asset.mime || 'asset'} · sha256:{(asset.sha256 ?? '').slice(0, 12) || 'unhashed'}
-                      {asset.origin_repo ? ` · origin: ${asset.origin_repo}` : ''}
-                      {asset.duplicate_count && asset.duplicate_count > 1
-                        ? ` · ${asset.duplicate_count} duplicates`
-                        : ''}
-                    </span>
-                  </div>
-                  <StatusBadge tone={rightsTone(asset.rights_status)} label={asset.rights_status} />
-                  {project && asset.project_id === project.id ? (
-                    <Button size="sm" variant="ghost" onClick={() => setPreviewRelPath(asset.rel_path)}>
-                      Preview
-                    </Button>
-                  ) : null}
-                </li>
+      {/* Handoff to Social Platform Picker Dialog */}
+      <Dialog
+        open={handoffOpen}
+        onClose={() => setHandoffOpen(false)}
+        title="Handoff to Social Studio"
+        description="Pick the target social platform to create a draft campaign from this creative project."
+        footer={
+          <ButtonRow>
+            <Button variant="ghost" onClick={() => setHandoffOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              busy={handoffToSocial.isPending}
+              disabled={!activeProjectId}
+              onClick={() => handoffToSocial.mutate(handoffPlatform)}
+            >
+              Create Social Draft
+            </Button>
+          </ButtonRow>
+        }
+      >
+        <Field label="Target platform">
+          {(control) => (
+            <Select {...control} value={handoffPlatform} onChange={(event) => setHandoffPlatform(event.target.value)}>
+              {HANDOFF_PLATFORMS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
               ))}
-            </ul>
-          )
-        ) : null}
-      </Panel>
+            </Select>
+          )}
+        </Field>
+      </Dialog>
 
+      {/* New Creative Project Dialog */}
       <Dialog
         open={createOpen}
         onClose={() => setCreateOpen(false)}

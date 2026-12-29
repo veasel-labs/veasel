@@ -356,13 +356,43 @@
   min-width: 0;
 }
 
+.panelFilterRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.panelFilterRow > :first-child {
+  flex: 2 1 14rem;
+  min-width: 0;
+}
+
+.panelFilterRow > :not(:first-child) {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.componentList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
 .componentRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 2px 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
 }
 
 .extGrid {

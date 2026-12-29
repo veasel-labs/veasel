@@ -152,21 +152,51 @@ function projectTargetPath(project: { target?: string; directories?: readonly st
   return project.directories?.find((dir) => dir.trim().length > 0)?.trim() ?? '';
 }
 
+function BoundedChipList({
+  items,
+  maxVisible = 6,
+  emptyText = 'None configured',
+}: {
+  items?: readonly string[];
+  maxVisible?: number;
+  emptyText?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (list.length === 0) return <>{emptyText}</>;
+  const visible = expanded ? list : list.slice(0, maxVisible);
+  const hiddenCount = Math.max(0, list.length - maxVisible);
+  return (
+    <div className={styles.chipList}>
+      {visible.map((item) => (
+        <span key={item} className={styles.chip}>
+          {item}
+        </span>
+      ))}
+      {hiddenCount > 0 ? (
+        <button type="button" className={styles.chipToggleBtn} onClick={() => setExpanded((prev) => !prev)}>
+          {expanded ? 'Show fewer' : `+${hiddenCount} more`}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function PersonForm({
+  formId,
   workspace,
   initial,
   existing,
   onSave,
-  onCancel,
-  busy,
+  onSubmitBlockedChange,
   error,
 }: {
+  formId: string;
   workspace: string;
   initial: Person;
   existing: boolean;
   onSave: (person: Person, confirmBypass: boolean) => void;
-  onCancel: () => void;
-  busy: boolean;
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   error: unknown;
 }) {
   const [draft, setDraft] = useState<Person>(initial);
@@ -174,6 +204,8 @@ function PersonForm({
   const [allowToolsText, setAllowToolsText] = useState((initial.permissions?.allow_tools ?? []).join(', '));
   const [denyToolsText, setDenyToolsText] = useState((initial.permissions?.deny_tools ?? []).join(', '));
   const [confirmBypass, setConfirmBypass] = useState(initial.permission_mode === 'bypass');
+  const [providerFilter, setProviderFilter] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
 
   const agents = useAgents(workspace);
   const skillsQuery = useDiscoveredSkills(workspace);
@@ -246,10 +278,51 @@ function PersonForm({
     () => (Array.isArray(modelsQuery.data?.models) ? modelsQuery.data.models : []),
     [modelsQuery.data],
   );
+  const providerChoices = useMemo(() => {
+    const selectedProvider = draft.preferred_provider ?? '';
+    const q = providerFilter.trim().toLowerCase();
+    const seen = new Set<string>();
+    const ready: Array<{ id: string; label: string }> = [];
+    const otherCli: Array<{ id: string; label: string }> = [];
+    const otherHttp: Array<{ id: string; label: string }> = [];
+
+    for (const cli of cliProviders) {
+      seen.add(cli.id);
+      const isReady = isReadyLocalCli(cli);
+      const label = `${cli.name} (${cli.id}) · ${isReady ? 'ready' : cli.installed ? cli.auth_state : 'missing'}`;
+      if (cli.id !== selectedProvider && q && !label.toLowerCase().includes(q)) continue;
+      if (isReady) ready.push({ id: cli.id, label });
+      else otherCli.push({ id: cli.id, label });
+    }
+    for (const p of httpProviders) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      const isConfigured = configuredSet.has(p.id) || !p.requires_api_key;
+      const label = `${p.name} (${p.id})${isConfigured ? ' · configured' : ''}`;
+      if (p.id !== selectedProvider && q && !label.toLowerCase().includes(q)) continue;
+      if (isConfigured) ready.push({ id: p.id, label });
+      else otherHttp.push({ id: p.id, label });
+    }
+    ready.sort((a, b) => a.label.localeCompare(b.label));
+    otherCli.sort((a, b) => a.label.localeCompare(b.label));
+    otherHttp.sort((a, b) => a.label.localeCompare(b.label));
+    return { ready, otherCli, otherHttp, total: cliProviders.length + httpProviders.length };
+  }, [cliProviders, configuredSet, draft.preferred_provider, httpProviders, providerFilter]);
+
+  const filteredDiscoveredModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return discoveredModels;
+    const current = draft.preferred_model ?? '';
+    return discoveredModels.filter((m) => m.id === current || `${m.name ?? ''} ${m.id}`.toLowerCase().includes(q));
+  }, [discoveredModels, draft.preferred_model, modelFilter]);
 
   const editing = existing;
   const parsedFlags = useMemo(() => parseCliFlagsInput(cliFlagsText), [cliFlagsText]);
   const needsBypassConfirm = draft.permission_mode === 'bypass' || hasEscalationFlags(parsedFlags);
+
+  useEffect(() => {
+    onSubmitBlockedChange?.(needsBypassConfirm && !confirmBypass);
+  }, [confirmBypass, needsBypassConfirm, onSubmitBlockedChange]);
 
   const update = (patch: Partial<Person>) => setDraft((current) => ({ ...current, ...patch }));
 
@@ -286,7 +359,7 @@ function PersonForm({
   };
 
   return (
-    <form className={styles.form} onSubmit={submit}>
+    <form id={formId} className={styles.form} onSubmit={submit}>
       <div className={styles.formGrid}>
         <Field label="Name">
           {(control) => (
@@ -395,50 +468,83 @@ function PersonForm({
           </Field>
           <Field label="Preferred provider" hint="Any installed CLI harness or 200+ HTTP AI providers.">
             {(control) => (
-              <Select
-                {...control}
-                value={draft.preferred_provider ?? ''}
-                onChange={(event) => update({ preferred_provider: optionalText(event.target.value) })}
-              >
-                <option value="">Use harness / workspace default</option>
-                <optgroup label="CLI Harnesses">
-                  {cliProviders.map((cli) => (
-                    <option key={cli.id} value={cli.id}>
-                      {cli.name} ({cli.id}) ·{' '}
-                      {isReadyLocalCli(cli) ? 'ready' : cli.installed ? cli.auth_state : 'missing'}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="AI HTTP Providers">
-                  {httpProviders.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.id}){configuredSet.has(p.id) ? ' · configured' : ''}
-                    </option>
-                  ))}
-                </optgroup>
-              </Select>
+              <div className={styles.modelCombo}>
+                <TextInput
+                  type="search"
+                  aria-label="Filter preferred providers"
+                  placeholder={`Filter ${providerChoices.total} providers...`}
+                  value={providerFilter}
+                  onChange={(event) => setProviderFilter(event.target.value)}
+                />
+                <Select
+                  {...control}
+                  value={draft.preferred_provider ?? ''}
+                  onChange={(event) => {
+                    update({ preferred_provider: optionalText(event.target.value) });
+                    setModelFilter('');
+                  }}
+                >
+                  <option value="">Use harness / workspace default</option>
+                  {providerChoices.ready.length > 0 ? (
+                    <optgroup label="Configured & Ready">
+                      {providerChoices.ready.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null}
+                  {providerChoices.otherCli.length > 0 ? (
+                    <optgroup label="Other CLI Harnesses">
+                      {providerChoices.otherCli.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null}
+                  {providerChoices.otherHttp.length > 0 ? (
+                    <optgroup label="Other AI HTTP Providers">
+                      {providerChoices.otherHttp.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null}
+                </Select>
+              </div>
             )}
           </Field>
           <Field label="Preferred model" hint="Live models from /v1/config/models or type a custom model ID.">
             {(control) => (
               <div className={styles.modelCombo}>
                 {discoveredModels.length > 0 ? (
-                  <Select
-                    aria-label="Discovered models"
-                    value={
-                      discoveredModels.some((m) => m.id === (draft.preferred_model ?? ''))
-                        ? (draft.preferred_model ?? '')
-                        : ''
-                    }
-                    onChange={(event) => update({ preferred_model: optionalText(event.target.value) })}
-                  >
-                    <option value="">Provider default</option>
-                    {discoveredModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
-                      </option>
-                    ))}
-                  </Select>
+                  <>
+                    <TextInput
+                      type="search"
+                      aria-label="Filter discovered models"
+                      placeholder={`Filter ${discoveredModels.length} models...`}
+                      value={modelFilter}
+                      onChange={(event) => setModelFilter(event.target.value)}
+                    />
+                    <Select
+                      aria-label="Discovered models"
+                      value={
+                        filteredDiscoveredModels.some((m) => m.id === (draft.preferred_model ?? ''))
+                          ? (draft.preferred_model ?? '')
+                          : ''
+                      }
+                      onChange={(event) => update({ preferred_model: optionalText(event.target.value) })}
+                    >
+                      <option value="">Provider default</option>
+                      {filteredDiscoveredModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
+                        </option>
+                      ))}
+                    </Select>
+                  </>
                 ) : null}
                 <TextInput
                   {...control}
@@ -647,53 +753,59 @@ function PersonForm({
       <details className={styles.details}>
         <summary>Skills, MCP servers &amp; capabilities</summary>
         <div className={styles.formGrid}>
-          <Field
-            label="Capability references"
-            hint="Adding a reference does not grant permissions or install anything."
-          >
-            {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.capabilities ?? []}
-                options={[]}
-                allowCustom
-                emptyLabel="Add capability tags if needed."
-                onChange={(capabilities) => update({ capabilities })}
-              />
-            )}
-          </Field>
-          <Field label="Skills" hint="Discovered from /v1/skills.">
-            {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.skills ?? []}
-                options={skillOptions}
-                allowCustom
-                groupLabel="Available Skills"
-                searchPlaceholder="Search skills by name, description, or source"
-                itemName="skill"
-                loading={skillsQuery.isLoading}
-                error={skillsQuery.isError ? errorMessage(skillsQuery.error) : undefined}
-                emptyLabel="No discovered skills in this workspace."
-                onChange={(selectedSkills) => update({ skills: selectedSkills })}
-              />
-            )}
-          </Field>
-          <Field label="MCP servers" hint="Discovered from /v1/mcp-servers.">
-            {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.mcp_servers ?? []}
-                options={mcpOptions}
-                allowCustom
-                groupLabel="Configured MCP servers"
-                loading={mcpQuery.isLoading}
-                error={mcpQuery.isError ? errorMessage(mcpQuery.error) : undefined}
-                emptyLabel="No MCP servers are configured."
-                onChange={(mcp_servers) => update({ mcp_servers })}
-              />
-            )}
-          </Field>
+          <div className={styles.fullWidthField}>
+            <Field
+              label="Capability references"
+              hint="Adding a reference does not grant permissions or install anything."
+            >
+              {(control) => (
+                <ReferenceMultiSelect
+                  control={control}
+                  values={draft.capabilities ?? []}
+                  options={[]}
+                  allowCustom
+                  emptyLabel="Add capability tags if needed."
+                  onChange={(capabilities) => update({ capabilities })}
+                />
+              )}
+            </Field>
+          </div>
+          <div className={styles.fullWidthField}>
+            <Field label="Skills" hint="Discovered from /v1/skills.">
+              {(control) => (
+                <ReferenceMultiSelect
+                  control={control}
+                  values={draft.skills ?? []}
+                  options={skillOptions}
+                  allowCustom
+                  groupLabel="Available Skills"
+                  searchPlaceholder="Search skills by name, description, or source"
+                  itemName="skill"
+                  loading={skillsQuery.isLoading}
+                  error={skillsQuery.isError ? errorMessage(skillsQuery.error) : undefined}
+                  emptyLabel="No discovered skills in this workspace."
+                  onChange={(selectedSkills) => update({ skills: selectedSkills })}
+                />
+              )}
+            </Field>
+          </div>
+          <div className={styles.fullWidthField}>
+            <Field label="MCP servers" hint="Discovered from /v1/mcp-servers.">
+              {(control) => (
+                <ReferenceMultiSelect
+                  control={control}
+                  values={draft.mcp_servers ?? []}
+                  options={mcpOptions}
+                  allowCustom
+                  groupLabel="Configured MCP servers"
+                  loading={mcpQuery.isLoading}
+                  error={mcpQuery.isError ? errorMessage(mcpQuery.error) : undefined}
+                  emptyLabel="No MCP servers are configured."
+                  onChange={(mcp_servers) => update({ mcp_servers })}
+                />
+              )}
+            </Field>
+          </div>
         </div>
       </details>
 
@@ -794,34 +906,38 @@ function PersonForm({
               </Select>
             )}
           </Field>
-          <Field label="Studio bindings" hint="Rooms in /world where this Person appears.">
-            {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.studio_bindings ?? []}
-                options={studioOptions}
-                allowCustom
-                groupLabel="Available Studios"
-                loading={studiosQuery.isLoading}
-                emptyLabel="No studios configured."
-                onChange={(studio_bindings) => update({ studio_bindings })}
-              />
-            )}
-          </Field>
-          <Field label="Project bindings" hint="Projects associated with this Person.">
-            {(control) => (
-              <ReferenceMultiSelect
-                control={control}
-                values={draft.project_bindings ?? []}
-                options={projectOptions}
-                allowCustom
-                groupLabel="Workspace Projects"
-                loading={projectsQuery.isLoading}
-                emptyLabel="No projects linked in this workspace."
-                onChange={(project_bindings) => update({ project_bindings })}
-              />
-            )}
-          </Field>
+          <div className={styles.fullWidthField}>
+            <Field label="Studio bindings" hint="Rooms in /world where this Person appears.">
+              {(control) => (
+                <ReferenceMultiSelect
+                  control={control}
+                  values={draft.studio_bindings ?? []}
+                  options={studioOptions}
+                  allowCustom
+                  groupLabel="Available Studios"
+                  loading={studiosQuery.isLoading}
+                  emptyLabel="No studios configured."
+                  onChange={(studio_bindings) => update({ studio_bindings })}
+                />
+              )}
+            </Field>
+          </div>
+          <div className={styles.fullWidthField}>
+            <Field label="Project bindings" hint="Projects associated with this Person.">
+              {(control) => (
+                <ReferenceMultiSelect
+                  control={control}
+                  values={draft.project_bindings ?? []}
+                  options={projectOptions}
+                  allowCustom
+                  groupLabel="Workspace Projects"
+                  loading={projectsQuery.isLoading}
+                  emptyLabel="No projects linked in this workspace."
+                  onChange={(project_bindings) => update({ project_bindings })}
+                />
+              )}
+            </Field>
+          </div>
         </div>
       </details>
 
@@ -830,20 +946,6 @@ function PersonForm({
           {errorMessage(error)}. Review the highlighted fields and try again.
         </p>
       ) : null}
-      <div className={styles.formActions}>
-        <ButtonRow>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={needsBypassConfirm && !confirmBypass}
-            busy={busy}
-            busyLabel="Saving…"
-          >
-            {editing ? 'Save changes' : 'Create Person'}
-          </Button>
-          <Button onClick={onCancel}>Cancel</Button>
-        </ButtonRow>
-      </div>
     </form>
   );
 }
@@ -883,6 +985,7 @@ export default function People() {
   const [editing, setEditing] = useState<Person | null>(null);
   const [importDraft, setImportDraft] = useState<Person | null>(null);
   const [creating, setCreating] = useState(false);
+  const [personFormSubmitBlocked, setPersonFormSubmitBlocked] = useState(false);
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [promoteName, setPromoteName] = useState('');
   const [promoteId, setPromoteId] = useState('');
@@ -901,9 +1004,10 @@ export default function People() {
   const importInput = useRef<HTMLInputElement>(null);
 
   const rawView = (params.get('panel') ?? params.get('tab') ?? '').trim().toLowerCase();
-  const activeSubView: 'roster' | 'org-chart' = rawView === 'org-chart' ? 'org-chart' : 'roster';
+  const activeSubView: 'roster' | 'org-chart' | 'bindings' =
+    rawView === 'org-chart' ? 'org-chart' : rawView === 'bindings' ? 'bindings' : 'roster';
   const setActiveSubView = useCallback(
-    (next: 'roster' | 'org-chart') => {
+    (next: 'roster' | 'org-chart' | 'bindings') => {
       const updated = new URLSearchParams(params);
       updated.delete('tab');
       if (next === 'roster') updated.delete('panel');
@@ -914,6 +1018,9 @@ export default function People() {
   );
 
   const [orgDeptFilter, setOrgDeptFilter] = useState('');
+  const [orgSearch, setOrgSearch] = useState('');
+  const [bindingsSearch, setBindingsSearch] = useState('');
+  const [blueprintSearch, setBlueprintSearch] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
   const [rosterStatus, setRosterStatus] = useState('all');
   const [blueprintsOpen, setBlueprintsOpen] = useState(() => params.get('modal') === 'blueprints');
@@ -1103,6 +1210,9 @@ export default function People() {
       setPromoteName('');
       setPromoteId('');
       setPromoteGoal('');
+      if (scopedProjectId && !personMatchesProject(res.person, scopedProjectId, scopedProject)) {
+        setContext({ project: '' });
+      }
       setSelectedId(res.person.id);
       pushReceipt({
         tone: 'ok',
@@ -1169,9 +1279,59 @@ export default function People() {
         .filter((session) => session.personId === selected.id && session.sessionWorkspace === workspace)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
     : undefined;
-  const selectedSessionHistory = selected
-    ? backendSessions.filter((session) => session.person_id === selected.id).slice(0, 5)
-    : [];
+  const selectedAllSessionHistory = useMemo(
+    () => (selected ? backendSessions.filter((session) => session.person_id === selected.id) : []),
+    [backendSessions, selected],
+  );
+  const selectedSessionHistoryPagination = usePagination(selectedAllSessionHistory, 5, selected?.id ?? '');
+
+  const orgNodes = useMemo(
+    () => (Array.isArray(orgChartQuery.data?.nodes) ? orgChartQuery.data.nodes : []),
+    [orgChartQuery.data],
+  );
+  const filteredOrgNodes = useMemo(() => {
+    const q = orgSearch.trim().toLowerCase();
+    if (!q) return orgNodes;
+    return orgNodes.filter((node) =>
+      `${node.person.name} ${node.person.id} ${node.person.role} ${node.title ?? ''} ${node.department ?? ''} ${node.reports_to ?? ''}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [orgNodes, orgSearch]);
+  const orgChartPagination = usePagination(filteredOrgNodes, 10, `${orgDeptFilter}|${orgSearch.trim().toLowerCase()}`);
+
+  const roleBindings = useMemo(
+    () => (Array.isArray(bindingsQuery.data?.roles) ? bindingsQuery.data.roles : []),
+    [bindingsQuery.data],
+  );
+  const filteredRoleBindings = useMemo(() => {
+    const q = bindingsSearch.trim().toLowerCase();
+    if (!q) return roleBindings;
+    return roleBindings.filter((b) => {
+      const preferred = Array.isArray(b.preferred_people) ? b.preferred_people.join(' ') : '';
+      return `${b.role} ${b.person_id ?? ''} ${preferred}`.toLowerCase().includes(q);
+    });
+  }, [bindingsSearch, roleBindings]);
+  const roleBindingsPagination = usePagination(filteredRoleBindings, 10, bindingsSearch.trim().toLowerCase());
+
+  const blueprintTemplates = useMemo(
+    () => (Array.isArray(blueprintTemplatesQuery.data) ? blueprintTemplatesQuery.data : []),
+    [blueprintTemplatesQuery.data],
+  );
+  const filteredBlueprintTemplates = useMemo(() => {
+    const q = blueprintSearch.trim().toLowerCase();
+    if (!q) return blueprintTemplates;
+    return blueprintTemplates.filter((tpl) =>
+      `${tpl.template_id ?? ''} ${tpl.org?.name ?? ''} ${tpl.org?.slug ?? ''} ${tpl.org?.description ?? ''} ${tpl.org?.mission ?? ''}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [blueprintSearch, blueprintTemplates]);
+  const blueprintTemplatesPagination = usePagination(
+    filteredBlueprintTemplates,
+    6,
+    blueprintSearch.trim().toLowerCase(),
+  );
   const activePersonIds = useMemo(() => {
     const ids = new Set<string>();
     for (const s of workspacePersonSessions) {
@@ -1323,15 +1483,6 @@ export default function People() {
           <ButtonRow>
             <Button onClick={() => setImportPromptOpen(false)}>Cancel</Button>
             <Button
-              disabled={!workspace}
-              onClick={() => {
-                setBlueprintImportResult(null);
-                setBlueprintsOpen(true);
-              }}
-            >
-              Company Blueprints
-            </Button>
-            <Button
               variant="primary"
               disabled={!workspace}
               onClick={() => {
@@ -1362,7 +1513,7 @@ export default function People() {
               aria-pressed={activeSubView === 'roster'}
               onClick={() => setActiveSubView('roster')}
             >
-              Roster
+              Roster{visiblePeople.length > 0 ? ` (${visiblePeople.length})` : ''}
             </button>
             <button
               type="button"
@@ -1371,6 +1522,14 @@ export default function People() {
               onClick={() => setActiveSubView('org-chart')}
             >
               Org Chart
+            </button>
+            <button
+              type="button"
+              className={styles.subNavBtn}
+              aria-pressed={activeSubView === 'bindings'}
+              onClick={() => setActiveSubView('bindings')}
+            >
+              Role Bindings{roleBindings.length > 0 ? ` (${roleBindings.length})` : ''}
             </button>
           </nav>
           {importError ? <ErrorState title="Could not review import" error={new Error(importError)} /> : null}
@@ -1386,12 +1545,21 @@ export default function People() {
                   : 'GET /api/v1/people/org-chart'
               }
               actions={
-                <TextInput
-                  aria-label="Filter org chart by department"
-                  value={orgDeptFilter}
-                  placeholder="Filter department..."
-                  onChange={(e) => setOrgDeptFilter(e.target.value)}
-                />
+                <div className={styles.panelFilterRow}>
+                  <TextInput
+                    type="search"
+                    aria-label="Search org chart by name or role"
+                    value={orgSearch}
+                    placeholder="Search name or role..."
+                    onChange={(e) => setOrgSearch(e.target.value)}
+                  />
+                  <TextInput
+                    aria-label="Filter org chart by department"
+                    value={orgDeptFilter}
+                    placeholder="Filter department..."
+                    onChange={(e) => setOrgDeptFilter(e.target.value)}
+                  />
+                </div>
               }
             >
               {orgChartQuery.isPending ? (
@@ -1402,16 +1570,16 @@ export default function People() {
                   error={orgChartQuery.error}
                   onRetry={() => void orgChartQuery.refetch()}
                 />
-              ) : !orgChartQuery.data ||
-                !Array.isArray(orgChartQuery.data.nodes) ||
-                orgChartQuery.data.nodes.length === 0 ? (
+              ) : orgNodes.length === 0 ? (
                 <EmptyState icon="people" title="No positions in the organization chart yet.">
                   Create People or import a Company Blueprint to populate reporting hierarchies.
                 </EmptyState>
+              ) : filteredOrgNodes.length === 0 ? (
+                <EmptyState icon="search" title="No positions match your search." />
               ) : (
                 <Stack>
                   <ul className={styles.orgChartList} aria-label="Organization hierarchy">
-                    {orgChartQuery.data.nodes.map((node) => (
+                    {orgChartPagination.pageItems.map((node) => (
                       <li
                         key={node.person.id}
                         className={styles.orgChartNode}
@@ -1446,12 +1614,59 @@ export default function People() {
                       </li>
                     ))}
                   </ul>
-                  {Array.isArray(orgChartQuery.data.escalation_chain) &&
+                  <Pagination pagination={orgChartPagination} label="Organization chart" itemName="position" />
+                  {Array.isArray(orgChartQuery.data?.escalation_chain) &&
                   orgChartQuery.data.escalation_chain.length > 0 ? (
                     <p className={styles.recoveryNote}>
                       Escalation chain: {orgChartQuery.data.escalation_chain.map((p) => p.name).join(' -> ')}
                     </p>
                   ) : null}
+                </Stack>
+              )}
+            </Panel>
+          ) : activeSubView === 'bindings' ? (
+            <Panel
+              title="Role Bindings (`people/bindings.yaml`)"
+              meta={`${roleBindings.length} roles`}
+              actions={
+                roleBindings.length > 0 ? (
+                  <TextInput
+                    type="search"
+                    aria-label="Search role bindings"
+                    placeholder="Search roles or assigned people..."
+                    value={bindingsSearch}
+                    onChange={(event) => setBindingsSearch(event.target.value)}
+                  />
+                ) : undefined
+              }
+            >
+              {bindingsQuery.isPending ? (
+                <Skeleton variant="row" label="Loading role bindings..." />
+              ) : bindingsQuery.isError ? (
+                <ErrorState
+                  title="Role bindings unavailable"
+                  error={bindingsQuery.error}
+                  onRetry={() => void bindingsQuery.refetch()}
+                />
+              ) : roleBindings.length === 0 ? (
+                <EmptyState icon="people" title="No role bindings configured in people/bindings.yaml." />
+              ) : filteredRoleBindings.length === 0 ? (
+                <EmptyState icon="search" title="No role bindings match your search." />
+              ) : (
+                <Stack>
+                  <ul className={styles.sessionHistory}>
+                    {roleBindingsPagination.pageItems.map((b) => {
+                      const preferredPeople = Array.isArray(b.preferred_people) ? b.preferred_people : [];
+                      return (
+                        <li key={b.role}>
+                          <span>{b.role}</span>
+                          <StatusBadge tone="info" label={b.person_id || 'Unassigned'} />
+                          {preferredPeople.length > 0 ? <small>Priority: {preferredPeople.join(' -> ')}</small> : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <Pagination pagination={roleBindingsPagination} label="Role bindings" itemName="role" />
                 </Stack>
               )}
             </Panel>
@@ -1677,11 +1892,11 @@ export default function People() {
                       </p>
                     ) : null}
 
-                    {selectedSessionHistory.length > 0 ? (
+                    {selectedAllSessionHistory.length > 0 ? (
                       <section aria-label={`${selected.name} session history`}>
                         <h3>Sessions</h3>
                         <ul className={styles.sessionHistory}>
-                          {selectedSessionHistory.map((session) => (
+                          {selectedSessionHistoryPagination.pageItems.map((session) => (
                             <li key={session.id}>
                               <span>{session.project_id || 'workspace'}</span>
                               <StatusBadge
@@ -1743,6 +1958,12 @@ export default function People() {
                             </li>
                           ))}
                         </ul>
+                        <Pagination
+                          pagination={selectedSessionHistoryPagination}
+                          label={`${selected.name} sessions`}
+                          itemName="session"
+                          compact
+                        />
                       </section>
                     ) : sessionHistory.isError ? (
                       <ErrorState title="Session history is unavailable" error={sessionHistory.error} />
@@ -1806,15 +2027,25 @@ export default function People() {
                       <dt>Isolation</dt>
                       <dd>{selected.isolation || 'Inherited'}</dd>
                       <dt>Capabilities</dt>
-                      <dd>{selected.capabilities?.join(', ') || 'None configured'}</dd>
+                      <dd>
+                        <BoundedChipList key={`${selected.id}:cap`} items={selected.capabilities} />
+                      </dd>
                       <dt>Skills</dt>
-                      <dd>{selected.skills?.join(', ') || 'None configured'}</dd>
+                      <dd>
+                        <BoundedChipList key={`${selected.id}:skills`} items={selected.skills} />
+                      </dd>
                       <dt>MCP</dt>
-                      <dd>{selected.mcp_servers?.join(', ') || 'None configured'}</dd>
+                      <dd>
+                        <BoundedChipList key={`${selected.id}:mcp`} items={selected.mcp_servers} />
+                      </dd>
                       <dt>Studio bindings</dt>
-                      <dd>{selected.studio_bindings?.join(', ') || 'None configured'}</dd>
+                      <dd>
+                        <BoundedChipList key={`${selected.id}:studios`} items={selected.studio_bindings} />
+                      </dd>
                       <dt>Project bindings</dt>
-                      <dd>{selected.project_bindings?.join(', ') || 'None configured'}</dd>
+                      <dd>
+                        <BoundedChipList key={`${selected.id}:projects`} items={selected.project_bindings} />
+                      </dd>
                       <dt>NPC appearance</dt>
                       <dd>
                         {[
@@ -1938,23 +2169,6 @@ export default function People() {
               ) : null}
             </div>
           )}
-
-          {Array.isArray(bindingsQuery.data?.roles) && bindingsQuery.data.roles.length > 0 ? (
-            <Panel title="Role Bindings (`people/bindings.yaml`)" meta={`${bindingsQuery.data.roles.length} roles`}>
-              <ul className={styles.sessionHistory}>
-                {bindingsQuery.data.roles.map((b) => {
-                  const preferredPeople = Array.isArray(b.preferred_people) ? b.preferred_people : [];
-                  return (
-                    <li key={b.role}>
-                      <span>{b.role}</span>
-                      <StatusBadge tone="info" label={b.person_id || 'Unassigned'} />
-                      {preferredPeople.length > 0 ? <small>Priority: {preferredPeople.join(' → ')}</small> : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            </Panel>
-          ) : null}
         </Stack>
       )}
       <Dialog
@@ -1963,23 +2177,44 @@ export default function People() {
           setCreating(false);
           setEditing(null);
           setImportDraft(null);
+          setPersonFormSubmitBlocked(false);
         }}
         title={editing ? `Edit ${editing.name}` : 'Create Person'}
         description="A Person is a saved collaborator. Saving this form does not start a process."
-        size="wide"
+        size="xl"
+        footer={
+          <ButtonRow>
+            <Button
+              onClick={() => {
+                setCreating(false);
+                setEditing(null);
+                setImportDraft(null);
+                setPersonFormSubmitBlocked(false);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="person-editor-form"
+              variant="primary"
+              disabled={personFormSubmitBlocked}
+              busy={save.isPending}
+              busyLabel="Saving…"
+            >
+              {editing ? 'Save changes' : 'Create Person'}
+            </Button>
+          </ButtonRow>
+        }
       >
         <PersonForm
           key={editing?.id ?? importDraft?.id ?? 'new'}
+          formId="person-editor-form"
           workspace={workspace}
           initial={editing ?? importDraft ?? blank}
           existing={editing !== null}
           onSave={(person, confirmBypass) => save.mutate({ person, confirmBypass })}
-          onCancel={() => {
-            setCreating(false);
-            setEditing(null);
-            setImportDraft(null);
-          }}
-          busy={save.isPending}
+          onSubmitBlockedChange={setPersonFormSubmitBlocked}
           error={save.error}
         />
       </Dialog>
@@ -1998,6 +2233,30 @@ export default function People() {
         title="Review Munder import"
         description="Review the mapped identity before saving. Import never starts a session, installs code, or enables live sync."
         size="wide"
+        footer={
+          importReview ? (
+            <ButtonRow>
+              <Button onClick={() => setImportReview(null)}>Cancel</Button>
+              <Button
+                onClick={() => {
+                  save.reset();
+                  setImportReview(null);
+                  setImportDraft(importReview.person);
+                }}
+              >
+                Edit before saving
+              </Button>
+              <Button
+                variant="primary"
+                busy={save.isPending}
+                busyLabel="Saving…"
+                onClick={() => save.mutate({ person: importReview.person })}
+              >
+                Save Person
+              </Button>
+            </ButtonRow>
+          ) : undefined
+        }
       >
         {importReview ? (
           <div className={styles.importReview}>
@@ -2022,26 +2281,6 @@ export default function People() {
               <dd>{importReview.ignored.join(', ') || 'None'}</dd>
             </dl>
             {save.error ? <ErrorState title="Could not save imported Person" error={save.error} /> : null}
-            <ButtonRow>
-              <Button
-                variant="primary"
-                busy={save.isPending}
-                busyLabel="Saving…"
-                onClick={() => save.mutate({ person: importReview.person })}
-              >
-                Save Person
-              </Button>
-              <Button
-                onClick={() => {
-                  save.reset();
-                  setImportReview(null);
-                  setImportDraft(importReview.person);
-                }}
-              >
-                Edit before saving
-              </Button>
-              <Button onClick={() => setImportReview(null)}>Cancel</Button>
-            </ButtonRow>
           </div>
         ) : null}
       </Dialog>
@@ -2053,15 +2292,6 @@ export default function People() {
         footer={
           <ButtonRow>
             <Button onClick={() => setPromoteOpen(false)}>Cancel</Button>
-            <Button
-              disabled={!workspace}
-              onClick={() => {
-                setBlueprintImportResult(null);
-                setBlueprintsOpen(true);
-              }}
-            >
-              Company Blueprints
-            </Button>
             <Button
               variant="primary"
               disabled={!promoteName.trim() || !promoteRole.trim()}
@@ -2157,6 +2387,20 @@ export default function People() {
         title="Company Blueprints (Templates, Export & Import)"
         description="Bootstrap or export portable veasel.company.json org, team, fleet, budget, and starter goal blueprints."
         size="wide"
+        footer={
+          <Button
+            onClick={() => {
+              setBlueprintsOpen(false);
+              if (params.get('modal') === 'blueprints') {
+                const next = new URLSearchParams(params);
+                next.delete('modal');
+                setParams(next, { replace: true });
+              }
+            }}
+          >
+            Close
+          </Button>
+        }
       >
         <Stack>
           <div className={styles.subNav} role="tablist" aria-label="Blueprint actions">
@@ -2196,40 +2440,61 @@ export default function People() {
               <ErrorState title="Templates unavailable" error={blueprintTemplatesQuery.error} />
             ) : (
               <Stack>
-                {(blueprintTemplatesQuery.data ?? []).map((tpl, idx) => {
-                  const tplId = tpl.template_id || tpl.org?.slug || `template-${idx}`;
-                  return (
-                    <div key={tplId} className={styles.orgChartNode}>
-                      <div className={styles.orgChartNodeMain}>
-                        <strong>{tpl.org?.name || tplId}</strong>
-                        <small>
-                          {tpl.org?.description || tpl.org?.mission || 'Starter company blueprint'} ·{' '}
-                          {Array.isArray(tpl.people) ? tpl.people.length : 0} people ·{' '}
-                          {Array.isArray(tpl.teams) ? tpl.teams.length : 0} teams ·{' '}
-                          {Array.isArray(tpl.fleets) ? tpl.fleets.length : 0} fleets
-                        </small>
-                      </div>
-                      <ButtonRow>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          busy={importBlueprintMutation.isPending}
-                          onClick={() => importBlueprintMutation.mutate({ templateId: tplId, dryRun: true })}
-                        >
-                          Dry-Run Preview
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          busy={importBlueprintMutation.isPending}
-                          onClick={() => importBlueprintMutation.mutate({ templateId: tplId, dryRun: false })}
-                        >
-                          Apply Template
-                        </Button>
-                      </ButtonRow>
-                    </div>
-                  );
-                })}
+                {blueprintTemplates.length > 0 ? (
+                  <TextInput
+                    type="search"
+                    aria-label="Search blueprint templates"
+                    placeholder="Search templates..."
+                    value={blueprintSearch}
+                    onChange={(event) => setBlueprintSearch(event.target.value)}
+                  />
+                ) : null}
+                {filteredBlueprintTemplates.length === 0 ? (
+                  <EmptyState icon="search" title="No blueprint templates match your search." />
+                ) : (
+                  <>
+                    {blueprintTemplatesPagination.pageItems.map((tpl, idx) => {
+                      const tplId = tpl.template_id || tpl.org?.slug || `template-${idx}`;
+                      return (
+                        <div key={tplId} className={styles.orgChartNode}>
+                          <div className={styles.orgChartNodeMain}>
+                            <strong>{tpl.org?.name || tplId}</strong>
+                            <small>
+                              {tpl.org?.description || tpl.org?.mission || 'Starter company blueprint'} ·{' '}
+                              {Array.isArray(tpl.people) ? tpl.people.length : 0} people ·{' '}
+                              {Array.isArray(tpl.teams) ? tpl.teams.length : 0} teams ·{' '}
+                              {Array.isArray(tpl.fleets) ? tpl.fleets.length : 0} fleets
+                            </small>
+                          </div>
+                          <ButtonRow>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              busy={importBlueprintMutation.isPending}
+                              onClick={() => importBlueprintMutation.mutate({ templateId: tplId, dryRun: true })}
+                            >
+                              Dry-Run Preview
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              busy={importBlueprintMutation.isPending}
+                              onClick={() => importBlueprintMutation.mutate({ templateId: tplId, dryRun: false })}
+                            >
+                              Apply Template
+                            </Button>
+                          </ButtonRow>
+                        </div>
+                      );
+                    })}
+                    <Pagination
+                      pagination={blueprintTemplatesPagination}
+                      label="Company blueprint templates"
+                      itemName="template"
+                      compact
+                    />
+                  </>
+                )}
               </Stack>
             )
           ) : null}

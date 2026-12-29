@@ -1741,6 +1741,7 @@ function LiveAppShell(props: LiveAppProps) {
       usageLine,
       connection: "LOCAL · loopback",
       mcpServers,
+      onOpenMcp: () => void openLiveMcp(),
     })
   }
 

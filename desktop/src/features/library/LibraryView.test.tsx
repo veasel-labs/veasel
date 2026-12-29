@@ -131,7 +131,7 @@ function makeBridge(overrides: Partial<VeaselLibraryBridge> = {}): VeaselLibrary
   };
 }
 
-function renderLibrary(bridge: VeaselLibraryBridge) {
+function renderLibrary(bridge: VeaselLibraryBridge, initialEntry = '/library?panel=all') {
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -140,7 +140,7 @@ function renderLibrary(bridge: VeaselLibraryBridge) {
   });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/library']}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <ReceiptsProvider>
           <LibraryView bridge={bridge} />
         </ReceiptsProvider>
@@ -405,9 +405,12 @@ describe('LibraryView', () => {
     const activeRow = within(activeTable).getAllByRole('row')[1]!;
     expect(within(activeRow).getByText('Group: client-engineering')).toBeInTheDocument();
     expect(within(activeRow).getByText('1 skill · 0 MCP · 1 agent')).toBeInTheDocument();
-    await user.click(within(activeRow).getByText('Inspect components'));
-    expect(within(activeRow).getByText('nanlabs-architect')).toBeInTheDocument();
-    expect(within(activeRow).getByText(/Systems architecture specialist/)).toBeInTheDocument();
+    await user.click(within(activeRow).getByRole('button', { name: 'Inspect components' }));
+    const compDialog = screen.getByRole('dialog', { name: /Components:/i });
+    await user.click(within(compDialog).getByRole('tab', { name: /Agents/i }));
+    expect(within(compDialog).getByText('nanlabs-architect')).toBeInTheDocument();
+    expect(within(compDialog).getByText(/Systems architecture specialist/)).toBeInTheDocument();
+    await user.click(within(compDialog).getByRole('button', { name: 'Close' }));
 
     // Edit scope modal
     await user.click(within(nanlabsRow).getByRole('button', { name: 'Edit scope' }));
@@ -680,14 +683,16 @@ describe('LibraryView', () => {
     const activeTable = await screen.findByRole('table', {
       name: 'Discovered plugins and standalone skills exposed to sessions',
     });
-    await user.click(within(activeTable).getByText('Inspect components'));
-    const toggleBtn = await within(activeTable).findByRole('switch', {
+    await user.click(within(activeTable).getByRole('button', { name: 'Inspect components' }));
+    const compDialog = screen.getByRole('dialog', { name: /Components:/i });
+    const toggleBtn = await within(compDialog).findByRole('switch', {
       name: 'Toggle skill veasel-essentials/triage',
     });
     await user.click(toggleBtn);
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/v1/plugins/components'))).toBe(true);
     });
+    await user.click(within(compDialog).getByRole('button', { name: 'Close' }));
 
     const extPanel = await screen.findByRole('region', { name: 'Extension Host & Extensions' });
     expect(await within(extPanel).findByText('Theme Pack')).toBeInTheDocument();
@@ -706,5 +711,15 @@ describe('LibraryView', () => {
     });
 
     vi.unstubAllGlobals();
+  });
+
+  it('defaults to curated catalog tab when opened without ?panel param', async () => {
+    const bridge = makeBridge();
+    renderLibrary(bridge, '/library');
+
+    expect(await screen.findByRole('heading', { level: 3, name: 'Veasel Essentials' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('table', { name: 'Symlinked Agent Plugin packages registered with Veasel' }),
+    ).not.toBeInTheDocument();
   });
 });

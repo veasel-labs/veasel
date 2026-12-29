@@ -11,6 +11,7 @@ import type {
 import { prefersReducedMotion } from "../../reduced-motion"
 import { DialogHeader, DialogLayout, useDialog, type DialogHost } from "../ui/dialog"
 import { dialogGeometry } from "../ui/dialog-layout"
+import { scrollBoxMovement } from "../ui/list-navigation"
 import { themedScrollbarOptions, useSolidTheme } from "../theme"
 import {
   formatTeamworkBoardLine,
@@ -170,6 +171,7 @@ export function TeamworkInterviewDialog(props: TeamworkInterviewDialogProps) {
   const [actionError, setActionError] = createSignal<string>()
   const [spinnerFrame, setSpinnerFrame] = createSignal(0)
   const inputRefs: Array<InputRenderable | undefined> = []
+  let interviewScroll: ScrollBoxRenderable | undefined
   let disposed = false
   let transitioned = false
   let pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -431,6 +433,16 @@ export function TeamworkInterviewDialog(props: TeamworkInterviewDialogProps) {
         return
       }
     }
+    if ((key.name === "pageup" || key.name === "ppage" || key.name === "kppageup") && !key.ctrl && !key.meta && !key.shift) {
+      key.preventDefault()
+      interviewScroll?.scrollBy(-Math.max(1, scrollHeight() - 1))
+      return
+    }
+    if ((key.name === "pagedown" || key.name === "npage" || key.name === "kppagedown") && !key.ctrl && !key.meta && !key.shift) {
+      key.preventDefault()
+      interviewScroll?.scrollBy(Math.max(1, scrollHeight() - 1))
+      return
+    }
     if (key.name === "tab" || key.name === "down") {
       key.preventDefault()
       const total = fieldCount()
@@ -530,7 +542,15 @@ export function TeamworkInterviewDialog(props: TeamworkInterviewDialogProps) {
             </box>
           }
         >
-          <scrollbox width="100%" maxHeight={scrollHeight()} stickyScroll={false} verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}>
+          <scrollbox
+            ref={(next: ScrollBoxRenderable) => {
+              interviewScroll = next
+            }}
+            width="100%"
+            maxHeight={scrollHeight()}
+            stickyScroll={false}
+            verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
+          >
             <box width="100%" flexDirection="column" gap={1}>
               <Show when={snapshot().interview.ready_to_launch}>
                 <text fg={colors.statusOk}>
@@ -641,11 +661,16 @@ export type TeamworkStatusDialogProps = {
   onClose?: () => void
 }
 
+type TeamworkStatusTab = "all" | "members" | "tasks" | "board"
+
+const TEAMWORK_TABS: readonly TeamworkStatusTab[] = ["all", "members", "tasks", "board"]
+
 export function TeamworkStatusDialog(props: TeamworkStatusDialogProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
   const dimensions = useTerminalDimensions()
   const [snapshot, setSnapshot] = createSignal<ApiTeamworkRunSnapshot>(props.initialSnapshot)
+  const [activeTab, setActiveTab] = createSignal<TeamworkStatusTab>("all")
   const [busy, setBusy] = createSignal(false)
   const [actionError, setActionError] = createSignal<string>()
   const [infoNotice, setInfoNotice] = createSignal<string>()
@@ -754,15 +779,27 @@ export function TeamworkStatusDialog(props: TeamworkStatusDialogProps) {
     return map
   })
 
-  const scrollHeight = () => Math.max(4, dialogGeometry(dimensions().width, dimensions().height, 72).contentHeight - 10)
+  const scrollHeight = () => Math.max(4, dialogGeometry(dimensions().width, dimensions().height, 72).contentHeight - 11)
+
+  const switchTab = (next: TeamworkStatusTab) => {
+    setActiveTab(next)
+    scroll?.scrollTo(0)
+  }
 
   useKeyboard((key: KeyEvent) => {
-    if (key.name === "up") { key.preventDefault(); scroll?.scrollBy(-1); return }
-    if (key.name === "down") { key.preventDefault(); scroll?.scrollBy(1); return }
-    if (key.name === "pageup") { key.preventDefault(); scroll?.scrollBy(-6); return }
-    if (key.name === "pagedown") { key.preventDefault(); scroll?.scrollBy(6); return }
-    if (key.name === "home") { key.preventDefault(); scroll?.scrollTo(0); return }
-    if (key.name === "end") { key.preventDefault(); scroll?.scrollTo(Number.MAX_SAFE_INTEGER); return }
+    if (scrollBoxMovement(key, scroll, Math.max(1, scrollHeight() - 1))) return
+    if (key.name === "tab" && !key.ctrl && !key.meta) {
+      key.preventDefault()
+      const idx = TEAMWORK_TABS.indexOf(activeTab())
+      const next = TEAMWORK_TABS[(idx + (key.shift ? -1 : 1) + TEAMWORK_TABS.length) % TEAMWORK_TABS.length]!
+      switchTab(next)
+      return
+    }
+    if (!key.ctrl && !key.meta && !key.shift && (key.name === "1" || key.name === "2" || key.name === "3" || key.name === "4")) {
+      key.preventDefault()
+      switchTab(TEAMWORK_TABS[Number(key.name) - 1]!)
+      return
+    }
     if (key.name === "r" && !key.ctrl && !key.meta) {
       key.preventDefault()
       void refresh()
@@ -791,7 +828,7 @@ export function TeamworkStatusDialog(props: TeamworkStatusDialogProps) {
       header={
         <DialogHeader
           title={`Teamwork · ${teamworkPhaseBadge(run())}`}
-          hint="↑/↓ scroll · R refresh · Esc close"
+          hint="Tab/1-4 · ↑/↓ · R refresh · Esc"
         />
       }
       footer={
@@ -845,6 +882,32 @@ export function TeamworkStatusDialog(props: TeamworkStatusDialogProps) {
           {(msg) => <text fg={colors.muted} wrapMode="word" flexShrink={0}>{msg()}</text>}
         </Show>
 
+        <box width="100%" flexDirection="row" overflow="hidden" flexShrink={0}>
+          <For each={[
+            { id: "all" as const, label: "1:All" },
+            { id: "members" as const, label: `2:Members (${snapshot().members.length})` },
+            { id: "tasks" as const, label: `3:Tasks (${snapshot().tasks.length})` },
+            { id: "board" as const, label: `4:Board (${snapshot().board.length})` },
+          ]}>
+            {(tab, idx) => (
+              <>
+                <Show when={idx() > 0}>
+                  <text fg={colors.muted} flexShrink={0} wrapMode="none"> | </text>
+                </Show>
+                <box
+                  flexShrink={0}
+                  backgroundColor={activeTab() === tab.id ? colors.inputFocusBg : undefined}
+                  onMouseUp={() => switchTab(tab.id)}
+                >
+                  <text fg={activeTab() === tab.id ? colors.brand : colors.muted} wrapMode="none">
+                    {activeTab() === tab.id ? <strong>{tab.label}</strong> : tab.label}
+                  </text>
+                </box>
+              </>
+            )}
+          </For>
+        </box>
+
         <scrollbox
           ref={(next: ScrollBoxRenderable) => {
             scroll = next
@@ -855,7 +918,7 @@ export function TeamworkStatusDialog(props: TeamworkStatusDialogProps) {
           verticalScrollbarOptions={themedScrollbarOptions(colors, "panel")}
         >
           <box width="100%" flexDirection="column" gap={1}>
-            <Show when={run().summary}>
+            <Show when={activeTab() === "all" && run().summary}>
               {(summary) => (
                 <box flexDirection="column" gap={0}>
                   <text fg={colors.headerTitle}><strong>Summary</strong></text>
@@ -864,53 +927,59 @@ export function TeamworkStatusDialog(props: TeamworkStatusDialogProps) {
               )}
             </Show>
 
-            <box flexDirection="column" gap={0}>
-              <text fg={colors.headerTitle}><strong>Members ({snapshot().members.length})</strong></text>
-              <Show
-                when={snapshot().members.length > 0}
-                fallback={<text fg={colors.muted}>Waiting for coordinator to assign team members…</text>}
-              >
-                <For each={snapshot().members}>
-                  {(member) => (
-                    <text fg={statusColor(member.status)} wrapMode="word">
-                      {formatTeamworkMemberLine(member)}
-                    </text>
-                  )}
-                </For>
-              </Show>
-            </box>
+            <Show when={activeTab() === "all" || activeTab() === "members"}>
+              <box flexDirection="column" gap={0}>
+                <text fg={colors.headerTitle}><strong>Members ({snapshot().members.length})</strong></text>
+                <Show
+                  when={snapshot().members.length > 0}
+                  fallback={<text fg={colors.muted}>Waiting for coordinator to assign team members…</text>}
+                >
+                  <For each={snapshot().members}>
+                    {(member) => (
+                      <text fg={statusColor(member.status)} wrapMode="word">
+                        {formatTeamworkMemberLine(member)}
+                      </text>
+                    )}
+                  </For>
+                </Show>
+              </box>
+            </Show>
 
-            <box flexDirection="column" gap={0}>
-              <text fg={colors.headerTitle}><strong>Tasks ({snapshot().tasks.length})</strong></text>
-              <Show
-                when={snapshot().tasks.length > 0}
-                fallback={<text fg={colors.muted}>No milestone tasks planned yet.</text>}
-              >
-                <For each={snapshot().tasks}>
-                  {(task) => (
-                    <text fg={statusColor(task.status)} wrapMode="word">
-                      {formatTeamworkTaskLine(task, taskSeqById())}
-                    </text>
-                  )}
-                </For>
-              </Show>
-            </box>
+            <Show when={activeTab() === "all" || activeTab() === "tasks"}>
+              <box flexDirection="column" gap={0}>
+                <text fg={colors.headerTitle}><strong>Tasks ({snapshot().tasks.length})</strong></text>
+                <Show
+                  when={snapshot().tasks.length > 0}
+                  fallback={<text fg={colors.muted}>No milestone tasks planned yet.</text>}
+                >
+                  <For each={snapshot().tasks}>
+                    {(task) => (
+                      <text fg={statusColor(task.status)} wrapMode="word">
+                        {formatTeamworkTaskLine(task, taskSeqById())}
+                      </text>
+                    )}
+                  </For>
+                </Show>
+              </box>
+            </Show>
 
-            <box flexDirection="column" gap={0}>
-              <text fg={colors.headerTitle}><strong>Live Board ({snapshot().board.length})</strong></text>
-              <Show
-                when={snapshot().board.length > 0}
-                fallback={<text fg={colors.muted}>No board posts yet.</text>}
-              >
-                <For each={snapshot().board}>
-                  {(post) => (
-                    <text fg={colors.body} wrapMode="word">
-                      {formatTeamworkBoardLine(post)}
-                    </text>
-                  )}
-                </For>
-              </Show>
-            </box>
+            <Show when={activeTab() === "all" || activeTab() === "board"}>
+              <box flexDirection="column" gap={0}>
+                <text fg={colors.headerTitle}><strong>Live Board ({snapshot().board.length})</strong></text>
+                <Show
+                  when={snapshot().board.length > 0}
+                  fallback={<text fg={colors.muted}>No board posts yet.</text>}
+                >
+                  <For each={snapshot().board}>
+                    {(post) => (
+                      <text fg={colors.body} wrapMode="word">
+                        {formatTeamworkBoardLine(post)}
+                      </text>
+                    )}
+                  </For>
+                </Show>
+              </box>
+            </Show>
           </box>
         </scrollbox>
       </box>

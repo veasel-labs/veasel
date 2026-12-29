@@ -18,8 +18,10 @@ import {
   settingsProviderStepPrompt,
   type SettingsWizardMode,
 } from "../../settings-flow"
-import { DialogHeader, useDialog, type DialogHost } from "../ui/dialog"
+import { DialogHeader, useDialog, useDialogContentWidth, type DialogHost } from "../ui/dialog"
 import { dialogGeometry } from "../ui/dialog-layout"
+import { listMovement } from "../ui/list-navigation"
+import { truncateCellText } from "../text-fit"
 import { useSolidTheme } from "../theme"
 
 const LIST_PAGE = 12
@@ -32,7 +34,7 @@ const LIST_PAGE = 12
  * blocks hide and the list gets the space.
  */
 export function providerDialogCompact(columns: number, rows: number): boolean {
-  return dialogGeometry(columns, rows).compact || rows <= 24
+  return dialogGeometry(columns, rows, 72).compact || rows <= 24
 }
 
 /**
@@ -41,7 +43,7 @@ export function providerDialogCompact(columns: number, rows: number): boolean {
  * 66-column content width: header 2 (with margin), status 1, wrapped
  * prompt 2 + intro up to 3 + count 2 (hidden when compact), filter 1,
  * guidance 3 when visible, plus one gap row between each child. One extra
- * row is reserved for the "Showing x–y of n" line whenever the list
+ * row is reserved for the "Showing x-y of n" line whenever the list
  * overflows the page.
  */
 export function providerListPageSize(
@@ -50,7 +52,7 @@ export function providerListPageSize(
   count: number,
   guidanceVisible: boolean,
 ): number {
-  const geometry = dialogGeometry(columns, rows)
+  const geometry = dialogGeometry(columns, rows, 72)
   const compact = providerDialogCompact(columns, rows)
   const chrome = compact ? 7 : 18 + (guidanceVisible ? 4 : 0)
   const budget = geometry.contentHeight - chrome
@@ -91,6 +93,7 @@ export type ProviderSettingsDialogProps = {
 export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
+  const contentWidth = useDialogContentWidth()
   const mode = () => props.mode ?? "models"
   const [query, setQuery] = createSignal("")
   const [scope, setScope] = createSignal<ProviderPickerScope>("all")
@@ -117,9 +120,9 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
   // form whenever the full line cannot fit the dialog content width.
   const displayStatus = createMemo(() => {
     const full = statusLine()
-    const g = dialogGeometry(dimensions().width, dimensions().height)
-    const contentWidth = g.width - g.paddingX * 2 - 2
-    return full.length <= contentWidth ? full : `● ${countLabel()}`
+    const g = dialogGeometry(dimensions().width, dimensions().height, 72)
+    const width = g.width - g.paddingX * 2 - 2
+    return full.length <= width ? full : `● ${countLabel()}`
   })
   const selectedProvider = createMemo(() => matches()[selected()])
   const connectionGuidance = createMemo(() => {
@@ -207,26 +210,10 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
       clearFilter()
       return
     }
-    if (key.name === "up") {
+    const movement = listMovement(key)
+    if (movement) {
       key.preventDefault()
-      jump("up")
-      return
-    }
-    if (key.name === "down") {
-      key.preventDefault()
-      jump("down")
-      return
-    }
-    // Printable keys belong to the focused search field, even when it is empty.
-    // Use arrows, Home/End, and PgUp/PgDn to navigate the provider catalog.
-    if (
-      key.name === "home"
-      || key.name === "end"
-      || key.name === "pageup"
-      || key.name === "pagedown"
-    ) {
-      key.preventDefault()
-      jump(key.name)
+      jump(movement)
       return
     }
     if (key.name === "return" || key.name === "kpenter") {
@@ -237,7 +224,8 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
     if (key.name === "escape") {
       key.preventDefault()
       props.onCancel?.()
-      if (!props.stacked) dialog.clear()
+      if (props.stacked) dialog.pop()
+      else dialog.clear()
     }
   })
 
@@ -303,7 +291,7 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps) {
                 >
                   <text fg={active() ? colors.brand : colors.body} flexShrink={0} wrapMode="none">
                     {active() ? "▸ " : "  "}
-                    {provider.name}
+                    {truncateCellText(provider.name, Math.max(12, Math.floor(contentWidth() * 0.5)))}
                   </text>
                   <text fg={colors.muted} flexShrink={1} wrapMode="none">
                     {"  "}

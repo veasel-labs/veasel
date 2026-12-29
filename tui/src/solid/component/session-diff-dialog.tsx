@@ -1,10 +1,17 @@
 /** @jsxImportSource @opentui/solid */
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
-import type { KeyEvent } from "@opentui/core"
-import { createDiffSyntaxStyle, filetypeFromReviewPath, diffRenderableTheme } from "../../diff-view"
+import type { DiffRenderable, KeyEvent } from "@opentui/core"
+import {
+  createDiffSyntaxStyle,
+  diffRenderableTheme,
+  filetypeFromReviewPath,
+  scrollDiffRenderableToHunk,
+} from "../../diff-view"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+import { dialogGeometry } from "../ui/dialog-layout"
 import { openDialogSelect } from "../ui/dialog-select"
+import { scrollBoxMovement, type ScrollTarget } from "../ui/list-navigation"
 import { useSolidTheme } from "../theme"
 import {
   sessionDiffFileRows,
@@ -20,13 +27,29 @@ export type SessionDiffDialogProps = {
   onError?: (message: string) => void
 }
 
+type SplitDiffViewport = {
+  getHunkRowOffsets?: () => number[]
+  leftCodeRenderable?: { scrollY: number; maxScrollY?: number } | null
+  rightCodeRenderable?: { scrollY: number; maxScrollY?: number } | null
+  clearAllLineColors?: () => void
+  highlightLines?: (startLine: number, endLine: number, color: string) => void
+}
+
 function SessionDiffView(props: { proposal: WorkspaceEditProposal }) {
   const colors = useSolidTheme()
   const dialog = useDialog()
   const renderer = useRenderer()
   const dimensions = useTerminalDimensions()
+  const [hunkIndex, setHunkIndex] = createSignal(0)
   const stats = createMemo(() => summarizeUnifiedDiff(props.proposal.diff))
   const diffTheme = () => diffRenderableTheme(colors)
+  let diffNode: DiffRenderable | undefined
+
+  const diffHeight = () => {
+    const { contentHeight } = dialogGeometry(dimensions().width, dimensions().height, 72)
+    return Math.max(6, contentHeight - 7)
+  }
+
   // Match the review panel: supply the themed native style or DiffRenderable
   // falls back to an empty default and renders without filetype coloring.
   // Destroy each superseded generation when the theme recreates it.
@@ -36,16 +59,65 @@ function SessionDiffView(props: { proposal: WorkspaceEditProposal }) {
     onCleanup(() => style.destroy())
   })
 
+  const diffScrollTarget: ScrollTarget = {
+    scrollBy(delta: number) {
+      const viewport = diffNode as unknown as SplitDiffViewport | undefined
+      if (!viewport) return
+      const current = viewport.leftCodeRenderable?.scrollY ?? viewport.rightCodeRenderable?.scrollY ?? 0
+      const next = Math.max(0, current + delta)
+      if (viewport.leftCodeRenderable) viewport.leftCodeRenderable.scrollY = next
+      if (viewport.rightCodeRenderable) viewport.rightCodeRenderable.scrollY = next
+    },
+    scrollTo(position: number) {
+      const viewport = diffNode as unknown as SplitDiffViewport | undefined
+      if (!viewport) return
+      const maxScroll = Math.max(
+        viewport.leftCodeRenderable?.maxScrollY ?? 0,
+        viewport.rightCodeRenderable?.maxScrollY ?? 0,
+      )
+      const next = position >= Number.MAX_SAFE_INTEGER
+        ? (maxScroll > 0 ? maxScroll : 100_000)
+        : Math.max(0, position)
+      if (viewport.leftCodeRenderable) viewport.leftCodeRenderable.scrollY = next
+      if (viewport.rightCodeRenderable) viewport.rightCodeRenderable.scrollY = next
+    },
+  }
+
+  const jumpHunk = (delta: 1 | -1) => {
+    const viewport = diffNode as unknown as SplitDiffViewport | undefined
+    if (!viewport?.getHunkRowOffsets) return
+    const offsets = viewport.getHunkRowOffsets()
+    if (offsets.length === 0) return
+    const next = Math.min(offsets.length - 1, Math.max(0, hunkIndex() + delta))
+    setHunkIndex(next)
+    scrollDiffRenderableToHunk(
+      viewport as Parameters<typeof scrollDiffRenderableToHunk>[0],
+      next,
+      { accent: colors.brand },
+    )
+  }
+
   useKeyboard((key: KeyEvent) => {
+    if (scrollBoxMovement(key, diffScrollTarget, Math.max(1, diffHeight() - 1))) return
+    if (!key.ctrl && !key.meta && key.name === "}") {
+      key.preventDefault()
+      jumpHunk(1)
+      return
+    }
+    if (!key.ctrl && !key.meta && key.name === "{") {
+      key.preventDefault()
+      jumpHunk(-1)
+      return
+    }
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
-      dialog.clear()
+      dialog.pop()
     }
   })
 
   return (
     <DialogLayout
-      header={<DialogHeader title="Session diff" hint="Enter · Esc" />}
+      header={<DialogHeader title="Session diff" hint="↑/↓ · {/} hunk · Esc back" />}
       footer={
         <text fg={colors.muted}>
           {sessionDiffStatusLabel(props.proposal.status)} · +{stats().added} −{stats().removed} · OpenTUI
@@ -61,8 +133,11 @@ function SessionDiffView(props: { proposal: WorkspaceEditProposal }) {
         fallback={<text fg={colors.muted}>Empty diff</text>}
       >
         <diff
+          ref={(node: DiffRenderable) => {
+            diffNode = node
+          }}
           width="100%"
-          height={Math.max(10, Math.min(22, dimensions().height - 12))}
+          height={diffHeight()}
           diff={props.proposal.diff}
           view="split"
           syntaxStyle={syntaxStyle()}
@@ -116,13 +191,13 @@ function SessionDiffLoader(props: {
         <Show
           when={failed()}
           fallback={
-            <DialogLayout header={<DialogHeader title="Session diff" hint="Esc" />}>
+            <DialogLayout header={<DialogHeader title="Session diff" hint="Esc back" />}>
               <text fg={colors.muted}>Loading · {props.path}</text>
             </DialogLayout>
           }
         >
           {(message) => (
-            <DialogLayout header={<DialogHeader title="Session diff" hint="Esc" />}>
+            <DialogLayout header={<DialogHeader title="Session diff" hint="Esc back" />}>
               <text fg={colors.statusError}>{message()}</text>
             </DialogLayout>
           )}
@@ -134,7 +209,7 @@ function SessionDiffLoader(props: {
   )
 }
 
-/** File picker → split DiffRenderable for a workspace edit proposal. */
+/** File picker -> split DiffRenderable for a workspace edit proposal. */
 export function openSessionDiffDialog(
   dialog: ReturnType<typeof useDialog>,
   props: SessionDiffDialogProps,
@@ -148,19 +223,19 @@ export function openSessionDiffDialog(
   openDialogSelect(dialog, {
     title: "Session diffs",
     placeholder: "Filter path / status / id…",
+    size: "large",
     options: rows.map((row) => ({
       title: row.path,
       value: row.id,
       description: `${sessionDiffStatusLabel(row.status)} · ${row.name}`,
       searchText: row.searchText,
     })),
-    // The follow-up diff replaces this picker; without this, dialog-select
-    // clears the stack right after onSelect and the diff never displays.
+    // Keep the file picker underneath so Esc from the diff view returns to it.
     dismissOnSelect: false,
     onSelect: (option) => {
       const row = rows.find((item) => item.id === option.value)
       if (!row) return
-      dialog.replace(
+      dialog.push(
         () => (
           <SessionDiffLoader
             editId={row.id}

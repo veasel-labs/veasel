@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseOsc7Path } from '../../data/terminal';
 import type { AtkBridge, PtyDataEvent, PtySessionInfo, PtyVtSnapshot } from '../../types/desktop-bridge';
@@ -10,7 +11,19 @@ const mocks = vi.hoisted(() => {
   const titleCallbacks: Array<(title: string) => void> = [];
   const oscHandlers = new Map<number, (data: string) => boolean>();
   const csiRegistrations: Array<{ id: Record<string, unknown> }> = [];
-  return { writes, dataCallbacks, titleCallbacks, oscHandlers, csiRegistrations };
+  const searchFindNext = vi.fn();
+  const searchFindPrevious = vi.fn();
+  const searchClearDecorations = vi.fn();
+  return {
+    writes,
+    dataCallbacks,
+    titleCallbacks,
+    oscHandlers,
+    csiRegistrations,
+    searchFindNext,
+    searchFindPrevious,
+    searchClearDecorations,
+  };
 });
 
 vi.mock('@xterm/xterm', () => {
@@ -53,7 +66,9 @@ vi.mock('@xterm/addon-fit', () => ({
 
 vi.mock('@xterm/addon-search', () => ({
   SearchAddon: class {
-    findNext = vi.fn();
+    findNext = mocks.searchFindNext;
+    findPrevious = mocks.searchFindPrevious;
+    clearDecorations = mocks.searchClearDecorations;
   },
 }));
 
@@ -83,6 +98,9 @@ describe('TerminalPane snapshot reconciliation and OSC metadata', () => {
     mocks.titleCallbacks.length = 0;
     mocks.oscHandlers.clear();
     mocks.csiRegistrations.length = 0;
+    mocks.searchFindNext.mockClear();
+    mocks.searchFindPrevious.mockClear();
+    mocks.searchClearDecorations.mockClear();
     globalThis.ResizeObserver = class {
       observe = vi.fn();
       disconnect = vi.fn();
@@ -273,5 +291,40 @@ describe('TerminalPane snapshot reconciliation and OSC metadata', () => {
     expect(logical.startLine).toBe(0);
     expect(logical.text).toBe('See error in src/very/long/nested/path/handler.ts:42:5');
     expect(logical.segmentOffsets).toEqual([0, 27]);
+  });
+
+  it('supports terminal search Prev/Next/Clear, Enter/Shift+Enter, and Ctrl+F focus', async () => {
+    window.atk = {
+      ptyTail: vi.fn(async () => ''),
+      ptyWrite: vi.fn(async () => true),
+      ptyResize: vi.fn(async () => true),
+      ptySignal: vi.fn(async () => true),
+      onPtyData: () => () => undefined,
+      onPtyExit: () => () => undefined,
+    } as unknown as AtkBridge;
+
+    const user = userEvent.setup();
+    render(<TerminalPane session={baseSession} onClose={vi.fn()} onRestart={vi.fn()} />);
+
+    const panel = screen.getByRole('tabpanel', { name: 'shell' });
+    fireEvent.keyDown(panel, { key: 'f', ctrlKey: true });
+    const searchInput = screen.getByRole('textbox', { name: 'Find in terminal output' });
+    expect(searchInput).toHaveFocus();
+
+    await user.type(searchInput, 'error');
+    expect(mocks.searchFindNext).toHaveBeenCalledWith('error');
+
+    await user.keyboard('{Enter}');
+    expect(mocks.searchFindNext).toHaveBeenLastCalledWith('error');
+
+    await user.keyboard('{Shift>}{Enter}{/Shift}');
+    expect(mocks.searchFindPrevious).toHaveBeenCalledWith('error');
+
+    await user.click(screen.getByRole('button', { name: 'Previous terminal match' }));
+    expect(mocks.searchFindPrevious).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByRole('button', { name: 'Clear terminal search' }));
+    expect(searchInput).toHaveValue('');
+    expect(mocks.searchClearDecorations).toHaveBeenCalled();
   });
 });

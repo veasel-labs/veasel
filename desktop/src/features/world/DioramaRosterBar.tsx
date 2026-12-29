@@ -18,8 +18,11 @@ export interface DioramaRosterBarProps {
   onSelectScene: (scene: DioramaSceneId) => void;
   onSelectAgent: (sessionId: string) => void;
   onSelectArchetype: (archetypeId: HeroArchetype['id']) => void;
+  onOpenTableView?: () => void;
   onExitProject?: () => void;
 }
+
+const MAX_OVERFLOW_ROSTER_CARDS = 2;
 
 export function DioramaRosterBar({
   title,
@@ -35,6 +38,7 @@ export function DioramaRosterBar({
   onSelectScene,
   onSelectAgent,
   onSelectArchetype,
+  onOpenTableView,
   onExitProject,
 }: DioramaRosterBarProps) {
   // Pair each of the 4 guild archetypes with the highest-priority live session matching it,
@@ -54,6 +58,8 @@ export function DioramaRosterBar({
   });
 
   const overflowAgents = agents.filter((agent) => !assignedSessionIds.has(agent.id));
+  const visibleOverflowAgents = overflowAgents.slice(0, MAX_OVERFLOW_ROSTER_CARDS);
+  const hiddenOverflowCount = Math.max(0, overflowAgents.length - visibleOverflowAgents.length);
 
   return (
     <header className={styles.rosterBar} aria-label="World command bar and hero roster">
@@ -165,7 +171,7 @@ export function DioramaRosterBar({
           );
         })}
 
-        {overflowAgents.map((agent) => {
+        {visibleOverflowAgents.map((agent) => {
           const isSelected = selection?.kind === 'agent' && selection.sessionId === agent.id;
           const tone = toneForAgentStatus(agent.status, agent.attention.state);
           const statusLabel = statusLabelForAgent(agent.status, agent.attention.state);
@@ -203,6 +209,18 @@ export function DioramaRosterBar({
             </button>
           );
         })}
+
+        {hiddenOverflowCount > 0 ? (
+          <button
+            type="button"
+            className={styles.rosterOverflowPill}
+            onClick={onOpenTableView}
+            title={`View ${hiddenOverflowCount} more live sessions in table view`}
+            aria-label={`View ${hiddenOverflowCount} more live sessions in table view`}
+          >
+            +{hiddenOverflowCount}
+          </button>
+        ) : null}
       </div>
 
       <div className={styles.rosterStatusArea} role="group" aria-label="Fleet telemetry">

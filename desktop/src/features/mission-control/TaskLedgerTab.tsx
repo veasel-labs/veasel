@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Button,
@@ -7,13 +7,16 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Pagination,
   Panel,
   StatusBadge,
   TextArea,
   TextInput,
+  usePagination,
   useReceipts,
   type Tone,
 } from '../../ui';
+import { Skeleton } from '../../ui/primitives';
 import {
   addWorkTaskEdge,
   blockWorkTask,
@@ -41,6 +44,8 @@ export function TaskLedgerTab() {
   const { push: pushReceipt } = useReceipts();
 
   const [filter, setFilter] = useState<TaskLedgerFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [goalIdFilter, setGoalIdFilter] = useState('');
   const [workerId, setWorkerId] = useState('desktop-operator');
 
   // Add Task dialog
@@ -155,10 +160,62 @@ export function TaskLedgerTab() {
     },
   });
 
-  const tasks = Array.isArray(tasksQuery.data) ? tasksQuery.data : [];
+  const tasks = useMemo(() => (Array.isArray(tasksQuery.data) ? tasksQuery.data : []), [tasksQuery.data]);
   const graph = graphQuery.data;
-  const graphEdges = Array.isArray(graph?.edges) ? graph.edges : [];
-  const readyIds = Array.isArray(graph?.ready_ids) ? graph.ready_ids : [];
+  const graphTasks = useMemo(() => (Array.isArray(graph?.tasks) ? graph.tasks : []), [graph?.tasks]);
+  const graphEdges = useMemo(() => (Array.isArray(graph?.edges) ? graph.edges : []), [graph?.edges]);
+  const readyIds = useMemo(() => (Array.isArray(graph?.ready_ids) ? graph.ready_ids : []), [graph?.ready_ids]);
+
+  const filterCounts = useMemo(() => {
+    const source = graphTasks.length > 0 ? graphTasks : filter === 'all' ? tasks : [];
+    const blockedCount = source.filter((t) => t.status === 'blocked').length;
+    const doneCount = source.filter((t) => t.status === 'done').length;
+    return {
+      all: source.length,
+      ready: readyIds.length,
+      blocked: filter === 'blocked' ? Math.max(blockedCount, tasks.length) : blockedCount,
+      done: filter === 'done' ? Math.max(doneCount, tasks.length) : doneCount,
+    };
+  }, [filter, graphTasks, readyIds.length, tasks]);
+
+  const goalOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of [...tasks, ...graphTasks]) {
+      if (t.goal_id) set.add(t.goal_id);
+    }
+    return Array.from(set).sort();
+  }, [graphTasks, tasks]);
+
+  const filteredTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const g = goalIdFilter.trim().toLowerCase();
+    return tasks.filter((task) => {
+      if (g && (task.goal_id ?? '').toLowerCase() !== g) return false;
+      if (!q) return true;
+      return [
+        task.id,
+        task.title,
+        task.description,
+        task.goal_id,
+        task.owner_worker_id,
+        ...(Array.isArray(task.owned_paths) ? task.owned_paths : []),
+        ...(Array.isArray(task.depends_on) ? task.depends_on : []),
+      ]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [goalIdFilter, searchQuery, tasks]);
+
+  const tasksPagination = usePagination(
+    filteredTasks,
+    10,
+    `${filter}:${goalIdFilter}:${searchQuery.trim().toLowerCase()}`,
+  );
+  const edgesPagination = usePagination(graphEdges, 8, 'task-edges');
+
+  const toggleTaskIdFilter = (taskId: string) => {
+    setSearchQuery((cur) => (cur.trim() === taskId ? '' : taskId));
+  };
 
   const handleAddSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -173,12 +230,12 @@ export function TaskLedgerTab() {
           <div className={styles.segmented} role="group" aria-label="Task ledger filter">
             {(
               [
-                ['all', 'All'],
-                ['ready', 'Ready'],
-                ['blocked', 'Blocked'],
-                ['done', 'Done'],
+                ['all', 'All', filterCounts.all],
+                ['ready', 'Ready', filterCounts.ready],
+                ['blocked', 'Blocked', filterCounts.blocked],
+                ['done', 'Done', filterCounts.done],
               ] as const
-            ).map(([id, label]) => (
+            ).map(([id, label, count]) => (
               <button
                 key={id}
                 type="button"
@@ -187,10 +244,42 @@ export function TaskLedgerTab() {
                 aria-pressed={filter === id}
                 onClick={() => setFilter(id)}
               >
-                {label}
+                {label} ({count})
               </button>
             ))}
           </div>
+          <input
+            type="search"
+            aria-label="Search tasks"
+            className={styles.searchInput}
+            placeholder="Search ID, title, owner, path..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          {goalOptions.length > 0 ? (
+            <select
+              aria-label="Filter tasks by goal ID"
+              className={styles.compactSelect}
+              value={goalIdFilter}
+              onChange={(e) => setGoalIdFilter(e.target.value)}
+            >
+              <option value="">All goals</option>
+              {goalOptions.map((gid) => (
+                <option key={gid} value={gid}>
+                  goal:{gid}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              aria-label="Filter tasks by goal ID"
+              className={styles.compactSelect}
+              placeholder="Goal ID..."
+              value={goalIdFilter}
+              onChange={(e) => setGoalIdFilter(e.target.value)}
+            />
+          )}
           <label className={styles.inlineFilter}>
             <span className={styles.inlineFilterLabel}>Worker ID</span>
             <input
@@ -211,23 +300,43 @@ export function TaskLedgerTab() {
 
       <div className={styles.columns}>
         <div className={styles.column}>
-          <Panel title="Persistent Task Ledger" meta={`${tasks.length} task(s) · /v1/tasks`}>
-            {tasksQuery.isError ? (
+          <Panel title="Persistent Task Ledger" meta={`${filteredTasks.length} task(s) · /v1/tasks`}>
+            {tasksQuery.isLoading ? (
+              <div className={styles.list}>
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+              </div>
+            ) : tasksQuery.isError ? (
               <ErrorState title="Unable to load tasks" error={tasksQuery.error} />
-            ) : tasks.length === 0 ? (
+            ) : filteredTasks.length === 0 ? (
               <EmptyState
                 title="No tasks match this filter."
                 action={
-                  <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
-                    + Add Task
-                  </Button>
+                  <ButtonRow>
+                    {searchQuery || goalIdFilter ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setGoalIdFilter('');
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
+                      + Add Task
+                    </Button>
+                  </ButtonRow>
                 }
               >
                 Create persistent tasks with file ownership and DAG dependencies for multi-agent coordination.
               </EmptyState>
             ) : (
               <div className={styles.list}>
-                {tasks.map((task) => {
+                {tasksPagination.pageItems.map((task) => {
                   const deps = Array.isArray(task.depends_on) ? task.depends_on : [];
                   return (
                     <div key={task.id} className={styles.rowCard}>
@@ -236,6 +345,7 @@ export function TaskLedgerTab() {
                           <StatusBadge tone={taskTone(task.status)} label={task.status} />
                           <span className={styles.rowTitle}>{task.title}</span>
                           <span className={styles.mono}>{task.id}</span>
+                          {task.goal_id ? <StatusBadge tone="idle" label={`goal:${task.goal_id}`} /> : null}
                         </div>
                         <span className={styles.rowDetail}>
                           {task.owner_worker_id ? `owner: ${task.owner_worker_id} · ` : ''}
@@ -271,6 +381,7 @@ export function TaskLedgerTab() {
                     </div>
                   );
                 })}
+                <Pagination pagination={tasksPagination} label="Task ledger" itemName="task" />
               </div>
             )}
           </Panel>
@@ -278,26 +389,61 @@ export function TaskLedgerTab() {
 
         <div className={styles.column}>
           <Panel title="Dependency Graph Summary" meta="/v1/tasks/graph">
-            {graphQuery.data ? (
+            {graphQuery.isLoading ? (
+              <div className={styles.list}>
+                <Skeleton variant="row" />
+                <Skeleton variant="row" />
+              </div>
+            ) : graphQuery.data ? (
               <div className={styles.list}>
                 <div className={styles.rowCard}>
                   <div className={styles.rowMain}>
                     <span className={styles.rowTitle}>
-                      {Array.isArray(graph?.tasks) ? graph.tasks.length : 0} tasks · {graphEdges.length} edges ·{' '}
-                      {readyIds.length} ready
+                      {graphTasks.length} tasks · {graphEdges.length} edges · {readyIds.length} ready
                     </span>
-                    <span className={styles.rowDetail}>
-                      Ready IDs: {readyIds.length > 0 ? readyIds.join(', ') : 'none'}
-                    </span>
+                    {readyIds.length > 0 ? (
+                      <div className={styles.pillRow} aria-label="Ready task pills">
+                        {readyIds.map((rid) => (
+                          <button
+                            key={rid}
+                            type="button"
+                            className={styles.pillBtn}
+                            data-active={searchQuery.trim() === rid}
+                            onClick={() => toggleTaskIdFilter(rid)}
+                          >
+                            {rid}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className={styles.rowDetail}>Ready IDs: none</span>
+                    )}
                   </div>
                 </div>
-                {graphEdges.map((edge, idx) => (
+                {edgesPagination.pageItems.map((edge, idx) => (
                   <div key={`${edge.task_id}:${edge.depends_on_task_id}:${idx}`} className={styles.rowCard}>
-                    <span className={styles.mono}>
-                      {edge.task_id} depends on {edge.depends_on_task_id}
-                    </span>
+                    <div className={styles.pillRow}>
+                      <button
+                        type="button"
+                        className={styles.pillBtn}
+                        data-active={searchQuery.trim() === edge.task_id}
+                        onClick={() => toggleTaskIdFilter(edge.task_id)}
+                      >
+                        {edge.task_id}
+                      </button>
+                      <span className={styles.rowMeta}>depends on</span>
+                      <button
+                        type="button"
+                        className={styles.pillBtn}
+                        data-active={searchQuery.trim() === edge.depends_on_task_id}
+                        onClick={() => toggleTaskIdFilter(edge.depends_on_task_id)}
+                      >
+                        {edge.depends_on_task_id}
+                      </button>
+                    </div>
                   </div>
                 ))}
+                <Pagination pagination={edgesPagination} label="Dependency edges" itemName="edge" compact />
               </div>
             ) : (
               <p className={styles.emptyNote}>Dependency graph summary will appear once tasks exist.</p>

@@ -1242,7 +1242,10 @@ describe('Mission Control M3 parity: Goals, Task Ledger, Bot Gateways, Worktrees
     });
 
     await user.click(screen.getByRole('button', { name: 'Receipts' }));
-    expect(await screen.findByText('passed')).toBeInTheDocument();
+    const receiptDialog = await screen.findByRole('dialog', { name: /Verifier Receipt/i });
+    expect(within(receiptDialog).getByText('passed')).toBeInTheDocument();
+    expect(within(receiptDialog).getByRole('button', { name: 'Copy JSON' })).toBeInTheDocument();
+    await user.click(within(receiptDialog).getByRole('button', { name: 'Close' }));
 
     await user.click(screen.getByRole('button', { name: 'Accept' }));
     const acceptDialog = await screen.findByRole('dialog', { name: 'Accept Goal Task: t1' });
@@ -1446,9 +1449,171 @@ describe('Mission Control M3 parity: Goals, Task Ledger, Bot Gateways, Worktrees
     expect(await screen.findByText('Redacted OTLP Export')).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: /Sharing & Nodes/i }));
+    await user.click(screen.getByRole('tab', { name: /Org & Access/i }));
     expect(await screen.findByText('GH_TOKEN')).toBeInTheDocument();
-    await user.type(screen.getByLabelText('Accept invite code'), 'vs_inv_123');
-    await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
+    await user.click(screen.getAllByRole('button', { name: 'Accept Invite' })[0]!);
+    const inviteDialog = await screen.findByRole('dialog', { name: 'Accept Organization Invite' });
+    await user.type(within(inviteDialog).getByLabelText('Accept invite code'), 'vs_inv_123');
+    await user.click(within(inviteDialog).getByRole('button', { name: 'Accept Invite' }));
     expect(await screen.findByText(/Save your issued member token once: tok_new/i)).toBeInTheDocument();
+  });
+
+  it('supports Live Fleet right-rail sub-tabs, Governance edit + Resolve All Active, and Task Ledger clickable Ready pills', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+        if (url.endsWith('/v1/health')) {
+          return new Response(JSON.stringify({ status: 'ok', version: '0.165.0' }), { status: 200 });
+        }
+        if (url.endsWith('/v1/tasks') && method === 'GET') {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'wt-alpha',
+                title: 'Alpha Task',
+                description: 'Ready task',
+                status: 'open',
+                owned_paths: [],
+                owned_symbols: [],
+                depends_on: [],
+                created_at: '2026-12-22',
+                updated_at: '2026-12-22',
+              },
+              {
+                id: 'wt-beta',
+                title: 'Beta Task',
+                description: 'Blocked task',
+                status: 'blocked',
+                owned_paths: [],
+                owned_symbols: [],
+                depends_on: ['wt-alpha'],
+                created_at: '2026-12-22',
+                updated_at: '2026-12-22',
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/tasks/graph')) {
+          return new Response(
+            JSON.stringify({
+              tasks: [
+                { id: 'wt-alpha', title: 'Alpha Task', status: 'open' },
+                { id: 'wt-beta', title: 'Beta Task', status: 'blocked' },
+              ],
+              edges: [{ task_id: 'wt-beta', depends_on_task_id: 'wt-alpha' }],
+              ready_ids: ['wt-alpha'],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+
+    const resolveGovernanceBreaker = vi.fn(async (id: string) => ({
+      ok: true,
+      event: { id, reason: 'loop', resolved: true },
+    }));
+    const updateGovernanceBudget = vi.fn(async (input: Record<string, unknown>) => ({
+      ok: true,
+      policy: input,
+    }));
+
+    viewMocks.client = {
+      listBoardIssues: async () => ({ ok: true, issues: [] }),
+      listAutomations: async () => ({ ok: true, automations: [] }),
+      listGovernanceBudgets: async () => ({
+        ok: true,
+        policies: [
+          {
+            id: 'pol-1',
+            scope_kind: 'project',
+            scope_id: 'veasel',
+            max_tokens: 100000,
+            max_usd_cents: 500,
+            max_consecutive_errors: 4,
+            max_identical_tool_calls: 6,
+            action_on_trip: 'pause',
+            enabled: true,
+            updated_at: '2026-12-22T00:00:00Z',
+          },
+        ],
+      }),
+      listGovernanceBreakers: async () => ({
+        ok: true,
+        events: [
+          {
+            id: 'brk-a',
+            session_id: 'sess-1',
+            reason: 'identical_tool_loop',
+            detail: 'Loop A',
+            action_taken: 'pause',
+            resolved: false,
+            created_at: '2026-12-22T00:00:00Z',
+          },
+          {
+            id: 'brk-b',
+            session_id: 'sess-2',
+            reason: 'token_cap',
+            detail: 'Cap B',
+            action_taken: 'abort',
+            resolved: false,
+            created_at: '2026-12-22T00:01:00Z',
+          },
+        ],
+      }),
+      updateGovernanceBudget,
+      resolveGovernanceBreaker,
+    };
+
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ReceiptsProvider>
+          <MemoryRouter initialEntries={['/mission-control']}>
+            <MissionControlView />
+          </MemoryRouter>
+        </ReceiptsProvider>
+      </QueryClientProvider>,
+    );
+
+    // Live Fleet right rail sub-tabs
+    expect(screen.getByRole('tab', { name: /Overview & Loops/i })).toHaveAttribute('aria-selected', 'true');
+    await user.click(screen.getByRole('tab', { name: /Worktrees/i }));
+    expect(await screen.findByText(/No Git worktrees reported/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Providers & Mobile/i }));
+    expect(await screen.findByText('Mobile Companion Pairing')).toBeInTheDocument();
+
+    // Governance edit policy + Resolve All Active
+    await user.click(screen.getByRole('tab', { name: /Governance/i }));
+    expect(await screen.findByText('veasel')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const editDialog = await screen.findByRole('dialog', { name: 'Edit Budget Policy' });
+    await user.click(within(editDialog).getByRole('button', { name: 'Save Policy' }));
+    await waitFor(() => {
+      expect(updateGovernanceBudget).toHaveBeenCalledWith(expect.objectContaining({ id: 'pol-1', scope_id: 'veasel' }));
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Resolve All Active' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: /Resolve all 2 active circuit breakers/i });
+    await user.click(within(confirmDialog).getByRole('button', { name: 'Resolve all (2)' }));
+    await waitFor(() => {
+      expect(resolveGovernanceBreaker).toHaveBeenCalledWith('brk-a');
+      expect(resolveGovernanceBreaker).toHaveBeenCalledWith('brk-b');
+    });
+
+    // Task Ledger clickable ready pill filters list
+    await user.click(screen.getByRole('tab', { name: /Task Ledger/i }));
+    expect(await screen.findByText('Alpha Task')).toBeInTheDocument();
+    expect(screen.getByText('Beta Task')).toBeInTheDocument();
+    const readyPills = screen.getByLabelText('Ready task pills');
+    await user.click(within(readyPills).getByRole('button', { name: 'wt-alpha' }));
+    expect(screen.getByLabelText('Search tasks')).toHaveValue('wt-alpha');
   });
 });

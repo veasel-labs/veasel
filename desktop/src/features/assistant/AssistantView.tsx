@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import {
   useAssistantManifestSummary,
@@ -10,10 +10,23 @@ import {
 import { useUniversalProjects } from '../../data/unified';
 import { errorMessage } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
-import { Button, ButtonRow, KeyValue, PageHeader, Panel, StatusBadge } from '../../ui';
+import {
+  Button,
+  ButtonRow,
+  ConfirmAction,
+  KeyValue,
+  PageHeader,
+  Pagination,
+  Panel,
+  StatusBadge,
+  TextInput,
+  usePagination,
+} from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import { AssistantWorkspace } from './GlobalAssistantDrawer';
 import styles from './assistant.module.css';
+
+type SidePaneTab = 'status' | 'catalog';
 
 export default function AssistantView() {
   const { href } = useSessionContext();
@@ -26,10 +39,27 @@ export default function AssistantView() {
 
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [sideTab, setSideTab] = useState<SidePaneTab>('status');
+  const [sideSearch, setSideSearch] = useState('');
 
   const state = stateQuery.data?.state ?? sessionQuery.data?.state;
-  const groups = manifestQuery.data?.project_groups ?? [];
-  const projects = projectsQuery.data?.projects ?? [];
+  const groups = useMemo(() => manifestQuery.data?.project_groups ?? [], [manifestQuery.data?.project_groups]);
+  const projects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data?.projects]);
+
+  const filteredGroups = useMemo(() => {
+    const q = sideSearch.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter((grp) => grp.name.toLowerCase().includes(q) || grp.id.toLowerCase().includes(q));
+  }, [groups, sideSearch]);
+
+  const filteredProjects = useMemo(() => {
+    const q = sideSearch.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter((proj) => proj.name.toLowerCase().includes(q) || (proj.id || '').toLowerCase().includes(q));
+  }, [projects, sideSearch]);
+
+  const groupsPagination = usePagination(filteredGroups, 6, `groups:${sideSearch}`);
+  const projectsPagination = usePagination(filteredProjects, 6, `projects:${sideSearch}`);
 
   const handleSyncManifest = async () => {
     setNotice(null);
@@ -71,15 +101,16 @@ export default function AssistantView() {
             >
               Sync Manifest
             </Button>
-            <Button
+            <ConfirmAction
               size="sm"
-              variant="ghost"
+              label="Reset Session"
+              title="Reset assistant session?"
+              description="This starts a fresh management assistant session and clears the current conversation timeline."
+              confirmLabel="Reset session"
+              triggerVariant="ghost"
               busy={resetSession.isPending}
-              busyLabel="Resetting"
-              onClick={() => void handleReset()}
-            >
-              Reset Session
-            </Button>
+              onConfirm={() => void handleReset()}
+            />
           </ButtonRow>
         }
       />
@@ -95,100 +126,158 @@ export default function AssistantView() {
         </section>
 
         <aside className={styles.fullSidePane} aria-label="Live Veasel state summary">
-          <Panel
-            title="Provider & Execution Policy"
-            actions={
-              state ? (
-                <StatusBadge
-                  tone={state.model_ready ? 'ok' : 'warn'}
-                  label={state.model_ready ? 'Ready' : 'Not Ready'}
-                />
-              ) : null
-            }
-          >
-            {state ? (
-              <KeyValue
-                items={[
-                  { label: 'Provider', value: state.active_provider || 'none', mono: true },
-                  { label: 'Model', value: state.active_model || 'default', mono: true },
-                  { label: 'Policy', value: state.execution_policy.default_policy, mono: true },
-                  {
-                    label: 'Auto-edit',
-                    value: state.execution_policy.effective_allow_auto_edit ? 'enabled' : 'disabled',
-                  },
-                  {
-                    label: 'Autonomous',
-                    value: state.execution_policy.effective_allow_autonomous ? 'enabled' : 'disabled',
-                  },
-                  { label: 'Version', value: state.version, mono: true },
-                ]}
+          <div className={styles.sideTabs} role="tablist" aria-label="Assistant sidebar sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideTab === 'status'}
+              className={styles.sideTabBtn}
+              data-active={sideTab === 'status' || undefined}
+              onClick={() => setSideTab('status')}
+            >
+              Status
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideTab === 'catalog'}
+              className={styles.sideTabBtn}
+              data-active={sideTab === 'catalog' || undefined}
+              onClick={() => setSideTab('catalog')}
+            >
+              Projects &amp; Groups ({projects.length + groups.length})
+            </button>
+          </div>
+
+          {sideTab === 'status' ? (
+            <>
+              <Panel
+                title="Provider & Execution Policy"
+                actions={
+                  state ? (
+                    <StatusBadge
+                      tone={state.model_ready ? 'ok' : 'warn'}
+                      label={state.model_ready ? 'Ready' : 'Not Ready'}
+                    />
+                  ) : null
+                }
+              >
+                {state ? (
+                  <KeyValue
+                    items={[
+                      { label: 'Provider', value: state.active_provider || 'none', mono: true },
+                      { label: 'Model', value: state.active_model || 'default', mono: true },
+                      { label: 'Policy', value: state.execution_policy.default_policy, mono: true },
+                      {
+                        label: 'Auto-edit',
+                        value: state.execution_policy.effective_allow_auto_edit ? 'enabled' : 'disabled',
+                      },
+                      {
+                        label: 'Autonomous',
+                        value: state.execution_policy.effective_allow_autonomous ? 'enabled' : 'disabled',
+                      },
+                      { label: 'Version', value: state.version, mono: true },
+                    ]}
+                  />
+                ) : (
+                  <Skeleton variant="row" label="Loading provider & policy state" />
+                )}
+              </Panel>
+
+              <Panel
+                title="Manifest Sync"
+                actions={
+                  state ? (
+                    <StatusBadge
+                      tone={state.manifest_in_sync ? 'ok' : 'warn'}
+                      label={state.manifest_in_sync ? 'Synced' : state.manifest_exists ? 'Out of sync' : 'Missing'}
+                    />
+                  ) : null
+                }
+              >
+                {state ? (
+                  <KeyValue
+                    items={[
+                      { label: 'Path', value: state.manifest_path, mono: true },
+                      { label: 'Projects', value: String(state.project_count) },
+                      { label: 'Groups', value: String(state.group_count) },
+                      { label: 'Repos', value: String(state.repo_count) },
+                      { label: 'Presets / Auto', value: `${state.preset_count} / ${state.automation_count}` },
+                      { label: 'Pending Attention', value: String(state.attention_count) },
+                    ]}
+                  />
+                ) : (
+                  <Skeleton variant="row" label="Loading manifest sync status" />
+                )}
+              </Panel>
+            </>
+          ) : (
+            <>
+              <TextInput
+                value={sideSearch}
+                onChange={(event) => setSideSearch(event.target.value)}
+                placeholder="Filter groups & projects..."
+                aria-label="Filter groups and projects"
               />
-            ) : (
-              <Skeleton variant="row" label="Loading provider & policy state" />
-            )}
-          </Panel>
 
-          <Panel
-            title="Manifest Sync"
-            actions={
-              state ? (
-                <StatusBadge
-                  tone={state.manifest_in_sync ? 'ok' : 'warn'}
-                  label={state.manifest_in_sync ? 'Synced' : state.manifest_exists ? 'Out of sync' : 'Missing'}
-                />
-              ) : null
-            }
-          >
-            {state ? (
-              <KeyValue
-                items={[
-                  { label: 'Path', value: state.manifest_path, mono: true },
-                  { label: 'Projects', value: String(state.project_count) },
-                  { label: 'Groups', value: String(state.group_count) },
-                  { label: 'Repos', value: String(state.repo_count) },
-                  { label: 'Presets / Auto', value: `${state.preset_count} / ${state.automation_count}` },
-                  { label: 'Pending Attention', value: String(state.attention_count) },
-                ]}
-              />
-            ) : (
-              <Skeleton variant="row" label="Loading manifest sync status" />
-            )}
-          </Panel>
+              <Panel title="Project Groups" meta={`${filteredGroups.length} of ${groups.length} group(s)`}>
+                {filteredGroups.length > 0 ? (
+                  <>
+                    <ul className={styles.sideList}>
+                      {groupsPagination.pageItems.map((grp) => (
+                        <li key={grp.id} className={styles.sideItem}>
+                          <span>{grp.name}</span>
+                          <span className={styles.sideItemMono}>{grp.id}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <Pagination
+                      pagination={groupsPagination}
+                      label="Project groups"
+                      itemName="group"
+                      itemNamePlural="groups"
+                      compact
+                    />
+                  </>
+                ) : (
+                  <p className={styles.emptyHint}>
+                    {groups.length === 0 ? 'No project groups recorded yet.' : 'No project groups match your filter.'}
+                  </p>
+                )}
+              </Panel>
 
-          <Panel title="Project Groups" meta={`${groups.length} group(s)`}>
-            {groups.length > 0 ? (
-              <ul className={styles.sideList}>
-                {groups.map((grp) => (
-                  <li key={grp.id} className={styles.sideItem}>
-                    <span>{grp.name}</span>
-                    <span className={styles.sideItemMono}>{grp.id}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className={styles.emptyHint}>No project groups recorded yet.</p>
-            )}
-          </Panel>
-
-          <Panel title="Projects" meta={`${projects.length} project(s)`}>
-            {projects.length > 0 ? (
-              <ul className={styles.sideList}>
-                {projects.map((proj) => {
-                  const id = proj.id || proj.name;
-                  return (
-                    <li key={id} className={styles.sideItem}>
-                      <Link to={href(`/projects/${encodeURIComponent(id)}`, { project: id })}>{proj.name}</Link>
-                      <span className={styles.sideItemMono}>
-                        {proj.repositories?.length ?? 0} repo{(proj.repositories?.length ?? 0) === 1 ? '' : 's'}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className={styles.emptyHint}>No projects loaded.</p>
-            )}
-          </Panel>
+              <Panel title="Projects" meta={`${filteredProjects.length} of ${projects.length} project(s)`}>
+                {filteredProjects.length > 0 ? (
+                  <>
+                    <ul className={styles.sideList}>
+                      {projectsPagination.pageItems.map((proj) => {
+                        const id = proj.id || proj.name;
+                        return (
+                          <li key={id} className={styles.sideItem}>
+                            <Link to={href(`/projects/${encodeURIComponent(id)}`, { project: id })}>{proj.name}</Link>
+                            <span className={styles.sideItemMono}>
+                              {proj.repositories?.length ?? 0} repo{(proj.repositories?.length ?? 0) === 1 ? '' : 's'}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <Pagination
+                      pagination={projectsPagination}
+                      label="Projects"
+                      itemName="project"
+                      itemNamePlural="projects"
+                      compact
+                    />
+                  </>
+                ) : (
+                  <p className={styles.emptyHint}>
+                    {projects.length === 0 ? 'No projects loaded.' : 'No projects match your filter.'}
+                  </p>
+                )}
+              </Panel>
+            </>
+          )}
         </aside>
       </div>
     </div>

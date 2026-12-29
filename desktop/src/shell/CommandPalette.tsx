@@ -291,7 +291,7 @@ export function CommandPalette() {
         action: { type: 'focus-thread', threadId: fleet.nextUrgentThread.id },
       });
     }
-    fleet.items.slice(0, 9).forEach((entry, index) => {
+    fleet.items.forEach((entry, index) => {
       const prefix = entry.summary.state === 'idle' ? 'Session' : entry.summary.label;
       items.push({
         id: `session:focus:${entry.thread.id}`,
@@ -315,17 +315,45 @@ export function CommandPalette() {
     });
   }, [studioSurfaces]);
 
+  const activeFileThreadId = useMemo(() => {
+    const urlThread = new URLSearchParams(location.search).get('thread');
+    if (urlThread && fleet.items.some((entry) => entry.thread.id === urlThread)) {
+      return urlThread;
+    }
+    const lastId = readLastFocusThreadId();
+    if (lastId && fleet.items.some((entry) => entry.thread.id === lastId)) {
+      return lastId;
+    }
+    return fleet.items[0]?.thread.id;
+  }, [fleet.items, location.search]);
+
   const catalog = useMemo(
     () => [...visiblePaletteCommands, ...sessionCommands, ...fileCommands, ...enterpriseCommands, ...projectCommands],
     [enterpriseCommands, fileCommands, projectCommands, sessionCommands, visiblePaletteCommands],
   );
   const parsedQuery = useMemo(() => parsePaletteQuery(query, mode), [mode, query]);
   const matches = useMemo(() => filterCommands(catalog, query, { mode, frecency }), [catalog, frecency, mode, query]);
+  const modeCounts = useMemo<Record<CommandMode, number>>(() => {
+    const rawTerm = parsedQuery.terms.join(' ');
+    return {
+      all: filterCommands(catalog, rawTerm, { mode: 'all', frecency }).length,
+      actions: filterCommands(catalog, rawTerm, { mode: 'actions', frecency }).length,
+      threads: filterCommands(catalog, rawTerm, { mode: 'threads', frecency }).length,
+      files: filterCommands(catalog, rawTerm, { mode: 'files', frecency }).length,
+      fleets: filterCommands(catalog, rawTerm, { mode: 'fleets', frecency }).length,
+    };
+  }, [catalog, frecency, parsedQuery.terms]);
   const active = matches[Math.min(selected, Math.max(matches.length - 1, 0))];
 
   useEffect(() => {
     setSelected(0);
   }, [query, mode]);
+
+  useEffect(() => {
+    if (!open || !active) return;
+    const el = document.getElementById(`command-${active.id}`);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [active, open, selected]);
 
   const handleSelectMode = (nextMode: CommandMode) => {
     setMode(nextMode);
@@ -518,7 +546,7 @@ export function CommandPalette() {
           <CommandPaletteProjects workspace={context.workspace} open={open} onChange={setProjectCommands} />
           <CommandPaletteStudioSurfaces workspace={context.workspace} onChange={setStudioSurfaces} />
           <CommandPaletteEnterprise open={open} onChange={setEnterpriseCommands} />
-          <CommandPaletteFiles threadId={fleet.items[0]?.thread.id} open={open} onChange={setFileCommands} />
+          <CommandPaletteFiles threadId={activeFileThreadId} open={open} onChange={setFileCommands} />
         </>
       ) : null}
       <Dialog
@@ -593,6 +621,9 @@ export function CommandPalette() {
                     >
                       {tab.prefix ? <span className={styles.paletteModePrefix}>{tab.prefix}</span> : null}
                       <span>{tab.label}</span>
+                      <span className={styles.paletteModeCount} aria-hidden="true">
+                        {modeCounts[tab.id]}
+                      </span>
                     </button>
                   );
                 })}

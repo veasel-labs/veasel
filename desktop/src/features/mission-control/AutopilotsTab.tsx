@@ -26,6 +26,7 @@ import {
 import {
   Button,
   ButtonRow,
+  ConfirmAction,
   Dialog,
   EmptyState,
   ErrorState,
@@ -122,21 +123,24 @@ export function AutopilotsTab() {
 
   const [autoSearch, setAutoSearch] = useState('');
   const [autoStatusFilter, setAutoStatusFilter] = useState<'all' | 'enabled' | 'paused'>('all');
+  const [autoTriggerFilter, setAutoTriggerFilter] = useState<'all' | TriggerKind>('all');
+  const [runStatusFilter, setRunStatusFilter] = useState<string>('all');
   const filteredAutomations = useMemo(() => {
     const q = autoSearch.trim().toLowerCase();
     return automations.filter((auto) => {
       if (autoStatusFilter === 'enabled' && !auto.enabled) return false;
       if (autoStatusFilter === 'paused' && auto.enabled) return false;
+      if (autoTriggerFilter !== 'all' && auto.trigger_kind !== autoTriggerFilter) return false;
       if (!q) return true;
       return [auto.name, auto.id, auto.project_id, auto.trigger_kind, auto.preset_id, auto.cron_expr]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q));
     });
-  }, [autoSearch, autoStatusFilter, automations]);
+  }, [autoSearch, autoStatusFilter, autoTriggerFilter, automations]);
   const autoPagination = usePagination(
     filteredAutomations,
     8,
-    JSON.stringify([scopedProjectId, autoSearch.trim().toLowerCase(), autoStatusFilter]),
+    JSON.stringify([scopedProjectId, autoSearch.trim().toLowerCase(), autoStatusFilter, autoTriggerFilter]),
   );
 
   const [selectedId, setSelectedId] = useState<string>('');
@@ -153,8 +157,19 @@ export function AutopilotsTab() {
   const runsQuery = useAutomationRuns(effectiveSelectedId, {
     enabled: Boolean(effectiveSelectedId),
   });
-  const runs = Array.isArray(runsQuery.data?.runs) ? runsQuery.data.runs : [];
-  const runsPagination = usePagination(runs, 6, effectiveSelectedId);
+  const runs = useMemo(() => (Array.isArray(runsQuery.data?.runs) ? runsQuery.data.runs : []), [runsQuery.data?.runs]);
+  const runStatusOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of runs) {
+      if (r.status) set.add(r.status);
+    }
+    return Array.from(set).sort();
+  }, [runs]);
+  const filteredRuns = useMemo(() => {
+    if (runStatusFilter === 'all') return runs;
+    return runs.filter((r) => r.status === runStatusFilter);
+  }, [runStatusFilter, runs]);
+  const runsPagination = usePagination(filteredRuns, 6, `${effectiveSelectedId}:${runStatusFilter}`);
 
   const nextRunsQuery = useAutopilotNextRuns(
     effectiveSelectedId,
@@ -375,27 +390,37 @@ export function AutopilotsTab() {
             </EmptyState>
           ) : (
             <div className={styles.list}>
-              {automations.length > 4 ? (
-                <div className={styles.toolbar}>
-                  <TextInput
-                    type="search"
-                    aria-label="Search autopilots"
-                    placeholder="Filter autopilots by name, project, or preset…"
-                    value={autoSearch}
-                    style={{ flex: 1, minWidth: 200 }}
-                    onChange={(event) => setAutoSearch(event.target.value)}
-                  />
-                  <Select
-                    aria-label="Filter autopilots by state"
-                    value={autoStatusFilter}
-                    onChange={(event) => setAutoStatusFilter(event.target.value as 'all' | 'enabled' | 'paused')}
-                  >
-                    <option value="all">All states</option>
-                    <option value="enabled">Enabled</option>
-                    <option value="paused">Paused</option>
-                  </Select>
-                </div>
-              ) : null}
+              <div className={styles.toolbar}>
+                <TextInput
+                  type="search"
+                  aria-label="Search autopilots"
+                  placeholder="Filter autopilots by name, project, or preset..."
+                  value={autoSearch}
+                  style={{ flex: 1, minWidth: 180 }}
+                  onChange={(event) => setAutoSearch(event.target.value)}
+                />
+                <Select
+                  aria-label="Filter autopilots by trigger kind"
+                  value={autoTriggerFilter}
+                  onChange={(event) => setAutoTriggerFilter(event.target.value as 'all' | TriggerKind)}
+                >
+                  <option value="all">All triggers</option>
+                  {TRIGGER_KINDS.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {kind}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  aria-label="Filter autopilots by state"
+                  value={autoStatusFilter}
+                  onChange={(event) => setAutoStatusFilter(event.target.value as 'all' | 'enabled' | 'paused')}
+                >
+                  <option value="all">All states</option>
+                  <option value="enabled">Enabled</option>
+                  <option value="paused">Paused</option>
+                </Select>
+              </div>
               {filteredAutomations.length === 0 ? (
                 <EmptyState title="No autopilots match these filters.">
                   <Button
@@ -404,6 +429,7 @@ export function AutopilotsTab() {
                     onClick={() => {
                       setAutoSearch('');
                       setAutoStatusFilter('all');
+                      setAutoTriggerFilter('all');
                     }}
                   >
                     Clear filters
@@ -461,9 +487,16 @@ export function AutopilotsTab() {
                           <Button size="sm" variant="ghost" onClick={() => setSelectedId(auto.id)}>
                             History
                           </Button>
-                          <Button size="sm" variant="danger" disabled={isBusy} onClick={() => void handleDelete(auto)}>
-                            Delete
-                          </Button>
+                          <ConfirmAction
+                            label="Delete"
+                            size="sm"
+                            variant="danger"
+                            title={`Delete autopilot "${auto.name}"?`}
+                            description="Removes this autopilot schedule and its webhook configuration."
+                            confirmLabel="Delete autopilot"
+                            disabled={isBusy}
+                            onConfirm={() => void handleDelete(auto)}
+                          />
                         </div>
                       </div>
                     );
@@ -477,7 +510,26 @@ export function AutopilotsTab() {
 
         <Panel
           title="Run History"
-          meta={selectedAutomation ? `${selectedAutomation.name} · ${runs.length} run(s)` : 'Select an autopilot'}
+          meta={
+            selectedAutomation ? `${selectedAutomation.name} · ${filteredRuns.length} run(s)` : 'Select an autopilot'
+          }
+          actions={
+            selectedAutomation && runs.length > 0 ? (
+              <select
+                aria-label="Filter runs by status"
+                className={styles.compactSelect}
+                value={runStatusFilter}
+                onChange={(e) => setRunStatusFilter(e.target.value)}
+              >
+                <option value="all">All run statuses</option>
+                {runStatusOptions.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            ) : undefined
+          }
         >
           {!selectedAutomation ? (
             <EmptyState title="Select an autopilot to inspect its execution runs." />
@@ -530,14 +582,39 @@ export function AutopilotsTab() {
                     </Button>
                   </div>
                   {rotatedSecret ? (
-                    <p className={styles.secretNotice} role="status">
-                      New secret (copy once): <code>{rotatedSecret}</code>
-                    </p>
+                    <div className={styles.secretBanner} role="status">
+                      <span>
+                        New secret (copy once): <code>{rotatedSecret}</code>
+                      </span>
+                      <ButtonRow>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                              void navigator.clipboard.writeText(rotatedSecret).catch(() => undefined);
+                              pushReceipt({ tone: 'ok', title: 'Copied rotated HMAC secret' });
+                            }
+                          }}
+                        >
+                          Copy
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setRotatedSecret(null)}>
+                          Dismiss
+                        </Button>
+                      </ButtonRow>
+                    </div>
                   ) : null}
                 </div>
               ) : null}
-              {runs.length === 0 ? (
-                <EmptyState title="No runs recorded for this autopilot yet." />
+              {filteredRuns.length === 0 ? (
+                <EmptyState
+                  title={
+                    runs.length === 0
+                      ? 'No runs recorded for this autopilot yet.'
+                      : 'No runs match the selected status filter.'
+                  }
+                />
               ) : (
                 <>
                   {runsPagination.pageItems.map((run) => {

@@ -243,14 +243,18 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
   const [searchParams, setSearchParams] = useSearchParams();
   const rawPanel = (searchParams.get('panel') ?? searchParams.get('tab') ?? '').trim().toLowerCase();
   const activePanel =
-    rawPanel === 'catalog' || rawPanel === 'links' || rawPanel === 'active' || rawPanel === 'extensions'
+    rawPanel === 'all' ||
+    rawPanel === 'catalog' ||
+    rawPanel === 'links' ||
+    rawPanel === 'active' ||
+    rawPanel === 'extensions'
       ? rawPanel
-      : 'all';
+      : 'catalog';
   const setActivePanel = useCallback(
     (next: 'all' | 'catalog' | 'links' | 'active' | 'extensions') => {
       const updated = new URLSearchParams(searchParams);
       updated.delete('tab');
-      if (next === 'all') updated.delete('panel');
+      if (next === 'catalog') updated.delete('panel');
       else updated.set('panel', next);
       setSearchParams(updated, { replace: true });
     },
@@ -261,6 +265,23 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<CatalogFilter>('all');
+
+  // Managed links filters
+  const [linksSearch, setLinksSearch] = useState('');
+  const [linksScopeFilter, setLinksScopeFilter] = useState<'all' | PluginScopeKind>('all');
+
+  // Active runtime plugins filters
+  const [pluginsSearch, setPluginsSearch] = useState('');
+  const [pluginsOriginFilter, setPluginsOriginFilter] = useState('all');
+
+  // Components inspector modal state
+  const [inspectPluginName, setInspectPluginName] = useState<string | null>(null);
+  const [componentTab, setComponentTab] = useState<'skills' | 'mcp' | 'agents'>('skills');
+  const [componentSearch, setComponentSearch] = useState('');
+
+  // Extensions filters
+  const [extSearch, setExtSearch] = useState('');
+  const [extStatusFilter, setExtStatusFilter] = useState<'all' | 'activated' | 'inactive'>('all');
   const [reviewEntry, setReviewEntry] = useState<{ entry: VeaselLibraryEntry; update: boolean } | null>(null);
   const [allowCommunity, setAllowCommunity] = useState(false);
   const [acceptDangerous, setAcceptDangerous] = useState(false);
@@ -598,6 +619,106 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
   }, [entries, filter, linksByName, needle, pluginsByName]);
   const catalogPagination = usePagination(filteredEntries, 9, JSON.stringify([filter, needle]));
 
+  const filteredLinks = useMemo(() => {
+    const q = linksSearch.trim().toLowerCase();
+    return links.filter((link) => {
+      const kind = normalizeScopeKind(link.scope?.scope);
+      if (linksScopeFilter !== 'all' && kind !== linksScopeFilter) return false;
+      if (!q) return true;
+      const haystack =
+        `${link.name} ${link.display_name ?? ''} ${link.description ?? ''} ${link.path} ${scopeBadge(link.scope).label}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [links, linksScopeFilter, linksSearch]);
+  const linksPagination = usePagination(
+    filteredLinks,
+    8,
+    JSON.stringify([linksSearch.trim().toLowerCase(), linksScopeFilter]),
+  );
+
+  const pluginOrigins = useMemo(
+    () => [...new Set(plugins.map((plugin) => plugin.origin || 'plugin-dir'))].sort(),
+    [plugins],
+  );
+  const filteredPlugins = useMemo(() => {
+    const q = pluginsSearch.trim().toLowerCase();
+    return plugins.filter((plugin) => {
+      const origin = plugin.origin || 'plugin-dir';
+      if (pluginsOriginFilter !== 'all' && origin !== pluginsOriginFilter) return false;
+      if (!q) return true;
+      const haystack =
+        `${plugin.name} ${plugin.veasel_extension?.display_name ?? ''} ${plugin.description ?? ''} ${origin}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [plugins, pluginsOriginFilter, pluginsSearch]);
+  const pluginsPagination = usePagination(
+    filteredPlugins,
+    8,
+    JSON.stringify([pluginsSearch.trim().toLowerCase(), pluginsOriginFilter]),
+  );
+
+  const inspectPlugin = useMemo(
+    () => (inspectPluginName ? (pluginsByName.get(inspectPluginName) ?? null) : null),
+    [inspectPluginName, pluginsByName],
+  );
+  const inspectSkills = useMemo(
+    () => (inspectPlugin && Array.isArray(inspectPlugin.skills) ? inspectPlugin.skills : []),
+    [inspectPlugin],
+  );
+  const inspectMcpServers = useMemo(
+    () => (inspectPlugin && Array.isArray(inspectPlugin.mcp_servers) ? inspectPlugin.mcp_servers : []),
+    [inspectPlugin],
+  );
+  const inspectAgents = useMemo(
+    () => (inspectPlugin && Array.isArray(inspectPlugin.agents) ? inspectPlugin.agents : []),
+    [inspectPlugin],
+  );
+  const filteredInspectSkills = useMemo(() => {
+    const q = componentSearch.trim().toLowerCase();
+    if (!q) return inspectSkills;
+    return inspectSkills.filter((skill) => `${skill.name} ${skill.description ?? ''}`.toLowerCase().includes(q));
+  }, [componentSearch, inspectSkills]);
+  const filteredInspectMcp = useMemo(() => {
+    const q = componentSearch.trim().toLowerCase();
+    if (!q) return inspectMcpServers;
+    return inspectMcpServers.filter((mcp) => `${mcp.name} ${mcp.transport ?? ''}`.toLowerCase().includes(q));
+  }, [componentSearch, inspectMcpServers]);
+  const filteredInspectAgents = useMemo(() => {
+    const q = componentSearch.trim().toLowerCase();
+    if (!q) return inspectAgents;
+    return inspectAgents.filter((agent) =>
+      `${agent.name} ${agent.kind ?? ''} ${agent.description ?? ''}`.toLowerCase().includes(q),
+    );
+  }, [componentSearch, inspectAgents]);
+
+  const inspectSkillsPagination = usePagination(
+    filteredInspectSkills,
+    10,
+    `${inspectPluginName ?? ''}|skills|${componentSearch.trim().toLowerCase()}`,
+  );
+  const inspectMcpPagination = usePagination(
+    filteredInspectMcp,
+    10,
+    `${inspectPluginName ?? ''}|mcp|${componentSearch.trim().toLowerCase()}`,
+  );
+  const inspectAgentsPagination = usePagination(
+    filteredInspectAgents,
+    10,
+    `${inspectPluginName ?? ''}|agents|${componentSearch.trim().toLowerCase()}`,
+  );
+
+  const openComponentsInspector = (plugin: VeaselPluginCatalogEntry) => {
+    const skillsList = Array.isArray(plugin.skills) ? plugin.skills : [];
+    const mcpList = Array.isArray(plugin.mcp_servers) ? plugin.mcp_servers : [];
+    const agentsList = Array.isArray(plugin.agents) ? plugin.agents : [];
+    setInspectPluginName(plugin.name);
+    setComponentSearch('');
+    if (skillsList.length > 0) setComponentTab('skills');
+    else if (mcpList.length > 0) setComponentTab('mcp');
+    else if (agentsList.length > 0) setComponentTab('agents');
+    else setComponentTab('skills');
+  };
+
   const openInstallReview = (entry: VeaselLibraryEntry, update = false) => {
     installMutation.reset();
     setAllowCommunity(false);
@@ -633,14 +754,38 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
 
   const extCatalog = extensionsQuery.data;
   const hostStatus = extHostQuery.data ?? extCatalog?.host_status;
-  const extensionsList = Array.isArray(extCatalog?.extensions) ? extCatalog.extensions : [];
+  const extensionsList = useMemo(
+    () => (Array.isArray(extCatalog?.extensions) ? extCatalog.extensions : []),
+    [extCatalog?.extensions],
+  );
   const hostCommands = Array.isArray(hostStatus?.commands) ? hostStatus.commands : [];
-  const activatedExtIds = new Set(
-    Array.isArray(hostStatus?.activated_ids)
-      ? hostStatus.activated_ids
-      : Array.isArray(extCatalog?.activated_ids)
-        ? extCatalog.activated_ids
-        : [],
+  const activatedExtIds = useMemo(
+    () =>
+      new Set(
+        Array.isArray(hostStatus?.activated_ids)
+          ? hostStatus.activated_ids
+          : Array.isArray(extCatalog?.activated_ids)
+            ? extCatalog.activated_ids
+            : [],
+      ),
+    [extCatalog?.activated_ids, hostStatus?.activated_ids],
+  );
+
+  const filteredExtensions = useMemo(() => {
+    const q = extSearch.trim().toLowerCase();
+    return extensionsList.filter((ext) => {
+      const isActive = activatedExtIds.has(ext.id);
+      if (extStatusFilter === 'activated' && !isActive) return false;
+      if (extStatusFilter === 'inactive' && isActive) return false;
+      if (!q) return true;
+      const haystack = `${ext.display_name ?? ''} ${ext.name ?? ''} ${ext.id} ${ext.description ?? ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [activatedExtIds, extSearch, extStatusFilter, extensionsList]);
+  const extensionsPagination = usePagination(
+    filteredExtensions,
+    6,
+    JSON.stringify([extSearch.trim().toLowerCase(), extStatusFilter]),
   );
 
   const reviewNeedsCommunityOptIn = Boolean(
@@ -687,11 +832,11 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
         <div className={styles.filterGroup} role="group" aria-label="Library sections">
           {(
             [
-              ['all', 'All sections'],
               ['catalog', `Curated catalog${entries.length > 0 ? ` (${entries.length})` : ''}`],
               ['links', `Managed links${links.length > 0 ? ` (${links.length})` : ''}`],
               ['active', `Runtime & components${plugins.length > 0 ? ` (${plugins.length})` : ''}`],
               ['extensions', `Extension host${extensionsList.length > 0 ? ` (${extensionsList.length})` : ''}`],
+              ['all', 'All sections'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -961,63 +1106,94 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                         Install a plugin from the curated catalog above or link a local Agent Plugin directory.
                       </EmptyState>
                     ) : (
-                      <Table caption="Symlinked Agent Plugin packages registered with Veasel">
-                        <thead>
-                          <tr>
-                            <th scope="col">Plugin</th>
-                            <th scope="col">Components</th>
-                            <th scope="col">Package path</th>
-                            <th scope="col">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {links.map((link) => {
-                            const badge = scopeBadge(link.scope);
-                            const skillCount = link.skill_count ?? 0;
-                            const mcpCount = link.mcp_server_count ?? 0;
-                            return (
-                              <tr key={link.name}>
-                                <th scope="row" className={styles.tableCellTop}>
-                                  <PluginSummaryCell
-                                    name={link.display_name || link.name}
-                                    version={link.version}
-                                    description={link.description}
-                                  />
-                                  <div className={styles.badges}>
-                                    <StatusBadge tone={badge.tone} label={badge.label} />
-                                  </div>
-                                </th>
-                                <td className={styles.tableCellTop}>
-                                  {skillCount} {skillCount === 1 ? 'skill' : 'skills'} · {mcpCount} MCP
-                                  {(link.agent_count ?? 0) > 0
-                                    ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}`
-                                    : ''}
-                                </td>
-                                <td className={`${styles.tableCellTop} ${styles.packagePathCell}`}>
-                                  <Mono className={styles.packagePath}>{link.path}</Mono>
-                                </td>
-                                <td className={`${styles.tableCellTop} ${styles.actionCell}`}>
-                                  <ButtonRow>
-                                    <Button size="sm" variant="secondary" onClick={() => openEditScope(link)}>
-                                      Edit scope
-                                    </Button>
-                                    <ConfirmAction
-                                      label="Unlink"
-                                      size="sm"
-                                      variant="danger"
-                                      title={`Unlink ${link.name}?`}
-                                      description="Removes the managed symlink from the plugin directory. The source folder on disk and any PLUGIN_DATA remain untouched."
-                                      confirmLabel="Unlink plugin"
-                                      busy={removeLinkMutation.isPending && removeLinkMutation.variables === link.name}
-                                      onConfirm={() => removeLinkMutation.mutate(link.name)}
-                                    />
-                                  </ButtonRow>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </Table>
+                      <>
+                        <div className={styles.panelFilterRow}>
+                          <TextInput
+                            type="search"
+                            aria-label="Search managed plugin links"
+                            placeholder="Search linked plugins or paths..."
+                            value={linksSearch}
+                            onChange={(event) => setLinksSearch(event.target.value)}
+                          />
+                          <Select
+                            aria-label="Filter managed links by scope"
+                            value={linksScopeFilter}
+                            onChange={(event) => setLinksScopeFilter(event.target.value as 'all' | PluginScopeKind)}
+                          >
+                            <option value="all">All scopes</option>
+                            <option value="global">Global</option>
+                            <option value="group">Group</option>
+                            <option value="project">Project</option>
+                            <option value="social">Social only</option>
+                          </Select>
+                        </div>
+                        {filteredLinks.length === 0 ? (
+                          <EmptyState icon="search" title="No managed links match the current filter." />
+                        ) : (
+                          <>
+                            <Table caption="Symlinked Agent Plugin packages registered with Veasel">
+                              <thead>
+                                <tr>
+                                  <th scope="col">Plugin</th>
+                                  <th scope="col">Components</th>
+                                  <th scope="col">Package path</th>
+                                  <th scope="col">Action</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {linksPagination.pageItems.map((link) => {
+                                  const badge = scopeBadge(link.scope);
+                                  const skillCount = link.skill_count ?? 0;
+                                  const mcpCount = link.mcp_server_count ?? 0;
+                                  return (
+                                    <tr key={link.name}>
+                                      <th scope="row" className={styles.tableCellTop}>
+                                        <PluginSummaryCell
+                                          name={link.display_name || link.name}
+                                          version={link.version}
+                                          description={link.description}
+                                        />
+                                        <div className={styles.badges}>
+                                          <StatusBadge tone={badge.tone} label={badge.label} />
+                                        </div>
+                                      </th>
+                                      <td className={styles.tableCellTop}>
+                                        {skillCount} {skillCount === 1 ? 'skill' : 'skills'} · {mcpCount} MCP
+                                        {(link.agent_count ?? 0) > 0
+                                          ? ` · ${link.agent_count} ${link.agent_count === 1 ? 'agent' : 'agents'}`
+                                          : ''}
+                                      </td>
+                                      <td className={`${styles.tableCellTop} ${styles.packagePathCell}`}>
+                                        <Mono className={styles.packagePath}>{link.path}</Mono>
+                                      </td>
+                                      <td className={`${styles.tableCellTop} ${styles.actionCell}`}>
+                                        <ButtonRow>
+                                          <Button size="sm" variant="secondary" onClick={() => openEditScope(link)}>
+                                            Edit scope
+                                          </Button>
+                                          <ConfirmAction
+                                            label="Unlink"
+                                            size="sm"
+                                            variant="danger"
+                                            title={`Unlink ${link.name}?`}
+                                            description="Removes the managed symlink from the plugin directory. The source folder on disk and any PLUGIN_DATA remain untouched."
+                                            confirmLabel="Unlink plugin"
+                                            busy={
+                                              removeLinkMutation.isPending && removeLinkMutation.variables === link.name
+                                            }
+                                            onConfirm={() => removeLinkMutation.mutate(link.name)}
+                                          />
+                                        </ButtonRow>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </Table>
+                            <Pagination pagination={linksPagination} label="Managed plugin links" itemName="link" />
+                          </>
+                        )}
+                      </>
                     )}
                     {linkDiagnostics.length > 0 ? (
                       <details className={styles.diagnostics}>
@@ -1067,144 +1243,97 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
                     {plugins.length === 0 ? (
                       <EmptyState icon="library" title="No active plugins discovered in the runtime." />
                     ) : (
-                      <Table caption="Discovered plugins and standalone skills exposed to sessions">
-                        <thead>
-                          <tr>
-                            <th scope="col">Plugin</th>
-                            <th scope="col">Origin</th>
-                            <th scope="col">Capabilities</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {plugins.map((plugin) => {
-                            const skills = Array.isArray(plugin.skills) ? plugin.skills : [];
-                            const mcpServers = Array.isArray(plugin.mcp_servers) ? plugin.mcp_servers : [];
-                            const agents = Array.isArray(plugin.agents) ? plugin.agents : [];
-                            const activeBadge = plugin.scope ? scopeBadge(plugin.scope) : null;
-                            return (
-                              <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
-                                <th scope="row" className={styles.tableCellTop}>
-                                  <PluginSummaryCell
-                                    name={plugin.veasel_extension?.display_name || plugin.name}
-                                    version={plugin.version}
-                                    description={plugin.description}
-                                  />
-                                </th>
-                                <td className={styles.tableCellTop}>
-                                  <div className={styles.badges}>
-                                    <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
-                                    {activeBadge ? (
-                                      <StatusBadge tone={activeBadge.tone} label={activeBadge.label} />
-                                    ) : null}
-                                  </div>
-                                </td>
-                                <td className={styles.tableCellTop}>
-                                  <span>
-                                    {skills.length} {skills.length === 1 ? 'skill' : 'skills'} · {mcpServers.length} MCP
-                                    {agents.length > 0
-                                      ? ` · ${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
-                                      : ''}
-                                  </span>
-                                  {skills.length > 0 || mcpServers.length > 0 || agents.length > 0 ? (
-                                    <details className={styles.componentDetails}>
-                                      <summary>Inspect components</summary>
-                                      <ul>
-                                        {skills.map((skill) => {
-                                          const enabled = isComponentEnabled(plugin.name, 'skill', skill.name);
-                                          return (
-                                            <li key={`skill:${skill.name}`} className={styles.componentRow}>
-                                              <span>
-                                                skill <Mono>{skill.name}</Mono>
-                                                {skill.description ? `: ${skill.description}` : ''}
-                                              </span>
-                                              <Button
-                                                role="switch"
-                                                size="sm"
-                                                variant={enabled ? 'secondary' : 'ghost'}
-                                                aria-checked={enabled}
-                                                aria-label={`Toggle skill ${plugin.name}/${skill.name}`}
-                                                disabled={toggleComponentMutation.isPending}
-                                                onClick={() =>
-                                                  toggleComponentMutation.mutate({
-                                                    plugin: plugin.name,
-                                                    kind: 'skill',
-                                                    name: skill.name,
-                                                    enabled: !enabled,
-                                                  })
-                                                }
-                                              >
-                                                {enabled ? 'Enabled' : 'Disabled'}
-                                              </Button>
-                                            </li>
-                                          );
-                                        })}
-                                        {mcpServers.map((mcp) => {
-                                          const enabled = isComponentEnabled(plugin.name, 'mcp', mcp.name);
-                                          return (
-                                            <li key={`mcp:${mcp.name}`} className={styles.componentRow}>
-                                              <span>
-                                                mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
-                                              </span>
-                                              <Button
-                                                role="switch"
-                                                size="sm"
-                                                variant={enabled ? 'secondary' : 'ghost'}
-                                                aria-checked={enabled}
-                                                aria-label={`Toggle MCP ${plugin.name}/${mcp.name}`}
-                                                disabled={toggleComponentMutation.isPending}
-                                                onClick={() =>
-                                                  toggleComponentMutation.mutate({
-                                                    plugin: plugin.name,
-                                                    kind: 'mcp',
-                                                    name: mcp.name,
-                                                    enabled: !enabled,
-                                                  })
-                                                }
-                                              >
-                                                {enabled ? 'Enabled' : 'Disabled'}
-                                              </Button>
-                                            </li>
-                                          );
-                                        })}
-                                        {agents.map((agent) => {
-                                          const enabled = isComponentEnabled(plugin.name, 'agent', agent.name);
-                                          return (
-                                            <li key={`agent:${agent.name}`} className={styles.componentRow}>
-                                              <span>
-                                                agent <Mono>{agent.name}</Mono>
-                                                {agent.kind ? ` [${agent.kind}]` : ''}
-                                                {agent.description ? `: ${agent.description}` : ''}
-                                              </span>
-                                              <Button
-                                                role="switch"
-                                                size="sm"
-                                                variant={enabled ? 'secondary' : 'ghost'}
-                                                aria-checked={enabled}
-                                                aria-label={`Toggle agent ${plugin.name}/${agent.name}`}
-                                                disabled={toggleComponentMutation.isPending}
-                                                onClick={() =>
-                                                  toggleComponentMutation.mutate({
-                                                    plugin: plugin.name,
-                                                    kind: 'agent',
-                                                    name: agent.name,
-                                                    enabled: !enabled,
-                                                  })
-                                                }
-                                              >
-                                                {enabled ? 'Enabled' : 'Disabled'}
-                                              </Button>
-                                            </li>
-                                          );
-                                        })}
-                                      </ul>
-                                    </details>
-                                  ) : null}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </Table>
+                      <>
+                        <div className={styles.panelFilterRow}>
+                          <TextInput
+                            type="search"
+                            aria-label="Search active runtime plugins"
+                            placeholder="Search active plugins..."
+                            value={pluginsSearch}
+                            onChange={(event) => setPluginsSearch(event.target.value)}
+                          />
+                          <Select
+                            aria-label="Filter active plugins by origin"
+                            value={pluginsOriginFilter}
+                            onChange={(event) => setPluginsOriginFilter(event.target.value)}
+                          >
+                            <option value="all">All origins</option>
+                            {pluginOrigins.map((origin) => (
+                              <option key={origin} value={origin}>
+                                {origin}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        {filteredPlugins.length === 0 ? (
+                          <EmptyState icon="search" title="No active plugins match the current filter." />
+                        ) : (
+                          <>
+                            <Table caption="Discovered plugins and standalone skills exposed to sessions">
+                              <thead>
+                                <tr>
+                                  <th scope="col">Plugin</th>
+                                  <th scope="col">Origin</th>
+                                  <th scope="col">Capabilities</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {pluginsPagination.pageItems.map((plugin) => {
+                                  const skills = Array.isArray(plugin.skills) ? plugin.skills : [];
+                                  const mcpServers = Array.isArray(plugin.mcp_servers) ? plugin.mcp_servers : [];
+                                  const agents = Array.isArray(plugin.agents) ? plugin.agents : [];
+                                  const activeBadge = plugin.scope ? scopeBadge(plugin.scope) : null;
+                                  const totalComponents = skills.length + mcpServers.length + agents.length;
+                                  return (
+                                    <tr key={`${plugin.origin ?? 'dir'}:${plugin.name}`}>
+                                      <th scope="row" className={styles.tableCellTop}>
+                                        <PluginSummaryCell
+                                          name={plugin.veasel_extension?.display_name || plugin.name}
+                                          version={plugin.version}
+                                          description={plugin.description}
+                                        />
+                                      </th>
+                                      <td className={styles.tableCellTop}>
+                                        <div className={styles.badges}>
+                                          <StatusBadge tone="idle" label={plugin.origin || 'plugin-dir'} />
+                                          {activeBadge ? (
+                                            <StatusBadge tone={activeBadge.tone} label={activeBadge.label} />
+                                          ) : null}
+                                        </div>
+                                      </td>
+                                      <td className={styles.tableCellTop}>
+                                        <span>
+                                          {skills.length} {skills.length === 1 ? 'skill' : 'skills'} ·{' '}
+                                          {mcpServers.length} MCP
+                                          {agents.length > 0
+                                            ? ` · ${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
+                                            : ''}
+                                        </span>
+                                        {totalComponents > 0 ? (
+                                          <div className={styles.componentDetails}>
+                                            <Button
+                                              size="sm"
+                                              variant="secondary"
+                                              onClick={() => openComponentsInspector(plugin)}
+                                            >
+                                              Inspect components
+                                            </Button>
+                                          </div>
+                                        ) : null}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </Table>
+                            <Pagination
+                              pagination={pluginsPagination}
+                              label="Active runtime plugins"
+                              itemName="plugin"
+                            />
+                          </>
+                        )}
+                      </>
                     )}
                     {pluginDiagnostics.length > 0 ? (
                       <details className={styles.diagnostics}>
@@ -1290,36 +1419,66 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
               ) : null}
 
               {extensionsList.length > 0 ? (
-                <div className={styles.extGrid}>
-                  {extensionsList.map((ext) => {
-                    const isActive = activatedExtIds.has(ext.id);
-                    return (
-                      <article key={ext.id} className={styles.card}>
-                        <header className={styles.cardHeader}>
-                          <div className={styles.cardHeading}>
-                            <h3 className={styles.cardTitle}>{ext.display_name || ext.name || ext.id}</h3>
-                            <p className={styles.cardSubtitle}>
-                              <Mono>{ext.id}</Mono>
-                              <span>v{ext.version || '0.0.0'}</span>
-                            </p>
-                          </div>
-                          <StatusBadge tone={isActive ? 'ok' : 'idle'} label={isActive ? 'Activated' : 'Inactive'} />
-                        </header>
-                        {ext.description ? <p className={styles.description}>{ext.description}</p> : null}
-                        <footer className={styles.cardFooter}>
-                          <Button
-                            size="sm"
-                            variant={isActive ? 'secondary' : 'primary'}
-                            busy={activateExtMutation.isPending && activateExtMutation.variables === ext.id}
-                            onClick={() => activateExtMutation.mutate(ext.id)}
-                          >
-                            {isActive ? 'Re-activate' : 'Activate'}
-                          </Button>
-                        </footer>
-                      </article>
-                    );
-                  })}
-                </div>
+                <>
+                  <div className={styles.panelFilterRow}>
+                    <TextInput
+                      type="search"
+                      aria-label="Search IDE extensions"
+                      placeholder="Search extensions by name, id, or description..."
+                      value={extSearch}
+                      onChange={(event) => setExtSearch(event.target.value)}
+                    />
+                    <Select
+                      aria-label="Filter extensions by activation status"
+                      value={extStatusFilter}
+                      onChange={(event) => setExtStatusFilter(event.target.value as 'all' | 'activated' | 'inactive')}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="activated">Activated</option>
+                      <option value="inactive">Inactive</option>
+                    </Select>
+                  </div>
+                  {filteredExtensions.length === 0 ? (
+                    <EmptyState icon="search" title="No extensions match the current filter." />
+                  ) : (
+                    <>
+                      <div className={styles.extGrid}>
+                        {extensionsPagination.pageItems.map((ext) => {
+                          const isActive = activatedExtIds.has(ext.id);
+                          return (
+                            <article key={ext.id} className={styles.card}>
+                              <header className={styles.cardHeader}>
+                                <div className={styles.cardHeading}>
+                                  <h3 className={styles.cardTitle}>{ext.display_name || ext.name || ext.id}</h3>
+                                  <p className={styles.cardSubtitle}>
+                                    <Mono>{ext.id}</Mono>
+                                    <span>v{ext.version || '0.0.0'}</span>
+                                  </p>
+                                </div>
+                                <StatusBadge
+                                  tone={isActive ? 'ok' : 'idle'}
+                                  label={isActive ? 'Activated' : 'Inactive'}
+                                />
+                              </header>
+                              {ext.description ? <p className={styles.description}>{ext.description}</p> : null}
+                              <footer className={styles.cardFooter}>
+                                <Button
+                                  size="sm"
+                                  variant={isActive ? 'secondary' : 'primary'}
+                                  busy={activateExtMutation.isPending && activateExtMutation.variables === ext.id}
+                                  onClick={() => activateExtMutation.mutate(ext.id)}
+                                >
+                                  {isActive ? 'Re-activate' : 'Activate'}
+                                </Button>
+                              </footer>
+                            </article>
+                          );
+                        })}
+                      </div>
+                      <Pagination pagination={extensionsPagination} label="IDE extensions" itemName="extension" />
+                    </>
+                  )}
+                </>
               ) : extensionsQuery.isSuccess ? (
                 <EmptyState icon="library" title="No IDE extensions discovered." />
               ) : null}
@@ -1327,13 +1486,21 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
               <form className={styles.extCommandForm} onSubmit={handleExtCommandSubmit}>
                 <Field label="Execute extension command">
                   {(control) => (
-                    <TextInput
-                      {...control}
-                      mono
-                      value={extCommandInput}
-                      placeholder={hostCommands[0]?.command ?? 'extension.commandId'}
-                      onChange={(event) => setExtCommandInput(event.target.value)}
-                    />
+                    <>
+                      <TextInput
+                        {...control}
+                        mono
+                        list="extension-host-commands"
+                        value={extCommandInput}
+                        placeholder={hostCommands[0]?.command ?? 'extension.commandId'}
+                        onChange={(event) => setExtCommandInput(event.target.value)}
+                      />
+                      <datalist id="extension-host-commands">
+                        {hostCommands.map((cmd) => (
+                          <option key={cmd.command} value={cmd.command} />
+                        ))}
+                      </datalist>
+                    </>
                   )}
                 </Field>
                 <Field label="Args (JSON array)">
@@ -1366,6 +1533,188 @@ export default function LibraryView({ bridge: injectedBridge }: { bridge?: Vease
           Veasel backend before linking. Unapproved or revoked entries remain read-only.
         </p>
       </Stack>
+
+      <Dialog
+        open={inspectPlugin !== null}
+        onClose={() => setInspectPluginName(null)}
+        title={
+          inspectPlugin
+            ? `Components: ${inspectPlugin.veasel_extension?.display_name || inspectPlugin.name}`
+            : 'Plugin components'
+        }
+        description="Search, filter, and toggle individual skills, MCP servers, and agents exposed by this plugin."
+        size="wide"
+        footer={
+          <Button size="sm" variant="ghost" onClick={() => setInspectPluginName(null)}>
+            Close
+          </Button>
+        }
+      >
+        {inspectPlugin ? (
+          <Stack>
+            <div className={styles.filterGroup} role="tablist" aria-label="Component types">
+              <button
+                type="button"
+                role="tab"
+                className={styles.filterButton}
+                aria-selected={componentTab === 'skills'}
+                onClick={() => setComponentTab('skills')}
+              >
+                Skills ({inspectSkills.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className={styles.filterButton}
+                aria-selected={componentTab === 'mcp'}
+                onClick={() => setComponentTab('mcp')}
+              >
+                MCP ({inspectMcpServers.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className={styles.filterButton}
+                aria-selected={componentTab === 'agents'}
+                onClick={() => setComponentTab('agents')}
+              >
+                Agents ({inspectAgents.length})
+              </button>
+            </div>
+
+            <TextInput
+              type="search"
+              aria-label="Search plugin components"
+              placeholder={`Search ${componentTab}...`}
+              value={componentSearch}
+              onChange={(event) => setComponentSearch(event.target.value)}
+            />
+
+            {componentTab === 'skills' ? (
+              filteredInspectSkills.length === 0 ? (
+                <EmptyState title="No skills match your search." />
+              ) : (
+                <>
+                  <ul className={styles.componentList}>
+                    {inspectSkillsPagination.pageItems.map((skill) => {
+                      const enabled = isComponentEnabled(inspectPlugin.name, 'skill', skill.name);
+                      return (
+                        <li key={`skill:${skill.name}`} className={styles.componentRow}>
+                          <span>
+                            skill <Mono>{skill.name}</Mono>
+                            {skill.description ? `: ${skill.description}` : ''}
+                          </span>
+                          <Button
+                            role="switch"
+                            size="sm"
+                            variant={enabled ? 'secondary' : 'ghost'}
+                            aria-checked={enabled}
+                            aria-label={`Toggle skill ${inspectPlugin.name}/${skill.name}`}
+                            disabled={toggleComponentMutation.isPending}
+                            onClick={() =>
+                              toggleComponentMutation.mutate({
+                                plugin: inspectPlugin.name,
+                                kind: 'skill',
+                                name: skill.name,
+                                enabled: !enabled,
+                              })
+                            }
+                          >
+                            {enabled ? 'Enabled' : 'Disabled'}
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <Pagination pagination={inspectSkillsPagination} label="Plugin skills" itemName="skill" compact />
+                </>
+              )
+            ) : null}
+
+            {componentTab === 'mcp' ? (
+              filteredInspectMcp.length === 0 ? (
+                <EmptyState title="No MCP servers match your search." />
+              ) : (
+                <>
+                  <ul className={styles.componentList}>
+                    {inspectMcpPagination.pageItems.map((mcp) => {
+                      const enabled = isComponentEnabled(inspectPlugin.name, 'mcp', mcp.name);
+                      return (
+                        <li key={`mcp:${mcp.name}`} className={styles.componentRow}>
+                          <span>
+                            mcp <Mono>{mcp.name}</Mono> ({mcp.transport})
+                          </span>
+                          <Button
+                            role="switch"
+                            size="sm"
+                            variant={enabled ? 'secondary' : 'ghost'}
+                            aria-checked={enabled}
+                            aria-label={`Toggle MCP ${inspectPlugin.name}/${mcp.name}`}
+                            disabled={toggleComponentMutation.isPending}
+                            onClick={() =>
+                              toggleComponentMutation.mutate({
+                                plugin: inspectPlugin.name,
+                                kind: 'mcp',
+                                name: mcp.name,
+                                enabled: !enabled,
+                              })
+                            }
+                          >
+                            {enabled ? 'Enabled' : 'Disabled'}
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <Pagination pagination={inspectMcpPagination} label="Plugin MCP servers" itemName="server" compact />
+                </>
+              )
+            ) : null}
+
+            {componentTab === 'agents' ? (
+              filteredInspectAgents.length === 0 ? (
+                <EmptyState title="No agents match your search." />
+              ) : (
+                <>
+                  <ul className={styles.componentList}>
+                    {inspectAgentsPagination.pageItems.map((agent) => {
+                      const enabled = isComponentEnabled(inspectPlugin.name, 'agent', agent.name);
+                      return (
+                        <li key={`agent:${agent.name}`} className={styles.componentRow}>
+                          <span>
+                            agent <Mono>{agent.name}</Mono>
+                            {agent.kind ? ` [${agent.kind}]` : ''}
+                            {agent.description ? `: ${agent.description}` : ''}
+                          </span>
+                          <Button
+                            role="switch"
+                            size="sm"
+                            variant={enabled ? 'secondary' : 'ghost'}
+                            aria-checked={enabled}
+                            aria-label={`Toggle agent ${inspectPlugin.name}/${agent.name}`}
+                            disabled={toggleComponentMutation.isPending}
+                            onClick={() =>
+                              toggleComponentMutation.mutate({
+                                plugin: inspectPlugin.name,
+                                kind: 'agent',
+                                name: agent.name,
+                                enabled: !enabled,
+                              })
+                            }
+                          >
+                            {enabled ? 'Enabled' : 'Disabled'}
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <Pagination pagination={inspectAgentsPagination} label="Plugin agents" itemName="agent" compact />
+                </>
+              )
+            ) : null}
+          </Stack>
+        ) : null}
+      </Dialog>
 
       <Dialog
         open={reviewEntry !== null}

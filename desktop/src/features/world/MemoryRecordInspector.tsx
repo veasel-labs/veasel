@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { MemoryEntry, MemoryReadResponse } from '../../lib/api';
 import { Button, ErrorState, KeyValue, LoadingState, Mono, Panel, Stack } from '../../ui';
 import styles from './world.module.css';
@@ -56,7 +57,18 @@ export function MemoryRecordInspector({
                 { label: 'Agent', value: entry.provenance.agent || '—' },
                 {
                   label: 'Tags',
-                  value: entry.tags.length > 0 ? entry.tags.join(', ') : '—',
+                  value:
+                    entry.tags.length > 0 ? (
+                      <div className={styles.detailTagList}>
+                        {entry.tags.map((tag) => (
+                          <span key={tag} className={styles.detailTagChip}>
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      'None'
+                    ),
                 },
               ]}
             />
@@ -71,23 +83,38 @@ export function MemoryRecordInspector({
 }
 
 function MemoryBody({ entry }: { entry: MemoryEntry }) {
+  const [copied, setCopied] = useState(false);
   const body = entry.body;
   const snippet = entry.snippet;
-  if (body.length > 0) {
+  const content = body.length > 0 ? body : snippet;
+  const ariaLabel = body.length > 0 ? 'Memory body' : 'Memory snippet';
+
+  const handleCopy = async () => {
+    if (!content) return;
+    try {
+      await navigator.clipboard?.writeText(content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
+    }
+  };
+
+  if (content.length > 0) {
     return (
-      <pre className={styles.detailBody} aria-label="Memory body">
-        {body}
-      </pre>
+      <div className={styles.detailBodyWrap}>
+        <div className={styles.detailBodyActions}>
+          <Button type="button" size="sm" variant="secondary" onClick={() => void handleCopy()}>
+            {copied ? 'Copied' : 'Copy body'}
+          </Button>
+        </div>
+        <pre className={styles.detailBody} aria-label={ariaLabel}>
+          {content}
+        </pre>
+      </div>
     );
   }
-  if (snippet.length > 0) {
-    return (
-      <pre className={styles.detailBody} aria-label="Memory snippet">
-        {snippet}
-      </pre>
-    );
-  }
-  // Empty body stays empty — do not invent placeholder prose.
+  // Empty body stays empty: do not invent placeholder prose.
   return (
     <p className={styles.detailEmpty} aria-label="Memory body">
       Body is empty.

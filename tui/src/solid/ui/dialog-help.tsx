@@ -4,6 +4,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import type { KeyEvent, ScrollBoxRenderable } from "@opentui/core"
 import { DialogHeader, DialogLayout, useDialog } from "./dialog"
 import { dialogGeometry } from "./dialog-layout"
+import { scrollBoxMovement } from "./list-navigation"
 import { themedScrollbarOptions, useSolidTheme } from "../theme"
 import { paletteHelpText, paletteShortcut } from "../commands"
 
@@ -33,36 +34,7 @@ export function DialogHelp(props: DialogHelpProps) {
   }
 
   useKeyboard((key: KeyEvent) => {
-    if (key.name === "up") {
-      key.preventDefault()
-      scroll?.scrollBy(-1)
-      return
-    }
-    if (key.name === "down") {
-      key.preventDefault()
-      scroll?.scrollBy(1)
-      return
-    }
-    if (key.name === "pageup" || key.name === "ppage") {
-      key.preventDefault()
-      scroll?.scrollBy(-Math.max(1, bodyHeight() - 1))
-      return
-    }
-    if (key.name === "pagedown" || key.name === "npage") {
-      key.preventDefault()
-      scroll?.scrollBy(Math.max(1, bodyHeight() - 1))
-      return
-    }
-    if (key.name === "home") {
-      key.preventDefault()
-      scroll?.scrollTo(0)
-      return
-    }
-    if (key.name === "end") {
-      key.preventDefault()
-      scroll?.scrollTo(Number.MAX_SAFE_INTEGER)
-      return
-    }
+    if (scrollBoxMovement(key, scroll, Math.max(1, bodyHeight() - 1))) return
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
       close()

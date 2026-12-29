@@ -544,6 +544,10 @@ export default function WorldView() {
       goBackFromDetail();
       return;
     }
+    if (memoryGraphOpen) {
+      setMemoryGraphOpen(false);
+      return;
+    }
     if (selection) {
       setSelection(null);
       return;
@@ -555,9 +559,12 @@ export default function WorldView() {
     if (scene !== 'open-world') {
       setScene('open-world');
     }
-  }, [detailOpen, goBackFromDetail, selection, tableViewOpen, scene]);
+  }, [detailOpen, goBackFromDetail, memoryGraphOpen, selection, tableViewOpen, scene]);
 
-  useWorldDetailEscape(handleEscape, detailOpen || Boolean(selection) || tableViewOpen || scene !== 'open-world');
+  useWorldDetailEscape(
+    handleEscape,
+    detailOpen || memoryGraphOpen || Boolean(selection) || tableViewOpen || scene !== 'open-world',
+  );
 
   const handleSelectScene = useCallback((next: DioramaSceneId) => {
     setScene(next);
@@ -614,7 +621,12 @@ export default function WorldView() {
   const peopleHref = href('/people');
 
   return (
-    <div className={styles.worldShell} data-scene={scene} data-focus={focusProject ? 'interior' : 'grounds'}>
+    <div
+      className={styles.worldShell}
+      data-scene={scene}
+      data-focus={focusProject ? 'interior' : 'grounds'}
+      data-inspector-open={selection ? 'true' : undefined}
+    >
       {rootQueryClient ? <WorldStudiosSync workspace={workspacePath} onSync={setStudioPresence} /> : null}
       <DioramaRosterBar
         title={title}
@@ -630,6 +642,7 @@ export default function WorldView() {
         onSelectScene={handleSelectScene}
         onSelectAgent={handleSelectAgent}
         onSelectArchetype={handleSelectArchetype}
+        onOpenTableView={() => setTableViewOpen(true)}
         onExitProject={focusProject ? () => navigate(href('/world')) : undefined}
       />
 
@@ -681,6 +694,8 @@ export default function WorldView() {
                 creativeSeats={creativeSeats}
                 snapshot={snapshot}
                 href={href}
+                memoryGraphOpen={memoryGraphOpen}
+                onToggleMemoryGraph={() => setMemoryGraphOpen((open) => !open)}
                 onSelectAgent={(sessionId) => {
                   setSelection({ kind: 'agent', sessionId });
                 }}
@@ -744,14 +759,16 @@ export default function WorldView() {
               onToggleTableView={() => setTableViewOpen((prev) => !prev)}
               onNavigate={(to) => navigate(to)}
             />
-            <button
-              type="button"
-              className={styles.memoryGraphToggle}
-              aria-pressed={memoryGraphOpen}
-              onClick={() => setMemoryGraphOpen((open) => !open)}
-            >
-              {memoryGraphOpen ? 'Hide Memory Graph' : 'Memory Graph'}
-            </button>
+            {!tableViewOpen ? (
+              <button
+                type="button"
+                className={styles.memoryGraphToggle}
+                aria-pressed={memoryGraphOpen}
+                onClick={() => setMemoryGraphOpen((open) => !open)}
+              >
+                {memoryGraphOpen ? 'Hide Memory Graph' : 'Memory Graph'}
+              </button>
+            ) : null}
             {memoryGraphOpen ? (
               <div className={styles.memoryGraphDrawer}>
                 <MemoryGraphPanel workspace={workspacePath} onClose={() => setMemoryGraphOpen(false)} />

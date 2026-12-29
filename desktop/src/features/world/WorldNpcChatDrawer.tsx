@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useBackend } from '../../data/backend';
 import { createVeaselFocusBridge, type VeaselServerEvent } from '../../data/veasel-bridge';
 import { resolveVeaselBackendUrl } from '../../data/veasel-focus';
 import type { Person, PersonStartResponse } from '../../lib/api/contracts';
 import type { FocusBridge, FocusEvent } from '../../types/focus';
 import styles from './worldDiorama.module.css';
+
+const INITIAL_VISIBLE_MESSAGES = 12;
+const EARLIER_MESSAGES_STEP = 20;
 
 export interface WorldNpcChatDrawerProps {
   npcName: string;
@@ -149,8 +152,10 @@ export function WorldNpcChatDrawer({
   const [sending, setSending] = useState(false);
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [visibleMessageCount, setVisibleMessageCount] = useState(INITIAL_VISIBLE_MESSAGES);
   const [error, setError] = useState<string | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const npcGenerationRef = useRef(0);
   const seenEventIdsRef = useRef<Set<number>>(new Set());
   const turnActiveRef = useRef(false);
@@ -165,6 +170,7 @@ export function WorldNpcChatDrawer({
     turnActiveRef.current = false;
     setStartedThreadId(null);
     setMessages([]);
+    setVisibleMessageCount(INITIAL_VISIBLE_MESSAGES);
     setPendingApprovals([]);
     setStreamingText('');
     setTurnActive(false);
@@ -172,6 +178,13 @@ export function WorldNpcChatDrawer({
     setBusyApprovalId(null);
     setError(null);
   }, [npcKey]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [draft]);
 
   const resolveBridge = useCallback(async (): Promise<FocusBridge | null> => {
     if (fallbackBridge) return fallbackBridge;
@@ -298,8 +311,7 @@ export function WorldNpcChatDrawer({
     }
   }, [messages.length, streamingText]);
 
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
+  const submitPrompt = async () => {
     const prompt = draft.trim();
     if (!prompt || sending) return;
 
@@ -384,6 +396,21 @@ export function WorldNpcChatDrawer({
       }
     }
   };
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    await submitPrompt();
+  };
+
+  const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void submitPrompt();
+    }
+  };
+
+  const hiddenMessageCount = Math.max(0, messages.length - visibleMessageCount);
+  const visibleMessages = hiddenMessageCount > 0 ? messages.slice(hiddenMessageCount) : messages;
 
   const handleApproval = async (requestId: string, decision: 'allow' | 'deny') => {
     if (!activeThreadId) return;
@@ -473,6 +500,15 @@ export function WorldNpcChatDrawer({
       ) : null}
 
       <div ref={logRef} className={styles.npcChatLog} role="log" aria-live="polite" aria-label="Conversation history">
+        {hiddenMessageCount > 0 ? (
+          <button
+            type="button"
+            className={styles.npcChatEarlierBtn}
+            onClick={() => setVisibleMessageCount((count) => count + EARLIER_MESSAGES_STEP)}
+          >
+            Show earlier messages ({hiddenMessageCount})
+          </button>
+        ) : null}
         {messages.length === 0 && !streamingText ? (
           <p className={styles.npcChatPlaceholder}>
             {activeThreadId
@@ -480,7 +516,7 @@ export function WorldNpcChatDrawer({
               : `${npcName} is on standby. Send a prompt to start a canonical session and reply here.`}
           </p>
         ) : null}
-        {messages.map((item) => (
+        {visibleMessages.map((item) => (
           <div key={item.id} className={styles.npcChatTurn} data-role={item.role}>
             <span className={styles.npcChatRole}>{item.role === 'user' ? 'You' : npcName}</span>
             <p className={styles.npcChatText}>{item.text}</p>
@@ -501,11 +537,13 @@ export function WorldNpcChatDrawer({
       ) : null}
 
       <form className={styles.npcChatForm} onSubmit={(e) => void handleSubmit(e)}>
-        <input
-          type="text"
+        <textarea
+          ref={textareaRef}
+          rows={1}
           className={styles.npcChatInput}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={handleTextareaKeyDown}
           placeholder={`Message ${npcName}…`}
           aria-label={`Message ${npcName}`}
           disabled={sending}

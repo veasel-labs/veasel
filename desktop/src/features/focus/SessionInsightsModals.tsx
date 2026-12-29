@@ -10,7 +10,7 @@ import { useContext, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import { SHORTCUTS } from '../../shell/commands';
 import type { FocusEvent, FocusOperationDetail, FocusOperationResult, FocusThread } from '../../types/focus';
-import { Button, Dialog, Kbd, StatusBadge, type Tone } from '../../ui';
+import { Button, ConfirmAction, Dialog, Kbd, Pagination, StatusBadge, usePagination, type Tone } from '../../ui';
 import { threadTitle } from './labels';
 import { FOCUS_SLASH_COMMANDS, type FocusModalId } from './slashCommands';
 import styles from './focusParity.module.css';
@@ -165,12 +165,30 @@ function SessionInsightsModalsInner({
   const [cpKeep, setCpKeep] = useState(20);
   const [mcpWriteGrant, setMcpWriteGrant] = useState<Record<string, boolean>>({});
   const [helpFilter, setHelpFilter] = useState('');
+  const [skillsSearch, setSkillsSearch] = useState('');
+  const [skillsFilter, setSkillsFilter] = useState<'all' | 'enabled' | 'off'>('all');
+  const [mcpSearch, setMcpSearch] = useState('');
+  const [mcpFilter, setMcpFilter] = useState<'all' | 'trusted' | 'untrusted'>('all');
+  const [runsSearch, setRunsSearch] = useState('');
+  const [runsStatusFilter, setRunsStatusFilter] = useState<'all' | 'active' | 'completed' | 'failed'>('all');
+  const [cpSearch, setCpSearch] = useState('');
+  const [handoffsSearch, setHandoffsSearch] = useState('');
+  const [usageModelSearch, setUsageModelSearch] = useState('');
 
   useEffect(() => {
     setFeedback(null);
     setSelectedOpId(null);
     setOpResult(null);
     setOpResultError(null);
+    setSkillsSearch('');
+    setSkillsFilter('all');
+    setMcpSearch('');
+    setMcpFilter('all');
+    setRunsSearch('');
+    setRunsStatusFilter('all');
+    setCpSearch('');
+    setHandoffsSearch('');
+    setUsageModelSearch('');
     if (activeModal === 'map') {
       setMapHint(initialArg ?? '');
     } else if (activeModal === 'export' && (initialArg === 'json' || initialArg === 'md')) {
@@ -404,6 +422,147 @@ function SessionInsightsModalsInner({
     );
   }, [helpFilter]);
 
+  const usageModels = useMemo(() => usageQuery.data?.global.models ?? [], [usageQuery.data?.global.models]);
+  const filteredUsageModels = useMemo(() => {
+    const q = usageModelSearch.trim().toLowerCase();
+    if (!q) return usageModels;
+    return usageModels.filter((m) => `${m.provider} ${m.model || 'default'}`.toLowerCase().includes(q));
+  }, [usageModelSearch, usageModels]);
+  const usageModelsPagination = usePagination(filteredUsageModels, 6, `${thread?.id ?? ''}:${usageModelSearch}`);
+
+  const allRuns = useMemo(() => runsQuery.data ?? [], [runsQuery.data]);
+  const runCounts = useMemo(() => {
+    let active = 0;
+    let completed = 0;
+    let failed = 0;
+    for (const op of allRuns) {
+      if (op.status === 'queued' || op.status === 'running' || op.status === 'cancelling') active += 1;
+      else if (op.status === 'completed') completed += 1;
+      else if (op.status === 'failed' || op.status === 'cancelled' || op.status === 'error') failed += 1;
+    }
+    return { all: allRuns.length, active, completed, failed };
+  }, [allRuns]);
+  const filteredRuns = useMemo(() => {
+    const q = runsSearch.trim().toLowerCase();
+    return allRuns.filter((op) => {
+      if (
+        runsStatusFilter === 'active' &&
+        op.status !== 'queued' &&
+        op.status !== 'running' &&
+        op.status !== 'cancelling'
+      ) {
+        return false;
+      }
+      if (runsStatusFilter === 'completed' && op.status !== 'completed') return false;
+      if (
+        runsStatusFilter === 'failed' &&
+        op.status !== 'failed' &&
+        op.status !== 'cancelled' &&
+        op.status !== 'error'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return `${op.id} ${op.provider ?? ''} ${op.resolvedModel ?? op.model ?? ''} ${op.status} ${op.outcome ?? ''} ${op.error ?? ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [allRuns, runsSearch, runsStatusFilter]);
+  const runsPagination = usePagination(filteredRuns, 6, `${thread?.id ?? ''}:${runsStatusFilter}:${runsSearch}`);
+
+  const allHandoffs = useMemo(() => handoffsQuery.data ?? [], [handoffsQuery.data]);
+  const filteredHandoffs = useMemo(() => {
+    const q = handoffsSearch.trim().toLowerCase();
+    if (!q) return allHandoffs;
+    return allHandoffs.filter((h) =>
+      `${h.source_provider} ${h.source_model} ${h.target_provider} ${h.target_model} ${h.context_mode}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [allHandoffs, handoffsSearch]);
+  const handoffsPagination = usePagination(filteredHandoffs, 5, `${thread?.id ?? ''}:${handoffsSearch}`);
+
+  const allCheckpoints = useMemo(() => checkpointsQuery.data ?? [], [checkpointsQuery.data]);
+  const filteredCheckpoints = useMemo(() => {
+    const q = cpSearch.trim().toLowerCase();
+    if (!q) return allCheckpoints;
+    return allCheckpoints.filter((cp) => `${cp.label ?? ''} ${cp.id} ${cp.created_at}`.toLowerCase().includes(q));
+  }, [allCheckpoints, cpSearch]);
+  const checkpointsPagination = usePagination(filteredCheckpoints, 8, `${thread?.id ?? ''}:${cpSearch}`);
+
+  const activeSkillSet = useMemo(
+    () => new Set((sessionSkillsQuery.data ?? []).map((s) => `${s.plugin_name}/${s.skill_name}`)),
+    [sessionSkillsQuery.data],
+  );
+  const allPluginSkills = useMemo(
+    () =>
+      (pluginsQuery.data ?? []).flatMap((p) =>
+        p.skills.map((s) => ({
+          pluginName: p.name,
+          skillName: s.name,
+          description: s.description,
+          key: `${p.name}/${s.name}`,
+          enabled: activeSkillSet.has(`${p.name}/${s.name}`),
+        })),
+      ),
+    [activeSkillSet, pluginsQuery.data],
+  );
+  const skillCounts = useMemo(() => {
+    const enabled = allPluginSkills.filter((item) => item.enabled).length;
+    return { all: allPluginSkills.length, enabled, off: allPluginSkills.length - enabled };
+  }, [allPluginSkills]);
+  const filteredSkills = useMemo(() => {
+    const q = skillsSearch.trim().toLowerCase();
+    return allPluginSkills.filter((item) => {
+      if (skillsFilter === 'enabled' && !item.enabled) return false;
+      if (skillsFilter === 'off' && item.enabled) return false;
+      if (!q) return true;
+      return `${item.key} ${item.description ?? ''}`.toLowerCase().includes(q);
+    });
+  }, [allPluginSkills, skillsFilter, skillsSearch]);
+  const skillsPagination = usePagination(filteredSkills, 10, `${thread?.id ?? ''}:${skillsFilter}:${skillsSearch}`);
+
+  const allMcpEntries = useMemo(() => {
+    const trustedList = sessionMcpQuery.data ?? [];
+    const trustedSet = new Set(trustedList.map((m) => `${m.plugin_name}/${m.server_name}`));
+    const fromPlugins = (pluginsQuery.data ?? []).flatMap((p) =>
+      p.mcp_servers.map((srv) => ({
+        key: `${p.name}/${srv.name}`,
+        pluginName: p.name,
+        serverName: srv.name,
+        transport: srv.transport,
+        detail: srv.command || srv.url || '',
+        trusted: trustedSet.has(`${p.name}/${srv.name}`),
+      })),
+    );
+    const seen = new Set(fromPlugins.map((s) => s.key));
+    const extras = trustedList
+      .filter((entry) => !seen.has(`${entry.plugin_name}/${entry.server_name}`))
+      .map((entry) => ({
+        key: `${entry.plugin_name}/${entry.server_name}`,
+        pluginName: entry.plugin_name,
+        serverName: entry.server_name,
+        transport: '',
+        detail: '',
+        trusted: true,
+      }));
+    return [...fromPlugins, ...extras];
+  }, [pluginsQuery.data, sessionMcpQuery.data]);
+  const mcpCounts = useMemo(() => {
+    const trusted = allMcpEntries.filter((e) => e.trusted).length;
+    return { all: allMcpEntries.length, trusted, untrusted: allMcpEntries.length - trusted };
+  }, [allMcpEntries]);
+  const filteredMcpEntries = useMemo(() => {
+    const q = mcpSearch.trim().toLowerCase();
+    return allMcpEntries.filter((entry) => {
+      if (mcpFilter === 'trusted' && !entry.trusted) return false;
+      if (mcpFilter === 'untrusted' && entry.trusted) return false;
+      if (!q) return true;
+      return `${entry.key} ${entry.transport} ${entry.detail}`.toLowerCase().includes(q);
+    });
+  }, [allMcpEntries, mcpFilter, mcpSearch]);
+  const mcpPagination = usePagination(filteredMcpEntries, 8, `${thread?.id ?? ''}:${mcpFilter}:${mcpSearch}`);
+
   if (!activeModal) return null;
 
   if (activeModal === 'help') {
@@ -438,12 +597,21 @@ function SessionInsightsModalsInner({
           <div className={styles.sectionBlock}>
             <h3 className={styles.sectionTitle}>Focus &amp; Desktop Shortcuts</h3>
             <div className={styles.shortcutGrid}>
-              {[...FOCUS_SHORTCUTS, ...SHORTCUTS.slice(0, 8)].map((row) => (
-                <div key={`${row.keys.join('+')}:${row.action}`} className={styles.shortcutRow}>
-                  <span>{row.action}</span>
-                  <Kbd keys={row.keys} />
-                </div>
-              ))}
+              {(() => {
+                const seen = new Set<string>();
+                const merged = [...FOCUS_SHORTCUTS, ...SHORTCUTS].filter((row) => {
+                  const key = `${row.keys.join('+')}:${row.action}`;
+                  if (seen.has(key)) return false;
+                  seen.add(key);
+                  return true;
+                });
+                return merged.map((row) => (
+                  <div key={`${row.keys.join('+')}:${row.action}`} className={styles.shortcutRow}>
+                    <span>{row.action}</span>
+                    <Kbd keys={row.keys} />
+                  </div>
+                ));
+              })()}
             </div>
           </div>
 
@@ -618,27 +786,52 @@ function SessionInsightsModalsInner({
                 ) : null}
               </div>
 
-              {bundle.global.models && bundle.global.models.length > 0 ? (
+              {usageModels.length > 0 ? (
                 <div className={styles.sectionBlock}>
-                  <h3 className={styles.sectionTitle}>Model Breakdown</h3>
-                  <ul className={styles.itemList}>
-                    {bundle.global.models.map((m) => (
-                      <li key={`${m.provider}:${m.model}`} className={styles.itemCard}>
-                        <div className={styles.itemHead}>
-                          <span className={styles.itemTitle}>
-                            {m.provider} / {m.model || 'default'}
-                          </span>
-                          <span className={styles.itemMeta}>
-                            {m.completed_turns} turns, cost {m.cost}
-                          </span>
-                        </div>
-                        <span className={styles.itemMeta}>
-                          In {formatNum(m.input_tokens)} · Cache {formatNum(m.cache_read_tokens)} · Out{' '}
-                          {formatNum(m.output_tokens)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  <div className={styles.compactRow}>
+                    <h3 className={styles.sectionTitle}>Model Breakdown ({filteredUsageModels.length})</h3>
+                    {usageModels.length > 4 ? (
+                      <input
+                        type="search"
+                        className={styles.textInput}
+                        aria-label="Filter models"
+                        placeholder="Filter provider or model..."
+                        value={usageModelSearch}
+                        onChange={(e) => setUsageModelSearch(e.target.value)}
+                      />
+                    ) : null}
+                  </div>
+                  {filteredUsageModels.length === 0 ? (
+                    <p className={styles.itemMeta}>No models match your filter.</p>
+                  ) : (
+                    <>
+                      <ul className={styles.itemList}>
+                        {usageModelsPagination.pageItems.map((m) => (
+                          <li key={`${m.provider}:${m.model}`} className={styles.itemCard}>
+                            <div className={styles.itemHead}>
+                              <span className={styles.itemTitle}>
+                                {m.provider} / {m.model || 'default'}
+                              </span>
+                              <span className={styles.itemMeta}>
+                                {m.completed_turns} turns, cost {m.cost}
+                              </span>
+                            </div>
+                            <span className={styles.itemMeta}>
+                              In {formatNum(m.input_tokens)} · Cache {formatNum(m.cache_read_tokens)} · Out{' '}
+                              {formatNum(m.output_tokens)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                      <Pagination
+                        pagination={usageModelsPagination}
+                        label="Usage models"
+                        itemName="model"
+                        itemNamePlural="models"
+                        compact
+                      />
+                    </>
+                  )}
                 </div>
               ) : null}
             </>
@@ -709,7 +902,6 @@ function SessionInsightsModalsInner({
   }
 
   if (activeModal === 'runs' && thread) {
-    const runs = runsQuery.data ?? [];
     return (
       <Dialog
         open
@@ -739,44 +931,15 @@ function SessionInsightsModalsInner({
               {feedback.text}
             </p>
           ) : null}
-          {runsQuery.isPending ? <p className={styles.itemMeta}>Loading operations...</p> : null}
-          {!runsQuery.isPending && runs.length === 0 ? (
-            <p className={styles.itemMeta}>No durable operations recorded for this session yet.</p>
-          ) : (
-            <ul className={styles.itemList}>
-              {runs.map((op) => {
-                const active = op.status === 'queued' || op.status === 'running' || op.status === 'cancelling';
-                return (
-                  <li key={op.id} className={styles.itemCard}>
-                    <div className={styles.itemHead}>
-                      <span className={styles.itemMono}>{op.id}</span>
-                      <StatusBadge tone={statusTone(op.status)} label={op.status} live={active} />
-                    </div>
-                    <span className={styles.itemMeta}>
-                      {op.provider || 'provider'} / {op.resolvedModel || op.model || 'default'}
-                      {op.usageReported ? ` · ${formatNum((op.inputTokens ?? 0) + (op.outputTokens ?? 0))} tok` : ''}
-                      {op.outcome ? ` · outcome: ${op.outcome}` : ''}
-                    </span>
-                    {op.error ? <p className={styles.noticeErr}>{op.error}</p> : null}
-                    <div className={styles.itemActions}>
-                      <Button variant="secondary" size="sm" onClick={() => void loadOpResult(op.id)}>
-                        Inspect Result
-                      </Button>
-                      {active ? (
-                        <Button variant="ghost" size="sm" onClick={() => void cancelOp(op.id)}>
-                          Cancel Run
-                        </Button>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
 
           {selectedOpId ? (
             <div className={styles.sectionBlock}>
-              <h3 className={styles.sectionTitle}>Operation Result ({selectedOpId.slice(0, 12)})</h3>
+              <div className={styles.compactRow}>
+                <h3 className={styles.sectionTitle}>Operation Result ({selectedOpId.slice(0, 12)})</h3>
+                <Button variant="ghost" size="sm" onClick={() => setSelectedOpId(null)}>
+                  Clear selection
+                </Button>
+              </div>
               {opResultError ? <p className={styles.noticeErr}>{opResultError}</p> : null}
               {opResult ? (
                 <pre className={styles.codePreview} aria-label="Operation result payload">
@@ -787,13 +950,91 @@ function SessionInsightsModalsInner({
               ) : null}
             </div>
           ) : null}
+
+          {allRuns.length > 0 ? (
+            <div className={styles.inlineForm}>
+              <input
+                type="search"
+                className={styles.textInput}
+                aria-label="Filter durable runs"
+                placeholder="Filter runs by ID, provider, model, status..."
+                value={runsSearch}
+                onChange={(e) => setRunsSearch(e.target.value)}
+              />
+              <div className={styles.filterPillsRow} role="group" aria-label="Filter runs by status">
+                {(
+                  [
+                    ['all', `All (${runCounts.all})`],
+                    ['active', `Active (${runCounts.active})`],
+                    ['completed', `Completed (${runCounts.completed})`],
+                    ['failed', `Failed (${runCounts.failed})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={styles.filterPill}
+                    aria-pressed={runsStatusFilter === key}
+                    onClick={() => setRunsStatusFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {runsQuery.isPending ? <p className={styles.itemMeta}>Loading operations...</p> : null}
+          {!runsQuery.isPending && allRuns.length === 0 ? (
+            <p className={styles.itemMeta}>No durable operations recorded for this session yet.</p>
+          ) : !runsQuery.isPending && filteredRuns.length === 0 ? (
+            <p className={styles.itemMeta}>No runs match your current filter.</p>
+          ) : (
+            <>
+              <ul className={styles.itemList}>
+                {runsPagination.pageItems.map((op) => {
+                  const active = op.status === 'queued' || op.status === 'running' || op.status === 'cancelling';
+                  return (
+                    <li key={op.id} className={styles.itemCard}>
+                      <div className={styles.itemHead}>
+                        <span className={styles.itemMono}>{op.id}</span>
+                        <StatusBadge tone={statusTone(op.status)} label={op.status} live={active} />
+                      </div>
+                      <span className={styles.itemMeta}>
+                        {op.provider || 'provider'} / {op.resolvedModel || op.model || 'default'}
+                        {op.usageReported ? ` · ${formatNum((op.inputTokens ?? 0) + (op.outputTokens ?? 0))} tok` : ''}
+                        {op.outcome ? ` · outcome: ${op.outcome}` : ''}
+                      </span>
+                      {op.error ? <p className={styles.noticeErr}>{op.error}</p> : null}
+                      <div className={styles.itemActions}>
+                        <Button variant="secondary" size="sm" onClick={() => void loadOpResult(op.id)}>
+                          Inspect Result
+                        </Button>
+                        {active ? (
+                          <Button variant="ghost" size="sm" onClick={() => void cancelOp(op.id)}>
+                            Cancel Run
+                          </Button>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <Pagination
+                pagination={runsPagination}
+                label="Durable runs"
+                itemName="run"
+                itemNamePlural="runs"
+                compact
+              />
+            </>
+          )}
         </div>
       </Dialog>
     );
   }
 
   if (activeModal === 'status' && thread) {
-    const handoffs = handoffsQuery.data ?? [];
     return (
       <Dialog
         open
@@ -882,25 +1123,48 @@ function SessionInsightsModalsInner({
           </form>
 
           <div className={styles.sectionBlock}>
-            <h3 className={styles.sectionTitle}>Saved Context Handoffs ({handoffs.length})</h3>
-            {handoffs.length === 0 ? (
+            <div className={styles.compactRow}>
+              <h3 className={styles.sectionTitle}>Saved Context Handoffs ({allHandoffs.length})</h3>
+              {allHandoffs.length > 0 ? (
+                <input
+                  type="search"
+                  className={styles.textInput}
+                  aria-label="Filter context handoffs"
+                  placeholder="Filter handoffs..."
+                  value={handoffsSearch}
+                  onChange={(e) => setHandoffsSearch(e.target.value)}
+                />
+              ) : null}
+            </div>
+            {allHandoffs.length === 0 ? (
               <p className={styles.itemMeta}>No retained context handoffs for this session yet.</p>
+            ) : filteredHandoffs.length === 0 ? (
+              <p className={styles.itemMeta}>No handoffs match your filter.</p>
             ) : (
-              <ul className={styles.itemList}>
-                {handoffs.map((h) => (
-                  <li key={h.artifact_id} className={styles.itemCard}>
-                    <div className={styles.itemHead}>
-                      <span className={styles.itemTitle}>
-                        {h.source_provider} ({h.source_model}) -&gt; {h.target_provider} ({h.target_model})
+              <>
+                <ul className={styles.itemList}>
+                  {handoffsPagination.pageItems.map((h) => (
+                    <li key={h.artifact_id} className={styles.itemCard}>
+                      <div className={styles.itemHead}>
+                        <span className={styles.itemTitle}>
+                          {h.source_provider} ({h.source_model}) -&gt; {h.target_provider} ({h.target_model})
+                        </span>
+                        <span className={styles.itemMeta}>{h.context_mode}</span>
+                      </div>
+                      <span className={styles.itemMeta}>
+                        {h.transcript_bytes} bytes · omitted {h.omitted_message_count} · {h.workspace_snapshot_scope}
                       </span>
-                      <span className={styles.itemMeta}>{h.context_mode}</span>
-                    </div>
-                    <span className={styles.itemMeta}>
-                      {h.transcript_bytes} bytes · omitted {h.omitted_message_count} · {h.workspace_snapshot_scope}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+                    </li>
+                  ))}
+                </ul>
+                <Pagination
+                  pagination={handoffsPagination}
+                  label="Context handoffs"
+                  itemName="handoff"
+                  itemNamePlural="handoffs"
+                  compact
+                />
+              </>
             )}
           </div>
         </div>
@@ -909,7 +1173,6 @@ function SessionInsightsModalsInner({
   }
 
   if (activeModal === 'checkpoints' && thread) {
-    const checkpoints = checkpointsQuery.data ?? [];
     return (
       <Dialog
         open
@@ -962,15 +1225,28 @@ function SessionInsightsModalsInner({
                 onChange={(e) => setCpKeep(Math.max(1, Number(e.target.value) || 20))}
               />
             </label>
-            <Button
-              variant="secondary"
+            <ConfirmAction
               size="sm"
+              label="Prune Old Checkpoints"
+              title="Prune old checkpoints?"
+              description={`Older shadow checkpoints beyond the newest ${cpKeep} will be permanently removed.`}
+              confirmLabel="Prune checkpoints"
+              triggerVariant="secondary"
               busy={pruneCpMutation.isPending}
-              onClick={() => pruneCpMutation.mutate()}
-            >
-              Prune Old Checkpoints
-            </Button>
+              onConfirm={() => pruneCpMutation.mutate()}
+            />
           </div>
+
+          {allCheckpoints.length > 0 ? (
+            <input
+              type="search"
+              className={styles.textInput}
+              aria-label="Filter checkpoints"
+              placeholder="Filter checkpoints by label or ID..."
+              value={cpSearch}
+              onChange={(e) => setCpSearch(e.target.value)}
+            />
+          ) : null}
 
           {checkpointsQuery.isPending ? <p className={styles.itemMeta}>Loading checkpoints...</p> : null}
           {checkpointsQuery.isError ? (
@@ -981,30 +1257,43 @@ function SessionInsightsModalsInner({
             </p>
           ) : null}
 
-          {!checkpointsQuery.isPending && checkpoints.length === 0 ? (
+          {!checkpointsQuery.isPending && allCheckpoints.length === 0 ? (
             <p className={styles.itemMeta}>No shadow checkpoints created yet.</p>
+          ) : !checkpointsQuery.isPending && filteredCheckpoints.length === 0 ? (
+            <p className={styles.itemMeta}>No checkpoints match your filter.</p>
           ) : (
-            <ul className={styles.itemList}>
-              {checkpoints.map((cp) => (
-                <li key={cp.id} className={styles.itemCard}>
-                  <div className={styles.itemHead}>
-                    <span className={styles.itemTitle}>{cp.label || 'checkpoint'}</span>
-                    <span className={styles.itemMono}>{cp.id.slice(0, 12)}</span>
-                  </div>
-                  <div className={styles.compactRow}>
-                    <span className={styles.itemMeta}>{cp.created_at}</span>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      busy={restoreCpMutation.isPending}
-                      onClick={() => restoreCpMutation.mutate(cp.id)}
-                    >
-                      Restore
-                    </Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className={styles.itemList}>
+                {checkpointsPagination.pageItems.map((cp) => (
+                  <li key={cp.id} className={styles.itemCard}>
+                    <div className={styles.itemHead}>
+                      <span className={styles.itemTitle}>{cp.label || 'checkpoint'}</span>
+                      <span className={styles.itemMono}>{cp.id.slice(0, 12)}</span>
+                    </div>
+                    <div className={styles.compactRow}>
+                      <span className={styles.itemMeta}>{cp.created_at}</span>
+                      <ConfirmAction
+                        size="sm"
+                        label="Restore"
+                        title={`Restore checkpoint "${cp.label || cp.id.slice(0, 12)}"?`}
+                        description="Current workspace files will be replaced with this snapshot (a safety backup is created first)."
+                        confirmLabel="Restore checkpoint"
+                        triggerVariant="secondary"
+                        busy={restoreCpMutation.isPending}
+                        onConfirm={() => restoreCpMutation.mutate(cp.id)}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <Pagination
+                pagination={checkpointsPagination}
+                label="Shadow checkpoints"
+                itemName="checkpoint"
+                itemNamePlural="checkpoints"
+                compact
+              />
+            </>
           )}
         </div>
       </Dialog>
@@ -1012,15 +1301,6 @@ function SessionInsightsModalsInner({
   }
 
   if (activeModal === 'skills' && thread) {
-    const activeSkills = sessionSkillsQuery.data ?? [];
-    const activeSet = new Set(activeSkills.map((s) => `${s.plugin_name}/${s.skill_name}`));
-    const pluginSkills = (pluginsQuery.data ?? []).flatMap((p) =>
-      p.skills.map((s) => ({
-        pluginName: p.name,
-        skillName: s.name,
-        description: s.description,
-      })),
-    );
     const toggleSkill = async (pluginName: string, skillName: string, enabled: boolean) => {
       if (!bridge?.setSessionSkill) return;
       const res = await bridge.setSessionSkill(thread.id, pluginName, skillName, enabled);
@@ -1066,27 +1346,58 @@ function SessionInsightsModalsInner({
               {feedback.text}
             </p>
           ) : null}
-          {pluginSkills.length === 0 ? (
+          {allPluginSkills.length > 0 ? (
+            <div className={styles.inlineForm}>
+              <input
+                type="search"
+                className={styles.textInput}
+                aria-label="Filter session skills"
+                placeholder="Search skills by name or description..."
+                value={skillsSearch}
+                onChange={(e) => setSkillsSearch(e.target.value)}
+              />
+              <div className={styles.filterPillsRow} role="group" aria-label="Filter skills by state">
+                {(
+                  [
+                    ['all', `All (${skillCounts.all})`],
+                    ['enabled', `Enabled (${skillCounts.enabled})`],
+                    ['off', `Off (${skillCounts.off})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={styles.filterPill}
+                    aria-pressed={skillsFilter === key}
+                    onClick={() => setSkillsFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {allPluginSkills.length === 0 ? (
             <p className={styles.itemMeta}>No plugin skills available in this workspace.</p>
+          ) : filteredSkills.length === 0 ? (
+            <p className={styles.itemMeta}>No skills match your filter.</p>
           ) : (
-            <ul className={styles.itemList}>
-              {pluginSkills.map((item) => {
-                const key = `${item.pluginName}/${item.skillName}`;
-                const enabled = activeSet.has(key);
-                return (
-                  <li key={key} className={styles.itemCard}>
+            <>
+              <ul className={styles.itemList}>
+                {skillsPagination.pageItems.map((item) => (
+                  <li key={item.key} className={styles.itemCard}>
                     <div className={styles.itemHead}>
-                      <span className={styles.itemTitle}>{key}</span>
-                      <StatusBadge tone={enabled ? 'ok' : 'idle'} label={enabled ? 'enabled' : 'off'} />
+                      <span className={styles.itemTitle}>{item.key}</span>
+                      <StatusBadge tone={item.enabled ? 'ok' : 'idle'} label={item.enabled ? 'enabled' : 'off'} />
                     </div>
                     {item.description ? <p className={styles.itemMeta}>{item.description}</p> : null}
                     <div className={styles.itemActions}>
                       <Button
-                        variant={enabled ? 'ghost' : 'secondary'}
+                        variant={item.enabled ? 'ghost' : 'secondary'}
                         size="sm"
-                        onClick={() => void toggleSkill(item.pluginName, item.skillName, !enabled)}
+                        onClick={() => void toggleSkill(item.pluginName, item.skillName, !item.enabled)}
                       >
-                        {enabled ? 'Disable' : 'Enable'}
+                        {item.enabled ? 'Disable' : 'Enable'}
                       </Button>
                       <Button
                         variant="secondary"
@@ -1097,9 +1408,16 @@ function SessionInsightsModalsInner({
                       </Button>
                     </div>
                   </li>
-                );
-              })}
-            </ul>
+                ))}
+              </ul>
+              <Pagination
+                pagination={skillsPagination}
+                label="Session skills"
+                itemName="skill"
+                itemNamePlural="skills"
+                compact
+              />
+            </>
           )}
         </div>
       </Dialog>
@@ -1107,16 +1425,6 @@ function SessionInsightsModalsInner({
   }
 
   if (activeModal === 'mcp' && thread) {
-    const trustedList = sessionMcpQuery.data ?? [];
-    const trustedByKey = new Map(trustedList.map((m) => [`${m.plugin_name}/${m.server_name}`, m]));
-    const pluginServers = (pluginsQuery.data ?? []).flatMap((p) =>
-      p.mcp_servers.map((srv) => ({
-        pluginName: p.name,
-        serverName: srv.name,
-        transport: srv.transport,
-        detail: srv.command || srv.url || '',
-      })),
-    );
     const setTrust = async (pluginName: string, serverName: string, trusted: boolean) => {
       if (!bridge?.setSessionMcpTrust) return;
       const key = `${pluginName}/${serverName}`;
@@ -1152,31 +1460,63 @@ function SessionInsightsModalsInner({
               {feedback.text}
             </p>
           ) : null}
-          {pluginServers.length === 0 && trustedList.length === 0 ? (
+          {allMcpEntries.length > 0 ? (
+            <div className={styles.inlineForm}>
+              <input
+                type="search"
+                className={styles.textInput}
+                aria-label="Filter MCP servers"
+                placeholder="Search MCP servers..."
+                value={mcpSearch}
+                onChange={(e) => setMcpSearch(e.target.value)}
+              />
+              <div className={styles.filterPillsRow} role="group" aria-label="Filter MCP servers by trust">
+                {(
+                  [
+                    ['all', `All (${mcpCounts.all})`],
+                    ['trusted', `Trusted (${mcpCounts.trusted})`],
+                    ['untrusted', `Untrusted (${mcpCounts.untrusted})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={styles.filterPill}
+                    aria-pressed={mcpFilter === key}
+                    onClick={() => setMcpFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {allMcpEntries.length === 0 ? (
             <p className={styles.itemMeta}>No plugin MCP servers discovered in this workspace.</p>
+          ) : filteredMcpEntries.length === 0 ? (
+            <p className={styles.itemMeta}>No MCP servers match your filter.</p>
           ) : (
-            <ul className={styles.itemList}>
-              {pluginServers.map((srv) => {
-                const key = `${srv.pluginName}/${srv.serverName}`;
-                const entry = trustedByKey.get(key);
-                const trusted = Boolean(entry);
-                return (
-                  <li key={key} className={styles.itemCard}>
+            <>
+              <ul className={styles.itemList}>
+                {mcpPagination.pageItems.map((srv) => (
+                  <li key={srv.key} className={styles.itemCard}>
                     <div className={styles.itemHead}>
-                      <span className={styles.itemTitle}>{key}</span>
-                      <StatusBadge tone={trusted ? 'ok' : 'idle'} label={trusted ? 'trusted' : 'untrusted'} />
+                      <span className={styles.itemTitle}>{srv.key}</span>
+                      <StatusBadge tone={srv.trusted ? 'ok' : 'idle'} label={srv.trusted ? 'trusted' : 'untrusted'} />
                     </div>
-                    <span className={styles.itemMeta}>
-                      Transport: {srv.transport}
-                      {srv.detail ? ` (${srv.detail})` : ''}
-                    </span>
+                    {srv.transport ? (
+                      <span className={styles.itemMeta}>
+                        Transport: {srv.transport}
+                        {srv.detail ? ` (${srv.detail})` : ''}
+                      </span>
+                    ) : null}
                     <div className={styles.compactRow}>
-                      {srv.transport === 'stdio' && !trusted ? (
+                      {srv.transport === 'stdio' && !srv.trusted ? (
                         <label className={styles.checkboxLabel}>
                           <input
                             type="checkbox"
-                            checked={Boolean(mcpWriteGrant[key])}
-                            onChange={(e) => setMcpWriteGrant((prev) => ({ ...prev, [key]: e.target.checked }))}
+                            checked={Boolean(mcpWriteGrant[srv.key])}
+                            onChange={(e) => setMcpWriteGrant((prev) => ({ ...prev, [srv.key]: e.target.checked }))}
                           />
                           <span>Grant workspace write access</span>
                         </label>
@@ -1184,44 +1524,24 @@ function SessionInsightsModalsInner({
                         <span />
                       )}
                       <Button
-                        variant={trusted ? 'ghost' : 'secondary'}
+                        variant={srv.trusted ? 'ghost' : 'secondary'}
                         size="sm"
-                        onClick={() => void setTrust(srv.pluginName, srv.serverName, !trusted)}
+                        onClick={() => void setTrust(srv.pluginName, srv.serverName, !srv.trusted)}
                       >
-                        {trusted ? 'Untrust' : 'Trust'}
+                        {srv.trusted ? 'Untrust' : 'Trust'}
                       </Button>
                     </div>
                   </li>
-                );
-              })}
-              {trustedList
-                .filter(
-                  (entry) =>
-                    !pluginServers.some(
-                      (s) => s.pluginName === entry.plugin_name && s.serverName === entry.server_name,
-                    ),
-                )
-                .map((entry) => {
-                  const key = `${entry.plugin_name}/${entry.server_name}`;
-                  return (
-                    <li key={key} className={styles.itemCard}>
-                      <div className={styles.itemHead}>
-                        <span className={styles.itemTitle}>{key}</span>
-                        <StatusBadge tone="ok" label="trusted" />
-                      </div>
-                      <div className={styles.itemActions}>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => void setTrust(entry.plugin_name, entry.server_name, false)}
-                        >
-                          Untrust
-                        </Button>
-                      </div>
-                    </li>
-                  );
-                })}
-            </ul>
+                ))}
+              </ul>
+              <Pagination
+                pagination={mcpPagination}
+                label="MCP servers"
+                itemName="server"
+                itemNamePlural="servers"
+                compact
+              />
+            </>
           )}
         </div>
       </Dialog>

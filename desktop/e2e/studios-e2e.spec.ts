@@ -968,11 +968,15 @@ test.describe('Studios, People, Creative, Social & WCAG 2.2 AA E2E', () => {
 
     await page.goto('/#/social', { waitUntil: 'domcontentloaded' });
 
-    // Live em-dash & AI-hype warnings on default Review Inbox tab
-    await page.getByLabel('Post copy').fill('Wait — let us delve into this');
-    const warnList = page.getByRole('list', { name: 'Live editorial warnings' });
+    // Live em-dash & AI-hype warnings inside Compose Draft Campaign modal
+    await page.getByRole('button', { name: '+ Compose Draft' }).first().click();
+    const composeDialog = page.getByRole('dialog', { name: /Compose Draft Campaign/i });
+    await composeDialog.getByLabel('Post copy').fill('Wait — let us delve into this');
+    const warnList = composeDialog.getByRole('list', { name: 'Live editorial warnings' });
     await expect(warnList.getByText(/Em dash/i)).toBeVisible();
     await expect(warnList.getByText(/Generic AI hype phrase "delve"/i)).toBeVisible();
+    await composeDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(composeDialog).toBeHidden();
 
     // Review Inbox & Global Pause
     await page.getByRole('button', { name: 'Approve' }).click();
@@ -1024,6 +1028,7 @@ test.describe('Studios, People, Creative, Social & WCAG 2.2 AA E2E', () => {
     await expect(page.getByText(/Approval invalidated \(media_changed_after_review\)/i)).toBeVisible();
     await page.getByRole('button', { name: 'Approve' }).click();
     await expect.poll(() => state.lastAttentionDecideBody?.expected_revision_hash).toBe('rev_camp_1');
+    await page.getByRole('tab', { name: /Providers & Mobile/i }).click();
     await page.getByRole('button', { name: 'Generate Pair Code' }).click();
     await expect(page.getByText(/Pairing Code: PAIR-8842/i)).toBeVisible();
 

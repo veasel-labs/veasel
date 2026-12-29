@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, ErrorState, Field, Panel, Select, StatusBadge, TextInput } from '../../ui';
+import { Button, ConfirmAction, ErrorState, Field, Panel, Select, StatusBadge, TextInput } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
 import {
   getRuntimeSettings,
@@ -261,9 +261,17 @@ export default function RuntimeControlsPanel() {
         data ? (
           <div className={styles.runtimeHeaderActions}>
             {savedNotice ? <StatusBadge tone="ok" label="Saved" live /> : null}
-            <Button size="sm" variant="ghost" disabled={updateRuntime.isPending} onClick={handleResetDefaults}>
-              Reset defaults
-            </Button>
+            <ConfirmAction
+              label="Reset defaults"
+              triggerVariant="ghost"
+              size="sm"
+              variant="danger"
+              title="Reset runtime settings to defaults?"
+              description="Restores all non-environment-locked runtime, budget, model, and sandbox controls back to Veasel defaults."
+              confirmLabel="Reset defaults"
+              disabled={updateRuntime.isPending}
+              onConfirm={handleResetDefaults}
+            />
           </div>
         ) : undefined
       }

@@ -9,8 +9,10 @@ import {
   sessionDigitIndex,
   type SessionListEntry,
 } from "../../session-list"
-import { DialogHeader, useDialog } from "../ui/dialog"
+import { DialogHeader, useDialog, useDialogContentWidth } from "../ui/dialog"
 import { dialogResultCount } from "../ui/dialog-layout"
+import { listMovement, listPageStatus } from "../ui/list-navigation"
+import { truncateCellText } from "../text-fit"
 import { useSolidTheme } from "../theme"
 import { openSessionRenameDialog } from "./session-rename-dialog"
 
@@ -44,6 +46,7 @@ export function demoSessions(): SolidSessionEntry[] {
 export function SessionListDialog(props: SessionListDialogProps) {
   const colors = useSolidTheme()
   const dialog = useDialog()
+  const contentWidth = useDialogContentWidth()
   const [sessions, setSessions] = createSignal<SolidSessionEntry[]>([...props.sessions])
   const [query, setQuery] = createSignal("")
   const [selected, setSelected] = createSignal(0)
@@ -95,8 +98,7 @@ export function SessionListDialog(props: SessionListDialogProps) {
 
   const current = () => filtered()[Math.min(Math.max(0, selected()), Math.max(0, filtered().length - 1))]
 
-  const selectCurrent = () => {
-    const session = current()
+  const selectSession = (session = current()) => {
     if (!session) return
     dialog.clear()
     props.onSelect?.(session)
@@ -132,6 +134,19 @@ export function SessionListDialog(props: SessionListDialogProps) {
     })
   }
 
+  const footerStatus = () => {
+    const count = filtered().length
+    const safeIdx = Math.min(Math.max(0, selected()), Math.max(0, count - 1))
+    const parts = [
+      `${count} session${count === 1 ? "" : "s"}`,
+      `${safeIdx + 1}/${count}`,
+      listPageStatus(safeIdx, count, visible()),
+      "PgUp/PgDn",
+    ]
+    if (!query().trim()) parts.push("1-9 jump")
+    return truncateCellText(parts.join(" · "), contentWidth())
+  }
+
   onMount(() => {
     queueMicrotask(() => filterInput?.focus())
   })
@@ -139,39 +154,15 @@ export function SessionListDialog(props: SessionListDialogProps) {
   useKeyboard((key: KeyEvent) => {
     // Rename (and any pushed dialog) owns keys while stacked above this list.
     if (dialog.stack().length > 1) return
-    if (key.name === "up") {
+    const movement = listMovement(key)
+    if (movement) {
       key.preventDefault()
-      move("up")
-      return
-    }
-    if (key.name === "down") {
-      key.preventDefault()
-      move("down")
-      return
-    }
-    if (key.name === "home") {
-      key.preventDefault()
-      move("home")
-      return
-    }
-    if (key.name === "end") {
-      key.preventDefault()
-      move("end")
-      return
-    }
-    if (key.name === "pageup") {
-      key.preventDefault()
-      move("pageup")
-      return
-    }
-    if (key.name === "pagedown") {
-      key.preventDefault()
-      move("pagedown")
+      move(movement)
       return
     }
     if (key.name === "return" || key.name === "kpenter") {
       key.preventDefault()
-      selectCurrent()
+      selectSession()
       return
     }
     // Ctrl chords avoid colliding with type-to-filter in the input.
@@ -190,7 +181,9 @@ export function SessionListDialog(props: SessionListDialogProps) {
     }
     if (key.ctrl && !key.meta && key.name === "l") {
       key.preventDefault()
+      filterInput?.setText("")
       setQuery("")
+      setPendingDeleteId(undefined)
       setSelected(0)
       return
     }
@@ -267,6 +260,14 @@ export function SessionListDialog(props: SessionListDialogProps) {
               const index = () => items.indexOf(session)
               const active = () => index() === selected()
               const currentSession = () => props.activeId === session.id
+              const titleText = () => {
+                const suffix = pendingDeleteId() === session.id ? " · delete? press d again" : ""
+                return truncateCellText(`${session.title}${suffix}`, Math.max(8, contentWidth() - 4))
+              }
+              const metaText = () => {
+                const raw = session.settings ? `${session.directory} · ${session.settings}` : session.directory
+                return truncateCellText(raw, Math.max(8, contentWidth() - 6), { mode: "middle" })
+              }
               return (
                 <box
                   width="100%"
@@ -275,24 +276,26 @@ export function SessionListDialog(props: SessionListDialogProps) {
                   backgroundColor={active() ? colors.inputFocusBg : colors.panelBg}
                   paddingLeft={1}
                   paddingRight={1}
+                  onMouseUp={() => {
+                    setSelected(index())
+                    selectSession(session)
+                  }}
                 >
-                  <text fg={active() ? colors.brand : colors.body}>
+                  <text fg={active() ? colors.brand : colors.body} wrapMode="none">
                     {active() ? "▸ " : currentSession() ? "● " : "  "}
-                    {session.title}
-                    {pendingDeleteId() === session.id ? " · delete? press d again" : ""}
+                    {titleText()}
                   </text>
-                  <text fg={colors.muted}>
+                  <text fg={colors.muted} wrapMode="none">
                     {"    "}
-                    {session.directory}
-                    {session.settings ? `  ·  ${session.settings}` : ""}
+                    {metaText()}
                   </text>
                 </box>
               )
             }}
           </For>
         </box>
-        <text fg={colors.muted} flexShrink={0}>
-          {filtered().length} session{filtered().length === 1 ? "" : "s"} · ↑/↓ · 1-9 jump
+        <text fg={colors.muted} flexShrink={0} wrapMode="none">
+          {footerStatus()}
         </text>
       </Show>
     </box>

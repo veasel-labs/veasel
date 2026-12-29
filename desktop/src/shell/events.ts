@@ -41,6 +41,17 @@ export interface FocusParityActionDetail {
 
 export const FOCUS_PARITY_ACTION_EVENT = 'veasel:focus-parity-action';
 export const OPEN_THEME_STUDIO_EVENT = 'veasel:open-theme-studio';
+export const TRAY_NAVIGATE_EVENT = 'veasel:tray-navigate';
+
+export interface TrayNavigateDetail {
+  route: string;
+}
+
+export function requestTrayNavigate(route: string): void {
+  if (typeof window !== 'undefined' && route.startsWith('/')) {
+    window.dispatchEvent(new CustomEvent<TrayNavigateDetail>(TRAY_NAVIGATE_EVENT, { detail: { route } }));
+  }
+}
 
 export function openThemeStudio(): void {
   if (typeof window !== 'undefined') {

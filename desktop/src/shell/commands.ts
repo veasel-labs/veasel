@@ -23,6 +23,8 @@ export type PaletteAction =
         | 'start-teamwork'
         | 'find-in-thread'
         | 'restart-backend'
+        | 'toggle-close-to-tray'
+        | 'quit-app'
         | 'open-studio-wizard'
         | 'export-session'
         | 'compact-session'
@@ -197,6 +199,22 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
     hint: 'Relaunch the supervised serve process',
     keywords: ['serve', 'crash'],
     action: { type: 'session', intent: 'restart-backend' },
+  },
+  {
+    id: 'session:toggle-close-to-tray',
+    group: 'Session',
+    title: 'Toggle close to system tray',
+    hint: 'Keep Veasel Desktop running in the background tray when closing the window',
+    keywords: ['tray', 'background', 'minimize', 'close'],
+    action: { type: 'session', intent: 'toggle-close-to-tray' },
+  },
+  {
+    id: 'session:quit-app',
+    group: 'Session',
+    title: 'Quit Veasel Desktop',
+    hint: 'Exit the desktop app completely (including the system tray)',
+    keywords: ['quit', 'exit', 'close', 'tray', 'shutdown'],
+    action: { type: 'session', intent: 'quit-app' },
   },
   {
     id: 'session:open-studio-wizard',

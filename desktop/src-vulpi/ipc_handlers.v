@@ -15,24 +15,30 @@ pub type ClipboardReadFn = fn () !webview.ClipboardText
 pub type ClipboardWriteFn = fn (text string) !
 pub type NotifyFn = fn (title string, body string) !
 pub type WindowBoundsFn = fn () !webview.WindowBounds
+pub type TrayStatusFn = fn () string
+pub type TraySetCloseToTrayFn = fn (enabled bool) bool
+pub type QuitAppFn = fn () bool
 
 @[heap]
 pub struct DesktopIpcContext {
 pub mut:
-	supervisor         &BackendSupervisor = unsafe { nil }
-	harness            &HarnessController = unsafe { nil }
-	secrets            &McpSecretStore    = unsafe { nil }
-	pty                &PtyService        = unsafe { nil }
-	deep_links         &deep_link.Manager = unsafe { nil }
-	proxy_url_fn       fn () string       = unsafe { nil }
-	choose_dir_fn      ChooseDirFn        = unsafe { nil }
-	open_path_fn       OpenPathFn         = unsafe { nil }
-	open_external_fn   OpenExternalFn     = unsafe { nil }
-	clipboard_read_fn  ClipboardReadFn    = unsafe { nil }
-	clipboard_write_fn ClipboardWriteFn   = unsafe { nil }
-	notify_fn          NotifyFn           = unsafe { nil }
-	window_bounds_fn   WindowBoundsFn     = unsafe { nil }
-	home_dir           string
+	supervisor                &BackendSupervisor   = unsafe { nil }
+	harness                   &HarnessController   = unsafe { nil }
+	secrets                   &McpSecretStore      = unsafe { nil }
+	pty                       &PtyService          = unsafe { nil }
+	deep_links                &deep_link.Manager   = unsafe { nil }
+	proxy_url_fn              fn () string         = unsafe { nil }
+	choose_dir_fn             ChooseDirFn          = unsafe { nil }
+	open_path_fn              OpenPathFn           = unsafe { nil }
+	open_external_fn          OpenExternalFn       = unsafe { nil }
+	clipboard_read_fn         ClipboardReadFn      = unsafe { nil }
+	clipboard_write_fn        ClipboardWriteFn     = unsafe { nil }
+	notify_fn                 NotifyFn             = unsafe { nil }
+	window_bounds_fn          WindowBoundsFn       = unsafe { nil }
+	tray_status_fn            TrayStatusFn         = unsafe { nil }
+	tray_set_close_to_tray_fn TraySetCloseToTrayFn = unsafe { nil }
+	quit_app_fn               QuitAppFn            = unsafe { nil }
+	home_dir                  string
 }
 
 fn decode_payload_map(payload string) map[string]json2.Any {
@@ -765,5 +771,33 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 		}
 		bounds := ctx.window_bounds_fn() or { return '{"x":0,"y":0,"width":1440,"height":900}' }
 		return '{"x":${bounds.x},"y":${bounds.y},"width":${bounds.width},"height":${bounds.height}}'
+	})
+
+	router.register('desktop.tray.status', fn [mut ctx] (_ ipc.Message) !string {
+		if ctx.tray_status_fn == unsafe { nil } {
+			return '{"enabled":false,"active":false,"closeToTray":false}'
+		}
+		return ctx.tray_status_fn()
+	})
+
+	router.register('desktop.tray.set_close_to_tray', fn [mut ctx] (msg ipc.Message) !string {
+		if ctx.tray_set_close_to_tray_fn == unsafe { nil } {
+			return '{"ok":false,"closeToTray":false}'
+		}
+		m := decode_payload_map(msg.payload)
+		enabled, has_enabled := json_bool_field(m, 'enabled')
+		if !has_enabled {
+			return '{"ok":false,"closeToTray":false}'
+		}
+		ok := ctx.tray_set_close_to_tray_fn(enabled)
+		return '{"ok":${ok},"closeToTray":${enabled}}'
+	})
+
+	router.register('desktop.app.quit', fn [mut ctx] (_ ipc.Message) !string {
+		if ctx.quit_app_fn == unsafe { nil } {
+			return '{"ok":false}'
+		}
+		ok := ctx.quit_app_fn()
+		return '{"ok":${ok}}'
 	})
 }

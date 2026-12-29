@@ -1,3 +1,4 @@
+import { requestTrayNavigate } from '../shell/events';
 import { invoke, isBridgeAvailable, listen } from './vulpi-sdk';
 import type {
   AtkBridge,
@@ -15,6 +16,7 @@ import type {
   PtyExitEvent,
   PtySessionInfo,
   PtyVtSnapshot,
+  TrayStatus,
 } from '../types/desktop-bridge';
 
 export function parseJsonPayload<T>(payload: unknown): T {
@@ -111,6 +113,10 @@ export function installVulpiBridge(): () => void {
         (await invokeJson<{ ok: boolean }>('desktop.clipboard.write', { text })).ok,
       notify: async (title: string, body: string) =>
         (await invokeJson<{ ok: boolean }>('desktop.notify', { title, body })).ok,
+      trayStatus: () => invokeJson<TrayStatus>('desktop.tray.status'),
+      traySetCloseToTray: (enabled: boolean) =>
+        invokeJson<{ ok: boolean; closeToTray: boolean }>('desktop.tray.set_close_to_tray', { enabled }),
+      quitApp: async () => (await invokeJson<{ ok: boolean }>('desktop.app.quit')).ok,
     };
   }
 
@@ -118,6 +124,19 @@ export function installVulpiBridge(): () => void {
     const id = typeof actionId === 'string' ? actionId.replace(/^"|"$/g, '') : '';
     if (id === 'app.restart-backend') {
       void invokeJson<{ ok: boolean }>('desktop.backend.restart').catch(() => undefined);
+    } else if (id === 'app.quit') {
+      void invokeJson<{ ok: boolean }>('desktop.app.quit').catch(() => undefined);
+    }
+  });
+
+  const unlistenTrayNav = listen<string | { route?: string }>('atk:tray-navigate', (payload) => {
+    try {
+      const parsed = parseJsonPayload<{ route?: string }>(payload);
+      if (parsed?.route && typeof parsed.route === 'string') {
+        requestTrayNavigate(parsed.route);
+      }
+    } catch {
+      // Ignore malformed tray navigation payloads.
     }
   });
 
@@ -139,6 +158,7 @@ export function installVulpiBridge(): () => void {
   document.addEventListener('click', onDocumentClick, true);
   return () => {
     unlistenMenu();
+    unlistenTrayNav();
     document.removeEventListener('click', onDocumentClick, true);
   };
 }

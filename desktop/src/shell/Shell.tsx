@@ -13,6 +13,7 @@ import { useBackend, useHealth } from '../data/backend';
 import { useOrganizations, useRunnerNodes } from '../data/enterprise';
 import { FocusProvider, useFocusOperations } from '../data/focus';
 import { LiveProvider } from '../data/live';
+import { useLiveActivity } from '../data/liveActivity';
 import { useProjects } from '../data/projects';
 import { isProjectScopedLocation, resolveScopedProject } from '../data/projectScope';
 import { useEnabledStudioSurfaces } from '../data/studios';
@@ -42,6 +43,7 @@ import { GlobalAssistantDrawer } from '../features/assistant/GlobalAssistantDraw
 import { GuidedSetupModal, useGuidedSetupDismissed } from '../features/assistant/GuidedSetupModal';
 import { readLastFocusThreadId, saveLastFocusThreadId } from '../features/focus/attentionState';
 import { useOptionalFleetAttention } from '../features/focus/useOptionalFleetAttention';
+import { LiveActivityObservatory } from '../features/live/LiveActivityObservatory';
 import {
   Button,
   DestinationBoundary,
@@ -59,7 +61,9 @@ import { CHORD_DESTINATIONS } from './commands';
 import { DESTINATIONS, isDestinationVisibleInNav } from './destinations';
 import {
   OPEN_CODE_FILE_EVENT,
+  OPEN_LIVE_ACTIVITY_EVENT,
   OPEN_THEME_STUDIO_EVENT,
+  TOGGLE_LIVE_ACTIVITY_EVENT,
   TRAY_NAVIGATE_EVENT,
   selectFocusThreadIndex,
   toggleFocusRail,
@@ -367,10 +371,14 @@ function TopBarSetupGuidePill({ onOpen }: { onOpen: () => void }) {
 function TopBar({
   assistantOpen,
   onToggleAssistant,
+  liveActivityOpen,
+  onToggleLiveActivity,
   onOpenGuidedSetup,
 }: {
   assistantOpen: boolean;
   onToggleAssistant: () => void;
+  liveActivityOpen: boolean;
+  onToggleLiveActivity: () => void;
   onOpenGuidedSetup: () => void;
 }) {
   const location = useLocation();
@@ -379,9 +387,11 @@ function TopBar({
   const { backend } = useBackend();
   const { context, setContext, href } = useSessionContext();
   const { counts, nextUrgentThread } = useOptionalFleetAttention();
+  const liveActivity = useLiveActivity();
   const { resolvedTheme } = useAppearance();
   const health = useBackendHealthIndicator();
   const [themeStudioOpen, setThemeStudioOpen] = useState(false);
+  const activeExecutionCount = liveActivity.activeTools.length + liveActivity.activeSessions.length;
 
   useEffect(() => {
     const onOpenThemeStudio = () => setThemeStudioOpen(true);
@@ -502,6 +512,55 @@ function TopBar({
             <span className={styles.agentMetric} data-tone="idle">
               <span className={styles.dot} data-tone="idle" aria-hidden="true" />
               <span>0 active</span>
+            </span>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          className={styles.liveActivityTrigger}
+          data-testid="live-activity-trigger"
+          data-active={liveActivityOpen || undefined}
+          data-executing={activeExecutionCount > 0 ? 'true' : undefined}
+          aria-expanded={liveActivityOpen}
+          aria-label={
+            activeExecutionCount > 0
+              ? `Live Activity Observatory (${activeExecutionCount} active)`
+              : 'Live Activity Observatory'
+          }
+          title="Toggle Live Activity Observatory (Alt+L)"
+          onClick={onToggleLiveActivity}
+        >
+          <span
+            className={styles.liveActivityDot}
+            data-state={
+              activeExecutionCount > 0
+                ? 'executing'
+                : liveActivity.connectionState === 'live'
+                  ? 'live'
+                  : liveActivity.connectionState === 'offline'
+                    ? 'offline'
+                    : 'idle'
+            }
+            aria-hidden="true"
+          />
+          <svg
+            width={12}
+            height={12}
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M1.5 8h2.75l2-4.5 3.25 9 2-4.5h3" />
+          </svg>
+          <span className={styles.liveActivityLabel}>Live Activity</span>
+          {activeExecutionCount > 0 ? (
+            <span className={styles.liveActivityCount} data-testid="live-activity-active-count">
+              {activeExecutionCount}
             </span>
           ) : null}
         </button>
@@ -754,6 +813,7 @@ function ShellFrame() {
   const fleet = useOptionalFleetAttention();
   const queryClient = useContext(QueryClientContext);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [liveActivityOpen, setLiveActivityOpen] = useState(false);
   const [guidedSetupOpen, setGuidedSetupOpen] = useState(false);
   const [chordPending, setChordPending] = useState(false);
   const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -774,15 +834,21 @@ function ShellFrame() {
     const onOpen = () => setAssistantOpen(true);
     const onClose = () => setAssistantOpen(false);
     const onToggle = () => setAssistantOpen((open) => !open);
+    const onOpenLiveActivity = () => setLiveActivityOpen(true);
+    const onToggleLiveActivity = () => setLiveActivityOpen((open) => !open);
     const onOpenSetup = () => setGuidedSetupOpen(true);
     window.addEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpen);
     window.addEventListener(CLOSE_ASSISTANT_DRAWER_EVENT, onClose);
     window.addEventListener(TOGGLE_ASSISTANT_DRAWER_EVENT, onToggle);
+    window.addEventListener(OPEN_LIVE_ACTIVITY_EVENT, onOpenLiveActivity);
+    window.addEventListener(TOGGLE_LIVE_ACTIVITY_EVENT, onToggleLiveActivity);
     window.addEventListener(OPEN_GUIDED_SETUP_EVENT, onOpenSetup);
     return () => {
       window.removeEventListener(OPEN_ASSISTANT_DRAWER_EVENT, onOpen);
       window.removeEventListener(CLOSE_ASSISTANT_DRAWER_EVENT, onClose);
       window.removeEventListener(TOGGLE_ASSISTANT_DRAWER_EVENT, onToggle);
+      window.removeEventListener(OPEN_LIVE_ACTIVITY_EVENT, onOpenLiveActivity);
+      window.removeEventListener(TOGGLE_LIVE_ACTIVITY_EVENT, onToggleLiveActivity);
       window.removeEventListener(OPEN_GUIDED_SETUP_EVENT, onOpenSetup);
     };
   }, []);
@@ -872,6 +938,19 @@ function ShellFrame() {
           }
           return;
         }
+      }
+
+      // Toggle Live Activity Observatory (Alt+L)
+      if (
+        event.altKey &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key.toLowerCase() === 'l' || event.code === 'KeyL')
+      ) {
+        event.preventDefault();
+        setLiveActivityOpen((open) => !open);
+        return;
       }
 
       // Toggle density (Alt+Shift+D)
@@ -965,6 +1044,8 @@ function ShellFrame() {
       <TopBar
         assistantOpen={assistantOpen}
         onToggleAssistant={() => setAssistantOpen((open) => !open)}
+        liveActivityOpen={liveActivityOpen}
+        onToggleLiveActivity={() => setLiveActivityOpen((open) => !open)}
         onOpenGuidedSetup={() => setGuidedSetupOpen(true)}
       />
       <div className={styles.workspace}>
@@ -1032,6 +1113,7 @@ function ShellFrame() {
           />
         )
       ) : null}
+      <LiveActivityObservatory open={liveActivityOpen} onClose={() => setLiveActivityOpen(false)} />
       {queryClient ? <GlobalAssistantDrawer open={assistantOpen} onClose={() => setAssistantOpen(false)} /> : null}
       {queryClient ? <GuidedSetupModal open={guidedSetupOpen} onClose={() => setGuidedSetupOpen(false)} /> : null}
       <CommandPalette />

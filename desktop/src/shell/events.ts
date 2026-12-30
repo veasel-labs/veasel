@@ -43,10 +43,24 @@ export const FOCUS_PARITY_ACTION_EVENT = 'veasel:focus-parity-action';
 export const OPEN_THEME_STUDIO_EVENT = 'veasel:open-theme-studio';
 export const TRAY_NAVIGATE_EVENT = 'veasel:tray-navigate';
 export const GLOBAL_RELOAD_EVENT = 'veasel:global-reload';
+export const OPEN_LIVE_ACTIVITY_EVENT = 'veasel:open-live-activity';
+export const TOGGLE_LIVE_ACTIVITY_EVENT = 'veasel:toggle-live-activity';
 
 export function requestGlobalReload(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(GLOBAL_RELOAD_EVENT));
+  }
+}
+
+export function openLiveActivityObservatory(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(OPEN_LIVE_ACTIVITY_EVENT));
+  }
+}
+
+export function toggleLiveActivityObservatory(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(TOGGLE_LIVE_ACTIVITY_EVENT));
   }
 }
 

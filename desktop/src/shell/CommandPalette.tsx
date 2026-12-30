@@ -53,6 +53,7 @@ import {
   requestOpenCodeFile,
   requestOpenCodeQuickOpen,
   toggleFocusRail,
+  toggleLiveActivityObservatory,
 } from './events';
 import { useSessionContext } from './useSessionContext';
 import styles from './shell.module.css';
@@ -427,6 +428,9 @@ export function CommandPalette() {
         return;
       case 'reload-view':
         requestGlobalReload();
+        return;
+      case 'toggle-live-activity':
+        toggleLiveActivityObservatory();
         return;
       case 'code-quick-open':
         navigate(href('/code'));

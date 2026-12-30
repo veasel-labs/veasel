@@ -41,6 +41,7 @@ import { Skeleton } from '../../ui/primitives';
 import { ATTENTION_FILTERS, summarizeFleetAttention, type FleetAttentionFilter } from '../focus/attentionState';
 import { useOptionalFleetAttention } from '../focus/useOptionalFleetAttention';
 import { processRefineryQueue } from '../../data/teamwork';
+import { PipelineRail } from '../live/PipelineRail';
 import { AutopilotsTab } from './AutopilotsTab';
 import { BotGatewaysTab } from './BotGatewaysTab';
 import { EvalInspectorTab } from './EvalInspectorTab';
@@ -665,6 +666,8 @@ export default function MissionControlView() {
               </div>
             ) : null}
           </section>
+
+          <PipelineRail />
 
           <div className={styles.columns}>
             {/* Primary left column: Approvals, Sessions, Teamwork */}

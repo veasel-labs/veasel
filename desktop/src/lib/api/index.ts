@@ -9,5 +9,13 @@ export {
   type JobStreamEvent,
   type JobStreamEventName,
 } from './jobStream';
-export { isApiEventType, parseApiEvent } from './eventStream';
+export {
+  isApiEventType,
+  liveEventToApiEvent,
+  parseApiEvent,
+  parseLiveEvent,
+  parseSseBlock,
+  type ParsedSseFrame,
+  type RawLiveEvent,
+} from './eventStream';
 export type { SubBody, SubCommand, SubFamily } from './schema';

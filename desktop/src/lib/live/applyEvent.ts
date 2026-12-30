@@ -25,7 +25,7 @@ function dropJob(queryClient: QueryClient, jobId: string): void {
 }
 
 export const BUS_TYPE_FILTER =
-  'backend.,job.,loop.,swarm.,memory.,install.,studio.,people.,intent.,creative.,social.,attention.,artifact.,feedback.,project.,autopilot.,board.,goal.,task.,session.';
+  'backend.,job.,loop.,swarm.,memory.,install.,studio.,people.,intent.,creative.,social.,attention.,artifact.,feedback.,project.,autopilot.,board.,goal.,task.,session.,tool.,permission.,approval.,subagent.,teamwork.,assistant.';
 
 function refetchWorldDomains(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: qk.domain('jobs') });
@@ -149,6 +149,33 @@ export function applyBusEvent(queryClient: QueryClient, event: ApiEvent): void {
     void queryClient.invalidateQueries({ queryKey: qk.domain('focus') });
     void queryClient.invalidateQueries({ queryKey: qk.domain('assistant') });
     void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('mission-control') });
+    return;
+  }
+  if (event.type.startsWith('tool.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('focus') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('sessions') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('mission-control') });
+    return;
+  }
+  if (event.type.startsWith('permission.') || event.type.startsWith('approval.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('attention') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('focus') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('mission-control') });
+    return;
+  }
+  if (event.type.startsWith('subagent.') || event.type.startsWith('teamwork.')) {
+    void queryClient.invalidateQueries({ queryKey: qk.domain('focus') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('sessions') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('mission-control') });
+    void queryClient.invalidateQueries({ queryKey: qk.domain('swarms') });
+    return;
+  }
+  if (event.type.startsWith('assistant.')) {
+    // Streaming tokens update LiveActivityStore and active chat streams directly;
+    // do not hammer React Query on every token delta.
+    if (event.type === 'assistant.delta') return;
+    void queryClient.invalidateQueries({ queryKey: qk.domain('assistant') });
     return;
   }
 
@@ -185,4 +212,98 @@ export function applyBusEvent(queryClient: QueryClient, event: ApiEvent): void {
       void queryClient.invalidateQueries({ queryKey: qk.domain('inventory') });
       return;
   }
+}
+
+export interface ThrottledBusDispatcher {
+  dispatch: (event: ApiEvent) => void;
+  dispose: () => void;
+}
+
+function busDomainKey(eventType: string): string {
+  const dot = eventType.indexOf('.');
+  return dot > 0 ? eventType.slice(0, dot) : eventType;
+}
+
+function isImmediateBusEvent(eventType: string): boolean {
+  return (
+    eventType === 'tool.started' ||
+    eventType === 'tool.finished' ||
+    eventType.startsWith('session.turn_') ||
+    eventType.startsWith('autopilot.') ||
+    eventType.startsWith('board.') ||
+    eventType.startsWith('goal.') ||
+    eventType.startsWith('task.') ||
+    eventType.startsWith('social.') ||
+    eventType.startsWith('attention.') ||
+    eventType.startsWith('permission.') ||
+    eventType.startsWith('approval.') ||
+    eventType.startsWith('backend.') ||
+    eventType.startsWith('job.')
+  );
+}
+
+/**
+ * Coalesces rapid bursts per domain (default 250ms) so high-frequency events
+ * never hammer React Query, while critical lifecycle transitions refresh active
+ * views immediately. Always skips React Query invalidation for `assistant.delta`.
+ */
+export function createThrottledBusDispatcher(queryClient: QueryClient, delayMs = 250): ThrottledBusDispatcher {
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pending = new Map<string, ApiEvent>();
+  const lastImmediate = new Map<string, number>();
+
+  const flushDomain = (domain: string) => {
+    const timer = timers.get(domain);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.delete(domain);
+    }
+    const ev = pending.get(domain);
+    if (ev) {
+      pending.delete(domain);
+      applyBusEvent(queryClient, ev);
+    }
+  };
+
+  return {
+    dispatch(event: ApiEvent): void {
+      if (!event.type || event.type === 'assistant.delta' || event.type === 'heartbeat') {
+        return;
+      }
+      const domain = busDomainKey(event.type);
+      if (isImmediateBusEvent(event.type)) {
+        const now = Date.now();
+        const prev = lastImmediate.get(domain) ?? 0;
+        // Leading-edge immediate refresh; if another event in the exact same
+        // domain arrives within the window, schedule a single trailing flush.
+        if (now - prev >= delayMs) {
+          lastImmediate.set(domain, now);
+          const timer = timers.get(domain);
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timers.delete(domain);
+          }
+          pending.delete(domain);
+          applyBusEvent(queryClient, event);
+          return;
+        }
+      }
+
+      pending.set(domain, event);
+      if (!timers.has(domain)) {
+        timers.set(
+          domain,
+          setTimeout(() => {
+            flushDomain(domain);
+          }, delayMs),
+        );
+      }
+    },
+    dispose(): void {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      pending.clear();
+      lastImmediate.clear();
+    },
+  };
 }

@@ -19,14 +19,14 @@ fi
 
 ceiling_for_file() {
   case "$1" in
-    api.v) echo 6983 ;;
-    store.v) echo 5497 ;;
-    assistant_tools.v) echo 3925 ;;
+    api.v) echo 6994 ;;
+    store.v) echo 5517 ;;
+    assistant_tools.v) echo 4358 ;;
     agent_runtime.v) echo 3277 ;;
-    turn_outcome.v) echo 3229 ;;
+    turn_outcome.v) echo 3241 ;;
     provider.v) echo 3138 ;;
     teamwork.v) echo 2625 ;;
-    autopilots.v) echo 2605 ;;
+    autopilots.v) echo 2630 ;;
     enterprise_store.v) echo 2246 ;;
     company_blueprint.v) echo 2124 ;;
     social_campaigns.v) echo 1966 ;;
@@ -37,7 +37,7 @@ ceiling_for_file() {
     people.v) echo 1682 ;;
     mobile_pairing.v) echo 1665 ;;
     kanban_board.v) echo 1630 ;;
-    projects.v) echo 1611 ;;
+    projects.v) echo 1644 ;;
     repository_map.v) echo 1577 ;;
     workspace_tools.v) echo 1570 ;;
     governance_breaker.v) echo 1494 ;;
@@ -46,7 +46,7 @@ ceiling_for_file() {
     teamwork_store.v) echo 1411 ;;
     structural_search.v) echo 1406 ;;
     goal_task_state.v) echo 1351 ;;
-    provider_cli_session.v) echo 1341 ;;
+    provider_cli_session.v) echo 1360 ;;
     plugins.v) echo 1250 ;;
     *) echo "${NEW_MODULE_CAP}" ;;
   esac

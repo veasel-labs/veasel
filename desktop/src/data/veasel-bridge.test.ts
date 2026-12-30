@@ -2209,8 +2209,11 @@ describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
     const anthropic = providers.find((p) => p.id === 'anthropic');
     expect(claude?.capabilities.sendWhileRunning).toBe(true);
     expect(claude?.capabilities.modelSwitch).toBe(true);
+    expect(claude?.models[0]?.id).toBe('claude-opus-5-5');
     expect(codex?.capabilities.sendWhileRunning).toBe(true);
-    expect(codex?.capabilities.modelSwitch).toBe(false);
+    expect(codex?.capabilities.modelSwitch).toBe(true);
+    expect(codex?.models.length).toBeGreaterThan(0);
+    expect(codex?.supportedEfforts?.length).toBeGreaterThan(0);
     expect(anthropic?.capabilities.sendWhileRunning).toBe(true);
     expect(anthropic?.capabilities.modelSwitch).toBe(true);
 
@@ -2549,5 +2552,125 @@ describe('veasel bridge multi-toolkit scoping and specialist agents', () => {
     ).toBe(true);
     expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/sessions/s1/workspace/git/worktrees')).toBe(true);
     expect(calls.some((c) => c.method === 'PATCH' && c.url === '/v1/sessions/s1/workspace/git/worktrees')).toBe(true);
+  });
+
+  it('connects SSE to /v1/events?since=latest and stops polling without triggering backendDown on HTTP 404', async () => {
+    vi.useFakeTimers();
+    try {
+      let subscribedUrl = '';
+      let emit: (type: string, data: string) => void = () => {};
+      let approvalsFetches = 0;
+      const bridge = createVeaselFocusBridge({
+        baseUrl: 'http://veasel.test',
+        fetch: (async (input: string) => {
+          if (input.endsWith('/cli-approvals')) {
+            approvalsFetches += 1;
+            return { ok: false, status: 404, json: async () => ({ error: 'session not found' }) };
+          }
+          return { ok: false, status: 404, json: async () => ({ error: 'session not found' }) };
+        }) as FetchLike,
+        createEventStream: (url, onEvent) => {
+          subscribedUrl = url;
+          emit = onEvent;
+          return () => {};
+        },
+      });
+      const updates: FocusLiveUpdate[] = [];
+      const stop = bridge.onUpdate((update) => updates.push(update));
+      expect(subscribedUrl).toBe('http://veasel.test/v1/events?since=latest');
+
+      emit(
+        'session.turn_started',
+        JSON.stringify({ type: 'session.turn_started', session_id: 'deleted-sess', data: { operation_id: 'op-1' } }),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      // 404 must cleanly stop the poller on the first tick and never emit connection online:false.
+      expect(approvalsFetches).toBe(1);
+      expect(updates.filter((entry) => entry.kind === 'connection')).toHaveLength(0);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('round-trips reasoningEffort on createThread, sessionToThread, and updateThread', async () => {
+    const calls: Array<{ method: string; path: string; body: Record<string, unknown> | undefined }> = [];
+    let session = {
+      id: 's-effort',
+      title: 'Effort test',
+      directory: '/ws',
+      created_at: '2026-12-30T00:00:00Z',
+      preferred_provider: 'codex',
+      preferred_model: 'gpt-5.3-codex',
+      reasoning_effort: 'high',
+      permission_mode: 'ask',
+      prefs_version: 2,
+    };
+
+    const bridge = createVeaselFocusBridge({
+      baseUrl: 'http://veasel.test',
+      fetch: (async (input: string, init?: RequestInit) => {
+        const path = input.replace('http://veasel.test', '');
+        const method = init?.method ?? 'GET';
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+        calls.push({ method, path, body });
+        if (path === '/v1/sessions' && method === 'POST') {
+          session = {
+            ...session,
+            preferred_provider: String(body?.preferred_provider ?? ''),
+            preferred_model: String(body?.preferred_model ?? ''),
+            reasoning_effort: String(body?.reasoning_effort ?? ''),
+          };
+          return { ok: true, status: 201, json: async () => session };
+        }
+        if (path === '/v1/sessions/s-effort' && method === 'GET') {
+          return { ok: true, status: 200, json: async () => session };
+        }
+        if (path === '/v1/sessions/s-effort' && method === 'PATCH') {
+          session = {
+            ...session,
+            ...(body?.reasoning_effort !== undefined ? { reasoning_effort: String(body.reasoning_effort) } : {}),
+            prefs_version: session.prefs_version + 1,
+          };
+          return { ok: true, status: 200, json: async () => session };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+      }) as FetchLike,
+    });
+
+    const created = await bridge.createThread({
+      cwd: '/ws',
+      projectName: 'ws',
+      provider: 'codex',
+      model: 'gpt-5.3-codex',
+      reasoningEffort: 'xhigh',
+      permissionMode: 'ask',
+      title: 'Effort test',
+    });
+    expect(created.ok).toBe(true);
+    if (created.ok) {
+      expect(created.value.reasoningEffort).toBe('xhigh');
+    }
+
+    const patched = await bridge.updateThread('s-effort', { reasoningEffort: 'low' });
+    expect(patched.ok).toBe(true);
+    if (patched.ok) {
+      expect(patched.value.reasoningEffort).toBe('low');
+    }
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/v1/sessions',
+        body: expect.objectContaining({ reasoning_effort: 'xhigh' }),
+      }),
+    );
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        method: 'PATCH',
+        path: '/v1/sessions/s-effort',
+        body: expect.objectContaining({ expected_prefs_version: 2, reasoning_effort: 'low' }),
+      }),
+    );
   });
 });

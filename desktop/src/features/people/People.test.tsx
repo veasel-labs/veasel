@@ -561,4 +561,64 @@ describe('PeopleView', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('renders populated Model and Reasoning effort selects in PersonForm and PersonStartDialog and persists reasoning_effort', async () => {
+    const user = userEvent.setup();
+    renderPeople();
+
+    await screen.findAllByText('Creative Director');
+    await user.click(screen.getByRole('button', { name: 'Create Person' }));
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Codex Reviewer' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'codex-reviewer' } });
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'reviewer' } });
+    fireEvent.change(screen.getByLabelText('Goal'), { target: { value: 'Deep code reviews' } });
+    await user.selectOptions(screen.getByLabelText('Harness'), 'codex');
+
+    const modelSelect = screen.getByLabelText('Preferred model');
+    expect(modelSelect.tagName).toBe('SELECT');
+    await user.selectOptions(modelSelect, 'gpt-5.3-codex');
+
+    const effortSelect = screen.getByLabelText('Reasoning effort');
+    expect(effortSelect.tagName).toBe('SELECT');
+    await user.selectOptions(effortSelect, 'xhigh');
+
+    const createDialog = screen.getByRole('dialog');
+    await user.click(within(createDialog).getByRole('button', { name: 'Create Person' }));
+
+    await waitFor(() => {
+      expect(peopleState.createPerson).toHaveBeenCalledWith(
+        '/ws',
+        expect.objectContaining({
+          id: 'codex-reviewer',
+          harness: 'codex',
+          preferred_model: 'gpt-5.3-codex',
+          reasoning_effort: 'xhigh',
+        }),
+        { confirm_bypass: false },
+      );
+    });
+
+    // Now test PersonStartDialog model + reasoning_effort selects
+    await user.click(screen.getByRole('button', { name: /Social Copywriter/ }));
+    await user.click(screen.getByRole('button', { name: 'Start Social Copywriter' }));
+
+    const startDialog = await screen.findByRole('dialog');
+    const startModel = within(startDialog).getByLabelText('Model');
+    expect(startModel.tagName).toBe('SELECT');
+    const startEffort = within(startDialog).getByLabelText('Reasoning effort');
+    expect(startEffort.tagName).toBe('SELECT');
+    await user.selectOptions(startEffort, 'high');
+    await user.click(within(startDialog).getByRole('button', { name: 'Start Session' }));
+
+    await waitFor(() => {
+      expect(peopleState.startPersonSession).toHaveBeenCalledWith(
+        'copywriter',
+        expect.objectContaining({
+          workspace: '/ws',
+          reasoning_effort: 'high',
+        }),
+      );
+    });
+  });
 });

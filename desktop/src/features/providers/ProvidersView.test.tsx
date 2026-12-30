@@ -1126,9 +1126,129 @@ describe('ProvidersView M3 parity: Triage, MCP Manager, Skills Import, Token Rot
     await user.click(within(presetsPanel).getByRole('button', { name: 'New Preset' }));
     const presetDialog = screen.getByRole('dialog', { name: 'New Agent Preset' });
     await user.type(within(presetDialog).getByLabelText('New preset name'), 'Security Auditor');
+    const harnessSelect = within(presetDialog).getByLabelText('Harness');
+    expect(harnessSelect.tagName).toBe('SELECT');
+    await user.selectOptions(harnessSelect, 'codex');
+    const providerSelect = within(presetDialog).getByLabelText('Preferred provider (optional)');
+    expect(providerSelect.tagName).toBe('SELECT');
+    const modelSelect = within(presetDialog).getByLabelText('Preferred model (optional)');
+    expect(modelSelect.tagName).toBe('SELECT');
+    await user.selectOptions(modelSelect, 'gpt-5.3-codex');
+    const effortSelect = within(presetDialog).getByLabelText('Reasoning effort');
+    expect(effortSelect.tagName).toBe('SELECT');
+    await user.selectOptions(effortSelect, 'xhigh');
     await user.click(within(presetDialog).getByRole('button', { name: 'Create Preset' }));
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/presets'))).toBe(true);
     });
+  });
+
+  it('persists default reasoning_effort in ModelCatalogPanel and provides model select for CLI harnesses', async () => {
+    const postedModels: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/v1/providers/cli')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'codex',
+                name: 'OpenAI Codex',
+                exec: 'codex',
+                protocol: 'app-server',
+                installed: true,
+                version: '0.180.0',
+                auth_probe_present: true,
+                auth_state: 'verified',
+                permission_modes: ['ask'],
+                session_resume_verified: true,
+                usage_reporting: 'adapter-reported',
+                launchable: true,
+                supported_efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/config/model') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              active_provider: 'codex',
+              active_model: 'gpt-5.3-codex',
+              secret_store: 'keychain',
+              configured_providers: ['codex'],
+              model_ready: true,
+              profiles: {
+                codex: {
+                  model: 'gpt-5.3-codex',
+                  base_url: '',
+                  api_key_saved: false,
+                  max_output_tokens: 0,
+                  reasoning_effort: 'high',
+                },
+              },
+              providers: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/v1/config/model') && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          postedModels.push(body);
+          return new Response(
+            JSON.stringify({
+              active_provider: 'codex',
+              active_model: String(body.model ?? 'default'),
+              secret_store: 'keychain',
+              configured_providers: ['codex'],
+              model_ready: true,
+              profiles: {
+                codex: {
+                  model: String(body.model ?? 'default'),
+                  base_url: '',
+                  api_key_saved: false,
+                  max_output_tokens: 0,
+                  reasoning_effort: String(body.reasoning_effort ?? ''),
+                },
+              },
+              providers: [],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/providers?panel=all']}>
+          <ProvidersView />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const panel = await screen.findByRole('region', { name: 'AI Providers & Models' });
+    const modelSelect = await within(panel).findByLabelText('Discovered models');
+    expect(modelSelect.tagName).toBe('SELECT');
+    await user.selectOptions(modelSelect, 'gpt-5.2-codex');
+
+    const effortSelect = within(panel).getByLabelText('Default reasoning effort');
+    expect(effortSelect).toHaveValue('high');
+    await user.selectOptions(effortSelect, 'xhigh');
+    await user.click(within(panel).getByRole('button', { name: 'Connect & Activate' }));
+
+    await waitFor(() =>
+      expect(postedModels).toContainEqual(
+        expect.objectContaining({
+          provider: 'codex',
+          model: 'gpt-5.2-codex',
+          reasoning_effort: 'xhigh',
+        }),
+      ),
+    );
   });
 });

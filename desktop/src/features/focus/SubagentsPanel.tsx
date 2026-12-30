@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { useSessionContext } from '../../shell/useSessionContext';
 import { useFocusBridge, useFocusProviders } from '../../data/focus';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import type { FocusSubagentRun } from '../../types/focus';
 import { Button, EmptyState, Pagination, PixelIcon, StatusBadge, usePagination, type Tone } from '../../ui';
 import { Skeleton } from '../../ui/primitives';
@@ -54,6 +55,7 @@ export function SubagentsPanel({
   const [delegateRole, setDelegateRole] = useState('implementer');
   const [delegateProvider, setDelegateProvider] = useState('');
   const [delegateModel, setDelegateModel] = useState('');
+  const [delegateEffort, setDelegateEffort] = useState('');
   const [statusFilter, setStatusFilter] = useState<SubagentStatusFilter>('all');
   const [expandedResults, setExpandedResults] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -68,6 +70,20 @@ export function SubagentsPanel({
   const hasDelegateBridge = typeof bridge?.delegateSubagent === 'function';
   const availableProviders = (providersQuery.data ?? []).filter((p) => p.installed && p.capabilities.sessions);
   const selectedProviderObj = availableProviders.find((p) => p.id === delegateProvider);
+  const delegateModels = useMemo(
+    () => (delegateProvider ? mergeHarnessModels(delegateProvider, selectedProviderObj?.models) : []),
+    [delegateProvider, selectedProviderObj?.models],
+  );
+  const selectedModelObj = delegateModels.find((m) => m.id === delegateModel);
+  const delegateEffortOptions = useMemo(
+    () =>
+      getEffortOptionsForHarness(
+        delegateProvider || 'veasel',
+        selectedModelObj?.supportedEfforts ?? selectedProviderObj?.supportedEfforts,
+        delegateEffort,
+      ),
+    [delegateEffort, delegateProvider, selectedModelObj?.supportedEfforts, selectedProviderObj?.supportedEfforts],
+  );
 
   const subagentsQuery = useQuery<FocusSubagentRun[]>({
     queryKey: ['focus', 'subagents', threadId],
@@ -134,7 +150,16 @@ export function SubagentsPanel({
       const res = await bridge.delegateSubagent(threadId, {
         task: trimmedTask,
         agent_id: delegateRole.trim() || 'implementer',
-        ...(delegateProvider && delegateModel ? { target: { provider: delegateProvider, model: delegateModel } } : {}),
+        ...(delegateEffort ? { reasoning_effort: delegateEffort } : {}),
+        ...(delegateProvider && delegateModel
+          ? {
+              target: {
+                provider: delegateProvider,
+                model: delegateModel,
+                ...(delegateEffort ? { reasoning_effort: delegateEffort } : {}),
+              },
+            }
+          : {}),
       });
       if (!res.ok) throw new Error(res.error);
       return res.value;
@@ -259,6 +284,7 @@ export function SubagentsPanel({
                 onChange={(e) => {
                   setDelegateProvider(e.target.value);
                   setDelegateModel('');
+                  setDelegateEffort('');
                 }}
               >
                 <option value="">Default provider</option>
@@ -269,7 +295,7 @@ export function SubagentsPanel({
                 ))}
               </select>
             ) : null}
-            {selectedProviderObj && selectedProviderObj.models.length > 0 ? (
+            {delegateProvider ? (
               <select
                 aria-label="Subagent model"
                 className={parityStyles.selectInput}
@@ -277,15 +303,25 @@ export function SubagentsPanel({
                 onChange={(e) => setDelegateModel(e.target.value)}
               >
                 <option value="">Provider default</option>
-                {selectedProviderObj.models
-                  .filter((m) => m.id !== 'default')
-                  .map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
+                {delegateModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
               </select>
             ) : null}
+            <select
+              aria-label="Subagent reasoning effort"
+              className={parityStyles.selectInput}
+              value={delegateEffort}
+              onChange={(e) => setDelegateEffort(e.target.value)}
+            >
+              {delegateEffortOptions.map((opt) => (
+                <option key={opt.value || '__default__'} value={opt.value}>
+                  {opt.value ? `Effort: ${opt.label}` : 'Effort: Default'}
+                </option>
+              ))}
+            </select>
             <Button
               type="submit"
               variant="primary"

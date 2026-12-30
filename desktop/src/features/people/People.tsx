@@ -15,6 +15,7 @@ import { useUniversalProjects } from '../../data/unified';
 import { personMatchesProject, resolveScopedProject } from '../../data/projectScope';
 import { requireClient, useBackend } from '../../data/backend';
 import { PERSON_HARNESS_CATALOG, isReadyLocalCli } from '../../data/workspace-capabilities';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import {
   errorMessage,
   type CompanyBlueprint,
@@ -206,6 +207,7 @@ function PersonForm({
   const [confirmBypass, setConfirmBypass] = useState(initial.permission_mode === 'bypass');
   const [providerFilter, setProviderFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [customModelMode, setCustomModelMode] = useState(false);
 
   const agents = useAgents(workspace);
   const skillsQuery = useDiscoveredSkills(workspace);
@@ -278,6 +280,34 @@ function PersonForm({
     () => (Array.isArray(modelsQuery.data?.models) ? modelsQuery.data.models : []),
     [modelsQuery.data],
   );
+  const effectiveEffortProvider =
+    draft.preferred_provider?.trim() ||
+    (draft.harness && draft.harness !== 'veasel' && draft.harness !== 'custom' ? draft.harness : '') ||
+    modelSettingsQuery.data?.active_provider ||
+    'veasel';
+  const matchedCli = useMemo(
+    () => cliProviders.find((cli) => cli.id === effectiveEffortProvider || cli.id === draft.harness),
+    [cliProviders, draft.harness, effectiveEffortProvider],
+  );
+  const catalogModels = useMemo(() => {
+    const cliDefaults = Array.isArray(matchedCli?.default_models) ? matchedCli.default_models : [];
+    return mergeHarnessModels(effectiveEffortProvider, [...discoveredModels, ...cliDefaults]);
+  }, [discoveredModels, effectiveEffortProvider, matchedCli?.default_models]);
+  const selectedModelEntry = catalogModels.find((m) => m.id === (draft.preferred_model ?? ''));
+  const effortOptions = useMemo(
+    () =>
+      getEffortOptionsForHarness(
+        effectiveEffortProvider,
+        selectedModelEntry?.supportedEfforts ?? matchedCli?.supported_efforts,
+        draft.reasoning_effort,
+      ),
+    [
+      draft.reasoning_effort,
+      effectiveEffortProvider,
+      matchedCli?.supported_efforts,
+      selectedModelEntry?.supportedEfforts,
+    ],
+  );
   const providerChoices = useMemo(() => {
     const selectedProvider = draft.preferred_provider ?? '';
     const q = providerFilter.trim().toLowerCase();
@@ -311,10 +341,10 @@ function PersonForm({
 
   const filteredDiscoveredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
-    if (!q) return discoveredModels;
+    if (!q) return catalogModels;
     const current = draft.preferred_model ?? '';
-    return discoveredModels.filter((m) => m.id === current || `${m.name ?? ''} ${m.id}`.toLowerCase().includes(q));
-  }, [discoveredModels, draft.preferred_model, modelFilter]);
+    return catalogModels.filter((m) => m.id === current || `${m.label ?? ''} ${m.id}`.toLowerCase().includes(q));
+  }, [catalogModels, draft.preferred_model, modelFilter]);
 
   const editing = existing;
   const parsedFlags = useMemo(() => parseCliFlagsInput(cliFlagsText), [cliFlagsText]);
@@ -350,6 +380,7 @@ function PersonForm({
       ...draft,
       notes: optionalText(draft.notes ?? ''),
       preferred_model: optionalText(draft.preferred_model ?? ''),
+      reasoning_effort: optionalText(draft.reasoning_effort ?? ''),
       system_prompt: optionalText(draft.system_prompt ?? ''),
       cli_flags: parsedFlags,
       custom_command: optionalText(draft.custom_command ?? ''),
@@ -516,44 +547,80 @@ function PersonForm({
               </div>
             )}
           </Field>
-          <Field label="Preferred model" hint="Live models from /v1/config/models or type a custom model ID.">
-            {(control) => (
-              <div className={styles.modelCombo}>
-                {discoveredModels.length > 0 ? (
-                  <>
+          <Field label="Preferred model" hint="Select a harness/provider model or choose Custom model to enter any ID.">
+            {(control) => {
+              if (draft.harness === 'custom') {
+                return (
+                  <TextInput
+                    {...control}
+                    mono
+                    value={draft.preferred_model ?? ''}
+                    onChange={(event) => update({ preferred_model: event.target.value })}
+                    placeholder="Model ID (e.g. claude-sonnet-4-5 or default)"
+                  />
+                );
+              }
+              const currentModel = draft.preferred_model ?? '';
+              const matchesSelectOption = catalogModels.some((m) => m.id === currentModel);
+              const isCustomActive = customModelMode || (Boolean(currentModel) && !matchesSelectOption);
+              return (
+                <div className={styles.modelCombo}>
+                  {catalogModels.length > 6 ? (
                     <TextInput
                       type="search"
                       aria-label="Filter discovered models"
-                      placeholder={`Filter ${discoveredModels.length} models...`}
+                      placeholder={`Filter ${catalogModels.length} models...`}
                       value={modelFilter}
                       onChange={(event) => setModelFilter(event.target.value)}
                     />
-                    <Select
-                      aria-label="Discovered models"
-                      value={
-                        filteredDiscoveredModels.some((m) => m.id === (draft.preferred_model ?? ''))
-                          ? (draft.preferred_model ?? '')
-                          : ''
+                  ) : null}
+                  <Select
+                    {...control}
+                    value={isCustomActive ? '__custom__' : matchesSelectOption ? currentModel : ''}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      if (next === '__custom__') {
+                        setCustomModelMode(true);
+                      } else {
+                        setCustomModelMode(false);
+                        update({ preferred_model: optionalText(next) });
                       }
-                      onChange={(event) => update({ preferred_model: optionalText(event.target.value) })}
-                    >
-                      <option value="">Provider default</option>
-                      {filteredDiscoveredModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
-                        </option>
-                      ))}
-                    </Select>
-                  </>
-                ) : null}
-                <TextInput
-                  {...control}
-                  mono
-                  value={draft.preferred_model ?? ''}
-                  onChange={(event) => update({ preferred_model: event.target.value })}
-                  placeholder="Model ID (e.g. claude-sonnet-4-5 or default)"
-                />
-              </div>
+                    }}
+                  >
+                    <option value="">Provider default</option>
+                    {filteredDiscoveredModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom model...</option>
+                  </Select>
+                  {isCustomActive ? (
+                    <TextInput
+                      aria-label="Custom preferred model"
+                      mono
+                      value={currentModel}
+                      onChange={(event) => update({ preferred_model: event.target.value })}
+                      placeholder="Model ID (e.g. claude-sonnet-4-5)"
+                    />
+                  ) : null}
+                </div>
+              );
+            }}
+          </Field>
+          <Field label="Reasoning effort" hint="Default inherits the provider or harness default effort.">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.reasoning_effort ?? ''}
+                onChange={(event) => update({ reasoning_effort: optionalText(event.target.value) })}
+              >
+                {effortOptions.map((option) => (
+                  <option key={option.value || '__default__'} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
             )}
           </Field>
           <Field

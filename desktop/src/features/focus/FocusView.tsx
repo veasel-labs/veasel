@@ -32,6 +32,7 @@ import {
   type TeamworkRunSnapshot,
 } from '../../data/teamwork';
 import { getExecutionPolicy } from '../../data/workspace-capabilities';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import { useTerminalSessions } from '../../data/terminal';
 import {
   consumePendingFocusParityAction,
@@ -648,12 +649,14 @@ function Header({
     title?: string;
     provider?: string | null;
     model?: string | null;
+    reasoningEffort?: string | null;
     permissionMode?: FocusPermissionMode;
   }) => {
     const result =
       change.title !== undefined &&
       change.provider === undefined &&
       change.model === undefined &&
+      change.reasoningEffort === undefined &&
       change.permissionMode === undefined &&
       typeof bridge?.renameThread === 'function'
         ? await bridge.renameThread(thread.id, change.title)
@@ -800,26 +803,55 @@ function Header({
             {handoffNotice}
           </span>
         ) : null}
-        {models.length > 0 ? (
-          <label className={styles.inlineSelect}>
-            <span className={styles.srOnly}>Model</span>
-            <select
-              value={thread.model ?? ''}
-              disabled={busy}
-              title={busy ? 'Stop the running turn to change this' : undefined}
-              onChange={(event) => void patch({ model: event.target.value || null })}
-            >
-              <option value="">Default model</option>
-              {models
-                .filter((model) => model.id !== 'default')
-                .map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}
-                  </option>
-                ))}
-            </select>
-          </label>
-        ) : null}
+        {(() => {
+          const effectiveProviderKey = thread.provider !== 'unknown' ? thread.provider : (provider?.id ?? 'veasel');
+          const effectiveModels = mergeHarnessModels(effectiveProviderKey, models, {
+            includeCurrentModel: thread.model,
+          });
+          const selectedModelEntry = effectiveModels.find((entry) => entry.id === thread.model);
+          const effortOptions = getEffortOptionsForHarness(
+            effectiveProviderKey,
+            selectedModelEntry?.supportedEfforts ?? provider?.supportedEfforts,
+            thread.reasoningEffort,
+          );
+          return (
+            <>
+              <label className={styles.inlineSelect}>
+                <span className={styles.srOnly}>Model</span>
+                <select
+                  aria-label="Model"
+                  value={thread.model ?? ''}
+                  disabled={busy}
+                  title={busy ? 'Stop the running turn to change this' : 'Select model'}
+                  onChange={(event) => void patch({ model: event.target.value || null })}
+                >
+                  <option value="">Default model</option>
+                  {effectiveModels.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.inlineSelect}>
+                <span className={styles.srOnly}>Reasoning effort</span>
+                <select
+                  aria-label="Reasoning effort"
+                  value={thread.reasoningEffort ?? ''}
+                  disabled={busy}
+                  title={busy ? 'Stop the running turn to change this' : 'Select reasoning effort'}
+                  onChange={(event) => void patch({ reasoningEffort: event.target.value || null })}
+                >
+                  {effortOptions.map((option) => (
+                    <option key={option.value || '__default__'} value={option.value}>
+                      {option.value ? `Effort: ${option.label}` : 'Effort: Default'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          );
+        })()}
         <Button
           variant={ptyMode ? 'primary' : 'ghost'}
           size="sm"
@@ -1908,6 +1940,7 @@ export default function FocusView() {
                   project: defaults.project ?? params.get('project') ?? undefined,
                   providerId: defaults.providerId,
                   model: defaults.model,
+                  reasoningEffort: defaults.reasoningEffort,
                   mode: defaults.mode,
                 },
                 true,

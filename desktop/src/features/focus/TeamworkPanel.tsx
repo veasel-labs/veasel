@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { RunnerNodeRecord } from '../../data/enterprise';
 import { useFocusBridge, useOptionalFocusStore } from '../../data/focus';
 import { getExecutionPolicy, updateExecutionPolicy } from '../../data/workspace-capabilities';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import {
   cancelTeamworkRun,
   createTeamworkRun,
@@ -104,6 +105,7 @@ export interface TeamworkModalDefaults {
   project?: string;
   providerId?: FocusProviderId | '';
   model?: string;
+  reasoningEffort?: string;
   mode?: FocusPermissionMode;
   runnerTarget?: string;
 }
@@ -153,6 +155,8 @@ export function TeamworkModal({
   const [project, setProject] = useState('');
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [effort, setEffort] = useState('');
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
   const [runnerTarget, setRunnerTarget] = useState<string>(() => loadPreferredRunnerTarget());
   const [enableAutoEditOnLaunch, setEnableAutoEditOnLaunch] = useState(true);
@@ -182,6 +186,8 @@ export function TeamworkModal({
     setProject(defaults?.project ?? AUTO_CONTEXT_VALUE);
     setProviderId(defaults?.providerId ?? '');
     setModel(defaults?.model ?? '');
+    setCustomModelMode(false);
+    setEffort(defaults?.reasoningEffort ?? '');
     setMode(defaults?.mode ?? 'ask');
     setRunnerTarget(defaults?.runnerTarget ?? loadPreferredRunnerTarget());
     setEnableAutoEditOnLaunch(true);
@@ -340,6 +346,7 @@ export function TeamworkModal({
           projectName: activeProject.name,
           provider: activeProvider.id,
           model: model || null,
+          ...(effort ? { reasoningEffort: effort } : {}),
           permissionMode: mode,
           title: titleFromTask(trimmed),
         });
@@ -721,6 +728,8 @@ export function TeamworkModal({
                       onChange={(event) => {
                         setProviderId(event.target.value as FocusProviderId);
                         setModel('');
+                        setCustomModelMode(false);
+                        setEffort('');
                       }}
                     >
                       {readyProviders.map((entry) => (
@@ -736,21 +745,72 @@ export function TeamworkModal({
                   )}
                 </div>
 
-                {activeProvider && activeProvider.models.length > 0 ? (
-                  <div className={styles.startField}>
-                    <label htmlFor="teamwork-start-model">Model</label>
-                    <select id="teamwork-start-model" value={model} onChange={(event) => setModel(event.target.value)}>
-                      <option value="">Provider default</option>
-                      {activeProvider.models
-                        .filter((option) => option.id !== 'default')
-                        .map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.label}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                ) : null}
+                {activeProvider
+                  ? (() => {
+                      const selectableModels = mergeHarnessModels(activeProvider.id, activeProvider.models);
+                      const matchesSelectOption = selectableModels.some((option) => option.id === model);
+                      const isCustomActive = customModelMode || (Boolean(model) && !matchesSelectOption);
+                      const selectedModelEntry = selectableModels.find((option) => option.id === model);
+                      const effortOptions = getEffortOptionsForHarness(
+                        activeProvider.id,
+                        selectedModelEntry?.supportedEfforts ?? activeProvider.supportedEfforts,
+                        effort,
+                      );
+                      return (
+                        <>
+                          <div className={styles.startField}>
+                            <label htmlFor="teamwork-start-model">Model</label>
+                            <select
+                              id="teamwork-start-model"
+                              aria-label="Model"
+                              value={isCustomActive ? '__custom__' : matchesSelectOption ? model : ''}
+                              onChange={(event) => {
+                                const next = event.target.value;
+                                if (next === '__custom__') {
+                                  setCustomModelMode(true);
+                                } else {
+                                  setCustomModelMode(false);
+                                  setModel(next);
+                                }
+                              }}
+                            >
+                              <option value="">Provider default</option>
+                              {selectableModels.map((option) => (
+                                <option key={option.id} value={option.id}>
+                                  {option.label}
+                                </option>
+                              ))}
+                              <option value="__custom__">Custom model...</option>
+                            </select>
+                            {isCustomActive ? (
+                              <input
+                                aria-label="Custom teamwork model ID"
+                                type="text"
+                                value={model}
+                                placeholder="Enter custom model ID"
+                                onChange={(event) => setModel(event.target.value)}
+                              />
+                            ) : null}
+                          </div>
+                          <div className={styles.startField}>
+                            <label htmlFor="teamwork-start-effort">Reasoning effort</label>
+                            <select
+                              id="teamwork-start-effort"
+                              aria-label="Reasoning effort"
+                              value={effort}
+                              onChange={(event) => setEffort(event.target.value)}
+                            >
+                              {effortOptions.map((option) => (
+                                <option key={option.value || '__default__'} value={option.value}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </>
+                      );
+                    })()
+                  : null}
               </div>
               {permissionGuard.dialog}
             </div>

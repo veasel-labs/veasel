@@ -130,6 +130,25 @@ pub fn run_codex_cli_turn_cancellable_observed_with_env_and_flags(command string
 		decide, cancel, facts, extra_env, cli_flags, CliTurnHooks{})
 }
 
+// codex_cli_spawn_args builds argv (without the binary name) for `codex app-server`,
+// prepending `-c model_reasoning_effort=<val>` before `app-server` when effort is set
+// and not already overridden by user cli_flags.
+pub fn codex_cli_spawn_args(reasoning_effort string, cli_flags []string) []string {
+	mut args := []string{}
+	if !cli_flags_specify_effort(cli_flags) {
+		effort_val := codex_cli_effort_value(reasoning_effort)
+		if effort_val.len > 0 {
+			args << '-c'
+			args << 'model_reasoning_effort=${effort_val}'
+		}
+	}
+	args << 'app-server'
+	if cli_flags.len > 0 {
+		args << cli_flags
+	}
+	return args
+}
+
 fn run_codex_cli_turn_cancellable_observed_with_env_and_flags_and_hooks(command string, cwd string,
 	permission_mode string, model string, resume_thread_id string, user_text string,
 	timeout_ms int, on_text_delta ProviderTextDeltaFn, decide CliApprovalDecisionFn,
@@ -137,10 +156,7 @@ fn run_codex_cli_turn_cancellable_observed_with_env_and_flags_and_hooks(command 
 	cli_flags []string, hooks CliTurnHooks) !CodexCliTurnResult {
 	mut observed := unsafe { facts }
 	mut process := os.new_process(command)
-	mut args := ['app-server']
-	if cli_flags.len > 0 {
-		args << cli_flags
-	}
+	args := codex_cli_spawn_args(hooks.reasoning_effort, cli_flags)
 	process.set_args(args)
 	apply_worker_cli_env(mut process, extra_env)
 	if cwd.len > 0 {

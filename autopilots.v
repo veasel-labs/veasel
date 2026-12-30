@@ -2433,6 +2433,7 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 		mut sess_harness := ''
 		mut sess_provider := ''
 		mut sess_model := ''
+		mut sess_effort := ''
 		mut sess_cli_flags := []string{}
 		mut sess_system_prompt := ''
 		mut sess_skills := []string{}
@@ -2445,6 +2446,7 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 				sess_harness = preset.harness
 				sess_provider = preset.preferred_provider
 				sess_model = preset.preferred_model
+				sess_effort = preset.reasoning_effort
 				sess_cli_flags = preset.cli_flags.clone()
 				sess_system_prompt = preset.system_prompt
 				sess_skills = preset.skills.clone()
@@ -2465,6 +2467,7 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 						sess_harness = person.harness
 						sess_provider = person.preferred_provider
 						sess_model = person.preferred_model
+						sess_effort = person.reasoning_effort
 						sess_cli_flags = person.cli_flags.clone()
 						sess_system_prompt = person.system_prompt
 						sess_skills = person.skills.clone()
@@ -2496,6 +2499,7 @@ fn (app &App) execute_autopilot_trigger_with_event(autopilot_id string, trigger_
 			preferred_provider: sess_provider
 			preferred_model:    sess_model
 			permission_mode:    eff_permission_mode
+			reasoning_effort:   sess_effort
 			confirm_bypass:     false
 			person_id:          sess_person_id
 			harness:            sess_harness

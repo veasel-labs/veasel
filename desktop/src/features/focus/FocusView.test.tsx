@@ -424,4 +424,74 @@ describe('FocusView M2 rail, search, hotkeys, and Subagents tab', () => {
     expect(await screen.findByRole('button', { name: /2 repos/i })).toBeInTheDocument();
     await waitFor(() => expect(gitChanges).toHaveBeenCalledWith('th-ws', '/repos/veasel-labs/veasel'));
   });
+
+  it('always renders Model and Reasoning effort selects in Header and persists reasoningEffort changes', async () => {
+    const t1 = makeThread('th-effort', 'Effort session', { provider: 'codex', reasoningEffort: 'medium' });
+    const updateThread = vi.fn(
+      async (_id: string, patch: { model?: string | null; reasoningEffort?: string | null }) => ({
+        ok: true as const,
+        value: makeThread('th-effort', 'Effort session', {
+          provider: 'codex',
+          model: patch.model !== undefined ? patch.model : t1.model,
+          reasoningEffort: patch.reasoningEffort !== undefined ? patch.reasoningEffort : t1.reasoningEffort,
+        }),
+      }),
+    );
+    const bridge: FocusBridge = {
+      ...makeBridge([t1]),
+      providers: async () => [
+        {
+          id: 'codex',
+          label: 'Codex',
+          installed: true,
+          binary: '/usr/bin/codex',
+          version: '1.0',
+          auth: 'ready',
+          authDetail: 'ok',
+          signInHint: null,
+          models: [],
+          supportedEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          capabilities: {
+            sessions: true,
+            approvals: true,
+            interrupt: true,
+            resume: true,
+            modelSwitch: true,
+            sendWhileRunning: true,
+          },
+          checkedAt: '2026-12-30T00:00:00Z',
+        },
+      ],
+      updateThread,
+    };
+
+    const store = new FocusStore(bridge);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/focus?thread=th-effort']}>
+          <TerminalProvider>
+            <FocusProvider store={store}>
+              <Routes>
+                <Route path="/focus" element={<FocusView />} />
+              </Routes>
+            </FocusProvider>
+          </TerminalProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const modelSelect = await screen.findByLabelText('Model');
+    expect(modelSelect.tagName).toBe('SELECT');
+    await user.selectOptions(modelSelect, 'gpt-5.3-codex');
+    expect(updateThread).toHaveBeenCalledWith('th-effort', { model: 'gpt-5.3-codex' });
+
+    const effortSelect = screen.getByLabelText('Reasoning effort');
+    expect(effortSelect.tagName).toBe('SELECT');
+    expect(effortSelect).toHaveValue('medium');
+    await user.selectOptions(effortSelect, 'xhigh');
+    expect(updateThread).toHaveBeenCalledWith('th-effort', { reasoningEffort: 'xhigh' });
+  });
 });

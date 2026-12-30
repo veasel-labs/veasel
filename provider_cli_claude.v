@@ -243,10 +243,21 @@ pub fn claude_cli_args(permission_mode string, resume_session_id string) []strin
 // headless stream-json session and forwards --model when model is safe and
 // non-empty (excluding 'default').
 pub fn claude_cli_args_with_model(permission_mode string, resume_session_id string, model string) []string {
+	return claude_cli_args_with_model_and_effort(permission_mode, resume_session_id, model, '')
+}
+
+// claude_cli_args_with_model_and_effort builds argv for Claude Code stream-json
+// mode, forwarding --model and --effort when safe and non-empty.
+pub fn claude_cli_args_with_model_and_effort(permission_mode string, resume_session_id string, model string, reasoning_effort string) []string {
 	mut args := claude_cli_args(permission_mode, resume_session_id)
 	if is_safe_claude_model_name(model) {
 		args << '--model'
 		args << model
+	}
+	effort_val := claude_cli_effort_value(reasoning_effort)
+	if effort_val.len > 0 {
+		args << '--effort'
+		args << effort_val
 	}
 	return args
 }

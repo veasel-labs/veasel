@@ -78,6 +78,7 @@ import type {
   FocusWorktreeAdminEntry,
 } from '../types/focus';
 import { TEAMWORK_SSE_EVENT_TYPES } from './teamwork';
+import { getSupportedEffortsForHarness, mergeHarnessModels } from './harnessCatalog';
 
 export interface VeaselSession {
   id: string;
@@ -87,6 +88,7 @@ export interface VeaselSession {
   /** Server-persisted choices (epic #689); absent on pre-v31 backends. */
   preferred_provider?: string;
   preferred_model?: string;
+  reasoning_effort?: string;
   permission_mode?: string;
   /** Optimistic-concurrency token for PATCH /v1/sessions/:id. */
   prefs_version?: number;
@@ -161,6 +163,8 @@ export interface VeaselCliProviderStatus {
   usage_reporting: string;
   launchable?: boolean;
   launch_reason?: string;
+  supported_efforts?: string[];
+  default_models?: Array<{ id: string; name?: string; supported_efforts?: string[] }>;
 }
 
 export interface VeaselCliApproval {
@@ -858,6 +862,7 @@ export function sessionToThread(
     // The model of the latest completed turn: what actually ran, which may
     // differ from the preference if the preference changed afterwards.
     resolvedModel: session.last_model ? session.last_model : null,
+    reasoningEffort: session.reasoning_effort ? session.reasoning_effort : null,
     permissionMode,
     providerSessionId: null,
     status: 'idle',
@@ -1577,13 +1582,14 @@ export function createVeaselFocusBridge(options: {
         auth: 'unknown' as const,
         authDetail: 'Provider status route is unavailable.',
         signInHint: null,
-        models: [],
+        models: mergeHarnessModels(id),
+        supportedEfforts: getSupportedEffortsForHarness(id),
         capabilities: {
           sessions: id !== 'cursor-agent',
           approvals: true,
           interrupt: true,
           resume: id !== 'cursor-agent',
-          modelSwitch: false,
+          modelSwitch: true,
           sendWhileRunning: true,
         },
         launchBlocker: id === 'cursor-agent' ? 'Cursor Agent requires verified launch gate.' : null,
@@ -1648,13 +1654,14 @@ export function createVeaselFocusBridge(options: {
                             ? 'muse login'
                             : null
                 : null,
-            models: [],
+            models: mergeHarnessModels(status.id, status.default_models),
+            supportedEfforts: getSupportedEffortsForHarness(status.id, status.supported_efforts),
             capabilities: {
               sessions: launchable && wired,
               approvals: true,
               interrupt: true,
               resume: status.session_resume_verified,
-              modelSwitch: false,
+              modelSwitch: true,
               sendWhileRunning: true,
               permissionModes: Array.isArray(status.permission_modes)
                 ? PERMISSION_MODES.filter((mode) => status.permission_modes.includes(mode))
@@ -1691,19 +1698,17 @@ export function createVeaselFocusBridge(options: {
         const fetchedCliModels = await Promise.all(
           cliModelTargets.map(async (item) => {
             const queryProvider = toVeaselProviderId(item.id) ?? item.id;
-            const cat = await request<{ models?: Array<{ id: string; name?: string }> }>(
-              `/v1/config/models?provider=${encodeURIComponent(queryProvider)}`,
-            ).catch(() => null);
+            const cat = await request<{
+              models?: Array<{ id: string; name?: string; supported_efforts?: string[] }>;
+            }>(`/v1/config/models?provider=${encodeURIComponent(queryProvider)}`).catch(() => null);
             return {
               item,
-              models: Array.isArray(cat?.models)
-                ? cat.models.map((entry) => ({ id: entry.id, label: entry.name || entry.id }))
-                : [],
+              models: Array.isArray(cat?.models) ? cat.models : [],
             };
           }),
         );
         for (const { item, models } of fetchedCliModels) {
-          if (models.length > 0) item.models = models;
+          item.models = mergeHarnessModels(item.id, [...models, ...item.models]);
           item.capabilities.modelSwitch = item.models.length > 0;
         }
       }
@@ -1720,27 +1725,26 @@ export function createVeaselFocusBridge(options: {
 
         const httpCatalogResults = await Promise.all(
           httpPresets.map(async (preset) => {
-            const cat = await request<{ models?: Array<{ id: string; name?: string }> }>(
-              `/v1/config/models?provider=${encodeURIComponent(preset.id)}`,
-            ).catch(() => null);
+            const cat = await request<{
+              models?: Array<{ id: string; name?: string; supported_efforts?: string[] }>;
+            }>(`/v1/config/models?provider=${encodeURIComponent(preset.id)}`).catch(() => null);
             return [preset.id, Array.isArray(cat?.models) ? cat.models : []] as const;
           }),
         );
-        const httpCatalogMap = new Map<string, Array<{ id: string; name?: string }>>(httpCatalogResults);
+        const httpCatalogMap = new Map<string, Array<{ id: string; name?: string; supported_efforts?: string[] }>>(
+          httpCatalogResults,
+        );
 
         for (const preset of httpPresets) {
           const profile = modelSettings.profiles?.[preset.id];
-          const models: Array<{ id: string; label: string }> = [];
-          const seenModels = new Set<string>();
+          const rawApiModels: Array<{ id: string; name?: string; supported_efforts?: string[] }> = [];
           if (profile?.model) {
-            seenModels.add(profile.model);
-            models.push({ id: profile.model, label: profile.model });
+            rawApiModels.push({ id: profile.model, name: profile.model });
           }
           for (const entry of httpCatalogMap.get(preset.id) ?? []) {
-            if (seenModels.has(entry.id)) continue;
-            seenModels.add(entry.id);
-            models.push({ id: entry.id, label: entry.name || entry.id });
+            rawApiModels.push(entry);
           }
+          const models = mergeHarnessModels(preset.id, rawApiModels);
           cliList.push({
             id: preset.id as FocusProviderId,
             label: preset.name,
@@ -1752,6 +1756,7 @@ export function createVeaselFocusBridge(options: {
               preset.id === modelSettings.active_provider ? 'Active HTTP AI provider' : 'Configured HTTP AI provider',
             signInHint: null,
             models,
+            supportedEfforts: getSupportedEffortsForHarness(preset.id),
             capabilities: {
               sessions: true,
               approvals: true,
@@ -1862,6 +1867,7 @@ export function createVeaselFocusBridge(options: {
             directory: input.cwd,
             ...(veaselProvider ? { preferred_provider: veaselProvider } : {}),
             ...(veaselProvider && input.model ? { preferred_model: input.model } : {}),
+            ...(input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : {}),
             permission_mode: input.permissionMode,
             // Bypass is only ever sent because the caller chose it explicitly.
             ...(input.permissionMode === 'bypass' ? { confirm_bypass: true } : {}),
@@ -1917,7 +1923,12 @@ export function createVeaselFocusBridge(options: {
           body.permission_mode = patch.permissionMode;
           if (patch.permissionMode === 'bypass') body.confirm_bypass = true;
         }
-        if (patch.provider !== undefined || patch.model !== undefined || patch.permissionMode !== undefined) {
+        if (
+          patch.provider !== undefined ||
+          patch.model !== undefined ||
+          patch.permissionMode !== undefined ||
+          patch.reasoningEffort !== undefined
+        ) {
           const current = await request<VeaselSession>(path);
           body.expected_prefs_version = current.prefs_version ?? 0;
           if (patch.provider !== undefined || patch.model !== undefined) {
@@ -1929,6 +1940,9 @@ export function createVeaselFocusBridge(options: {
                 : patch.provider !== undefined
                   ? ''
                   : (current.preferred_model ?? '');
+          }
+          if (patch.reasoningEffort !== undefined) {
+            body.reasoning_effort = patch.reasoningEffort ?? '';
           }
         }
         const session = await request<VeaselSession>(path, { method: 'PATCH', body: JSON.stringify(body) });
@@ -2483,6 +2497,7 @@ export function createVeaselFocusBridge(options: {
             mode: 'async',
             workspace: 'isolated-worktree',
             ...(payload.parent_operation_id?.trim() ? { parent_operation_id: payload.parent_operation_id.trim() } : {}),
+            ...(payload.reasoning_effort?.trim() ? { reasoning_effort: payload.reasoning_effort.trim() } : {}),
             ...(payload.target?.provider && payload.target?.model ? { target: payload.target } : {}),
           }),
         }),
@@ -2618,10 +2633,25 @@ export function createVeaselFocusBridge(options: {
         let reportedDown = false;
         let terminalRefreshSent = false;
         const tick = async (): Promise<void> => {
+          let approvalsNotFound = false;
           const [approvals, operations] = await Promise.all([
-            request(`/v1/sessions/${encodeURIComponent(threadId)}/cli-approvals`).catch(() => null),
+            request(`/v1/sessions/${encodeURIComponent(threadId)}/cli-approvals`).catch((err: unknown) => {
+              if (err instanceof VeaselHttpError && err.status === 404) {
+                approvalsNotFound = true;
+              }
+              return null;
+            }),
             request(`/v1/sessions/${encodeURIComponent(threadId)}/operations`).catch(() => null),
           ]);
+          if (approvalsNotFound) {
+            // Session was deleted or does not exist (HTTP 404): cleanly stop polling
+            // without counting this as a backend outage.
+            const timer = pollers.get(threadId);
+            if (timer) clearInterval(timer);
+            pollers.delete(threadId);
+            finals.delete(threadId);
+            return;
+          }
           if (approvals === null) {
             // The poll is also the only sign of life while a turn runs: two consecutive
             // failures mean the backend is gone, and Focus must say so instead of
@@ -2675,7 +2705,7 @@ export function createVeaselFocusBridge(options: {
         return tick;
       };
       const finals = new Map<string, () => Promise<void>>();
-      const unsubscribe = createStream(`${base}/v1/events`, (_type, raw) => {
+      const unsubscribe = createStream(`${base}/v1/events?since=latest`, (_type, raw) => {
         let parsed: VeaselServerEvent;
         try {
           parsed = JSON.parse(raw) as VeaselServerEvent;

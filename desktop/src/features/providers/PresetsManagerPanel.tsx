@@ -1,12 +1,18 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createAgentPreset,
   deleteAgentPreset,
+  fetchCliProviders,
+  getModelSettings,
+  isReadyLocalCli,
   listAgentPresets,
+  listProviderModels,
+  PERSON_HARNESS_CATALOG,
   seedDefaultAgentPresets,
   updateAgentPreset,
 } from '../../data/workspace-capabilities';
+import { effortLabel, getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import type { Preset, PresetInput } from '../../lib/api/contracts';
 import {
   Button,
@@ -42,6 +48,8 @@ export default function PresetsManagerPanel() {
   const [harness, setHarness] = useState('veasel');
   const [provider, setProvider] = useState('');
   const [model, setModel] = useState('');
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [reasoningEffort, setReasoningEffort] = useState('');
   const [policy, setPolicy] = useState('ask');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
@@ -51,6 +59,110 @@ export default function PresetsManagerPanel() {
     queryFn: () => listAgentPresets(),
     retry: false,
   });
+
+  const cliProvidersQuery = useQuery({
+    queryKey: ['veasel', 'presets-cli-providers'],
+    queryFn: () => fetchCliProviders(),
+    enabled: formOpen,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const modelSettingsQuery = useQuery({
+    queryKey: ['veasel', 'model-settings'],
+    queryFn: () => getModelSettings(),
+    enabled: formOpen,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const cliProviders = useMemo(
+    () => (Array.isArray(cliProvidersQuery.data) ? cliProvidersQuery.data : []),
+    [cliProvidersQuery.data],
+  );
+  const httpProviders = useMemo(
+    () => (Array.isArray(modelSettingsQuery.data?.providers) ? modelSettingsQuery.data.providers : []),
+    [modelSettingsQuery.data],
+  );
+  const configuredProviders = useMemo(() => {
+    const set = new Set<string>(
+      Array.isArray(modelSettingsQuery.data?.configured_providers) ? modelSettingsQuery.data.configured_providers : [],
+    );
+    if (modelSettingsQuery.data?.active_provider) set.add(modelSettingsQuery.data.active_provider);
+    return set;
+  }, [modelSettingsQuery.data]);
+
+  const effectiveModelLookupProvider = useMemo(() => {
+    if (provider.trim()) return provider.trim();
+    if (harness && harness !== 'veasel' && harness !== 'custom') return harness;
+    return modelSettingsQuery.data?.active_provider || 'veasel';
+  }, [harness, modelSettingsQuery.data?.active_provider, provider]);
+
+  const providerModelsQuery = useQuery({
+    queryKey: ['veasel', 'preset-models', effectiveModelLookupProvider],
+    queryFn: () => listProviderModels(effectiveModelLookupProvider),
+    enabled: formOpen && Boolean(effectiveModelLookupProvider) && harness !== 'custom',
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const matchedCli = useMemo(
+    () => cliProviders.find((item) => item.id === effectiveModelLookupProvider || item.id === harness),
+    [cliProviders, effectiveModelLookupProvider, harness],
+  );
+
+  const presetModels = useMemo(() => {
+    const apiModels = Array.isArray(providerModelsQuery.data?.models) ? providerModelsQuery.data.models : [];
+    const cliDefaults = Array.isArray(matchedCli?.default_models) ? matchedCli.default_models : [];
+    return mergeHarnessModels(effectiveModelLookupProvider, [...apiModels, ...cliDefaults]);
+  }, [effectiveModelLookupProvider, matchedCli?.default_models, providerModelsQuery.data]);
+
+  const selectedModelEntry = presetModels.find((entry) => entry.id === model);
+  const effortOptions = useMemo(
+    () =>
+      getEffortOptionsForHarness(
+        effectiveModelLookupProvider,
+        selectedModelEntry?.supportedEfforts ?? matchedCli?.supported_efforts,
+        reasoningEffort,
+      ),
+    [
+      effectiveModelLookupProvider,
+      matchedCli?.supported_efforts,
+      reasoningEffort,
+      selectedModelEntry?.supportedEfforts,
+    ],
+  );
+
+  const providerChoices = useMemo(() => {
+    const seen = new Set<string>();
+    const ready: Array<{ id: string; label: string }> = [];
+    const cliOther: Array<{ id: string; label: string }> = [];
+    const httpOther: Array<{ id: string; label: string }> = [];
+
+    for (const cli of cliProviders) {
+      if (!cli || typeof cli !== 'object' || !cli.id || seen.has(cli.id)) continue;
+      seen.add(cli.id);
+      const isReady = isReadyLocalCli(cli);
+      const label = `${cli.name || cli.id} (${cli.id}) · ${isReady ? 'CLI ready' : cli.installed ? cli.auth_state : 'not installed'}`;
+      if (isReady) ready.push({ id: cli.id, label });
+      else cliOther.push({ id: cli.id, label });
+    }
+    for (const item of PERSON_HARNESS_CATALOG) {
+      if (item.id === 'veasel' || item.id === 'custom' || seen.has(item.id)) continue;
+      seen.add(item.id);
+      cliOther.push({ id: item.id, label: `${item.name} (${item.id})` });
+    }
+    for (const http of httpProviders) {
+      if (!http || typeof http !== 'object' || !http.id || seen.has(http.id)) continue;
+      seen.add(http.id);
+      const isConfigured = configuredProviders.has(http.id) || !http.requires_api_key;
+      const label = `${http.name || http.id} (${http.id})${isConfigured ? ' · configured' : ''}`;
+      if (isConfigured) ready.push({ id: http.id, label });
+      else httpOther.push({ id: http.id, label });
+    }
+    const extraCustom = provider.trim() && !seen.has(provider.trim()) ? provider.trim() : '';
+    return { ready, cliOther, httpOther, extraCustom };
+  }, [cliProviders, configuredProviders, httpProviders, provider]);
 
   const presets = Array.isArray(presetsQuery.data?.presets) ? presetsQuery.data.presets : [];
   const roleOptions = [...new Set(presets.map((preset) => preset.role).filter(Boolean))].sort();
@@ -79,6 +191,8 @@ export default function PresetsManagerPanel() {
     setHarness('veasel');
     setProvider('');
     setModel('');
+    setCustomModelMode(false);
+    setReasoningEffort('');
     setPolicy('ask');
     setSystemPrompt('');
   };
@@ -93,6 +207,8 @@ export default function PresetsManagerPanel() {
     setHarness(preset.harness || 'veasel');
     setProvider(preset.preferred_provider || '');
     setModel(preset.preferred_model || '');
+    setCustomModelMode(false);
+    setReasoningEffort(preset.reasoning_effort || '');
     setPolicy(preset.execution_policy || 'ask');
     setSystemPrompt(preset.system_prompt || '');
   };
@@ -114,6 +230,7 @@ export default function PresetsManagerPanel() {
         harness: harness.trim() || 'veasel',
         preferred_provider: provider.trim(),
         preferred_model: model.trim(),
+        reasoning_effort: reasoningEffort.trim(),
         execution_policy: policy,
         system_prompt: systemPrompt.trim(),
       };
@@ -239,6 +356,7 @@ export default function PresetsManagerPanel() {
                       {preset.harness || 'veasel'}
                       {preset.preferred_provider ? ` · ${preset.preferred_provider}` : ''}
                       {preset.preferred_model ? ` (${preset.preferred_model})` : ''}
+                      {preset.reasoning_effort ? ` · Effort: ${effortLabel(preset.reasoning_effort)}` : ''}
                     </span>
                     <ButtonRow>
                       <Button size="sm" variant="secondary" onClick={() => loadPresetForEdit(preset)}>
@@ -317,36 +435,127 @@ export default function PresetsManagerPanel() {
                 )}
               </Field>
               <Field label="Harness">
-                {(control) => (
-                  <TextInput
-                    {...control}
-                    mono
-                    value={harness}
-                    placeholder="veasel"
-                    onChange={(event) => setHarness(event.target.value)}
-                  />
-                )}
+                {(control) => {
+                  const hasHarness = PERSON_HARNESS_CATALOG.some((item) => item.id === harness);
+                  return (
+                    <Select
+                      {...control}
+                      value={harness}
+                      onChange={(event) => {
+                        setHarness(event.target.value);
+                        setModel('');
+                        setCustomModelMode(false);
+                      }}
+                    >
+                      {PERSON_HARNESS_CATALOG.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                          {item.experimental ? ' (experimental)' : ''}
+                        </option>
+                      ))}
+                      {!hasHarness && harness ? <option value={harness}>{harness}</option> : null}
+                    </Select>
+                  );
+                }}
               </Field>
               <Field label="Preferred provider (optional)">
                 {(control) => (
-                  <TextInput
+                  <Select
                     {...control}
-                    mono
                     value={provider}
-                    placeholder="anthropic"
-                    onChange={(event) => setProvider(event.target.value)}
-                  />
+                    onChange={(event) => {
+                      setProvider(event.target.value);
+                      setModel('');
+                      setCustomModelMode(false);
+                    }}
+                  >
+                    <option value="">Use harness / workspace default</option>
+                    {providerChoices.extraCustom ? (
+                      <option value={providerChoices.extraCustom}>{providerChoices.extraCustom}</option>
+                    ) : null}
+                    {providerChoices.ready.length > 0 ? (
+                      <optgroup label="Configured & Ready">
+                        {providerChoices.ready.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                    {providerChoices.cliOther.length > 0 ? (
+                      <optgroup label="CLI Harnesses">
+                        {providerChoices.cliOther.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                    {providerChoices.httpOther.length > 0 ? (
+                      <optgroup label="HTTP AI Providers">
+                        {providerChoices.httpOther.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                  </Select>
                 )}
               </Field>
               <Field label="Preferred model (optional)">
+                {(control) => {
+                  const matchesOption = presetModels.some((entry) => entry.id === model);
+                  const isCustomActive = customModelMode || (Boolean(model) && !matchesOption);
+                  return (
+                    <Stack>
+                      <Select
+                        {...control}
+                        value={isCustomActive ? '__custom__' : matchesOption ? model : ''}
+                        onChange={(event) => {
+                          const next = event.target.value;
+                          if (next === '__custom__') {
+                            setCustomModelMode(true);
+                          } else {
+                            setCustomModelMode(false);
+                            setModel(next);
+                          }
+                        }}
+                      >
+                        <option value="">Provider default</option>
+                        {presetModels.map((entry) => (
+                          <option key={entry.id} value={entry.id}>
+                            {entry.label !== entry.id ? `${entry.label} (${entry.id})` : entry.id}
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom model...</option>
+                      </Select>
+                      {isCustomActive ? (
+                        <TextInput
+                          aria-label="Custom preferred model"
+                          mono
+                          value={model}
+                          placeholder="Enter custom model ID"
+                          onChange={(event) => setModel(event.target.value)}
+                        />
+                      ) : null}
+                    </Stack>
+                  );
+                }}
+              </Field>
+              <Field label="Reasoning effort">
                 {(control) => (
-                  <TextInput
+                  <Select
                     {...control}
-                    mono
-                    value={model}
-                    placeholder="claude-sonnet-4-5"
-                    onChange={(event) => setModel(event.target.value)}
-                  />
+                    value={reasoningEffort}
+                    onChange={(event) => setReasoningEffort(event.target.value)}
+                  >
+                    {effortOptions.map((option) => (
+                      <option key={option.value || '__default__'} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
                 )}
               </Field>
             </div>

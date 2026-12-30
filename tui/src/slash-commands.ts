@@ -31,6 +31,7 @@ export function slashCategoryForName(name: string): SlashCategory {
   if (
     name === "/connect" ||
     name === "/models" ||
+    name === "/effort" ||
     name === "/settings" ||
     name === "/theme" ||
     name === "/studios" ||
@@ -90,6 +91,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/help advanced", category: "guide", description: "Show full command syntax" },
   { name: "/connect", category: "setup", description: "Authenticate: paste an API key, save credentials, and pick a model" },
   { name: "/models", category: "setup", description: "Configure provider, model, endpoint, and output budget" },
+  { name: "/effort", category: "setup", description: "Select or set per-session reasoning effort (default, none, minimal, low, medium, high, xhigh, max)", usage: "/effort [default|none|minimal|low|medium|high|xhigh|max]", run: true },
   { name: "/settings", category: "setup", description: "View or update live execution policy and runtime settings without restarting", usage: "/settings [key value|reset]", run: true },
   { name: "/theme", category: "setup", description: "List, switch, reload, or open TUI color themes (builtins plus ~/.config/veasel/themes JSON)", usage: "/theme <id|reload|open>" },
   { name: "/skills", category: "skills", description: "List discovered Skills; add text to filter (all tokens must match)" },
@@ -177,6 +179,21 @@ const themeActionChoices: SlashArgument[] = [
 ]
 
 const argumentSpecs: Record<string, ArgSpec[]> = {
+  "/effort": [
+    {
+      kind: "choice",
+      choices: [
+        { value: "default", description: "Inherit harness / provider default reasoning effort" },
+        { value: "none", description: "Disable extended reasoning / thinking" },
+        { value: "minimal", description: "Minimal reasoning depth" },
+        { value: "low", description: "Light reasoning for straightforward tasks" },
+        { value: "medium", description: "Balanced reasoning depth and latency" },
+        { value: "high", description: "Deep reasoning for complex engineering tasks" },
+        { value: "xhigh", description: "Extra high reasoning for hardest problems" },
+        { value: "max", description: "Maximum reasoning depth when supported" },
+      ],
+    },
+  ],
   "/fleet": [
     {
       kind: "choice",

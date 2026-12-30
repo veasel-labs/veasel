@@ -35,6 +35,7 @@ export interface FocusModelOption {
   id: string;
   label: string;
   description?: string;
+  supportedEfforts?: string[];
 }
 
 export interface FocusProviderCapabilities {
@@ -65,6 +66,7 @@ export interface FocusProviderStatus {
   /** Backend launch gate explanation for discovered but unavailable runners. */
   launchBlocker?: string | null;
   models: FocusModelOption[];
+  supportedEfforts?: string[];
   capabilities: FocusProviderCapabilities;
   category?: 'cli' | 'http';
   checkedAt: string;
@@ -91,6 +93,8 @@ export interface FocusThread {
   model: string | null;
   /** The model the provider reported it is actually using. */
   resolvedModel: string | null;
+  /** Canonical reasoning effort preference ('low', 'medium', 'high', 'xhigh', 'max', etc.); null means Default. */
+  reasoningEffort?: string | null;
   permissionMode: FocusPermissionMode;
   /** Provider-native session/thread id used for resume; null until the provider reports one. */
   providerSessionId: string | null;
@@ -270,6 +274,7 @@ export interface FocusCreateThreadInput {
   projectName: string | null;
   provider: FocusProviderId;
   model: string | null;
+  reasoningEffort?: string | null;
   permissionMode: FocusPermissionMode;
   title?: string;
   pluginAgent?: string;
@@ -281,6 +286,7 @@ export interface FocusThreadPatch {
   title?: string;
   provider?: FocusProviderId | string | null;
   model?: string | null;
+  reasoningEffort?: string | null;
   permissionMode?: FocusPermissionMode;
 }
 
@@ -654,9 +660,11 @@ export interface FocusDelegateSubagentInput {
   agent_id?: string;
   request_id?: string;
   parent_operation_id?: string;
+  reasoning_effort?: string;
   target?: {
     provider: string;
     model: string;
+    reasoning_effort?: string;
   };
 }
 

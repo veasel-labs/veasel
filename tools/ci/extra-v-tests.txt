@@ -15,6 +15,7 @@ autopilots_test.v
 bot_gateways_test.v
 ci_remediation_test.v
 clean_slate_core_test.v
+cli_model_catalog_test.v
 company_blueprint_test.v
 configured_mcp_test.v
 context_handoff_runtime_test.v
@@ -110,6 +111,7 @@ provider_gemini_cache_test.v
 provider_quota_test.v
 provider_retry_after_test.v
 provider_usage_test.v
+reasoning_effort_test.v
 refinery_queue_test.v
 repository_map_recall_test.v
 runtime_settings_test.v

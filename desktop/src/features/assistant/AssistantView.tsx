@@ -13,6 +13,7 @@ import {
 } from '../../data/assistant';
 import { useBackend } from '../../data/backend';
 import { useUniversalProjects } from '../../data/unified';
+import { effortLabel } from '../../data/harnessCatalog';
 import { errorMessage } from '../../lib/api';
 import { useSessionContext } from '../../shell/useSessionContext';
 import {
@@ -238,8 +239,21 @@ export default function AssistantView() {
                 {state ? (
                   <KeyValue
                     items={[
-                      { label: 'Provider', value: state.active_provider || 'none', mono: true },
-                      { label: 'Model', value: state.active_model || 'default', mono: true },
+                      {
+                        label: 'Provider',
+                        value: sessionQuery.data?.session.preferred_provider || state.active_provider || 'none',
+                        mono: true,
+                      },
+                      {
+                        label: 'Model',
+                        value: sessionQuery.data?.session.preferred_model || state.active_model || 'default',
+                        mono: true,
+                      },
+                      {
+                        label: 'Reasoning effort',
+                        value: effortLabel(sessionQuery.data?.session.reasoning_effort ?? ''),
+                        mono: true,
+                      },
                       { label: 'Policy', value: state.execution_policy.default_policy, mono: true },
                       {
                         label: 'Auto-edit',

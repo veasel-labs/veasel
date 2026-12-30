@@ -40,12 +40,8 @@ fn annotate_model_catalog_with_context_schedule(provider string, models []ModelC
 	for model in models {
 		if tokens := model_context_tokens(provider, model.id) {
 			out << ModelCatalogEntry{
-				id:              model.id
-				name:            model.name
-				input_per_mtok:  model.input_per_mtok
-				output_per_mtok: model.output_per_mtok
-				cost_unit:       model.cost_unit
-				context_tokens:  tokens
+				...model
+				context_tokens: tokens
 			}
 			continue
 		}

@@ -1235,4 +1235,64 @@ describe('GlobalAssistantDrawer', () => {
     const portrait = within(drawer).getByRole('img', { name: 'Pip Companion' });
     expect(portrait.querySelector('img')).toHaveAttribute('src', './world-art/critter-owl.webp');
   });
+
+  it('renders inline Provider, Model, and Reasoning effort selects in Assistant drawer and patches session prefs', async () => {
+    const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/api/v1/sessions/') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        patchCalls.push({ url, body });
+        return new Response(
+          JSON.stringify({
+            id: 'assistant-sess-1',
+            title: 'Veasel Management Assistant',
+            directory: '/home/ulisesjcf/.local/share/veasel',
+            created_at: '2026-12-17T12:00:00Z',
+            preferred_provider: String(body.preferred_provider ?? 'agy'),
+            preferred_model: String(body.preferred_model ?? ''),
+            reasoning_effort: String(body.reasoning_effort ?? ''),
+            permission_mode: 'accept-edits',
+            prefs_version: Number(body.expected_prefs_version ?? 1) + 1,
+            last_provider: 'agy',
+            last_model: 'default',
+            session_kind: 'veasel_assistant',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    try {
+      const user = userEvent.setup();
+      renderShell('#/focus');
+
+      await user.click(await screen.findByTestId('floating-assistant-launcher'));
+      const drawer = await screen.findByRole('dialog', { name: 'Veasel Management Assistant' });
+
+      const providerSelect = await within(drawer).findByLabelText('Assistant provider');
+      const modelSelect = within(drawer).getByLabelText('Assistant model');
+      const effortSelect = within(drawer).getByLabelText('Assistant reasoning effort');
+
+      expect(providerSelect.tagName).toBe('SELECT');
+      expect(modelSelect.tagName).toBe('SELECT');
+      expect(effortSelect.tagName).toBe('SELECT');
+
+      await user.selectOptions(effortSelect, 'high');
+      await waitFor(() =>
+        expect(patchCalls).toContainEqual(
+          expect.objectContaining({
+            url: expect.stringContaining('/api/v1/sessions/assistant-sess-1'),
+            body: expect.objectContaining({
+              expected_prefs_version: 1,
+              reasoning_effort: 'high',
+            }),
+          }),
+        ),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

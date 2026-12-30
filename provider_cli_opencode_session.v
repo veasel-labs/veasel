@@ -148,6 +148,72 @@ fn acp_extract_config_model(result map[string]json2.Any) string {
 	return ''
 }
 
+// acp_advertised_effort_config inspects ACP session/new or session/load
+// configOptions and returns an AcpSessionConfig only when the server explicitly
+// advertises an effort/reasoning config option. When not advertised (e.g.
+// OpenCode without an effort configOption), returns none so turns never fail.
+pub fn acp_advertised_effort_config(result map[string]json2.Any, effort string) ?AcpSessionConfig {
+	norm := normalize_reasoning_effort(effort) or { '' }
+	if norm.len == 0 {
+		return none
+	}
+	raw_opts := result['configOptions'] or { return none }
+	if raw_opts !is []json2.Any {
+		return none
+	}
+	for item in raw_opts as []json2.Any {
+		if item is map[string]json2.Any {
+			item_map := item as map[string]json2.Any
+			opt_id := opencode_cli_string(item_map, 'id')
+			if opt_id !in ['reasoning_effort', 'reasoningEffort', 'effort', 'thinking'] {
+				continue
+			}
+			// If options are enumerated, ensure the requested value is allowed.
+			if raw_values := item_map['options'] {
+				if raw_values is []json2.Any && raw_values.len > 0 {
+					mut allowed := []string{}
+					for entry in raw_values {
+						if entry is map[string]json2.Any {
+							v := opencode_cli_string(entry, 'value')
+							if v.len > 0 {
+								allowed << v
+							}
+						} else if entry is string {
+							allowed << entry
+						}
+					}
+					if allowed.len > 0 && norm !in allowed {
+						if norm == 'max' && 'high' in allowed {
+							return AcpSessionConfig{
+								config_id: opt_id
+								value:     'high'
+							}
+						}
+						if norm == 'xhigh' && 'high' in allowed {
+							return AcpSessionConfig{
+								config_id: opt_id
+								value:     'high'
+							}
+						}
+						if norm == 'minimal' && 'low' in allowed {
+							return AcpSessionConfig{
+								config_id: opt_id
+								value:     'low'
+							}
+						}
+						return none
+					}
+				}
+			}
+			return AcpSessionConfig{
+				config_id: opt_id
+				value:     norm
+			}
+		}
+	}
+	return none
+}
+
 // opencode_ask_config_content forces Veasel's ask permission mode into
 // OpenCode's own permission config. Without it OpenCode's default agent
 // applies edits and runs shell commands WITHOUT ever emitting
@@ -317,8 +383,9 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 	mut approvals_denied := 0
 	mut approvals_approved := 0
 	mut phase := 0 // 0=initialize, 1=session/new, 2=config, 3=prompt
+	mut active_configs := config_options.clone()
 	mut config_index := 0
-	prompt_rpc_id := 3 + config_options.len
+	mut prompt_rpc_id := 3 + active_configs.len
 	mut buffer := ''
 	mut acp_tool_names := map[string]string{}
 	mut acp_tool_calls := map[string]map[string]json2.Any{}
@@ -398,8 +465,16 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 						if found_model.len > 0 {
 							resolved_model = found_model
 						}
-						if config_options.len > 0 {
-							option := config_options[0]
+						if hooks.reasoning_effort.len > 0 {
+							if eff_cfg := acp_advertised_effort_config(result, hooks.reasoning_effort) {
+								if !active_configs.any(it.config_id == eff_cfg.config_id) {
+									active_configs << eff_cfg
+									prompt_rpc_id = 3 + active_configs.len
+								}
+							}
+						}
+						if active_configs.len > 0 {
+							option := active_configs[0]
 							if option.config_id == 'model' && option.value.len > 0 {
 								resolved_model = option.value
 							}
@@ -419,8 +494,8 @@ fn run_acp_cli_turn_cancellable_with_env_and_mcp_and_hooks(command string, spawn
 						if found_model.len > 0 {
 							resolved_model = found_model
 						}
-						if config_index < config_options.len {
-							option := config_options[config_index]
+						if config_index < active_configs.len {
+							option := active_configs[config_index]
 							if option.config_id == 'model' && option.value.len > 0 {
 								resolved_model = option.value
 							}

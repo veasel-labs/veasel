@@ -126,6 +126,7 @@ import {
   type SolidModelRef,
 } from "./component/model-dialog"
 import { openVariantDialog } from "./component/variant-dialog"
+import { openEffortDialog } from "./component/effort-dialog"
 import { openSessionListDialog } from "./component/session-list-dialog"
 import { SessionRenameDialog } from "./component/session-rename-dialog"
 import { openUpdateDialog } from "./component/update-dialog"
@@ -144,11 +145,19 @@ import {
   NO_MODEL_SETUP_GUIDANCE,
 } from "../session-model"
 import {
+  formatEffortBadge,
   formatLocalCliBadge,
+  formatReasoningEffortLabel,
+  isCliHarnessId,
   isReadyLocalCli,
   mergeProvidersWithLocalCli,
+  normalizeReasoningEffort,
+  resolveFallbackModelsForHarness,
+  resolveSupportedEfforts,
   safeModelCatalogText,
+  type ModelCatalogEntry,
   type ModelProvider,
+  type ReasoningEffort,
 } from "../model-providers"
 import { exportOpenCodeGoApiKey } from "../opencode-auth"
 import {
@@ -390,6 +399,17 @@ function LiveAppShell(props: LiveAppProps) {
   const activeModelPill = createMemo(() =>
     formatActiveModelPill(modelSettings(), activeSessionDetails()),
   )
+  const activeReasoningEffort = createMemo<ReasoningEffort>(() => {
+    const sessionEffort = normalizeReasoningEffort(activeSessionDetails()?.reasoning_effort)
+    if (sessionEffort) return sessionEffort
+    const view = modelSettings()
+    const provider = activeSessionDetails()?.preferred_provider?.trim() || view?.active_provider?.trim()
+    const profileEffort = provider
+      ? normalizeReasoningEffort(view?.profiles?.[provider]?.reasoning_effort)
+      : undefined
+    return profileEffort ?? ""
+  })
+  const activeEffortBadge = createMemo(() => formatEffortBadge(activeReasoningEffort()))
   const activeSessionPermissionMode = createMemo(() => {
     const mode = activeSessionDetails()?.permission_mode?.trim()
     return mode || "ask"
@@ -1275,6 +1295,7 @@ function LiveAppShell(props: LiveAppProps) {
                 workspace: dir,
                 provider: person.preferred_provider || undefined,
                 model: person.preferred_model || undefined,
+                reasoning_effort: person.reasoning_effort || undefined,
                 harness: person.harness || undefined,
                 custom_command: person.custom_command || undefined,
                 cli_flags: person.cli_flags?.length ? person.cli_flags : undefined,
@@ -3184,10 +3205,42 @@ function LiveAppShell(props: LiveAppProps) {
         dismissHomeComposer()
         void openSettings("connect")
         return
-      case "models":
+      case "models": {
         dismissHomeComposer()
-        void openSettings("models")
+        const session = activeSessionDetails()
+        const settings = modelSettings()
+        const effectiveProvider = session?.preferred_provider?.trim() || settings?.active_provider?.trim() || ""
+        const hasActiveCliHarness = Boolean(
+          session
+          && effectiveProvider
+          && (isCliHarnessId(effectiveProvider)
+            || settings?.cli_providers?.some((item) => item.id === effectiveProvider)),
+        )
+        if (hasActiveCliHarness) {
+          void openLiveModelPicker()
+        } else {
+          void openSettings("models")
+        }
         return
+      }
+      case "effort": {
+        dismissHomeComposer()
+        if (!action.value) {
+          void openLiveEffortPicker()
+          return
+        }
+        const normalized = normalizeReasoningEffort(action.value)
+        if (normalized === undefined) {
+          toast.info(
+            `Unknown reasoning effort "${action.value}" · use default, none, minimal, low, medium, high, xhigh, or max`,
+            "Effort",
+          )
+          setComposerFocused(true)
+          return
+        }
+        void applySessionEffort(normalized)
+        return
+      }
       case "settings":
         dismissHomeComposer()
         void handleLiveSettingsCommand(action.args)
@@ -3822,25 +3875,112 @@ function LiveAppShell(props: LiveAppProps) {
               return
             }
             dialog.clear()
+            if (mode === "connect") {
+              void (async () => {
+                try {
+                  const saved = await props.api.updateModelSettings({
+                    provider: provider.id,
+                    model: "default",
+                    base_url: "",
+                  })
+                  setModelSettings(saved)
+                  const label = formatActiveModelLabel(saved) ?? `${provider.id}/default`
+                  setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
+                  toast.success(`Connected · ${provider.name} (${label})`, "CONNECT")
+                } catch (error) {
+                  toast.info(
+                    error instanceof Error ? error.message : "could not select local CLI harness",
+                    "CONNECT",
+                  )
+                } finally {
+                  setComposerFocused(true)
+                }
+              })()
+              return
+            }
             void (async () => {
+              const cliName = cli?.name || provider.name
+              let discovered: ModelCatalogEntry[] = []
               try {
-                const saved = await props.api.updateModelSettings({
-                  provider: provider.id,
-                  model: "default",
-                  base_url: "",
-                })
-                setModelSettings(saved)
-                const label = formatActiveModelLabel(saved) ?? `${provider.id}/default`
-                setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
-                toast.success(`Connected · ${provider.name} (${label})`, "CONNECT")
-              } catch (error) {
-                toast.info(
-                  error instanceof Error ? error.message : "could not select local CLI harness",
-                  "CONNECT",
-                )
-              } finally {
-                setComposerFocused(true)
+                const catalog = await props.api.listProviderModels(provider.id)
+                discovered = Array.isArray(catalog.models) ? catalog.models : []
+              } catch {
+                discovered = []
               }
+              const mergedModels = mergeCliModelEntries(
+                provider.id,
+                cliName,
+                discovered,
+                cli,
+                cli ? formatLocalCliBadge(cli) : undefined,
+              )
+              const saveCliHarnessModel = (modelID: string) => {
+                void (async () => {
+                  try {
+                    const effectiveModel = modelID.trim() || "default"
+                    const saved = await props.api.updateModelSettings({
+                      provider: provider.id,
+                      model: effectiveModel,
+                      base_url: "",
+                    })
+                    setModelSettings(saved)
+                    const sessionId = activeSessionId()
+                    if (sessionId) {
+                      const fresh = await resolveFreshSession(sessionId)
+                      if (fresh && activeSessionId() === sessionId) {
+                        const updated = await props.api.updateSessionPreferences(sessionId, {
+                          expected_prefs_version: fresh.prefs_version ?? 0,
+                          preferred_provider: provider.id,
+                          preferred_model: effectiveModel === "default" ? "" : effectiveModel,
+                        })
+                        upsertSessionDetail({
+                          ...updated,
+                          session_kind: updated.session_kind ?? fresh.session_kind,
+                        })
+                        await refreshSessions()
+                      }
+                    }
+                    const label = `${provider.id}/${effectiveModel}`
+                    setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
+                    toast.success(`Connected · ${cliName} (${label})`, "CONNECT")
+                  } catch (error) {
+                    toast.info(
+                      error instanceof Error ? error.message : "could not select local CLI harness",
+                      "CONNECT",
+                    )
+                  } finally {
+                    setComposerFocused(true)
+                  }
+                })()
+              }
+              const currentSession = activeSessionDetails()
+              const currentModelId =
+                (currentSession?.preferred_provider === provider.id
+                  ? currentSession.preferred_model?.trim()
+                  : undefined)
+                || view.profiles[provider.id]?.model?.trim()
+                || "default"
+              openModelDialog(dialog, {
+                models: mergedModels,
+                current: {
+                  providerID: provider.id,
+                  modelID: currentModelId,
+                  name: currentModelId,
+                  providerName: cliName,
+                },
+                onSelect: (model) => saveCliHarnessModel(model.modelID),
+                onManual: () => {
+                  promptForModelID(
+                    cliName,
+                    `Enter a model ID for ${cliName} (leave blank or "default" for harness default).`,
+                    (modelID) => saveCliHarnessModel(modelID),
+                  )
+                },
+                onCancel: () => {
+                  setStatus(formatHomeSessionStatus(selectedIndex(), sessions().length))
+                  setComposerFocused(true)
+                },
+              })
             })()
             return
           }
@@ -3956,17 +4096,204 @@ function LiveAppShell(props: LiveAppProps) {
     })()
   }
 
+  const resolveFreshSession = async (sessionId: string): Promise<ApiSession | undefined> => {
+    const listedSessions = await props.api.listSessions().catch(() => [])
+    let session = listedSessions.find((item) => item.id === sessionId)
+    if (!session && activeSessionKind() === "veasel_assistant") {
+      try {
+        const assistantRes = await props.api.getAssistantSession()
+        if (assistantRes.session?.id === sessionId) {
+          session = {
+            ...assistantRes.session,
+            session_kind: assistantRes.session.session_kind ?? "veasel_assistant",
+          }
+          upsertSessionDetail(session)
+        }
+      } catch {
+        // Fall back to cached session details if assistant session fetch fails.
+      }
+    }
+    return session ?? sessionDetailsById()[sessionId]
+  }
+
+  const mergeCliModelEntries = (
+    providerID: string,
+    providerName: string,
+    discovered: ModelCatalogEntry[],
+    cli?: import("../api-client").ApiCliProvider,
+    badge?: string,
+  ): SolidModelRef[] => {
+    const result: SolidModelRef[] = []
+    const seen = new Set<string>()
+    const defaultLabel = badge
+      ? `${providerName} default (${badge})`
+      : `${providerName} default`
+    result.push({
+      providerID,
+      modelID: "default",
+      name: defaultLabel,
+      providerName,
+    })
+    seen.add("default")
+    const candidates = discovered.length > 0
+      ? discovered
+      : resolveFallbackModelsForHarness(providerID, cli)
+    for (const model of candidates) {
+      const id = safeModelCatalogText(model.id).trim() || model.id
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      result.push(
+        catalogEntryToSolidModel(providerID, providerName, {
+          ...model,
+          id,
+          name: safeModelCatalogText(model.name || id) || id,
+        }),
+      )
+    }
+    return result
+  }
+
+  const saveSessionModelSelection = (
+    sessionId: string,
+    providerID: string,
+    modelID: string,
+  ) => {
+    void (async () => {
+      try {
+        const fresh = await resolveFreshSession(sessionId)
+        if (!fresh) throw new Error("The active session is no longer available")
+        if (activeSessionId() !== sessionId) {
+          throw new Error("The active session changed; reopen the model picker")
+        }
+        const cleanModel = modelID.trim()
+        const preferredModel = cleanModel === "default" ? "" : cleanModel
+        const updated = await props.api.updateSessionPreferences(sessionId, {
+          expected_prefs_version: fresh.prefs_version ?? 0,
+          preferred_provider: providerID,
+          preferred_model: preferredModel,
+        })
+        const normalizedUpdated: ApiSession = {
+          ...updated,
+          session_kind: updated.session_kind ?? fresh.session_kind,
+        }
+        upsertSessionDetail(normalizedUpdated)
+        await refreshSessions()
+        const label = preferredModel ? `${providerID}/${preferredModel}` : `${providerID}/default`
+        toast.success(`Model · ${label}`, "Models")
+      } catch (error) {
+        toast.info(error instanceof Error ? error.message : "could not update session model", "Models")
+      } finally {
+        setComposerFocused(true)
+      }
+    })()
+  }
+
+  const applySessionEffort = async (effort: ReasoningEffort) => {
+    const sessionId = activeSessionId()
+    if (!sessionId) {
+      toast.info("Open or create a session before setting reasoning effort", "Effort")
+      setComposerFocused(true)
+      return
+    }
+    try {
+      const fresh = await resolveFreshSession(sessionId)
+      if (!fresh) throw new Error("The active session is no longer available")
+      if (activeSessionId() !== sessionId) {
+        throw new Error("The active session changed; retry /effort")
+      }
+      const updated = await props.api.updateSessionPreferences(sessionId, {
+        expected_prefs_version: fresh.prefs_version ?? 0,
+        reasoning_effort: effort,
+      })
+      const normalizedUpdated: ApiSession = {
+        ...updated,
+        session_kind: updated.session_kind ?? fresh.session_kind,
+      }
+      upsertSessionDetail(normalizedUpdated)
+      await refreshSessions()
+      toast.success(`Effort · ${formatReasoningEffortLabel(effort)}`, "Effort")
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "could not update reasoning effort", "Effort")
+    } finally {
+      setComposerFocused(true)
+    }
+  }
+
+  const openLiveEffortPicker = async () => {
+    const sessionId = activeSessionId()
+    if (!sessionId) {
+      toast.info("Open or create a session before choosing reasoning effort", "Effort")
+      setComposerFocused(true)
+      return
+    }
+    setComposerFocused(false)
+    try {
+      const [fresh, settings] = await Promise.all([
+        resolveFreshSession(sessionId),
+        props.api.getModelSettings().catch(() => modelSettings()),
+      ])
+      if (settings) setModelSettings(settings)
+      if (!fresh) throw new Error("The active session is no longer available")
+      const rawCli = Array.isArray(settings?.cli_providers) && settings.cli_providers.length > 0
+        ? settings.cli_providers
+        : await props.api.listCliProviders().catch(() => [])
+      const cliProviders = Array.isArray(rawCli) ? rawCli : []
+      const providerId = fresh.preferred_provider?.trim() || settings?.active_provider?.trim() || ""
+      const activeCli = cliProviders.find((item) => item.id === providerId)
+      const providerInfo = settings?.providers?.find((item) => item.id === providerId)
+      const providerName = activeCli?.name ?? providerInfo?.name ?? (providerId || undefined)
+      const modelId =
+        fresh.preferred_model?.trim()
+        || (providerId ? settings?.profiles?.[providerId]?.model?.trim() : undefined)
+        || settings?.active_model?.trim()
+        || ""
+      let discoveredModels: ModelCatalogEntry[] = []
+      if (providerId) {
+        try {
+          const catalog = await props.api.listProviderModels(providerId)
+          discoveredModels = Array.isArray(catalog.models) ? catalog.models : []
+        } catch {
+          discoveredModels = []
+        }
+      }
+      const supported = resolveSupportedEfforts({
+        providerId,
+        modelId,
+        cliProviders,
+        models: discoveredModels,
+      })
+      openEffortDialog(dialog, {
+        efforts: supported,
+        current: fresh.reasoning_effort ?? "",
+        providerName,
+        modelName: modelId || undefined,
+        onSelect: (effort) => {
+          void applySessionEffort(effort)
+        },
+        onCancel: () => setComposerFocused(true),
+      })
+    } catch (error) {
+      toast.info(error instanceof Error ? error.message : "could not load effort options", "Effort")
+      setComposerFocused(true)
+    }
+  }
+
   const openLiveModelPicker = async () => {
     setComposerFocused(false)
     try {
-      const settings = await props.api.getModelSettings()
+      const sessionId = activeSessionId()
+      const [settings, freshSession] = await Promise.all([
+        props.api.getModelSettings(),
+        sessionId ? resolveFreshSession(sessionId) : Promise.resolve(undefined),
+      ])
       setModelSettings(settings)
       const rawCli = Array.isArray(settings.cli_providers) && settings.cli_providers.length > 0
         ? settings.cli_providers
         : await props.api.listCliProviders().catch(() => [])
       const cliProviders = Array.isArray(rawCli) ? rawCli : []
-      const provider = settings.active_provider
+      const provider = freshSession?.preferred_provider?.trim() || settings.active_provider
       const activeCli = cliProviders.find((item) => item.id === provider)
+      const activeIsCli = Boolean(activeCli) || isCliHarnessId(provider)
       const providerInfo = settings.providers.find((item) => item.id === provider)
       const providerName = activeCli?.name ?? providerInfo?.name ?? provider
       const profile = settings.profiles[provider]
@@ -3974,20 +4301,40 @@ function LiveAppShell(props: LiveAppProps) {
       let catalogError: string | undefined
       try {
         const catalog = await props.api.listProviderModels(provider)
-        catalogModels = catalog.models.map((model) =>
-          catalogEntryToSolidModel(provider, providerName, {
-            ...model,
-            id: safeModelCatalogText(model.id) || model.id,
-            name: safeModelCatalogText(model.name) || model.name,
-          }),
-        )
+        if (activeIsCli) {
+          catalogModels = mergeCliModelEntries(
+            provider,
+            providerName,
+            Array.isArray(catalog.models) ? catalog.models : [],
+            activeCli,
+            activeCli ? formatLocalCliBadge(activeCli) : undefined,
+          )
+        } else {
+          catalogModels = catalog.models.map((model) =>
+            catalogEntryToSolidModel(provider, providerName, {
+              ...model,
+              id: safeModelCatalogText(model.id) || model.id,
+              name: safeModelCatalogText(model.name) || model.name,
+            }),
+          )
+        }
       } catch (error) {
-        catalogError = error instanceof Error
-          ? error.message
-          : "Model catalog unavailable; configure credentials first"
+        if (activeIsCli) {
+          catalogModels = mergeCliModelEntries(
+            provider,
+            providerName,
+            [],
+            activeCli,
+            activeCli ? formatLocalCliBadge(activeCli) : undefined,
+          )
+        } else {
+          catalogError = error instanceof Error
+            ? error.message
+            : "Model catalog unavailable; configure credentials first"
+        }
       }
       // Surface all ready installed local CLI harnesses directly in /models
-      // so switching between Claude Code, Codex, OpenCode, and Muse is one step.
+      // so switching between Claude Code, Codex, OpenCode, Antigravity, Copilot, Cursor, and Muse is one step.
       for (const cli of cliProviders.filter(isReadyLocalCli)) {
         if (catalogModels.some((item) => item.providerID === cli.id && item.modelID === "default")) {
           continue
@@ -3998,6 +4345,12 @@ function LiveAppShell(props: LiveAppProps) {
           name: `${cli.name} default (${formatLocalCliBadge(cli)})`,
           providerName: cli.name,
         })
+        for (const fallback of resolveFallbackModelsForHarness(cli.id, cli)) {
+          if (catalogModels.some((item) => item.providerID === cli.id && item.modelID === fallback.id)) {
+            continue
+          }
+          catalogModels.push(catalogEntryToSolidModel(cli.id, cli.name, fallback))
+        }
       }
       if (catalogModels.length === 0 && (profile?.model || settings.active_model)) {
         const fallbackModel = profile?.model || settings.active_model || "default"
@@ -4010,22 +4363,38 @@ function LiveAppShell(props: LiveAppProps) {
           },
         ]
       }
+      const persistPickedModel = (modelProviderID: string, modelID: string) => {
+        const targetCli = cliProviders.find((item) => item.id === modelProviderID)
+        const targetIsCli = Boolean(targetCli) || isCliHarnessId(modelProviderID)
+        const targetProfile = settings.profiles[modelProviderID]
+        const targetInfo = settings.providers.find((item) => item.id === modelProviderID)
+        if (sessionId && (targetIsCli || Boolean(freshSession?.preferred_provider?.trim()))) {
+          saveSessionModelSelection(sessionId, modelProviderID, modelID)
+          return
+        }
+        saveLiveModelSelection(
+          modelProviderID,
+          modelID,
+          targetIsCli ? "" : targetProfile?.base_url || targetInfo?.base_url || "",
+          targetIsCli ? undefined : targetProfile?.max_output_tokens,
+        )
+      }
       if (catalogModels.length === 0) {
         promptForModelID(
           providerName,
           `${catalogError ?? "No model IDs were returned by the provider."} Enter one manually to continue.`,
-          (modelID) =>
-            saveLiveModelSelection(
-              provider,
-              modelID,
-              profile?.base_url || providerInfo?.base_url || "",
-              profile?.max_output_tokens,
-            ),
+          (modelID) => persistPickedModel(provider, modelID),
         )
         return
       }
-      if (catalogError && !activeCli) toast.info(catalogError, "Models")
-      const currentModelId = profile?.model || settings.active_model
+      if (catalogError && !activeIsCli) toast.info(catalogError, "Models")
+      const currentModelId =
+        (freshSession?.preferred_provider?.trim() === provider
+          ? freshSession.preferred_model?.trim() || "default"
+          : undefined)
+        || profile?.model
+        || settings.active_model
+        || (activeIsCli ? "default" : undefined)
       const current: SolidModelRef | undefined = currentModelId
         ? {
             providerID: provider,
@@ -4038,27 +4407,13 @@ function LiveAppShell(props: LiveAppProps) {
         models: catalogModels,
         current,
         onSelect: (model) => {
-          const targetCli = cliProviders.find((item) => item.id === model.providerID)
-          const targetProfile = settings.profiles[model.providerID]
-          const targetInfo = settings.providers.find((item) => item.id === model.providerID)
-          saveLiveModelSelection(
-            model.providerID,
-            model.modelID,
-            targetCli ? "" : targetProfile?.base_url || targetInfo?.base_url || "",
-            targetCli ? undefined : targetProfile?.max_output_tokens,
-          )
+          persistPickedModel(model.providerID, model.modelID)
         },
         onManual: () => {
           promptForModelID(
             providerName,
             "Enter the model ID exactly as the provider documents it.",
-            (modelID) =>
-              saveLiveModelSelection(
-                provider,
-                modelID,
-                profile?.base_url || providerInfo?.base_url || "",
-                profile?.max_output_tokens,
-              ),
+            (modelID) => persistPickedModel(provider, modelID),
           )
         },
         onCancel: () => setComposerFocused(true),
@@ -4579,6 +4934,9 @@ function LiveAppShell(props: LiveAppProps) {
         showVariant: () => {
           void openLiveVariantPicker()
         },
+        showEffort: () => {
+          void openLiveEffortPicker()
+        },
         showAgent: () => {
           void openLiveAgentPicker()
         },
@@ -4960,6 +5318,7 @@ function LiveAppShell(props: LiveAppProps) {
       <PrecisionHeader
         directory={directory()}
         modelBadge={activeModelPill()}
+        effortBadge={activeEffortBadge()}
         inlineMode={inlineMode()}
         status={rawHeaderStatus()}
       />
@@ -5094,6 +5453,7 @@ function LiveAppShell(props: LiveAppProps) {
       <Show when={composerVisible()}>
         <SolidComposer
           modelLabel={activeModelPill()}
+          effortLabel={activeEffortBadge()}
           permissionMode={activeSessionPermissionMode()}
           agentLabel={executionPolicy() === "ask" ? undefined : executionPolicy()}
           busy={streaming() || Boolean(activeTurnId())}

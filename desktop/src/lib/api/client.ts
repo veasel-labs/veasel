@@ -192,10 +192,12 @@ import type {
   AssistantResetResponse,
   AssistantSendMessageInput,
   AssistantSendMessageResponse,
+  AssistantSession,
   AssistantSessionOperation,
   AssistantSessionResponse,
   AssistantSessionsListResponse,
   AssistantStateResponse,
+  SessionPreferencesPatchInput,
   AutomationInput,
   AutomationListResponse,
   AutomationResponse,
@@ -1808,6 +1810,10 @@ export class ApiClient {
 
   renameAssistantSession(id: string, title: string): Promise<AssistantRenameSessionResponse> {
     return this.json('PATCH', `/api/v1/assistant/sessions/${encodeURIComponent(id)}`, { body: { title } });
+  }
+
+  updateSessionPreferences(id: string, patch: SessionPreferencesPatchInput): Promise<AssistantSession> {
+    return this.json('PATCH', `/api/v1/sessions/${encodeURIComponent(id)}`, { body: patch });
   }
 
   deleteAssistantSession(id: string): Promise<AssistantDeleteSessionResponse> {

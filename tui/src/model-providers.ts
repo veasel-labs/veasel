@@ -119,6 +119,70 @@ export type ModelProvider = {
   cli_status?: ApiCliProvider
 }
 
+export const CANONICAL_REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const
+
+export type CanonicalReasoningEffort = (typeof CANONICAL_REASONING_EFFORTS)[number]
+export type ReasoningEffort = "" | CanonicalReasoningEffort
+
+const EFFORT_ALIASES: Record<string, ReasoningEffort> = {
+  "": "",
+  default: "",
+  inherit: "",
+  auto: "",
+  clear: "",
+  reset: "",
+  none: "none",
+  off: "none",
+  minimal: "minimal",
+  min: "minimal",
+  low: "low",
+  medium: "medium",
+  med: "medium",
+  high: "high",
+  xhigh: "xhigh",
+  "extra-high": "xhigh",
+  extra_high: "xhigh",
+  "very-high": "xhigh",
+  very_high: "xhigh",
+  max: "max",
+  maximum: "max",
+}
+
+/** Normalize user or API input into a canonical ReasoningEffort, or undefined if unrecognized. */
+export function normalizeReasoningEffort(raw?: string): ReasoningEffort | undefined {
+  if (raw === undefined) return ""
+  const key = raw.trim().toLowerCase()
+  return key in EFFORT_ALIASES ? EFFORT_ALIASES[key] : undefined
+}
+
+export function formatReasoningEffortLabel(effort?: string): string {
+  const normalized = normalizeReasoningEffort(effort)
+  if (!normalized) return "Default"
+  switch (normalized) {
+    case "none": return "None"
+    case "minimal": return "Minimal"
+    case "low": return "Low"
+    case "medium": return "Medium"
+    case "high": return "High"
+    case "xhigh": return "Extra High (xhigh)"
+    case "max": return "Max"
+  }
+}
+
+/** Compact badge shown in header / status strip when a non-default effort is active. */
+export function formatEffortBadge(effort?: string): string {
+  const normalized = normalizeReasoningEffort(effort)
+  return normalized ? `effort: ${normalized}` : ""
+}
+
 export type ModelCatalogEntry = {
   id: string
   name: string
@@ -131,6 +195,162 @@ export type ModelCatalogEntry = {
   context_tokens?: number
   /** Curated provider disclosure shown before model selection. */
   data_use_notice?: string
+  /** Canonical reasoning effort values supported by this model. */
+  supported_efforts?: string[]
+}
+
+const CLI_HARNESS_ID_SET = new Set<string>(
+  PERSON_HARNESS_CATALOG.map((item) => item.id).filter((id) => id !== "veasel" && id !== "custom"),
+)
+
+export function isCliHarnessId(providerId?: string): boolean {
+  const clean = providerId?.trim().toLowerCase() ?? ""
+  return clean !== "" && CLI_HARNESS_ID_SET.has(clean)
+}
+
+export const FALLBACK_HARNESS_EFFORTS: Record<string, CanonicalReasoningEffort[]> = {
+  "claude-code": ["low", "medium", "high", "max"],
+  codex: ["none", "minimal", "low", "medium", "high", "xhigh"],
+  opencode: ["low", "medium", "high", "max"],
+  agy: ["low", "medium", "high", "xhigh"],
+  "copilot-cli": ["low", "medium", "high"],
+  "cursor-agent": ["low", "medium", "high"],
+  muse: ["low", "medium", "high"],
+  pi: ["low", "medium", "high"],
+  goose: ["low", "medium", "high"],
+  aider: ["low", "medium", "high"],
+  "qwen-code": ["low", "medium", "high"],
+  openai: ["none", "minimal", "low", "medium", "high", "xhigh"],
+  anthropic: ["low", "medium", "high", "max"],
+  google: ["none", "low", "medium", "high"],
+  gemini: ["none", "low", "medium", "high"],
+  veasel: ["low", "medium", "high"],
+}
+
+export const FALLBACK_HARNESS_MODELS: Record<string, ModelCatalogEntry[]> = {
+  "claude-code": [
+    { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", supported_efforts: ["low", "medium", "high", "max"] },
+    { id: "claude-opus-4-6", name: "Claude Opus 4.6", supported_efforts: ["low", "medium", "high", "max"] },
+    { id: "claude-haiku-4-5", name: "Claude Haiku 4.5", supported_efforts: ["low", "medium", "high"] },
+  ],
+  codex: [
+    { id: "gpt-5.4", name: "GPT-5.4", supported_efforts: ["none", "low", "medium", "high", "xhigh"] },
+    { id: "gpt-5.3-codex", name: "GPT-5.3 Codex", supported_efforts: ["low", "medium", "high", "xhigh"] },
+    { id: "gpt-5.4-mini", name: "GPT-5.4 Mini", supported_efforts: ["none", "minimal", "low", "medium", "high"] },
+    { id: "o3", name: "o3", supported_efforts: ["low", "medium", "high"] },
+  ],
+  opencode: [
+    { id: "anthropic/claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Anthropic)", supported_efforts: ["low", "medium", "high", "max"] },
+    { id: "openai/gpt-5.4", name: "GPT-5.4 (OpenAI)", supported_efforts: ["none", "low", "medium", "high", "xhigh"] },
+    { id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro (Google)", supported_efforts: ["low", "medium", "high"] },
+  ],
+  agy: [
+    { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", supported_efforts: ["low", "medium", "high"] },
+    { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", supported_efforts: ["none", "low", "medium", "high"] },
+    { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", supported_efforts: ["low", "medium", "high", "max"] },
+  ],
+  "copilot-cli": [
+    { id: "claude-sonnet-4.6", name: "Claude Sonnet 4.6", supported_efforts: ["low", "medium", "high"] },
+    { id: "gpt-5.4", name: "GPT-5.4", supported_efforts: ["low", "medium", "high"] },
+    { id: "gpt-4.1", name: "GPT-4.1", supported_efforts: ["low", "medium", "high"] },
+  ],
+  "cursor-agent": [
+    { id: "sonnet-4.6", name: "Claude Sonnet 4.6", supported_efforts: ["low", "medium", "high"] },
+    { id: "gpt-5.4", name: "GPT-5.4", supported_efforts: ["low", "medium", "high"] },
+    { id: "auto", name: "Auto", supported_efforts: ["low", "medium", "high"] },
+  ],
+  muse: [
+    { id: "muse-wonder", name: "Muse Wonder", supported_efforts: ["low", "medium", "high"] },
+    { id: "llama-4-maverick", name: "Llama 4 Maverick", supported_efforts: ["low", "medium", "high"] },
+  ],
+  pi: [
+    { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", supported_efforts: ["low", "medium", "high"] },
+    { id: "gpt-5.4", name: "GPT-5.4", supported_efforts: ["low", "medium", "high"] },
+  ],
+  goose: [
+    { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", supported_efforts: ["low", "medium", "high"] },
+    { id: "gpt-5.4", name: "GPT-5.4", supported_efforts: ["low", "medium", "high"] },
+  ],
+  aider: [
+    { id: "sonnet", name: "Claude Sonnet", supported_efforts: ["low", "medium", "high"] },
+    { id: "gpt-5", name: "GPT-5", supported_efforts: ["low", "medium", "high"] },
+    { id: "deepseek", name: "DeepSeek", supported_efforts: ["low", "medium", "high"] },
+  ],
+  "qwen-code": [
+    { id: "qwen3-coder-plus", name: "Qwen3 Coder Plus", supported_efforts: ["low", "medium", "high"] },
+    { id: "qwen3-coder-flash", name: "Qwen3 Coder Flash", supported_efforts: ["low", "medium", "high"] },
+  ],
+}
+
+function sanitizeEffortList(values?: string[]): CanonicalReasoningEffort[] {
+  if (!Array.isArray(values) || values.length === 0) return []
+  const seen = new Set<CanonicalReasoningEffort>()
+  for (const raw of values) {
+    const normalized = normalizeReasoningEffort(raw)
+    if (normalized) seen.add(normalized)
+  }
+  return CANONICAL_REASONING_EFFORTS.filter((effort) => seen.has(effort))
+}
+
+/** Curated/discovered fallback models for a CLI harness when live discovery is unavailable or empty. */
+export function resolveFallbackModelsForHarness(
+  providerId: string,
+  cliProvider?: ApiCliProvider,
+): ModelCatalogEntry[] {
+  const fromCli = Array.isArray(cliProvider?.default_models)
+    ? cliProvider.default_models
+        .filter((item) => Boolean(item && item.id?.trim()))
+        .map((item) => ({
+          id: item.id.trim(),
+          name: item.name?.trim() || item.id.trim(),
+          supported_efforts: item.supported_efforts,
+        }))
+    : []
+  if (fromCli.length > 0) return fromCli
+  const key = providerId.trim().toLowerCase()
+  return (FALLBACK_HARNESS_MODELS[key] ?? []).map((item) => ({ ...item }))
+}
+
+/** Resolve supported reasoning efforts for an active harness/provider and optional model. */
+export function resolveSupportedEfforts(options: {
+  providerId?: string
+  modelId?: string
+  cliProviders?: ApiCliProvider[]
+  models?: ModelCatalogEntry[]
+}): CanonicalReasoningEffort[] {
+  const providerKey = options.providerId?.trim().toLowerCase() ?? ""
+  const modelKey = options.modelId?.trim() ?? ""
+
+  if (modelKey && Array.isArray(options.models)) {
+    const matched = options.models.find((m) => m.id === modelKey)
+    const fromModel = sanitizeEffortList(matched?.supported_efforts)
+    if (fromModel.length > 0) return fromModel
+  }
+
+  const cli = providerKey && Array.isArray(options.cliProviders)
+    ? options.cliProviders.find((item) => item.id.toLowerCase() === providerKey)
+    : undefined
+
+  if (modelKey && Array.isArray(cli?.default_models)) {
+    const matched = cli.default_models.find((m) => m.id === modelKey)
+    const fromCliModel = sanitizeEffortList(matched?.supported_efforts)
+    if (fromCliModel.length > 0) return fromCliModel
+  }
+
+  const fromCli = sanitizeEffortList(cli?.supported_efforts)
+  if (fromCli.length > 0) return fromCli
+
+  if (providerKey && modelKey) {
+    const fallbackModel = (FALLBACK_HARNESS_MODELS[providerKey] ?? []).find((m) => m.id === modelKey)
+    const fromFallbackModel = sanitizeEffortList(fallbackModel?.supported_efforts)
+    if (fromFallbackModel.length > 0) return fromFallbackModel
+  }
+
+  if (providerKey && FALLBACK_HARNESS_EFFORTS[providerKey]) {
+    return [...FALLBACK_HARNESS_EFFORTS[providerKey]!]
+  }
+
+  return ["low", "medium", "high"]
 }
 
 export function isReadyLocalCli(provider: ApiCliProvider): boolean {

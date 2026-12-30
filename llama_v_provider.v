@@ -302,6 +302,8 @@ pub fn detect_llama_v_cli_status() ProviderCliStatus {
 			usage_reporting:    'zero-cost-local'
 			launchable:         false
 			launch_reason:      'llama-v binary not found; install vlang-science/llama.v or set VEASEL_LLAMA_V_BIN'
+			default_models:     llama_v_model_catalog_entries()
+			supported_efforts:  supported_efforts_for_provider(llama_v_provider_id, '')
 		}
 	}
 	mut version := ''
@@ -330,6 +332,8 @@ pub fn detect_llama_v_cli_status() ProviderCliStatus {
 			usage_reporting:    'zero-cost-local'
 			launchable:         false
 			launch_reason:      'llama-v is installed, but no .gguf models were found; place a .gguf model in ~/.local/share/veasel/models or ~/.cache/llama.v/models, or set VEASEL_LLAMA_V_MODELS_DIR (zero API cost)'
+			default_models:     llama_v_model_catalog_entries()
+			supported_efforts:  supported_efforts_for_provider(llama_v_provider_id, '')
 		}
 	}
 	return ProviderCliStatus{
@@ -350,34 +354,40 @@ pub fn detect_llama_v_cli_status() ProviderCliStatus {
 		usage_reporting:    'zero-cost-local'
 		launchable:         true
 		launch_reason:      ''
+		default_models:     llama_v_model_catalog_entries()
+		supported_efforts:  supported_efforts_for_provider(llama_v_provider_id, '')
 	}
 }
 
 fn llama_v_model_catalog_entries() []ModelCatalogEntry {
+	efforts := supported_efforts_for_provider(llama_v_provider_id, '')
 	models := discover_llama_v_models([])
 	if models.len == 0 {
 		return [
 			ModelCatalogEntry{
-				id:   'default'
-				name: 'llama.v default (add .gguf models to ~/.local/share/veasel/models)'
+				id:                'default'
+				name:              'llama.v default (add .gguf models to ~/.local/share/veasel/models)'
+				supported_efforts: efforts
 			},
 		]
 	}
 	mut entries := []ModelCatalogEntry{cap: models.len + 1}
 	entries << ModelCatalogEntry{
-		id:              'default'
-		name:            'default (${models[0].name}, \$0 local)'
-		input_per_mtok:  0.0
-		output_per_mtok: 0.0
-		cost_unit:       'USD/MTok'
+		id:                'default'
+		name:              'default (${models[0].name}, \$0 local)'
+		input_per_mtok:    0.0
+		output_per_mtok:   0.0
+		cost_unit:         'USD/MTok'
+		supported_efforts: efforts
 	}
 	for model in models {
 		entries << ModelCatalogEntry{
-			id:              model.name
-			name:            '${model.name} (\$0 local GGUF)'
-			input_per_mtok:  0.0
-			output_per_mtok: 0.0
-			cost_unit:       'USD/MTok'
+			id:                model.name
+			name:              '${model.name} (\$0 local GGUF)'
+			input_per_mtok:    0.0
+			output_per_mtok:   0.0
+			cost_unit:         'USD/MTok'
+			supported_efforts: efforts
 		}
 	}
 	return entries

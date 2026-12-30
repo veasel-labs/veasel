@@ -60,6 +60,8 @@ export interface CliProviderStatus {
   status?: 'verified' | 'experimental' | 'blocked' | string;
   launchable?: boolean;
   launch_reason?: string;
+  supported_efforts?: string[];
+  default_models?: Array<{ id: string; name?: string; supported_efforts?: string[] }>;
 }
 
 export interface DiscoveredSkill {
@@ -160,6 +162,27 @@ export function normalizeCliProviders(raw: unknown): CliProviderStatus[] {
         : [],
       session_resume_verified: Boolean(rec.session_resume_verified),
       usage_reporting: typeof rec.usage_reporting === 'string' ? rec.usage_reporting : '',
+      ...(Array.isArray(rec.supported_efforts)
+        ? {
+            supported_efforts: rec.supported_efforts.filter((item): item is string => typeof item === 'string'),
+          }
+        : {}),
+      ...(Array.isArray(rec.default_models)
+        ? {
+            default_models: rec.default_models
+              .map((entry) => asCapabilityRecord(entry))
+              .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry.id === 'string')
+              .map((entry) => ({
+                id: entry.id as string,
+                ...(typeof entry.name === 'string' ? { name: entry.name } : {}),
+                ...(Array.isArray(entry.supported_efforts)
+                  ? {
+                      supported_efforts: entry.supported_efforts.filter((e): e is string => typeof e === 'string'),
+                    }
+                  : {}),
+              })),
+          }
+        : {}),
     }));
 }
 

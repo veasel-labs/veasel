@@ -295,7 +295,9 @@ jobs:
             tui_target: bun-linux-x64
             tui_binary: dist/veasel-tui
           - os: macOS
-            runner: macos-latest
+            # Pin macos-15 (arm64) while macos-latest (macos-26-arm64) suffers
+            # hosted runner capacity exhaustion and 15-minute queue cancellations.
+            runner: macos-15
             cc: clang
             binary: dist/veasel
             tui_target: bun-darwin-arm64
@@ -1175,7 +1177,9 @@ jobs:
       needs.release-plan.outputs.released == 'true' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [release-plan, platform-status]
-    runs-on: macos-latest
+    # Match the backend macOS pool (macos-15 arm64) instead of macos-latest
+    # (macos-26-arm64), which hits capacity constraints and cancels at 15 min.
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: read

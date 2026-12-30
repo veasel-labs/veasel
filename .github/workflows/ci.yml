@@ -339,6 +339,7 @@ jobs:
             vroot="$V_BUILD_ROOT"
           fi
           test -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
+          python3 tools/ci/patch-v-fasthttp-linux.py "$vroot"
           v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
           test -f "$vroot/thirdparty/sqlite/sqlite3.c"
       - name: Install V bundled SQLite on Windows
@@ -863,6 +864,7 @@ jobs:
             vroot="$V_BUILD_ROOT"
           fi
           test -f "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
+          python3 tools/ci/patch-v-fasthttp-linux.py "$vroot"
           v run "$vroot/vlib/db/sqlite/install_thirdparty_sqlite.vsh"
           test -f "$vroot/thirdparty/sqlite/sqlite3.c"
       - name: Set up Node.js MCP fixtures

@@ -71,3 +71,62 @@ fn discard_cli_stderr(mut process os.Process) int {
 	}
 	return total
 }
+
+const max_cli_stderr_tail_bytes = 512
+
+fn drain_cli_stderr_tail(mut process os.Process, prev_tail string) (int, string) {
+	mut total := 0
+	mut tail := prev_tail
+	for _ in 0 .. 16 {
+		chunk := process.stderr_read()
+		if chunk.len == 0 {
+			break
+		}
+		total += chunk.len
+		tail += chunk
+		if tail.len > max_cli_stderr_tail_bytes * 2 {
+			tail = tail[tail.len - max_cli_stderr_tail_bytes..]
+		}
+	}
+	if tail.len > max_cli_stderr_tail_bytes {
+		tail = tail[tail.len - max_cli_stderr_tail_bytes..]
+	}
+	return total, tail
+}
+
+fn sanitize_cli_stderr_excerpt(raw string) string {
+	mut out := []u8{cap: raw.len}
+	mut last_space := true
+	for b in raw.bytes() {
+		if b == `\r` || b == `\n` || b == `\t` || b == ` ` {
+			if !last_space {
+				out << ` `
+				last_space = true
+			}
+			continue
+		}
+		if b >= 32 && b < 127 {
+			out << b
+			last_space = false
+		}
+	}
+	trimmed := out.bytestr().trim_space()
+	if trimmed.len > 240 {
+		return trimmed[trimmed.len - 240..]
+	}
+	return trimmed
+}
+
+fn format_cli_premature_exit_error(prefix string, exit_code int, stderr_tail string) string {
+	excerpt := sanitize_cli_stderr_excerpt(stderr_tail)
+	if excerpt.len > 0 && exit_code != 0 {
+		return '${prefix} (exit ${exit_code}: ${excerpt})'
+	}
+	if excerpt.len > 0 {
+		return '${prefix} (${excerpt})'
+	}
+	if exit_code != 0 {
+		return '${prefix} (exit ${exit_code})'
+	}
+	return prefix
+}

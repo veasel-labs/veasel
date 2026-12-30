@@ -11,6 +11,7 @@ import {
   savePreferredRunnerTarget,
 } from '../../data/teamwork';
 import { getExecutionPolicy } from '../../data/workspace-capabilities';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import type { PluginAgentCatalog, PluginAgentView, Preset, PresetListResponse } from '../../lib/api';
 import type { FocusPermissionMode, FocusProviderId, FocusProviderStatus } from '../../types/focus';
 import { BrandMark, Button, Pagination, PixelIcon, TextInput, usePagination } from '../../ui';
@@ -97,6 +98,7 @@ export function NewSession({
     project?: string;
     providerId?: FocusProviderId | '';
     model?: string;
+    reasoningEffort?: string;
     mode?: FocusPermissionMode;
     runnerTarget?: string;
   }) => void;
@@ -114,6 +116,7 @@ export function NewSession({
   const [repoFilter, setRepoFilter] = useState('');
   const [providerId, setProviderId] = useState<FocusProviderId | ''>('');
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [customModelMode, setCustomModelMode] = useState(false);
   const [mode, setMode] = useState<FocusPermissionMode>('ask');
   const [runnerTarget, setRunnerTarget] = useState<string>(() => loadPreferredRunnerTarget());
@@ -394,6 +397,7 @@ export function NewSession({
           projectName: activeProject.name,
           provider: target.providerId,
           model: target.model || null,
+          ...(effort ? { reasoningEffort: effort } : {}),
           permissionMode: mode,
           title: `${titleFromTask(task)} (${target.model || target.providerId})`,
           ...specialistCreateFields,
@@ -445,6 +449,7 @@ export function NewSession({
           project: isAutoMode ? AUTO_CONTEXT_VALUE : (pinnedProject?.name ?? activeProject?.name),
           providerId: activeProvider?.id ?? '',
           model,
+          reasoningEffort: effort,
           mode,
           runnerTarget: parsedTeamwork.runnerTarget ?? runnerTarget,
         });
@@ -467,6 +472,7 @@ export function NewSession({
         projectName: activeProject.name,
         provider: activeProvider.id,
         model: model || null,
+        ...(effort ? { reasoningEffort: effort } : {}),
         permissionMode: mode,
         title: titleFromTask(parsedTeamwork ? parsedTeamwork.prompt : task),
         ...specialistCreateFields,
@@ -916,6 +922,8 @@ export function NewSession({
                     onChange={() => {
                       setProviderId(provider.id);
                       setModel('');
+                      setCustomModelMode(false);
+                      setEffort('');
                     }}
                   />
                   <span className={styles.providerName}>
@@ -938,54 +946,66 @@ export function NewSession({
 
       {activeProvider
         ? (() => {
-            const selectableModels = (activeProvider.models ?? []).filter((option) => option.id !== 'default');
+            const selectableModels = mergeHarnessModels(activeProvider.id, activeProvider.models);
             const matchesSelectOption = selectableModels.some((option) => option.id === model);
             const isCustomActive = customModelMode || (Boolean(model) && !matchesSelectOption);
+            const selectedModelEntry = selectableModels.find((option) => option.id === model);
+            const effortOptions = getEffortOptionsForHarness(
+              activeProvider.id,
+              selectedModelEntry?.supportedEfforts ?? activeProvider.supportedEfforts,
+              effort,
+            );
             return (
-              <div className={styles.startField}>
-                <label htmlFor="focus-start-model">Model</label>
-                {selectableModels.length > 0 ? (
-                  <>
-                    <select
-                      id="focus-start-model"
-                      value={isCustomActive ? '__custom__' : matchesSelectOption ? model : ''}
-                      onChange={(event) => {
-                        const next = event.target.value;
-                        if (next === '__custom__') {
-                          setCustomModelMode(true);
-                        } else {
-                          setCustomModelMode(false);
-                          setModel(next);
-                        }
-                      }}
-                    >
-                      <option value="">Provider default</option>
-                      {selectableModels.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.description ? `${option.label} (${option.description})` : option.label}
-                        </option>
-                      ))}
-                      <option value="__custom__">Custom model ID...</option>
-                    </select>
-                    {isCustomActive ? (
-                      <input
-                        aria-label="Custom model ID (optional)"
-                        type="text"
-                        value={model}
-                        placeholder="Enter custom model ID"
-                        onChange={(event) => setModel(event.target.value)}
-                      />
-                    ) : null}
-                  </>
-                ) : (
-                  <input
+              <div className={styles.startRow}>
+                <div className={styles.startField}>
+                  <label htmlFor="focus-start-model">Model</label>
+                  <select
                     id="focus-start-model"
-                    type="text"
-                    value={model}
-                    placeholder="Provider default model"
-                    onChange={(event) => setModel(event.target.value)}
-                  />
-                )}
+                    aria-label="Model"
+                    value={isCustomActive ? '__custom__' : matchesSelectOption ? model : ''}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      if (next === '__custom__') {
+                        setCustomModelMode(true);
+                      } else {
+                        setCustomModelMode(false);
+                        setModel(next);
+                      }
+                    }}
+                  >
+                    <option value="">Provider default</option>
+                    {selectableModels.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.description ? `${option.label} (${option.description})` : option.label}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom model...</option>
+                  </select>
+                  {isCustomActive ? (
+                    <input
+                      aria-label="Custom model ID (optional)"
+                      type="text"
+                      value={model}
+                      placeholder="Enter custom model ID"
+                      onChange={(event) => setModel(event.target.value)}
+                    />
+                  ) : null}
+                </div>
+                <div className={styles.startField}>
+                  <label htmlFor="focus-start-effort">Reasoning effort</label>
+                  <select
+                    id="focus-start-effort"
+                    aria-label="Reasoning effort"
+                    value={effort}
+                    onChange={(event) => setEffort(event.target.value)}
+                  >
+                    {effortOptions.map((option) => (
+                      <option key={option.value || '__default__'} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             );
           })()
@@ -1069,6 +1089,7 @@ export function NewSession({
               project: isAutoMode ? AUTO_CONTEXT_VALUE : (pinnedProject?.name ?? activeProject?.name),
               providerId: activeProvider?.id ?? '',
               model,
+              reasoningEffort: effort,
               mode,
               runnerTarget,
             })

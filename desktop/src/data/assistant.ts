@@ -10,10 +10,12 @@ import {
   type AssistantResetResponse,
   type AssistantSendMessageInput,
   type AssistantSendMessageResponse,
+  type AssistantSession,
   type AssistantSessionResponse,
   type AssistantSessionsListResponse,
   type AssistantStateResponse,
   type CleanSlateManifest,
+  type SessionPreferencesPatchInput,
 } from '../lib/api';
 import { requireClient, useBackend } from './backend';
 
@@ -373,6 +375,42 @@ export function useSyncAssistantManifest() {
     mutationFn: () => requireClient(client).syncAssistantManifest(),
     onSuccess: async () => {
       await invalidateAssistantDomainQueries(queryClient);
+    },
+  });
+}
+
+export function useUpdateAssistantSessionPrefs() {
+  const { client } = useBackend();
+  const queryClient = useQueryClient();
+
+  return useMutation<AssistantSession, Error, { id: string } & SessionPreferencesPatchInput>({
+    mutationFn: async ({ id, ...patch }) => {
+      const api = requireClient(client);
+      if (typeof api.updateSessionPreferences === 'function') {
+        return api.updateSessionPreferences(id, patch);
+      }
+      const base = api.url ?? '';
+      const response = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-atk-desktop': '1' },
+        body: JSON.stringify(patch),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error || `HTTP ${response.status}`);
+      }
+      return (await response.json()) as AssistantSession;
+    },
+    onSuccess: async (updated, variables) => {
+      const mergeSession = (prev: AssistantSessionResponse | undefined): AssistantSessionResponse | undefined =>
+        prev ? { ...prev, session: { ...prev.session, ...updated } } : prev;
+      queryClient.setQueryData<AssistantSessionResponse | undefined>(assistantKeys.session(variables.id), mergeSession);
+      queryClient.setQueryData<AssistantSessionResponse | undefined>(assistantKeys.session(), (prev) =>
+        prev && prev.session.id === variables.id ? mergeSession(prev) : prev,
+      );
+      await queryClient.invalidateQueries({ queryKey: assistantKeys.sessions() });
+      await queryClient.invalidateQueries({ queryKey: assistantKeys.state() });
     },
   });
 }

@@ -5,6 +5,7 @@ import { useCliProviders, useModelSettings, useProviderModels } from '../../data
 import { requireClient, useBackend } from '../../data/backend';
 import { useProjects } from '../../data/projects';
 import { PERSON_HARNESS_CATALOG, isReadyLocalCli } from '../../data/workspace-capabilities';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import {
   errorMessage,
   type Person,
@@ -57,6 +58,8 @@ export function PersonStartDialog({
   const [providerFilter, setProviderFilter] = useState('');
   const [modelName, setModelName] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [reasoningEffort, setReasoningEffort] = useState('');
   const [permissionMode, setPermissionMode] = useState<PersonPermissionMode>('ask');
   const [confirmBypass, setConfirmBypass] = useState(false);
   const [task, setTask] = useState('');
@@ -164,13 +167,32 @@ export function PersonStartDialog({
     () => (Array.isArray(providerModelsQuery.data?.models) ? providerModelsQuery.data.models : []),
     [providerModelsQuery.data],
   );
+  const effectiveCatalogProvider = modelLookupProvider || 'veasel';
+  const matchedCli = useMemo(
+    () => cliProviders.find((cli) => cli.id === effectiveCatalogProvider || cli.id === harness),
+    [cliProviders, effectiveCatalogProvider, harness],
+  );
+  const catalogModels = useMemo(() => {
+    const cliDefaults = Array.isArray(matchedCli?.default_models) ? matchedCli.default_models : [];
+    return mergeHarnessModels(effectiveCatalogProvider, [...discoveredModels, ...cliDefaults]);
+  }, [discoveredModels, effectiveCatalogProvider, matchedCli?.default_models]);
+  const selectedModelEntry = catalogModels.find((entry) => entry.id === modelName);
+  const effortOptions = useMemo(
+    () =>
+      getEffortOptionsForHarness(
+        effectiveCatalogProvider,
+        selectedModelEntry?.supportedEfforts ?? matchedCli?.supported_efforts,
+        reasoningEffort,
+      ),
+    [effectiveCatalogProvider, matchedCli?.supported_efforts, reasoningEffort, selectedModelEntry?.supportedEfforts],
+  );
   const filteredDiscoveredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
-    if (!q) return discoveredModels;
-    return discoveredModels.filter(
-      (entry) => entry.id === modelName || `${entry.name ?? ''} ${entry.id}`.toLowerCase().includes(q),
+    if (!q) return catalogModels;
+    return catalogModels.filter(
+      (entry) => entry.id === modelName || `${entry.label ?? ''} ${entry.id}`.toLowerCase().includes(q),
     );
-  }, [discoveredModels, modelFilter, modelName]);
+  }, [catalogModels, modelFilter, modelName]);
   const chosenProject = projects.find((project) => project.name === projectName || project.id === projectName);
   const initialPrompt = person ? personInitialPrompt(person, task) : null;
   const canSendInitialPrompt = chosenProvider ? initialPromptMode(chosenProvider.id) !== 'unsupported' : false;
@@ -200,6 +222,8 @@ export function PersonStartDialog({
     setProviderFilter('');
     setModelName(previousSession?.model || person.preferred_model || '');
     setModelFilter('');
+    setCustomModelMode(false);
+    setReasoningEffort(person.reasoning_effort || '');
     setPermissionMode(person.permission_mode ?? 'ask');
     setConfirmBypass(false);
     setTask(person.goal);
@@ -241,6 +265,7 @@ export function PersonStartDialog({
         ...(person.system_prompt ? { system_prompt: person.system_prompt } : {}),
         ...(providerId ? { provider: providerId } : {}),
         ...(modelName.trim() ? { model: modelName.trim() } : {}),
+        ...(reasoningEffort.trim() ? { reasoning_effort: reasoningEffort.trim() } : {}),
         permission_mode: permissionMode,
         ...(person.permissions ? { permissions: person.permissions } : {}),
         ...(person.skills?.length ? { skills: person.skills } : {}),
@@ -518,40 +543,79 @@ export function PersonStartDialog({
                 </Select>
               )}
             </Field>
-            <Field label="Model" hint="Discovered from /v1/config/models or type a custom ID.">
-              {(control) => (
-                <div className={styles.modelCombo}>
-                  {discoveredModels.length > 0 ? (
-                    <>
+            <Field label="Model" hint="Select a harness/provider model or choose Custom model to enter any ID.">
+              {(control) => {
+                if (harness === 'custom') {
+                  return (
+                    <TextInput
+                      {...control}
+                      mono
+                      value={modelName}
+                      placeholder={person.preferred_model || 'Model ID (optional)'}
+                      onChange={(event) => setModelName(event.target.value)}
+                    />
+                  );
+                }
+                const matchesSelectOption = catalogModels.some((m) => m.id === modelName);
+                const isCustomActive = customModelMode || (Boolean(modelName) && !matchesSelectOption);
+                return (
+                  <div className={styles.modelCombo}>
+                    {catalogModels.length > 6 ? (
                       <TextInput
                         type="search"
                         aria-label="Filter models"
-                        placeholder={`Filter ${discoveredModels.length} models...`}
+                        placeholder={`Filter ${catalogModels.length} models...`}
                         value={modelFilter}
                         onChange={(event) => setModelFilter(event.target.value)}
                       />
-                      <Select
-                        {...control}
-                        value={filteredDiscoveredModels.some((m) => m.id === modelName) ? modelName : ''}
+                    ) : null}
+                    <Select
+                      {...control}
+                      value={isCustomActive ? '__custom__' : matchesSelectOption ? modelName : ''}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        if (next === '__custom__') {
+                          setCustomModelMode(true);
+                        } else {
+                          setCustomModelMode(false);
+                          setModelName(next);
+                        }
+                      }}
+                    >
+                      <option value="">{person.preferred_model || 'Runner default'}</option>
+                      {filteredDiscoveredModels.map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.label && entry.label !== entry.id ? `${entry.label} (${entry.id})` : entry.id}
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom model...</option>
+                    </Select>
+                    {isCustomActive ? (
+                      <TextInput
+                        aria-label="Custom model ID"
+                        mono
+                        value={modelName}
+                        placeholder={person.preferred_model || 'Model ID (optional)'}
                         onChange={(event) => setModelName(event.target.value)}
-                      >
-                        <option value="">{person.preferred_model || 'Runner default'}</option>
-                        {filteredDiscoveredModels.map((entry) => (
-                          <option key={entry.id} value={entry.id}>
-                            {entry.name && entry.name !== entry.id ? `${entry.name} (${entry.id})` : entry.id}
-                          </option>
-                        ))}
-                      </Select>
-                    </>
-                  ) : null}
-                  <TextInput
-                    {...(discoveredModels.length === 0 ? control : {})}
-                    mono
-                    value={modelName}
-                    placeholder={person.preferred_model || 'Model ID (optional)'}
-                    onChange={(event) => setModelName(event.target.value)}
-                  />
-                </div>
+                      />
+                    ) : null}
+                  </div>
+                );
+              }}
+            </Field>
+            <Field label="Reasoning effort">
+              {(control) => (
+                <Select
+                  {...control}
+                  value={reasoningEffort}
+                  onChange={(event) => setReasoningEffort(event.target.value)}
+                >
+                  {effortOptions.map((option) => (
+                    <option key={option.value || '__default__'} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
               )}
             </Field>
           </div>

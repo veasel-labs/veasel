@@ -26,10 +26,13 @@ import {
   useResetAssistantSession,
   useSendAssistantMessage,
   useSyncAssistantManifest,
+  useUpdateAssistantSessionPrefs,
   type OpenAssistantDrawerDetail,
 } from '../../data/assistant';
 import { useBackend } from '../../data/backend';
-import { useOptionalFocusStore } from '../../data/focus';
+import { useFocusProviders, useOptionalFocusStore } from '../../data/focus';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
+import { PERSON_HARNESS_CATALOG } from '../../data/workspace-capabilities';
 import { useUniversalProjects } from '../../data/unified';
 import type { FocusThread } from '../../types/focus';
 import {
@@ -384,6 +387,8 @@ export function AssistantWorkspace({
   const { uiContext, contextLabel, quickActions } = useLiveAssistantUIContext();
   const sessionQuery = useAssistantSession(sessionId);
   const stateQuery = useAssistantState();
+  const focusProvidersQuery = useFocusProviders();
+  const updateSessionPrefs = useUpdateAssistantSessionPrefs();
   const projectsQuery = useUniversalProjects('', { enabled: typeof client?.projects === 'function' });
   const knownProjects = useMemo(() => projectsQuery.data?.projects ?? [], [projectsQuery.data]);
   const subscribeFocus = useCallback(
@@ -694,9 +699,163 @@ export function AssistantWorkspace({
   const showReadyEmblem =
     isCompactDialog && !busy && !sessionQuery.isPending && !sessionQuery.isError && visibleMessages.length > 0;
 
+  const focusProviders = useMemo(() => focusProvidersQuery.data ?? [], [focusProvidersQuery.data]);
+  const sessionProviderOptions = useMemo(() => {
+    const out: Array<{ id: string; label: string; disabled?: boolean }> = [];
+    const seen = new Set<string>();
+    for (const p of focusProviders) {
+      const apiId = p.id === 'claude' ? 'claude-code' : p.id;
+      if (seen.has(apiId)) continue;
+      seen.add(apiId);
+      out.push({
+        id: apiId,
+        label: p.label || apiId,
+        disabled: p.installed === false || p.auth === 'signed-out',
+      });
+    }
+    for (const h of PERSON_HARNESS_CATALOG) {
+      if (h.id === 'veasel' || h.id === 'custom' || seen.has(h.id)) continue;
+      seen.add(h.id);
+      out.push({ id: h.id, label: h.name });
+    }
+    const activePref = session?.preferred_provider?.trim() || state?.active_provider?.trim() || '';
+    if (activePref && !seen.has(activePref)) {
+      out.unshift({ id: activePref, label: activePref });
+    }
+    return out;
+  }, [focusProviders, session?.preferred_provider, state?.active_provider]);
+
+  const currentSessionProvider = session?.preferred_provider?.trim() || state?.active_provider?.trim() || '';
+  const currentSessionModel =
+    session?.preferred_model && session.preferred_model !== 'default' ? session.preferred_model : '';
+  const currentSessionEffort = session?.reasoning_effort?.trim() || '';
+
+  const matchedFocusProvider = useMemo(
+    () =>
+      focusProviders.find(
+        (p) => p.id === currentSessionProvider || (p.id === 'claude' && currentSessionProvider === 'claude-code'),
+      ),
+    [currentSessionProvider, focusProviders],
+  );
+  const assistantModelOptions = useMemo(
+    () =>
+      mergeHarnessModels(currentSessionProvider || 'veasel', matchedFocusProvider?.models, {
+        includeCurrentModel: currentSessionModel,
+      }),
+    [currentSessionModel, currentSessionProvider, matchedFocusProvider?.models],
+  );
+  const selectedAssistantModelObj = assistantModelOptions.find((m) => m.id === currentSessionModel);
+  const assistantEffortOptions = useMemo(
+    () =>
+      getEffortOptionsForHarness(
+        currentSessionProvider || 'veasel',
+        selectedAssistantModelObj?.supportedEfforts ?? matchedFocusProvider?.supportedEfforts,
+        currentSessionEffort,
+      ),
+    [
+      currentSessionEffort,
+      currentSessionProvider,
+      matchedFocusProvider?.supportedEfforts,
+      selectedAssistantModelObj?.supportedEfforts,
+    ],
+  );
+
+  const patchAssistantSessionPrefs = async (change: {
+    preferred_provider?: string;
+    preferred_model?: string;
+    reasoning_effort?: string;
+  }) => {
+    if (!session?.id) return;
+    setLocalNotice(null);
+    try {
+      await updateSessionPrefs.mutateAsync({
+        id: session.id,
+        expected_prefs_version: session.prefs_version ?? 0,
+        preferred_provider:
+          change.preferred_provider !== undefined ? change.preferred_provider : (session.preferred_provider ?? ''),
+        preferred_model:
+          change.preferred_model !== undefined ? change.preferred_model : (session.preferred_model ?? ''),
+        reasoning_effort:
+          change.reasoning_effort !== undefined ? change.reasoning_effort : (session.reasoning_effort ?? ''),
+      });
+    } catch (err) {
+      setLocalNotice({ tone: 'err', text: errorMessage(err) });
+    }
+  };
+
   return (
     <div className={isDialogMode ? `${styles.workspace} ${styles.workspaceDialog}` : styles.workspace}>
       {showStateStrip ? <AssistantStateChips state={state} compact={isDialogMode} /> : null}
+
+      {session?.id ? (
+        <div
+          className={
+            isDialogMode
+              ? `${styles.sessionControlsBar} ${styles.sessionControlsBarCompact}`
+              : styles.sessionControlsBar
+          }
+          role="group"
+          aria-label="Assistant session model and effort"
+        >
+          <label className={styles.sessionControlField}>
+            <span className={styles.srOnly}>Assistant provider</span>
+            <select
+              aria-label="Assistant provider"
+              className={styles.sessionControlSelect}
+              value={currentSessionProvider}
+              disabled={busy || updateSessionPrefs.isPending}
+              onChange={(event) => {
+                const next = event.target.value;
+                void patchAssistantSessionPrefs({ preferred_provider: next, preferred_model: '' });
+              }}
+            >
+              <option value="">Provider: Default</option>
+              {sessionProviderOptions.map((option) => (
+                <option key={option.id} value={option.id} disabled={option.disabled}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.sessionControlField}>
+            <span className={styles.srOnly}>Assistant model</span>
+            <select
+              aria-label="Assistant model"
+              className={styles.sessionControlSelect}
+              value={currentSessionModel}
+              disabled={busy || updateSessionPrefs.isPending}
+              onChange={(event) => {
+                void patchAssistantSessionPrefs({ preferred_model: event.target.value });
+              }}
+            >
+              <option value="">Model: Default</option>
+              {assistantModelOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.sessionControlField}>
+            <span className={styles.srOnly}>Assistant reasoning effort</span>
+            <select
+              aria-label="Assistant reasoning effort"
+              className={styles.sessionControlSelect}
+              value={currentSessionEffort}
+              disabled={busy || updateSessionPrefs.isPending}
+              onChange={(event) => {
+                void patchAssistantSessionPrefs({ reasoning_effort: event.target.value });
+              }}
+            >
+              {assistantEffortOptions.map((option) => (
+                <option key={option.value || '__default__'} value={option.value}>
+                  {option.value ? `Effort: ${option.label}` : 'Effort: Default'}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : null}
 
       {!isDialogMode ? (
         <div className={styles.quickActions} role="group" aria-label="Quick assistant actions">

@@ -637,4 +637,43 @@ describe('NewSession', () => {
     await user.click(allReposBtn);
     expect(allReposBtn).toHaveAttribute('aria-pressed', 'true');
   });
+
+  it('always renders Model select (even when provider models are empty) and Reasoning effort select and persists both', async () => {
+    const createThread = vi.fn(async () => ({ ok: true as const, value: created }));
+    const send = vi.fn(async () => ({ ok: true as const, value: true as const }));
+    window.atk = { focus: { createThread, send } as unknown as FocusBridge } as unknown as AtkBridge;
+    const user = userEvent.setup();
+
+    render(
+      createElement(NewSession, {
+        projects: [{ name: 'demo', target: '/ws/demo', status: 'ok' }],
+        projectsLoading: false,
+        providers: [{ ...provider, id: 'codex', label: 'OpenAI Codex', models: [] }],
+        providersLoading: false,
+        onRefreshProviders: vi.fn(),
+        onStarted: vi.fn(),
+      }),
+    );
+
+    const modelSelect = screen.getByLabelText('Model');
+    expect(modelSelect.tagName).toBe('SELECT');
+    await user.selectOptions(modelSelect, 'gpt-5.3-codex');
+
+    const effortSelect = screen.getByLabelText('Reasoning effort');
+    expect(effortSelect.tagName).toBe('SELECT');
+    await user.selectOptions(effortSelect, 'xhigh');
+
+    await user.type(screen.getByLabelText('Task'), 'Audit with codex xhigh');
+    await user.click(screen.getByRole('button', { name: 'Start session' }));
+
+    await waitFor(() =>
+      expect(createThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'codex',
+          model: 'gpt-5.3-codex',
+          reasoningEffort: 'xhigh',
+        }),
+      ),
+    );
+  });
 });

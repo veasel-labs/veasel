@@ -34,6 +34,7 @@ import {
   type ProviderPickerScope,
 } from '../../data/workspace-capabilities';
 import { qk } from '../../lib/query/keys';
+import { getEffortOptionsForHarness, mergeHarnessModels } from '../../data/harnessCatalog';
 import styles from './providers.module.css';
 
 export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: readonly CliProviderStatus[] }) {
@@ -45,6 +46,7 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
   const [baseUrlDraft, setBaseUrlDraft] = useState('');
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [maxTokensDraft, setMaxTokensDraft] = useState('0');
+  const [effortDraft, setEffortDraft] = useState('');
   const [clearApiKey, setClearApiKey] = useState(false);
   const [discoveredModels, setDiscoveredModels] = useState<ModelCatalogEntry[]>([]);
   const [catalogMessage, setCatalogMessage] = useState<string | null>(null);
@@ -107,6 +109,7 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
     setBaseUrlDraft(profile?.base_url || selectedProvider.base_url || '');
     setApiKeyDraft('');
     setMaxTokensDraft(String(profile?.max_output_tokens ?? 0));
+    setEffortDraft(profile?.reasoning_effort || '');
     setClearApiKey(false);
     setDiscoveredModels([]);
     setCatalogMessage(null);
@@ -176,12 +179,46 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
       ...(apiKeyDraft.trim() ? { api_key: apiKeyDraft.trim() } : {}),
       ...(clearApiKey ? { clear_api_key: true } : {}),
       max_output_tokens: maxOutputTokens,
+      reasoning_effort: effortDraft.trim(),
     });
   };
 
   const selectedProfile = selectedProvider ? data?.profiles?.[selectedProvider.id] : undefined;
   const guidance = selectedProvider ? providerConnectionGuidance(selectedProvider) : undefined;
   const isCliSelected = selectedProvider?.protocol === 'installed-cli';
+  const catalogModels = useMemo(() => {
+    if (!selectedProvider)
+      return [] as Array<{
+        id: string;
+        label: string;
+        supportedEfforts?: string[];
+        raw?: ModelCatalogEntry;
+      }>;
+    const rawById = new Map<string, ModelCatalogEntry>();
+    for (const entry of discoveredModels) {
+      if (entry?.id) rawById.set(entry.id, entry);
+    }
+    const cliDefaults = Array.isArray(selectedProvider.cli_status?.default_models)
+      ? selectedProvider.cli_status.default_models
+      : [];
+    const mergedModels = mergeHarnessModels(selectedProvider.id, [...discoveredModels, ...cliDefaults]);
+    return mergedModels.map((entry) => ({
+      ...entry,
+      raw: rawById.get(entry.id),
+    }));
+  }, [discoveredModels, selectedProvider]);
+  const selectedModelEntry = catalogModels.find((entry) => entry.id === modelDraft);
+  const effortOptions = useMemo(
+    () =>
+      selectedProvider
+        ? getEffortOptionsForHarness(
+            selectedProvider.id,
+            selectedModelEntry?.supportedEfforts ?? selectedProvider.cli_status?.supported_efforts,
+            effortDraft,
+          )
+        : [],
+    [effortDraft, selectedModelEntry?.supportedEfforts, selectedProvider],
+  );
   const selectedFilteredIndex = selectedProvider
     ? filteredProviders.findIndex((p) => p.id === selectedProvider.id)
     : -1;
@@ -423,24 +460,27 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
                   )}
                 </Field>
 
-                {discoveredModels.length > 0 ? (
+                {catalogModels.length > 0 ? (
                   <Field label="Discovered models">
                     {(control) => (
                       <Select
                         {...control}
-                        value={discoveredModels.some((m) => m.id === modelDraft) ? modelDraft : ''}
+                        value={catalogModels.some((m) => m.id === modelDraft) ? modelDraft : ''}
                         onChange={(event) => {
                           if (event.target.value) setModelDraft(event.target.value);
+                          else if (isCliSelected) setModelDraft('default');
                         }}
                       >
-                        <option value="">Choose a discovered model…</option>
-                        {discoveredModels.map((entry) => {
-                          const badges = [formatModelCatalogContextBadge(entry), formatModelCatalogCostBadge(entry)]
-                            .filter(Boolean)
-                            .join(' · ');
+                        <option value="">{isCliSelected ? 'Provider default' : 'Choose a model…'}</option>
+                        {catalogModels.map((entry) => {
+                          const badges = entry.raw
+                            ? [formatModelCatalogContextBadge(entry.raw), formatModelCatalogCostBadge(entry.raw)]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : '';
                           return (
                             <option key={entry.id} value={entry.id}>
-                              {entry.name && entry.name !== entry.id ? `${entry.name} (${entry.id})` : entry.id}
+                              {entry.label && entry.label !== entry.id ? `${entry.label} (${entry.id})` : entry.id}
                               {badges ? ` · ${badges}` : ''}
                             </option>
                           );
@@ -449,6 +489,21 @@ export default function ModelCatalogPanel({ cliProviders }: { cliProviders?: rea
                     )}
                   </Field>
                 ) : null}
+
+                <Field
+                  label="Default reasoning effort"
+                  hint="Saved on this provider profile and used unless overridden per session."
+                >
+                  {(control) => (
+                    <Select {...control} value={effortDraft} onChange={(event) => setEffortDraft(event.target.value)}>
+                      {effortOptions.map((option) => (
+                        <option key={option.value || '__default__'} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </Field>
 
                 {catalogMessage ? (
                   <p className={styles.description} role="status">

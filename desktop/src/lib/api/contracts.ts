@@ -213,6 +213,7 @@ export interface Person {
   system_prompt?: string;
   preferred_provider?: string;
   preferred_model?: string;
+  reasoning_effort?: string;
   permission_mode?: PersonPermissionMode;
   permissions?: PersonPermissions;
   capabilities?: string[];
@@ -244,6 +245,7 @@ export interface PersonStartRequest {
   project_id?: string;
   provider?: string;
   model?: string;
+  reasoning_effort?: string;
   harness?: PersonHarnessId | string;
   custom_command?: string;
   cli_flags?: string[];
@@ -310,6 +312,7 @@ export interface PersonStartResponse {
     created_at: string;
     preferred_provider?: string;
     preferred_model?: string;
+    reasoning_effort?: string;
     permission_mode?: string;
     person_id?: string;
     harness?: string;
@@ -705,6 +708,7 @@ export interface ModelProfileState {
   base_url: string;
   api_key_saved: boolean;
   max_output_tokens: number;
+  reasoning_effort?: string;
 }
 
 export interface ProviderCliQuota {
@@ -740,6 +744,8 @@ export interface ModelSettingsCliStatus {
   launchable?: boolean;
   launch_reason?: string;
   quota?: ProviderCliQuota | null;
+  supported_efforts?: string[];
+  default_models?: Array<{ id: string; name?: string; supported_efforts?: string[] }>;
 }
 
 export interface ModelSettingsView {
@@ -762,6 +768,7 @@ export interface ModelSettingsInput {
   api_key?: string;
   clear_api_key?: boolean;
   max_output_tokens?: number;
+  reasoning_effort?: string;
 }
 
 export interface ModelCatalogEntry {
@@ -772,6 +779,7 @@ export interface ModelCatalogEntry {
   cost_unit?: string;
   context_tokens?: number;
   data_use_notice?: string;
+  supported_efforts?: string[];
 }
 
 export interface ModelCatalogView {
@@ -1739,6 +1747,7 @@ export interface Preset {
   harness: string;
   preferred_provider: string;
   preferred_model: string;
+  reasoning_effort?: string;
   cli_flags: string[];
   skills: string[];
   mcp_servers: string[];
@@ -1758,6 +1767,7 @@ export interface PresetInput {
   harness?: string;
   preferred_provider?: string;
   preferred_model?: string;
+  reasoning_effort?: string;
   cli_flags?: string[];
   skills?: string[];
   mcp_servers?: string[];
@@ -2056,11 +2066,21 @@ export interface AssistantSession {
   created_at: string;
   preferred_provider: string;
   preferred_model: string;
+  reasoning_effort?: string;
   permission_mode: 'ask' | 'accept-edits' | 'plan' | 'bypass' | string;
   prefs_version: number;
   last_provider: string;
   last_model: string;
   session_kind: 'workspace' | 'veasel_assistant' | string;
+}
+
+export interface SessionPreferencesPatchInput {
+  expected_prefs_version: number;
+  preferred_provider?: string;
+  preferred_model?: string;
+  reasoning_effort?: string;
+  permission_mode?: string;
+  title?: string;
 }
 
 export interface AssistantUIContext {
@@ -2085,6 +2105,7 @@ export interface AssistantSessionSummary {
   updated_at: string;
   preferred_provider?: string;
   preferred_model?: string;
+  reasoning_effort?: string;
   permission_mode?: string;
   active_turn?: boolean;
 }
@@ -2124,6 +2145,7 @@ export interface AssistantSendMessageInput {
   ui_context?: AssistantUIContext;
   provider?: string;
   model?: string;
+  reasoning_effort?: string;
   permission_mode?: string;
   collect_trace?: boolean;
 }

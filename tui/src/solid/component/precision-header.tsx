@@ -129,6 +129,8 @@ export type PrecisionHeaderProps = {
   branch?: string
   /** Optional active model or harness badge (shown on wide terminals). */
   modelBadge?: string
+  /** Optional active reasoning effort badge (e.g. `effort: high`). */
+  effortBadge?: string
   /** Optional active agent archetype role (e.g. architect, implementer, reviewer, security). */
   agentRole?: string
   /** Optional context window utilization in [0, 1]. Omitted unless real data exists. */
@@ -150,6 +152,10 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
 
   const workspaceBadge = createMemo(() => formatWorkspaceBadge(props.directory, props.branch))
   const modelBadge = createMemo(() => compactModelBadge(props.modelBadge))
+  const effortBadge = createMemo(() => {
+    const clean = props.effortBadge?.trim() ?? ""
+    return clean ? truncateCellText(clean, 16) : ""
+  })
   const roleBadge = createMemo(() =>
     props.agentRole?.trim() ? resolveHeroRoleBadge(props.agentRole) : undefined,
   )
@@ -183,6 +189,10 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
       Boolean(modelBadge()) && totalCols >= 104 && canFit(3 + stringWidth(modelBadge()))
     if (showModel) used += 3 + stringWidth(modelBadge())
 
+    const showEffort =
+      Boolean(effortBadge()) && totalCols >= 80 && canFit(3 + stringWidth(effortBadge()))
+    if (showEffort) used += 3 + stringWidth(effortBadge())
+
     const showInline = Boolean(props.inlineMode) && totalCols >= 56 && canFit(9)
     if (showInline) used += 9
 
@@ -190,6 +200,7 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
       showWorkspace,
       showRole,
       showModel,
+      showEffort,
       showInline,
       showMeter,
       leftWidth: used,
@@ -199,6 +210,7 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
   const showWorkspace = () => headerPlan().showWorkspace
   const showRole = () => headerPlan().showRole
   const showModel = () => headerPlan().showModel
+  const showEffort = () => headerPlan().showEffort
   const showInline = () => headerPlan().showInline
   const showMeter = () => headerPlan().showMeter
 
@@ -240,6 +252,10 @@ export function PrecisionHeader(props: PrecisionHeaderProps) {
         <Show when={showModel()}>
           <span style={{ fg: colors.muted }}> · </span>
           <span style={{ fg: colors.localStatus }}>{modelBadge()}</span>
+        </Show>
+        <Show when={showEffort()}>
+          <span style={{ fg: colors.muted }}> · </span>
+          <span style={{ fg: colors.hearthAccent }}>{effortBadge()}</span>
         </Show>
         <Show when={showInline()}>
           <span style={{ fg: colors.muted }}> · inline</span>

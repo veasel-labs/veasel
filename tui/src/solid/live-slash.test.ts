@@ -298,4 +298,25 @@ describe("resolveLiveSlash", () => {
     expect(slashSuggestions("/steer").map((item) => item.name)).toEqual(["/steer"])
     expect(slashSuggestions("/board").map((item) => item.name)).toEqual(["/board"])
   })
+
+  test("routes /effort with and without arguments and exposes argument completions", () => {
+    expect(resolveLiveSlash("/effort")).toEqual({ kind: "effort" })
+    expect(resolveLiveSlash("/effort   ")).toEqual({ kind: "effort" })
+    expect(resolveLiveSlash("/effort high")).toEqual({ kind: "effort", value: "high" })
+    expect(resolveLiveSlash("/effort default")).toEqual({ kind: "effort", value: "default" })
+    expect(resolveLiveSlash("/effort xhigh")).toEqual({ kind: "effort", value: "xhigh" })
+    expect(resolveLiveSlash("/efforts")).toEqual({ kind: "unknown", command: "/efforts" })
+
+    expect(slashSuggestions("/eff").map((item) => item.name)).toEqual(["/effort"])
+    expect(slashSuggestions("/effort ").map((item) => item.name)).toEqual([
+      "/effort default",
+      "/effort none",
+      "/effort minimal",
+      "/effort low",
+      "/effort medium",
+      "/effort high",
+      "/effort xhigh",
+      "/effort max",
+    ])
+  })
 })

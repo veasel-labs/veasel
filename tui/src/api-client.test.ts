@@ -177,6 +177,41 @@ describe("VeaselApiClient model settings", () => {
     expect(view.active_provider).toBe("openai-compatible")
     expect(view.profiles["openai-compatible"]?.model).toBe("muse-wonder")
   })
+
+  test("updateModelSettings forwards reasoning_effort in model profile payload", async () => {
+    let body = ""
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      body = String(init?.body ?? "")
+      return new Response(
+        JSON.stringify({
+          active_provider: "openai",
+          profiles: {
+            openai: {
+              model: "gpt-5.4",
+              base_url: "https://api.openai.com/v1",
+              api_key_saved: true,
+              max_output_tokens: 16384,
+              reasoning_effort: "xhigh",
+            },
+          },
+          providers: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }) as typeof fetch
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const view = await client.updateModelSettings({
+      provider: "openai",
+      model: "gpt-5.4",
+      reasoning_effort: "xhigh",
+    })
+    expect(JSON.parse(body)).toEqual({
+      provider: "openai",
+      model: "gpt-5.4",
+      reasoning_effort: "xhigh",
+    })
+    expect(view.profiles.openai?.reasoning_effort).toBe("xhigh")
+  })
 })
 
 describe("VeaselApiClient sendMessage", () => {
@@ -743,6 +778,63 @@ describe("VeaselApiClient session runner", () => {
       expected_prefs_version: 4,
     })
     expect(updated.preferred_provider).toBe("opencode")
+  })
+
+  test("updateSessionPreferences PATCHes reasoning_effort and model fields with optimistic version", async () => {
+    let request: RequestInit | undefined
+    let url = ""
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      url = String(input)
+      request = init
+      return new Response(
+        JSON.stringify({
+          id: "s-1",
+          preferred_provider: "claude-code",
+          preferred_model: "claude-opus-4-6",
+          reasoning_effort: "high",
+          prefs_version: 5,
+        }),
+        { status: 200 },
+      )
+    }) as typeof fetch
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const updated = await client.updateSessionPreferences("s-1", {
+      expected_prefs_version: 4,
+      preferred_provider: "claude-code",
+      preferred_model: "claude-opus-4-6",
+      reasoning_effort: "high",
+    })
+    expect(url).toBe("http://127.0.0.1:4097/v1/sessions/s-1")
+    expect(request?.method).toBe("PATCH")
+    expect(JSON.parse(String(request?.body))).toEqual({
+      expected_prefs_version: 4,
+      preferred_provider: "claude-code",
+      preferred_model: "claude-opus-4-6",
+      reasoning_effort: "high",
+    })
+    expect(updated.reasoning_effort).toBe("high")
+    expect(updated.preferred_model).toBe("claude-opus-4-6")
+  })
+
+  test("updateSessionPreferences sends only provided fields when updating reasoning_effort alone", async () => {
+    let body = ""
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      body = String(init?.body ?? "")
+      return new Response(
+        JSON.stringify({ id: "s-2", reasoning_effort: "", prefs_version: 3 }),
+        { status: 200 },
+      )
+    }) as typeof fetch
+    const client = new VeaselApiClient("http://127.0.0.1:4097")
+    const updated = await client.updateSessionPreferences("s-2", {
+      expected_prefs_version: 2,
+      reasoning_effort: "",
+    })
+    expect(JSON.parse(body)).toEqual({
+      expected_prefs_version: 2,
+      reasoning_effort: "",
+    })
+    expect(updated.reasoning_effort).toBe("")
   })
 })
 

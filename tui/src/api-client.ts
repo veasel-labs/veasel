@@ -22,9 +22,18 @@ export type ApiSession = {
   preferred_provider?: string
   preferred_model?: string
   permission_mode?: string
+  reasoning_effort?: string
   prefs_version?: number
   last_provider?: string
   last_model?: string
+}
+
+export type SessionPreferencesPatch = {
+  expected_prefs_version: number
+  preferred_provider?: string
+  preferred_model?: string
+  permission_mode?: string
+  reasoning_effort?: string
 }
 
 export type VeaselAssistantState = {
@@ -88,6 +97,12 @@ export type SendAssistantMessageResult =
   | { kind: "async"; operationId: string }
   | { kind: "sync"; messages: ChatTurn[]; provider?: string; model?: string }
 
+export type ApiCliDefaultModel = {
+  id: string
+  name?: string
+  supported_efforts?: string[]
+}
+
 export type ApiCliProvider = {
   id: string
   name: string
@@ -105,6 +120,8 @@ export type ApiCliProvider = {
   usage_reporting: string
   launchable?: boolean
   launch_reason?: string
+  supported_efforts?: string[]
+  default_models?: ApiCliDefaultModel[]
 }
 
 export type ModelProfileView = {
@@ -112,6 +129,19 @@ export type ModelProfileView = {
   base_url: string
   api_key_saved: boolean
   max_output_tokens: number
+  reasoning_effort?: string
+}
+
+export type ModelProfile = ModelProfileView
+
+export type ModelSettingsInput = {
+  provider: string
+  model: string
+  base_url?: string
+  api_key?: string
+  clear_api_key?: boolean
+  max_output_tokens?: number
+  reasoning_effort?: string
 }
 
 export type ModelSettingsView = {
@@ -426,6 +456,7 @@ export type ApiPreset = {
   harness?: string
   preferred_provider?: string
   preferred_model?: string
+  reasoning_effort?: string
   cli_flags?: string[]
   skills?: string[]
   mcp_servers?: string[]
@@ -922,22 +953,36 @@ export class VeaselApiClient {
     return await response.json() as ApiCliProvider[]
   }
 
-  async updateSessionTarget(
-    session: Pick<ApiSession, "id" | "prefs_version">,
-    preferredProvider: string,
+  async updateSessionPreferences(
+    sessionId: string,
+    patch: SessionPreferencesPatch,
   ): Promise<ApiSession> {
-    const response = await fetch(`${this.base}/v1/sessions/${encodeURIComponent(session.id)}`, {
+    const body: SessionPreferencesPatch = {
+      expected_prefs_version: patch.expected_prefs_version,
+    }
+    if (patch.preferred_provider !== undefined) body.preferred_provider = patch.preferred_provider
+    if (patch.preferred_model !== undefined) body.preferred_model = patch.preferred_model
+    if (patch.permission_mode !== undefined) body.permission_mode = patch.permission_mode
+    if (patch.reasoning_effort !== undefined) body.reasoning_effort = patch.reasoning_effort
+    const response = await fetch(`${this.base}/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        preferred_provider: preferredProvider,
-        preferred_model: "",
-        expected_prefs_version: session.prefs_version ?? 0,
-      }),
+      body: JSON.stringify(body),
       signal: this.signal,
     })
     if (!response.ok) throw await httpError(response)
     return await response.json() as ApiSession
+  }
+
+  async updateSessionTarget(
+    session: Pick<ApiSession, "id" | "prefs_version">,
+    preferredProvider: string,
+  ): Promise<ApiSession> {
+    return this.updateSessionPreferences(session.id, {
+      preferred_provider: preferredProvider,
+      preferred_model: "",
+      expected_prefs_version: session.prefs_version ?? 0,
+    })
   }
 
   async renameSession(sessionId: string, title: string): Promise<ApiSession> {
@@ -1121,14 +1166,7 @@ export class VeaselApiClient {
     return await response.json() as ApiTeamworkIntegrateResponse
   }
 
-  async updateModelSettings(input: {
-    provider: string
-    model: string
-    base_url?: string
-    api_key?: string
-    clear_api_key?: boolean
-    max_output_tokens?: number
-  }): Promise<ModelSettingsView> {
+  async updateModelSettings(input: ModelSettingsInput): Promise<ModelSettingsView> {
     const response = await fetch(`${this.base}/v1/config/model`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2562,6 +2600,7 @@ export type ApiPerson = {
   system_prompt?: string
   preferred_provider?: string
   preferred_model?: string
+  reasoning_effort?: string
   permission_mode?: PersonPermissionMode
   permissions?: PersonPermissions
   capabilities?: string[]
@@ -2595,6 +2634,7 @@ export type ApiStartPersonInput = {
   project_id?: string
   provider?: string
   model?: string
+  reasoning_effort?: string
   harness?: PersonHarnessId | string
   custom_command?: string
   cli_flags?: string[]

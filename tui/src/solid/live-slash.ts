@@ -14,6 +14,7 @@ export type LiveSlashAction =
   | { kind: "passthrough" }
   | { kind: "connect" }
   | { kind: "models" }
+  | { kind: "effort"; value?: string }
   | { kind: "settings"; args: string }
   | { kind: "skills"; filter: string }
   | { kind: "skill-action"; action: "on" | "off" | "run"; key?: string }
@@ -244,6 +245,10 @@ export function resolveLiveSlash(input: string, context?: LiveSlashContext): Liv
   }
   if (isConnectCommand(content)) return { kind: "connect" }
   if (isModelSettingsCommand(content)) return { kind: "models" }
+  if (content === "/effort" || content.startsWith("/effort ")) {
+    const value = content === "/effort" ? undefined : content.slice("/effort ".length).trim() || undefined
+    return { kind: "effort", ...(value !== undefined ? { value } : {}) }
+  }
   if (content === "/settings" || content.startsWith("/settings ")) {
     return { kind: "settings", args: content === "/settings" ? "" : content.slice("/settings ".length).trim() }
   }

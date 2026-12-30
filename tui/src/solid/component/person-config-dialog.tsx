@@ -24,10 +24,15 @@ import type {
 import {
   PERSON_HARNESS_CATALOG,
   formatLocalCliBadge,
+  formatReasoningEffortLabel,
   mergeProvidersWithLocalCli,
+  normalizeReasoningEffort,
+  resolveFallbackModelsForHarness,
+  resolveSupportedEfforts,
   safeModelCatalogText,
   type ModelCatalogEntry,
 } from "../../model-providers"
+import { effortOptions } from "./effort-dialog"
 import { DialogHeader, DialogLayout, type DialogHost } from "../ui/dialog"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect, type DialogSelectOption } from "../ui/dialog-select"
@@ -180,6 +185,7 @@ export function createDefaultPersonDraft(seed: Partial<ApiPerson> = {}): ApiPers
     system_prompt: seed.system_prompt,
     preferred_provider: seed.preferred_provider ?? "",
     preferred_model: seed.preferred_model ?? "",
+    reasoning_effort: seed.reasoning_effort ?? "",
     permission_mode: seed.permission_mode ?? "ask",
     permissions: seed.permissions ?? {},
     capabilities: seed.capabilities ?? [],
@@ -232,7 +238,7 @@ export function buildPersonFieldOptions(
         title: "▶ Start Session",
         value: "action:start",
         category: "Actions",
-        description: `Launch via ${harness}${person.preferred_provider ? ` · ${person.preferred_provider}` : ""}${person.preferred_model ? `/${person.preferred_model}` : ""}`,
+        description: `Launch via ${harness}${person.preferred_provider ? ` · ${person.preferred_provider}` : ""}${person.preferred_model ? `/${person.preferred_model}` : ""}${person.reasoning_effort ? ` · effort: ${person.reasoning_effort}` : ""}`,
         searchText: "start launch run session",
       },
       {
@@ -328,6 +334,13 @@ export function buildPersonFieldOptions(
       category: "Harness & Model",
       description: "Live model discovery from /v1/config/models or manual entry",
       searchText: `preferred model ${person.preferred_model ?? ""}`,
+    },
+    {
+      title: `Reasoning Effort: ${person.reasoning_effort ? formatReasoningEffortLabel(person.reasoning_effort) : "(default)"}`,
+      value: "field:reasoning_effort",
+      category: "Harness & Model",
+      description: "Per-person reasoning effort (default | none | minimal | low | medium | high | xhigh | max)",
+      searchText: `reasoning effort thinking ${person.reasoning_effort ?? "default"}`,
     },
     {
       title: `Permission Mode: ${person.permission_mode || "ask"}`,
@@ -773,6 +786,7 @@ function PersonEditorDialog(props: {
                   workspace: props.config.workspace,
                   provider: current.preferred_provider || undefined,
                   model: current.preferred_model || undefined,
+                  reasoning_effort: current.reasoning_effort || undefined,
                   harness: current.harness || undefined,
                   custom_command: current.custom_command || undefined,
                   cli_flags: current.cli_flags?.length ? current.cli_flags : undefined,
@@ -1069,6 +1083,11 @@ function PersonEditorDialog(props: {
                 } catch {
                   models = []
                 }
+                if (models.length === 0) {
+                  const cliList = await props.config.api.listCliProviders().catch(() => [])
+                  const cli = cliList.find((item) => item.id === provider)
+                  models = resolveFallbackModelsForHarness(provider, cli)
+                }
               }
               props.dialog.push(() => (
                 <DialogSelect
@@ -1113,6 +1132,49 @@ function PersonEditorDialog(props: {
                     }
                     props.dialog.pop()
                     persistChange({ ...current, preferred_model: opt.value }, `model -> ${opt.value}`)
+                  }}
+                />
+              ), { size: "large" })
+            })()
+            return
+          }
+          case "field:reasoning_effort": {
+            void (async () => {
+              const harness = current.harness?.trim() || ""
+              const providerId =
+                current.preferred_provider?.trim() ||
+                (harness && harness !== "veasel" && harness !== "custom" ? harness : "")
+              const cliProviders = await props.config.api.listCliProviders().catch(() => [])
+              let models: ModelCatalogEntry[] = []
+              if (providerId) {
+                try {
+                  const res = await props.config.api.listModels(providerId)
+                  models = res.models ?? []
+                } catch {
+                  models = []
+                }
+              }
+              const supported = resolveSupportedEfforts({
+                providerId,
+                modelId: current.preferred_model,
+                cliProviders,
+                models,
+              })
+              const currentEffort = normalizeReasoningEffort(current.reasoning_effort) ?? ""
+              props.dialog.push(() => (
+                <DialogSelect
+                  title={providerId ? `Reasoning Effort · ${providerId}` : "Reasoning Effort"}
+                  placeholder="Filter effort levels…"
+                  current={currentEffort}
+                  dismissOnSelect={false}
+                  flatOnFilter={true}
+                  options={effortOptions(supported, currentEffort)}
+                  onSelect={(opt) => {
+                    props.dialog.pop()
+                    persistChange(
+                      { ...current, reasoning_effort: opt.value },
+                      opt.value ? `reasoning_effort -> ${opt.value}` : "reasoning_effort -> default",
+                    )
                   }}
                 />
               ), { size: "large" })

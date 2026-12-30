@@ -168,4 +168,87 @@ describe("TUI person-config-dialog parity regressions", () => {
       setup.renderer.destroy()
     }
   })
+
+  test("Reasoning Effort picker edits and persists reasoning_effort on a Person", async () => {
+    const saved: ApiPerson[] = []
+    const person = createDefaultPersonDraft({
+      id: "agy-arch",
+      name: "Agy Architect",
+      harness: "agy",
+      preferred_provider: "",
+      preferred_model: "gemini-3-pro",
+      reasoning_effort: "",
+    })
+    const baseApi = makeApi(person, [])
+    const api: PersonConfigApi = {
+      ...baseApi,
+      updatePerson: async (_id, updated) => {
+        saved.push(updated)
+        return { ok: true, person: updated }
+      },
+      listCliProviders: async () => [
+        {
+          id: "agy",
+          name: "Antigravity CLI",
+          exec: "agy",
+          protocol: "acp",
+          installed: true,
+          version: "1.5.30",
+          auth_probe_present: true,
+          auth_state: "probe-present",
+          permission_modes: ["ask", "accept-edits", "plan", "bypass"],
+          session_resume_verified: true,
+          usage_reporting: "adapter-reported",
+          launchable: true,
+          supported_efforts: ["low", "medium", "high", "xhigh"],
+        },
+      ],
+    }
+
+    function Harness() {
+      const dialog = useDialog()
+      onMount(() => {
+        openPersonConfigDialog(dialog, {
+          api,
+          workspace: "/ws",
+          initialPerson: person,
+        })
+      })
+      return null
+    }
+
+    const setup = await testRender(
+      () =>
+        createComponent(DialogProvider, {
+          get children() {
+            return createComponent(Harness, {})
+          },
+        }),
+      { width: 96, height: 32, kittyKeyboard: true },
+    )
+    try {
+      await setup.renderOnce()
+      await setup.mockInput.typeText("Reasoning Effort:")
+      await setup.renderOnce()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(40)
+      await setup.renderOnce()
+
+      const pickerFrame = setup.captureCharFrame()
+      expect(pickerFrame).toContain("Reasoning Effort · agy")
+      expect(pickerFrame).toContain("Extra High (xhigh)")
+
+      await setup.mockInput.typeText("xhigh")
+      await setup.renderOnce()
+      setup.mockInput.pressEnter()
+      await Bun.sleep(40)
+      await setup.renderOnce()
+
+      expect(saved.length).toBe(1)
+      expect(saved[0]?.reasoning_effort).toBe("xhigh")
+      expect(setup.captureCharFrame()).toContain("Configure Person · Agy Architect")
+    } finally {
+      setup.renderer.destroy()
+    }
+  })
 })

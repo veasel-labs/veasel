@@ -40,6 +40,8 @@ import { demoMcpServers, openMcpDialog } from "./component/mcp-dialog"
 import { demoSkills, openSkillDialog } from "./component/skill-dialog"
 import { demoAgents, openAgentDialog } from "./component/agent-dialog"
 import { demoVariants, openVariantDialog } from "./component/variant-dialog"
+import { openEffortDialog } from "./component/effort-dialog"
+import { formatEffortBadge, formatReasoningEffortLabel, type ReasoningEffort } from "../model-providers"
 import {
   demoWorkspaces,
   openWorkspacesDialog,
@@ -184,6 +186,7 @@ function AppShell(props: SolidAppProps) {
   const [stashEntries, setStashEntries] = createSignal<SolidStashEntry[]>(demoStashEntries())
   const [activeAgent, setActiveAgent] = createSignal(demoAgents()[0]!.id)
   const [activeVariant, setActiveVariant] = createSignal<string | undefined>()
+  const [activeEffort, setActiveEffort] = createSignal<ReasoningEffort>("")
   const [workspaces, setWorkspaces] = createSignal(demoWorkspaces())
   const [activeWorkspaceId, setActiveWorkspaceId] = createSignal(demoWorkspaces()[0]!.id)
   const [composerFocused, setComposerFocused] = createSignal(true)
@@ -497,6 +500,16 @@ function AppShell(props: SolidAppProps) {
           },
         })
       },
+      showEffort: () => {
+        setComposerFocused(false)
+        openEffortDialog(dialog, {
+          current: activeEffort(),
+          onSelect: (effort) => {
+            setActiveEffort(effort)
+            toast.info(`Effort · ${formatReasoningEffortLabel(effort)}`, "Effort")
+          },
+        })
+      },
       showWorkspaces: () => {
         setComposerFocused(false)
         openWorkspacesDialog(dialog, {
@@ -586,6 +599,7 @@ function AppShell(props: SolidAppProps) {
       <PrecisionHeader
         directory={directory()}
         modelBadge={`${activeModel().providerID}/${activeModel().modelID}`}
+        effortBadge={formatEffortBadge(activeEffort())}
         inlineMode={inlineMode()}
         status={status()}
       />
@@ -602,6 +616,7 @@ function AppShell(props: SolidAppProps) {
               onSubmit={onSubmit}
               focused={composerFocused() && !dialog.open()}
               modelLabel={`${activeModel().providerID}/${activeModel().modelID}`}
+              effortLabel={formatEffortBadge(activeEffort())}
               agentLabel={activeAgent()}
               busy={Boolean(props.streaming)}
             />

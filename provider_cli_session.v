@@ -278,6 +278,7 @@ fn run_claude_cli_turn_observed_with_env_and_flags_and_hooks(command string, cwd
 	mut approvals_denied := 0
 	mut approvals_approved := 0
 	mut buffer := ''
+	mut stderr_tail := ''
 	mut tool_names_by_id := map[string]string{}
 	idle_timeout_ms := configured_cli_turn_timeout_ms(timeout_ms)
 	mut last_activity := time.now()
@@ -294,7 +295,9 @@ fn run_claude_cli_turn_observed_with_env_and_flags_and_hooks(command string, cwd
 		if time.since(last_activity).milliseconds() > idle_timeout_ms {
 			return error('installed CLI turn timed out after ${idle_timeout_ms}ms of inactivity')
 		}
-		if discard_cli_stderr(mut process) > 0 {
+		stderr_drained, next_tail := drain_cli_stderr_tail(mut process, stderr_tail)
+		stderr_tail = next_tail
+		if stderr_drained > 0 {
 			last_activity = time.now()
 			emit_cli_activity(hooks)
 		}
@@ -435,10 +438,16 @@ fn run_claude_cli_turn_observed_with_env_and_flags_and_hooks(command string, cwd
 			}
 		}
 		if !process.is_alive() {
-			if resume_session_id.len > 0 {
-				return error('CLI resume failed: installed CLI exited before a result frame')
+			if process.is_pending(.stdout) {
+				continue
 			}
-			return error('installed CLI exited before a result frame')
+			_, stderr_tail = drain_cli_stderr_tail(mut process, stderr_tail)
+			base := if resume_session_id.len > 0 {
+				'CLI resume failed: installed CLI exited before a result frame'
+			} else {
+				'installed CLI exited before a result frame'
+			}
+			return error(format_cli_premature_exit_error(base, process.code, stderr_tail))
 		}
 		time.sleep(5 * time.millisecond)
 	}

@@ -80,6 +80,8 @@ export type PaletteActionHandlers = {
   showAgent: () => void
   /** Open model variant picker dialog. */
   showVariant: () => void
+  /** Open reasoning effort picker dialog. */
+  showEffort?: () => void
   /** Open workspaces / worktree move dialog. */
   showWorkspaces: () => void
   /** Changelog / update stub dialog. */
@@ -361,9 +363,19 @@ export function buildPaletteCommands(handlers: PaletteActionHandlers): PaletteCo
       title: "Select variant",
       description: "Output-budget preset (fast / default / max → max_output_tokens)",
       group: "setup",
-      keywords: ["variant", "effort", "fast", "max", "budget", "tokens"],
+      keywords: ["variant", "fast", "max", "budget", "tokens", "output"],
       run: () => handlers.showVariant(),
     },
+    ...(handlers.showEffort
+      ? [{
+          id: "veasel.effort.picker",
+          title: "Select reasoning effort",
+          description: "Per-session reasoning effort (default / none / minimal / low / medium / high / xhigh / max)",
+          group: "setup",
+          keywords: ["effort", "reasoning", "thinking", "low", "medium", "high", "xhigh", "max", "/effort"],
+          run: () => handlers.showEffort?.(),
+        }]
+      : []),
     {
       id: "veasel.workspaces.list",
       title: "Workspaces",
@@ -430,6 +442,7 @@ export type LivePaletteHandlers = {
   showModelPicker: () => void
   showCliProviderPicker: () => void
   showVariant: () => void
+  showEffort?: () => void
   showAgent: () => void
   showSessions: () => void
   showUpdate: () => void
@@ -529,10 +542,20 @@ export function buildLivePaletteCommands(handlers: LivePaletteHandlers): Palette
       title: "Select variant",
       description: "Output-budget preset (fast / default / max → max_output_tokens)",
       group: "setup",
-      keywords: ["variant", "effort", "fast", "max", "budget", "tokens"],
+      keywords: ["variant", "fast", "max", "budget", "tokens", "output"],
       shortcut: "F3",
       run: () => handlers.showVariant(),
     },
+    ...(handlers.showEffort
+      ? [{
+          id: "veasel.effort.picker",
+          title: "Select reasoning effort",
+          description: "Per-session reasoning effort (default / none / minimal / low / medium / high / xhigh / max)",
+          group: "setup",
+          keywords: ["effort", "reasoning", "thinking", "low", "medium", "high", "xhigh", "max", "/effort"],
+          run: () => handlers.showEffort?.(),
+        }]
+      : []),
     {
       id: "veasel.agent.picker",
       title: "Select agent",

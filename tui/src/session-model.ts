@@ -68,6 +68,7 @@ export type SessionSettingsView = {
   preferred_provider?: string
   preferred_model?: string
   permission_mode?: string
+  reasoning_effort?: string
   last_provider?: string
   last_model?: string
 }
@@ -88,6 +89,8 @@ export function formatSessionSettings(view: SessionSettingsView): string {
   const mode = view.permission_mode?.trim()
   if (mode === "bypass") parts.push("bypass permissions!")
   else if (mode && mode !== "ask") parts.push(mode)
+  const effort = view.reasoning_effort?.trim().toLowerCase()
+  if (effort && effort !== "default") parts.push(`effort: ${effort}`)
   const last = targetLabel(view.last_provider, view.last_model)
   if (last && last !== chosen) parts.push(`last ran ${last}`)
   return parts.join(" · ")

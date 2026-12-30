@@ -60,6 +60,7 @@ export type SolidComposerProps = {
   /** When paste is a local filepath, stage it instead of inserting text. */
   onPathPaste?: (path: string) => boolean | void
   modelLabel?: string
+  effortLabel?: string
   permissionMode?: string
   agentLabel?: string
   busy?: boolean
@@ -211,10 +212,22 @@ export function SolidComposer(props: SolidComposerProps) {
       const budget = remaining - (showPermission || modelText ? 2 : 0)
       if (budget >= 6) agentText = truncateCellText(agentFull, budget)
     }
+    if (agentText) remaining -= stringWidth(agentText) + (showPermission || modelText ? 2 : 0)
+
+    const rawEffort = props.effortLabel?.trim() || ""
+    let effortText = ""
+    if (rawEffort) {
+      const effortGap = showPermission || modelText || agentText ? 2 : 0
+      const effortWidth = stringWidth(rawEffort) + 2
+      if (remaining >= effortWidth + effortGap) {
+        effortText = rawEffort
+      }
+    }
 
     return {
       hint,
       modelText,
+      effortText,
       permissionMode: showPermission ? mode : "",
       agentText,
     }
@@ -667,6 +680,15 @@ export function SolidComposer(props: SolidComposerProps) {
                 <text fg={colors.brand} wrapMode="none" flexShrink={0}>
                   {label()}
                 </text>
+              )}
+            </Show>
+            <Show when={dockMetadata().effortText}>
+              {(label) => (
+                <box backgroundColor={colors.panelBg} paddingLeft={1} paddingRight={1} flexShrink={0}>
+                  <text fg={colors.hearthAccent} wrapMode="none">
+                    {label()}
+                  </text>
+                </box>
               )}
             </Show>
             <Show when={dockMetadata().permissionMode}>

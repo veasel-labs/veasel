@@ -131,4 +131,36 @@ describe("PrecisionHeader", () => {
       expect(firstLine.length).toBeLessThanOrEqual(width)
     }
   })
+
+  test("renders effortBadge in the header bar when non-empty and omits when empty", async () => {
+    const withEffort = await testRender(
+      () => (
+        <PrecisionHeader
+          directory="/home/user/veasel"
+          modelBadge="claude-code/claude-sonnet-4-6"
+          effortBadge="effort: high"
+          status="● connected"
+        />
+      ),
+      { width: 120, height: 2 },
+    )
+    setups.push(withEffort)
+    await withEffort.renderOnce()
+    expect(withEffort.captureCharFrame()).toContain("effort: high")
+
+    const withoutEffort = await testRender(
+      () => (
+        <PrecisionHeader
+          directory="/home/user/veasel"
+          modelBadge="claude-code/claude-sonnet-4-6"
+          effortBadge=""
+          status="● connected"
+        />
+      ),
+      { width: 120, height: 2 },
+    )
+    setups.push(withoutEffort)
+    await withoutEffort.renderOnce()
+    expect(withoutEffort.captureCharFrame()).not.toContain("effort:")
+  })
 })

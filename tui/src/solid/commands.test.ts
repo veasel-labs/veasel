@@ -257,4 +257,67 @@ describe("Solid palette commands", () => {
     commands.find((command) => command.id === "veasel.theme.cycle")!.run()
     expect(ran).toEqual(["runner", "settings", "model", "variant", "agent", "open", "theme"])
   })
+
+  test("live palette exposes Select reasoning effort distinct from Select variant", () => {
+    const ran: string[] = []
+    const noop = () => {}
+    const commands = buildLivePaletteCommands({
+      cancelTurn: noop,
+      showHelp: noop,
+      openSettings: noop,
+      showModelPicker: noop,
+      showCliProviderPicker: noop,
+      showVariant: () => ran.push("variant"),
+      showEffort: () => ran.push("effort"),
+      showAgent: noop,
+      showSessions: noop,
+      showUpdate: noop,
+      showHighlights: noop,
+      showPair: noop,
+      createSession: noop,
+      openRecent: noop,
+      openWorkspaces: noop,
+      stashDraft: noop,
+      showStash: noop,
+      cycleTheme: () => "mint",
+      showThemeList: noop,
+      renameSession: noop,
+      attachFile: noop,
+      showSessionDiffs: noop,
+      showReviews: noop,
+      showShellOutput: noop,
+      showSessionTimeline: noop,
+      showStatus: noop,
+      showRuns: noop,
+      showExport: noop,
+      showMcp: noop,
+      showPlugins: noop,
+      showLibrary: noop,
+      showSkills: noop,
+      showErrorDetails: noop,
+      previousUserMessage: noop,
+      nextUserMessage: noop,
+      lastUserMessage: noop,
+      cycleVerbosity: () => "default",
+      toggleThinking: noop,
+      nextSessionTab: noop,
+      prevSessionTab: noop,
+      widenSidebar: noop,
+      narrowSidebar: noop,
+      resetSidebar: noop,
+      quit: noop,
+    })
+
+    const effortCmd = commands.find((c) => c.id === "veasel.effort.picker")
+    const variantCmd = commands.find((c) => c.id === "veasel.variant.picker")
+    expect(effortCmd?.title).toBe("Select reasoning effort")
+    expect(variantCmd?.title).toBe("Select variant")
+    expect(filterPaletteCommands(commands, "effort").map((c) => c.id)).toEqual([
+      "veasel.effort.picker",
+    ])
+
+    effortCmd?.run()
+    variantCmd?.run()
+    expect(ran).toEqual(["effort", "variant"])
+  })
 })

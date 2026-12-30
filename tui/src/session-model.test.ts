@@ -43,6 +43,13 @@ test("session settings render the server-persisted choice, not a client guess", 
       permission_mode: "plan",
     }),
   ).toBe("claude-code/claude-sonnet-5 · plan")
+  expect(
+    formatSessionSettings({
+      preferred_provider: "claude-code",
+      preferred_model: "claude-opus-4-6",
+      reasoning_effort: "high",
+    }),
+  ).toBe("claude-code/claude-opus-4-6 · effort: high")
 })
 
 test("session settings flag bypass and any divergence from what last ran", () => {

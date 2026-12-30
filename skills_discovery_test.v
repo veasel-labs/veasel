@@ -678,3 +678,68 @@ fn test_truncate_available_skill_catalog_description_preserves_utf8_runes() {
 	assert utf8.validate_str(truncated2)
 	assert truncated2 == prefix + '→...'
 }
+
+fn test_skill_schedule_hint_is_parsed_as_inert_metadata_and_preserves_project_trust() {
+	root := os.join_path(os.temp_dir(), 'veasel-sched-hint-${uuid.new_v4().str()}')
+	proj_skill_dir := os.join_path(root, 'proj', '.agents', 'skills', 'weekly-audit')
+	user_skill_dir := os.join_path(root, 'user', 'skills', 'pr-reflect')
+	bad_skill_dir := os.join_path(root, 'user', 'skills', 'bad-hint')
+	os.mkdir_all(proj_skill_dir, mode: 0o700) or { panic(err) }
+	os.mkdir_all(user_skill_dir, mode: 0o700) or { panic(err) }
+	os.mkdir_all(bad_skill_dir, mode: 0o700) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	os.write_file(os.join_path(proj_skill_dir, 'SKILL.md'), '---\nname: weekly-audit\ndescription: Run weekly dependency audit.\nschedule_hint: "0 9 * * 1"\n---\nAudit body\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(user_skill_dir, 'SKILL.md'), '---\nname: pr-reflect\ndescription: Reflect after PR merge.\nschedule_hint: "on-pr-merge"\n---\nReflect body\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(bad_skill_dir, 'SKILL.md'), '---\nname: bad-hint\ndescription: Invalid schedule hint.\nschedule_hint:\n  - "0 9 * * 1"\n---\nInvalid\n') or {
+		panic(err)
+	}
+
+	discovery := discover_standalone_agent_skills_from_roots([
+		StandaloneSkillRoot{
+			path:   os.join_path(root, 'proj', '.agents', 'skills')
+			source: 'agents'
+			scope:  'project'
+			label:  '.agents/skills'
+		},
+		StandaloneSkillRoot{
+			path:   os.join_path(root, 'user', 'skills')
+			source: 'agents'
+			scope:  'user'
+			label:  '~/.agents/skills'
+		},
+	])
+
+	assert discovery.skills.len == 2
+	assert discovery.diagnostics.any(it.component == 'agents/bad-hint')
+
+	catalog := skills_catalog_from_discovery(discovery)
+	mut proj_hint := ''
+	mut user_hint := ''
+	for s in catalog.skills {
+		if s.name == 'weekly-audit' {
+			proj_hint = s.schedule_hint
+		} else if s.name == 'pr-reflect' {
+			user_hint = s.schedule_hint
+		}
+	}
+	assert proj_hint == '0 9 * * 1'
+	assert user_hint == 'on-pr-merge'
+
+	// Critical security invariant: schedule_hint is strictly inert metadata and
+	// NEVER bypasses skill_requires_project_trust for project-scoped skills.
+	merged := merge_standalone_skills_into_catalog(PluginCatalog{}, discovery)
+	entries_untrusted, _ := available_skill_entries_from_catalog(merged, map[string]bool{})
+	assert !entries_untrusted.any(it.skill_name == 'weekly-audit'), 'project skill with schedule_hint must remain hidden until explicitly trusted'
+	assert entries_untrusted.any(it.skill_name == 'pr-reflect')
+
+	// Once explicitly enabled by user, the project skill becomes visible.
+	entries_trusted, _ := available_skill_entries_from_catalog(merged, {
+		'agents/weekly-audit': true
+	})
+	assert entries_trusted.any(it.skill_name == 'weekly-audit')
+}

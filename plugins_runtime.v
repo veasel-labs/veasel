@@ -47,7 +47,8 @@ pub:
 	source                   string @[omitempty]
 	scope                    string @[omitempty]
 	enabled                  bool = true
-	disable_model_invocation bool @[json: 'disable_model_invocation'; omitempty]
+	disable_model_invocation bool   @[json: 'disable_model_invocation'; omitempty]
+	schedule_hint            string @[json: 'schedule_hint'; omitempty]
 }
 
 pub struct PluginMCPServerSummary {
@@ -129,6 +130,7 @@ fn discover_agent_plugins_internal(directory string, use_scope bool, registry_pa
 				allowed_tools:            agent_skill_allowed_tool_names(skill.allowed_tools)
 				enabled:                  true
 				disable_model_invocation: skill.disable_model_invocation
+				schedule_hint:            skill.schedule_hint
 			}
 		}
 		mut mcp_servers := []PluginMCPServerSummary{cap: plugin.mcp_servers.len}

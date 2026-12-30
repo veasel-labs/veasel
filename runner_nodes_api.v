@@ -306,3 +306,127 @@ pub fn (app &App) node_lease_complete_route(mut ctx Context, id string, lease_id
 		'lease': json2.decode[json2.Any](json2.encode(updated)) or { json2.null }
 	})
 }
+
+// Unified Runner Capabilities Summary (#1048).
+// Normalizes OS, architecture, GPU support, labels, available CLIs, concurrency
+// slots, and runtime capability flags so orchestrators can match runners
+// declaratively without branching on runner target names.
+pub struct RunnerCapabilitiesSummary {
+pub:
+	node_id            string @[json: 'node_id']
+	os                 string
+	arch               string
+	has_gpu            bool     @[json: 'has_gpu']
+	gpu_labels         []string @[json: 'gpu_labels']
+	labels             []string
+	available_clis     []string @[json: 'available_clis']
+	max_concurrency    int      @[json: 'max_concurrency']
+	active_runs        int      @[json: 'active_runs']
+	available_slots    int      @[json: 'available_slots']
+	steerable          bool
+	polling            bool
+	remote_branch_sync bool @[json: 'remote_branch_sync']
+	heartbeat          bool
+	os_sandbox         bool @[json: 'os_sandbox']
+	cow_reflink        bool @[json: 'cow_reflink']
+}
+
+fn normalize_runner_os(raw string) string {
+	return match raw.trim_space().to_lower() {
+		'darwin', 'macos', 'osx' { 'darwin' }
+		'linux' { 'linux' }
+		'windows', 'win', 'win32' { 'windows' }
+		'' { 'unknown' }
+		else { raw.trim_space().to_lower() }
+	}
+}
+
+fn normalize_runner_arch(raw string) string {
+	return match raw.trim_space().to_lower() {
+		'x86_64', 'x64', 'amd64' { 'amd64' }
+		'aarch64', 'arm64' { 'arm64' }
+		'x86', 'i386', '386' { '386' }
+		'' { 'unknown' }
+		else { raw.trim_space().to_lower() }
+	}
+}
+
+fn normalize_unique_sorted_tokens(values []string) []string {
+	mut seen := map[string]bool{}
+	mut out := []string{cap: values.len}
+	for v in values {
+		norm := v.trim_space().to_lower()
+		if norm.len == 0 || norm in seen {
+			continue
+		}
+		seen[norm] = true
+		out << norm
+	}
+	out.sort()
+	return out
+}
+
+fn is_runner_gpu_token(token string) bool {
+	if token in ['gpu', 'cuda', 'rocm', 'metal', 'mps', 'nvidia', 'amd-gpu'] {
+		return true
+	}
+	return token.starts_with('gpu:') || token.starts_with('gpu-')
+}
+
+pub fn runner_capabilities_summary(node RunnerNode) RunnerCapabilitiesSummary {
+	norm_os := normalize_runner_os(node.os)
+	norm_arch := normalize_runner_arch(node.arch)
+	norm_labels := normalize_unique_sorted_tokens(node.labels)
+	norm_caps := normalize_unique_sorted_tokens(node.capabilities)
+
+	mut cap_set := map[string]bool{}
+	for c in norm_caps {
+		cap_set[c] = true
+	}
+
+	mut gpu_tokens := []string{}
+	for lbl in norm_labels {
+		if is_runner_gpu_token(lbl) {
+			gpu_tokens << lbl
+		}
+	}
+	for c in norm_caps {
+		if is_runner_gpu_token(c) {
+			gpu_tokens << c
+		}
+	}
+	gpu_labels := normalize_unique_sorted_tokens(gpu_tokens)
+
+	mut cli_tokens := node.providers.clone()
+	for c in norm_caps {
+		if c.starts_with('cli:') && c.len > 4 {
+			cli_tokens << c[4..]
+		}
+	}
+	available_clis := normalize_unique_sorted_tokens(cli_tokens)
+
+	max_conc := if node.max_concurrent_runs > 0 { node.max_concurrent_runs } else { 0 }
+	active := if node.active_runs > 0 { node.active_runs } else { 0 }
+	avail := if max_conc > active { max_conc - active } else { 0 }
+
+	return RunnerCapabilitiesSummary{
+		node_id:            node.id
+		os:                 norm_os
+		arch:               norm_arch
+		has_gpu:            gpu_labels.len > 0
+		gpu_labels:         gpu_labels
+		labels:             norm_labels
+		available_clis:     available_clis
+		max_concurrency:    max_conc
+		active_runs:        active
+		available_slots:    avail
+		steerable:          cap_set['steerable'] || cap_set['mid_run_steer']
+		polling:            !cap_set['no_polling']
+		remote_branch_sync: cap_set['remote_branch_sync'] || cap_set['remote_sync']
+			|| cap_set['git']
+		heartbeat:          node.last_heartbeat_at > 0 || cap_set['heartbeat']
+		os_sandbox:         cap_set['os_sandbox'] || cap_set['sandbox'] || cap_set['bubblewrap']
+			|| cap_set['seatbelt']
+		cow_reflink:        cap_set['cow_reflink'] || cap_set['reflink']
+	}
+}

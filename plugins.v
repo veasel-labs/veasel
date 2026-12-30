@@ -104,6 +104,8 @@ pub:
 	allowed_tools            string
 	allowed_tools_declared   bool
 	disable_model_invocation bool
+	// Inert advisory schedule metadata only; never auto-scheduled.
+	schedule_hint string
 mut:
 	directory string
 }
@@ -635,6 +637,24 @@ fn parse_agent_skill(directory_name string, path string, content string) !Plugin
 	if value := fields['disable-model-invocation'] {
 		disable_model_invocation = skill_truthy_flag(value, 'disable-model-invocation')!
 	}
+	mut schedule_hint := ''
+	for key in ['schedule_hint', 'schedule-hint', 'schedule'] {
+		if value := fields[key] {
+			if value !is string {
+				return error('skill field `${key}` must be a string')
+			}
+			text := (value as string).trim_space()
+			if skill_text_has_unsafe_controls(text) {
+				return error('skill field `${key}` must not contain control bytes')
+			}
+			if text.runes().len > 256 {
+				return error('skill field `${key}` exceeds 256 characters')
+			}
+			if schedule_hint.len == 0 && text.len > 0 {
+				schedule_hint = text
+			}
+		}
+	}
 	if metadata := fields['metadata'] {
 		if metadata !is map[string]yaml.Any {
 			return error('skill metadata must be a mapping')
@@ -667,6 +687,7 @@ fn parse_agent_skill(directory_name string, path string, content string) !Plugin
 		allowed_tools:            allowed_tools
 		allowed_tools_declared:   allowed_tools_declared
 		disable_model_invocation: disable_model_invocation
+		schedule_hint:            schedule_hint
 	}
 }
 

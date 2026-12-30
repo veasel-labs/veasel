@@ -305,3 +305,147 @@ fn route_model_config_for_turn(primary ModelConfig, router_cfg ModelRoleRouterCo
 		}
 	}
 }
+
+// Plan-First Role Routing (#1048).
+// Routes complex, cross-module, high-risk, or multi-file tasks through a
+// read-only architect/planner stage before dispatching implementer and
+// reviewer stages. Simple single-file tasks proceed directly to implementer
+// and optional reviewer.
+
+pub struct PlanFirstTaskProfile {
+pub:
+	prompt                string
+	target_files          []string
+	cross_module          bool
+	high_risk             bool
+	plan_approved         bool
+	requires_verification bool = true
+}
+
+pub struct PlanFirstStage {
+pub:
+	stage_name        string // 'plan' | 'implement' | 'review'
+	role              string // 'architect' | 'implementer' | 'reviewer'
+	model_role        ModelRole
+	selected_model    string
+	read_only         bool
+	requires_approval bool
+}
+
+pub struct PlanFirstRoutePlan {
+pub:
+	plan_first       bool
+	complexity_score int
+	reason           string
+	stages           []PlanFirstStage
+}
+
+fn plan_first_unique_file_count(files []string) int {
+	mut seen := map[string]bool{}
+	for raw in files {
+		trimmed := raw.trim_space()
+		if trimmed.len > 0 {
+			seen[trimmed] = true
+		}
+	}
+	return seen.len
+}
+
+fn plan_first_prompt_signals_complexity(prompt string) bool {
+	lower := prompt.to_lower()
+	signals := [
+		'refactor',
+		'migrate',
+		'migration',
+		'architecture',
+		'multi-file',
+		'across modules',
+		'redesign',
+		'breaking change',
+	]
+	for sig in signals {
+		if model_role_contains_word_or_phrase(lower, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+pub fn plan_first_role_route(primary ModelConfig, router_cfg ModelRoleRouterConfig, profile PlanFirstTaskProfile) PlanFirstRoutePlan {
+	unique_files := plan_first_unique_file_count(profile.target_files)
+	mut score := 0
+	mut reasons := []string{}
+	if unique_files >= 3 {
+		score += 2
+		reasons << 'multi_file(${unique_files})'
+	} else if unique_files == 2 {
+		score += 1
+		reasons << 'two_files'
+	}
+	if profile.cross_module {
+		score += 2
+		reasons << 'cross_module'
+	}
+	if profile.high_risk {
+		score += 2
+		reasons << 'high_risk'
+	}
+	if plan_first_prompt_signals_complexity(profile.prompt) {
+		score += 1
+		reasons << 'complex_prompt'
+	}
+
+	plan_first := score >= 2
+
+	arch_cfg, _ := route_model_config_for_turn(primary, router_cfg, ModelRoleTurnContext{
+		explicit_role: 'architect'
+	})
+	impl_cfg, _ := route_model_config_for_turn(primary, router_cfg, ModelRoleTurnContext{
+		explicit_role: 'implementer'
+	})
+	rev_cfg, _ := route_model_config_for_turn(primary, router_cfg, ModelRoleTurnContext{
+		explicit_role: 'reviewer'
+	})
+
+	mut stages := []PlanFirstStage{cap: 3}
+	if plan_first {
+		stages << PlanFirstStage{
+			stage_name:        'plan'
+			role:              'architect'
+			model_role:        .architect
+			selected_model:    arch_cfg.model
+			read_only:         true
+			requires_approval: !profile.plan_approved
+		}
+	}
+	stages << PlanFirstStage{
+		stage_name:        'implement'
+		role:              'implementer'
+		model_role:        .editor
+		selected_model:    impl_cfg.model
+		read_only:         false
+		requires_approval: false
+	}
+	if profile.requires_verification {
+		stages << PlanFirstStage{
+			stage_name:        'review'
+			role:              'reviewer'
+			model_role:        .architect
+			selected_model:    rev_cfg.model
+			read_only:         true
+			requires_approval: false
+		}
+	}
+
+	reason := if plan_first {
+		'plan_first:' + reasons.join('+')
+	} else {
+		'direct_implement'
+	}
+	return PlanFirstRoutePlan{
+		plan_first:       plan_first
+		complexity_score: score
+		reason:           reason
+		stages:           stages
+	}
+}

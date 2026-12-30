@@ -35,6 +35,8 @@ pub:
 	allowed_tools            string
 	allowed_tools_declared   bool
 	disable_model_invocation bool
+	// Inert advisory schedule hint only; never auto-scheduled and never bypasses trust gates.
+	schedule_hint string
 }
 
 struct StandaloneSkillsDiscovery {
@@ -61,6 +63,7 @@ pub:
 	root                   string
 	allowed_tools_declared bool     @[json: 'allowed_tools_declared']
 	allowed_tools          []string @[json: 'allowed_tools']
+	schedule_hint          string   @[json: 'schedule_hint'; omitempty]
 }
 
 struct StandaloneSkillRootSummary {
@@ -134,6 +137,7 @@ fn skills_catalog_from_discovery(discovery StandaloneSkillsDiscovery) SkillsCata
 			root:                   skill.root_path
 			allowed_tools_declared: skill.allowed_tools_declared
 			allowed_tools:          agent_skill_allowed_tool_names(skill.allowed_tools)
+			schedule_hint:          skill.schedule_hint
 		}
 	}
 	mut roots := []StandaloneSkillRootSummary{cap: discovery.roots.len}
@@ -160,6 +164,7 @@ fn standalone_skill_to_plugin_skill(skill StandaloneSkill) PluginSkill {
 		allowed_tools:            skill.allowed_tools
 		allowed_tools_declared:   skill.allowed_tools_declared
 		disable_model_invocation: skill.disable_model_invocation
+		schedule_hint:            skill.schedule_hint
 		directory:                skill.directory
 	}
 }
@@ -363,6 +368,7 @@ fn merge_standalone_skills_into_catalog(catalog PluginCatalog, discovery Standal
 				source:                   skill.source
 				scope:                    skill.scope
 				disable_model_invocation: skill.disable_model_invocation
+				schedule_hint:            skill.schedule_hint
 			}
 		}
 		scope_label := if scope_counts['project'] > 0 && scope_counts['user'] > 0 {
@@ -746,6 +752,7 @@ fn scan_standalone_skill_root(root StandaloneSkillRoot) StandaloneSkillsDiscover
 			allowed_tools:            parsed.allowed_tools
 			allowed_tools_declared:   parsed.allowed_tools_declared
 			disable_model_invocation: parsed.disable_model_invocation
+			schedule_hint:            parsed.schedule_hint
 		}
 	}
 	return StandaloneSkillsDiscovery{

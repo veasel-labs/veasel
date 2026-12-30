@@ -257,6 +257,14 @@ pub fn goose_cli_env(permission_mode string) map[string]string {
 	}
 }
 
+pub fn goose_cli_env_with_model(permission_mode string, model string) map[string]string {
+	mut env := goose_cli_env(permission_mode)
+	if model.len > 0 && model != 'default' && is_safe_cli_model_id(model) {
+		env['GOOSE_MODEL'] = model
+	}
+	return env
+}
+
 // goose_cli_args builds argv (without the binary name) for Goose
 // (`goose run --text <prompt> --output-format stream-json`).
 pub fn goose_cli_args(prompt string, resume_session_id string) ![]string {
@@ -361,6 +369,17 @@ pub fn external_harness_args(harness_id string, binary string, prompt string,
 		'qwen-code' { qwen_cli_args(prompt, permission_mode, model)! }
 		else { return error('external harness argv builder does not handle provider: ${spec.id}') }
 	}
+}
+
+pub fn external_harness_args_with_effort(harness_id string, binary string, prompt string,
+	permission_mode string, model string, resume_session_id string, reasoning_effort string) ![]string {
+	mut args := external_harness_args(harness_id, binary, prompt, permission_mode, model,
+		resume_session_id)!
+	effort_args := cli_external_effort_args(harness_id, reasoning_effort)
+	if effort_args.len > 0 {
+		args << effort_args
+	}
+	return args
 }
 
 fn external_json_string(values map[string]json2.Any, key string) string {

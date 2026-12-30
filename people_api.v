@@ -640,6 +640,7 @@ pub fn (app &App) start_person_route(mut ctx Context, id string) veb.Result {
 	custom_command := json_string_field(fields, 'custom_command')
 	system_prompt := json_string_field(fields, 'system_prompt')
 	permission_mode := json_string_field(fields, 'permission_mode')
+	reasoning_effort := json_string_field(fields, 'reasoning_effort')
 	pty_id := json_string_field(fields, 'pty_id')
 	mut confirm_bypass := false
 	if cb := fields['confirm_bypass'] {
@@ -709,6 +710,11 @@ pub fn (app &App) start_person_route(mut ctx Context, id string) veb.Result {
 	eff_budget := if has_budget { req_budget } else { person.budget }
 	mut eff_provider := if provider.len > 0 { provider } else { person.preferred_provider }
 	mut eff_model := if model.len > 0 { model } else { person.preferred_model }
+	eff_reasoning_effort := if reasoning_effort.len > 0 {
+		reasoning_effort
+	} else {
+		person.reasoning_effort
+	}
 	if eff_harness == 'custom' && provider.len == 0 {
 		eff_provider = 'custom'
 		if eff_model.len == 0 {
@@ -732,6 +738,7 @@ pub fn (app &App) start_person_route(mut ctx Context, id string) veb.Result {
 		preferred_provider: eff_provider
 		preferred_model:    eff_model
 		permission_mode:    eff_permission_mode
+		reasoning_effort:   eff_reasoning_effort
 		confirm_bypass:     confirm_bypass
 		person_id:          person.id
 		harness:            eff_harness
@@ -801,6 +808,7 @@ pub fn (app &App) promote_ephemeral_person_route(mut ctx Context) veb.Result {
 	goal := json_string_field(fields, 'goal').trim_space()
 	provider := json_string_field(fields, 'preferred_provider').trim_space()
 	model := json_string_field(fields, 'preferred_model').trim_space()
+	reasoning_effort := json_string_field(fields, 'reasoning_effort').trim_space()
 	mut skills := []string{}
 	if sk_any := fields['skills'] {
 		if sk_any is []json2.Any {
@@ -830,6 +838,7 @@ pub fn (app &App) promote_ephemeral_person_route(mut ctx Context) veb.Result {
 		goal:               goal
 		preferred_provider: provider
 		preferred_model:    model
+		reasoning_effort:   reasoning_effort
 		skills:             skills
 		mcp_servers:        mcps
 	}

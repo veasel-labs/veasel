@@ -68,6 +68,7 @@ pub:
 	system_prompt      string              @[omitempty]
 	preferred_provider string              @[omitempty]
 	preferred_model    string              @[omitempty]
+	reasoning_effort   string              @[json: 'reasoning_effort'; omitempty]
 	permission_mode    string              @[omitempty]
 	permissions        ?PersonPermissions  @[omitempty]
 	capabilities       []string            @[omitempty]
@@ -350,7 +351,7 @@ fn validate_person_json_internal(raw string, allow_extended bool, confirm_bypass
 	if allow_extended {
 		allowed_top << ['harness', 'custom_command', 'cli_flags', 'system_prompt', 'permission_mode',
 			'permissions', 'studio_bindings', 'project_bindings', 'reports_to', 'department', 'title',
-			'org_id']
+			'org_id', 'reasoning_effort']
 	}
 	for k, _ in fields {
 		if k !in allowed_top {
@@ -512,6 +513,9 @@ fn validate_person_struct_with_bypass(p Person, confirm_bypass bool) ! {
 	}
 	if p.preferred_model.len > 0 && !is_valid_person_ref(p.preferred_model) {
 		return error('Person preferred_model is invalid')
+	}
+	if p.reasoning_effort.len > 0 {
+		_ = normalize_reasoning_effort(p.reasoning_effort)!
 	}
 	if p.org_id.len > 0 {
 		if !is_valid_person_ref(p.org_id) || contains_secret_like_token(p.org_id) {
@@ -824,6 +828,11 @@ fn merge_person_with_config(person Person, cfg PersonConfigRecord) Person {
 		}
 		title:            if cfg.title.len > 0 { cfg.title } else { person.title }
 		org_id:           if cfg.org_id.len > 0 { cfg.org_id } else { person.org_id }
+		reasoning_effort: if cfg.reasoning_effort.len > 0 {
+			cfg.reasoning_effort
+		} else {
+			person.reasoning_effort
+		}
 	}
 }
 

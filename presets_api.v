@@ -17,6 +17,7 @@ pub:
 	harness            string
 	preferred_provider string   @[json: 'preferred_provider']
 	preferred_model    string   @[json: 'preferred_model']
+	reasoning_effort   string   @[json: 'reasoning_effort']
 	cli_flags          []string @[json: 'cli_flags']
 	skills             []string
 	mcp_servers        []string @[json: 'mcp_servers']
@@ -37,6 +38,7 @@ pub:
 	harness            string   @[omitempty]
 	preferred_provider string   @[json: 'preferred_provider'; omitempty]
 	preferred_model    string   @[json: 'preferred_model'; omitempty]
+	reasoning_effort   string   @[json: 'reasoning_effort'; omitempty]
 	cli_flags          []string @[json: 'cli_flags'; omitempty]
 	skills             []string @[omitempty]
 	mcp_servers        []string @[json: 'mcp_servers'; omitempty]
@@ -121,6 +123,7 @@ fn preset_from_row(row sqlite.Row) Preset {
 		avatar_accent:      row.val(13)
 		archived:           row.val(14) == '1'
 		updated_at:         row.val(15).i64()
+		reasoning_effort:   row.val(16)
 	}
 }
 
@@ -185,9 +188,9 @@ fn (mut store Store) list_presets(include_archived bool) ![]Preset {
 	store.mu.lock()
 	defer { store.mu.unlock() }
 	query := if include_archived {
-		'SELECT id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at FROM presets ORDER BY name ASC, id ASC'
+		'SELECT id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at, reasoning_effort FROM presets ORDER BY name ASC, id ASC'
 	} else {
-		'SELECT id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at FROM presets WHERE archived = 0 ORDER BY name ASC, id ASC'
+		'SELECT id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at, reasoning_effort FROM presets WHERE archived = 0 ORDER BY name ASC, id ASC'
 	}
 	rows := store.db.exec(query)!
 	mut out := []Preset{cap: rows.len}
@@ -204,7 +207,7 @@ fn (mut store Store) get_preset(id string) !Preset {
 	}
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	rows := store.db.exec_param('SELECT id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at FROM presets WHERE id = ?',
+	rows := store.db.exec_param('SELECT id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at, reasoning_effort FROM presets WHERE id = ?',
 		norm)!
 	if rows.len != 1 {
 		return error('preset not found')
@@ -233,14 +236,15 @@ fn (mut store Store) upsert_preset(input PresetInput, force_id string) !Preset {
 	} else {
 		'ask'
 	}
+	reasoning_effort := normalize_reasoning_effort(input.reasoning_effort)!
 	cli_flags := clean_string_list(input.cli_flags)
 	skills := clean_string_list(input.skills)
 	mcp_servers := clean_string_list(input.mcp_servers)
 	now_unix := time.utc().unix()
 	archived_int := if input.archived { '1' } else { '0' }
 	store.mu.lock()
-	_ = store.db.exec_param_many('INSERT INTO presets (id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_ = store.db.exec_param_many('INSERT INTO presets (id, name, role, goal, system_prompt, harness, preferred_provider, preferred_model, cli_flags_json, skills_json, mcp_servers_json, execution_policy, avatar_sprite, avatar_accent, archived, updated_at, reasoning_effort)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -256,12 +260,13 @@ fn (mut store Store) upsert_preset(input PresetInput, force_id string) !Preset {
 			avatar_sprite = excluded.avatar_sprite,
 			avatar_accent = excluded.avatar_accent,
 			archived = excluded.archived,
-			updated_at = excluded.updated_at',
+			updated_at = excluded.updated_at,
+			reasoning_effort = excluded.reasoning_effort',
 		[id, name, input.role.trim_space(), input.goal.trim_space(), input.system_prompt.trim_space(),
 			input.harness.trim_space(), input.preferred_provider.trim_space(),
 			input.preferred_model.trim_space(), json2.encode(cli_flags), json2.encode(skills),
 			json2.encode(mcp_servers), policy, input.avatar_sprite.trim_space(),
-			input.avatar_accent.trim_space(), archived_int, now_unix.str()])!
+			input.avatar_accent.trim_space(), archived_int, now_unix.str(), reasoning_effort])!
 	store.mu.unlock()
 	return Preset{
 		id:                 id
@@ -272,6 +277,7 @@ fn (mut store Store) upsert_preset(input PresetInput, force_id string) !Preset {
 		harness:            input.harness.trim_space()
 		preferred_provider: input.preferred_provider.trim_space()
 		preferred_model:    input.preferred_model.trim_space()
+		reasoning_effort:   reasoning_effort
 		cli_flags:          cli_flags
 		skills:             skills
 		mcp_servers:        mcp_servers

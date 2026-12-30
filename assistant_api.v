@@ -36,6 +36,7 @@ pub:
 	preferred_provider string @[json: 'preferred_provider']
 	preferred_model    string @[json: 'preferred_model']
 	permission_mode    string @[json: 'permission_mode']
+	reasoning_effort   string @[json: 'reasoning_effort']
 	active_turn        bool   @[json: 'active_turn']
 }
 
@@ -412,6 +413,7 @@ pub fn handle_assistant_list_sessions(app &App, mut ctx Context) veb.Result {
 			preferred_provider: s.preferred_provider
 			preferred_model:    s.preferred_model
 			permission_mode:    s.permission_mode
+			reasoning_effort:   s.reasoning_effort
 			active_turn:        app.session_has_active_turn(s.id) || active_db
 		}
 	}
@@ -429,6 +431,7 @@ pub fn handle_assistant_create_session(app &App, mut ctx Context) veb.Result {
 		return json_request_error(mut ctx, 'Assistant session request exceeds 4 KiB limit')
 	}
 	mut title := ''
+	mut reasoning_effort := ''
 	trimmed_body := ctx.req.data.trim_space()
 	if trimmed_body.len > 0 {
 		fields := json2.decode[map[string]json2.Any](trimmed_body) or {
@@ -441,11 +444,32 @@ pub fn handle_assistant_create_session(app &App, mut ctx Context) veb.Result {
 				return json_request_error(mut ctx, 'title must be a string')
 			}
 		}
+		if raw_effort := fields['reasoning_effort'] {
+			if raw_effort is string {
+				reasoning_effort = normalize_reasoning_effort(raw_effort as string) or {
+					return json_request_error(mut ctx, err.msg())
+				}
+			} else if raw_effort !is json2.Null {
+				return json_request_error(mut ctx, 'reasoning_effort must be a string')
+			}
+		}
 	}
 	mut store := app.store
 	default_dir := assistant_default_directory(app)
-	session := store.create_assistant_session(default_dir, title, '', '') or {
-		return json_server_error(mut ctx, 'Unable to create assistant session: ${err.msg()}')
+	session := if reasoning_effort.len > 0 {
+		store.create_session(SessionInput{
+			title:            sanitize_assistant_session_title_for_create(title)
+			directory:        store.resolve_assistant_default_dir(default_dir)
+			permission_mode:  'accept-edits'
+			reasoning_effort: reasoning_effort
+			session_kind:     session_kind_veasel_assistant
+		}) or {
+			return json_server_error(mut ctx, 'Unable to create assistant session: ${err.msg()}')
+		}
+	} else {
+		store.create_assistant_session(default_dir, title, '', '') or {
+			return json_server_error(mut ctx, 'Unable to create assistant session: ${err.msg()}')
+		}
 	}
 	return ctx.json(AssistantSessionResponse{
 		ok:       true
@@ -581,8 +605,15 @@ pub fn handle_assistant_reset_session(app &App, mut ctx Context) veb.Result {
 		if app.session_has_active_turn(target.id) || active_db {
 			return json_conflict_error(mut ctx, 'Cannot reset assistant session while a turn is queued, running, or cancelling.')
 		}
-		session := store.create_assistant_session(default_dir, '', target.preferred_provider,
-			target.preferred_model) or {
+		session := store.create_session(SessionInput{
+			title:              assistant_session_title
+			directory:          store.resolve_assistant_default_dir(default_dir)
+			preferred_provider: target.preferred_provider
+			preferred_model:    target.preferred_model
+			permission_mode:    'accept-edits'
+			reasoning_effort:   target.reasoning_effort
+			session_kind:       session_kind_veasel_assistant
+		}) or {
 			return json_server_error(mut ctx, 'Unable to reset assistant session: ${err.msg()}')
 		}
 		return ctx.json(AssistantResetResponse{

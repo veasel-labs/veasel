@@ -86,6 +86,7 @@ pub:
 	provider             string   @[omitempty]
 	model                string   @[omitempty]
 	permission_mode      string   @[json: 'permission_mode'; omitempty]
+	reasoning_effort     string   @[json: 'reasoning_effort'; omitempty]
 	collect_trace        bool     @[json: 'collect_trace'; omitempty]
 	autonomous           bool     @[json: 'autonomous'; omitempty]
 	execution_policy     string   @[json: 'execution_policy'; omitempty]
@@ -142,6 +143,11 @@ fn (app &App) model_config_for_chat_input(session_id string, input ChatMessageIn
 	}
 	config.session_id = session_id
 	config.permission_mode = permission_mode
+	if input.reasoning_effort.trim_space().len > 0 {
+		config.reasoning_effort = normalize_reasoning_effort(input.reasoning_effort)!
+	} else if has_session && session.reasoning_effort.trim_space().len > 0 {
+		config.reasoning_effort = normalize_reasoning_effort(session.reasoning_effort) or { '' }
+	}
 	if config.provider == 'custom' || (session.harness == 'custom' && input.provider.len == 0) {
 		cmd := validate_custom_command(session.custom_command)!
 		config.harness = 'custom'
@@ -4524,6 +4530,7 @@ pub fn (app &App) create_session(mut ctx Context) veb.Result {
 		preferred_provider: input.preferred_provider
 		preferred_model:    input.preferred_model
 		permission_mode:    input.permission_mode
+		reasoning_effort:   input.reasoning_effort
 		confirm_bypass:     input.confirm_bypass
 		person_id:          input.person_id
 		harness:            input.harness
@@ -5726,9 +5733,15 @@ pub fn (app &App) get_session_agent_budget(mut ctx Context, id string) veb.Resul
 
 @['/v1/events'; get]
 pub fn (app &App) event_stream(mut ctx Context) veb.Result {
-	last_id := ctx.req.header.get_custom('Last-Event-ID', exact: false) or { '0' }
-	after := parse_sse_last_event_id(last_id) or {
-		return json_request_error(mut ctx, 'Last-Event-ID must be a non-negative integer')
+	after := if raw_last_id := ctx.req.header.get_custom('Last-Event-ID', exact: false) {
+		parse_sse_last_event_id(raw_last_id) or {
+			return json_request_error(mut ctx, 'Last-Event-ID must be a non-negative integer')
+		}
+	} else if (ctx.query['since'] or { '' }).trim_space().to_lower() == 'latest' {
+		mut st := app.store
+		st.latest_event_id()
+	} else {
+		0
 	}
 	ctx.takeover_conn()
 	spawn stream_events(mut ctx, app.store, after)

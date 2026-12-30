@@ -489,7 +489,8 @@ pub:
 	// not in the embedded model-context schedule — never invented.
 	context_tokens ?int @[json: 'context_tokens'; omitempty]
 	// Optional provider-specific data-use disclosure shown before model selection.
-	data_use_notice ?string @[json: 'data_use_notice'; omitempty]
+	data_use_notice   ?string  @[json: 'data_use_notice'; omitempty]
+	supported_efforts []string @[json: 'supported_efforts'; omitempty]
 }
 
 struct OpenAIModelCatalog {
@@ -722,6 +723,8 @@ mut:
 	// backend default (VEASEL_CLI_PERMISSION_MODE or 'ask'). Validated
 	// against the provider's supported modes before any CLI launches.
 	permission_mode string
+	// Canonical reasoning effort ('', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max').
+	reasoning_effort string
 	// When enabled for local Qwen3, keep the model in tool mode until it
 	// proposes the requested edit. Other providers ignore this local policy.
 	require_tool_choice bool
@@ -1371,7 +1374,9 @@ struct AnthropicRequest {
 	messages      []AnthropicRequestMessage
 	tools         []AnthropicTool @[omitempty]
 	stream        bool
-	cache_control ?AnthropicCacheControl @[json: 'cache_control'; omitempty]
+	cache_control ?AnthropicCacheControl   @[json: 'cache_control'; omitempty]
+	output_config ?AnthropicOutputConfig   @[json: 'output_config'; omitempty]
+	thinking      ?AnthropicThinkingConfig @[omitempty]
 }
 
 struct AnthropicStreamEvent {
@@ -1506,7 +1511,8 @@ struct GeminiFunctionDeclaration {
 }
 
 struct GeminiGenerationConfig {
-	max_output_tokens ?int @[json: 'maxOutputTokens'; omitempty]
+	max_output_tokens ?int                  @[json: 'maxOutputTokens'; omitempty]
+	thinking_config   ?GeminiThinkingConfig @[json: 'thinkingConfig'; omitempty]
 }
 
 struct GeminiContent {
@@ -2542,6 +2548,7 @@ fn build_gemini_request(config ModelConfig, messages []ChatMessage, tools []Agen
 			} else {
 				none
 			}
+			thinking_config:   gemini_thinking_config(config.reasoning_effort, config.model)
 		}
 		tools:              if declarations.len > 0 {
 			[GeminiToolGroup{
@@ -2637,7 +2644,7 @@ fn build_openai_chat_request(config ModelConfig, messages []ChatMessage, tools [
 		// even with low effort, consuming the response budget without yielding
 		// function calls. `none` disables thinking on /v1. Keep this local to
 		// tool-bearing Qwen3 requests on loopback Ollama.
-		reasoning_effort:       ollama_tool_reasoning_effort(config, tools.len > 0)
+		reasoning_effort:       openai_chat_reasoning_effort(config, tools.len > 0)
 		messages:               messages
 		tools:                  openai_tools
 		tool_choice:            if tools.len > 0 {
@@ -2696,7 +2703,8 @@ fn build_openai_responses_request(config ModelConfig, messages []ChatMessage, to
 		stream:                 true
 		store:                  false
 		include:                openai_responses_include(config.provider, config.model)
-		reasoning:              openai_responses_reasoning(config.provider, config.model)
+		reasoning:              openai_responses_reasoning_for_config(config.provider, config.model,
+			config.reasoning_effort)
 		prompt_cache_key:       cache_key
 		prompt_cache_retention: cache_retention
 	}
@@ -2776,6 +2784,7 @@ fn build_anthropic_request(config ModelConfig, messages []ChatMessage, tools []A
 		// Anthropic requires a positive max_tokens; zero means Veasel's default.
 		max_model_output_tokens
 	}
+	output_cfg, thinking_cfg := anthropic_effort_config(config.reasoning_effort, config.model)
 	return AnthropicRequest{
 		model:         config.model
 		max_tokens:    max_tokens
@@ -2784,6 +2793,8 @@ fn build_anthropic_request(config ModelConfig, messages []ChatMessage, tools []A
 		tools:         anthropic_tools
 		stream:        true
 		cache_control: cache
+		output_config: output_cfg
+		thinking:      thinking_cfg
 	}
 }
 

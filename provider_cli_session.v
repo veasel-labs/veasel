@@ -11,11 +11,12 @@ const min_cli_turn_idle_timeout_ms = i64(1_000)
 const max_cli_turn_idle_timeout_ms = i64(3_600_000)
 
 struct CliTurnHooks {
-	model          string
-	hard_deadline  ?time.Time
-	on_tool_event  CliToolEventFn  = unsafe { nil }
-	on_steer_drain CliSteerDrainFn = unsafe { nil }
-	on_activity    CliActivityFn   = unsafe { nil }
+	model            string
+	reasoning_effort string
+	hard_deadline    ?time.Time
+	on_tool_event    CliToolEventFn  = unsafe { nil }
+	on_steer_drain   CliSteerDrainFn = unsafe { nil }
+	on_activity      CliActivityFn   = unsafe { nil }
 }
 
 fn configured_cli_turn_timeout_ms(explicit_timeout_ms int) i64 {
@@ -224,7 +225,13 @@ fn run_claude_cli_turn_observed_with_env_and_flags_and_hooks(command string, cwd
 	} else {
 		''
 	}
-	mut args := claude_cli_args_with_model(permission_mode, resume_session_id, forwarded_model)
+	forwarded_effort := if !cli_flags_specify_effort(cli_flags) {
+		hooks.reasoning_effort
+	} else {
+		''
+	}
+	mut args := claude_cli_args_with_model_and_effort(permission_mode, resume_session_id,
+		forwarded_model, forwarded_effort)
 	if cli_flags.len > 0 {
 		args << cli_flags
 	}
@@ -663,6 +670,14 @@ fn build_acp_spawn_args(spec ProviderCliSpec, effective_permission_mode string, 
 	return acp_spawn_args
 }
 
+fn build_acp_spawn_args_with_effort(spec ProviderCliSpec, effective_permission_mode string, assistant_ctx CliAssistantContext, safe_flags []string, reasoning_effort string) []string {
+	mut args := build_acp_spawn_args(spec, effective_permission_mode, assistant_ctx, safe_flags)
+	if !cli_flags_specify_effort(safe_flags) {
+		args << cli_external_effort_args(spec.id, reasoning_effort)
+	}
+	return args
+}
+
 fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	config ModelConfig, cwd string, on_text_delta ProviderTextDeltaFn,
 	decide CliApprovalDecisionFn, resume_id string,
@@ -783,10 +798,11 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 	// would too).
 	cli_model := if config.model == 'default' { '' } else { config.model }
 	base_hooks := CliTurnHooks{
-		model:         cli_model
-		hard_deadline: config.request_deadline
-		on_tool_event: config.cli_tool_event_fn
-		on_activity:   config.cli_activity_fn
+		model:            cli_model
+		reasoning_effort: config.reasoning_effort
+		hard_deadline:    config.request_deadline
+		on_tool_event:    config.cli_tool_event_fn
+		on_activity:      config.cli_activity_fn
 	}
 	if spec.id == 'cursor-agent' && spec.auth_status_args.len > 0 {
 		resolved_cursor := os.find_abs_path_of_executable(spec.exec) or {
@@ -818,8 +834,8 @@ fn complete_cli_provider_turn_resumable_with_context(messages []ChatMessage,
 			}
 		}
 		acp_env = worker_cli_child_env(acp_env, config.worker_token)
-		acp_spawn_args := build_acp_spawn_args(spec, effective_permission_mode, assistant_ctx,
-			safe_flags)
+		acp_spawn_args := build_acp_spawn_args_with_effort(spec, effective_permission_mode,
+			assistant_ctx, safe_flags, config.reasoning_effort)
 		mcp_servers_json := if assistant_ctx.assistant_mode
 			|| assistant_ctx.enable_control_plane_mcp {
 			assistant_acp_mcp_servers_json(os.executable(), assistant_ctx.veasel_data_dir,
@@ -1008,8 +1024,13 @@ fn run_external_harness_turn_observed_with_env_and_hooks(spec ProviderCliSpec, b
 	if facts != unsafe { nil } {
 		observed.set_effects_observed(true)
 	}
-	mut args := external_harness_args(spec.id, binary_name, prompt, permission_mode, model,
-		resume_session_id)!
+	forwarded_effort := if !cli_flags_specify_effort(cli_flags) {
+		hooks.reasoning_effort
+	} else {
+		''
+	}
+	mut args := external_harness_args_with_effort(spec.id, binary_name, prompt, permission_mode,
+		model, resume_session_id, forwarded_effort)!
 	if cli_flags.len > 0 {
 		// Keep positional prompt last for cursor-agent if flags are injected.
 		if spec.id == 'cursor-agent' && args.len > 0 {
@@ -1023,7 +1044,7 @@ fn run_external_harness_turn_observed_with_env_and_hooks(spec ProviderCliSpec, b
 		}
 	}
 	mut extra_env := if spec.id == 'goose' {
-		goose_cli_env(permission_mode)
+		goose_cli_env_with_model(permission_mode, model)
 	} else {
 		map[string]string{}
 	}

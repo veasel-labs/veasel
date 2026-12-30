@@ -53,14 +53,16 @@ pub:
 	session_kind string = 'workspace' @[json: 'session_kind']
 	// Last activity timestamp (migration 74).
 	updated_at string @[json: 'updated_at']
+	// Canonical reasoning effort preference (migration 76).
+	reasoning_effort string @[json: 'reasoning_effort']
 }
 
-const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind, COALESCE(NULLIF(updated_at, ''), created_at)"
+const session_columns = "id, title, directory, created_at, preferred_provider, preferred_model, permission_mode, prefs_version, COALESCE((SELECT o.provider FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), COALESCE((SELECT o.model FROM session_operations o WHERE o.session_id = sessions.id AND o.status = 'completed' AND o.provider != '' ORDER BY o.rowid DESC LIMIT 1), ''), parent_session_id, parent_turn_index, branch_label, checkpoint_id, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind, COALESCE(NULLIF(updated_at, ''), created_at), reasoning_effort"
 
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 75
+const latest_schema_version = 76
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -204,6 +206,7 @@ fn session_from_row(row sqlite.Row) Session {
 		budget:             decode_session_budget_json(row.val(22))
 		session_kind:       session_kind
 		updated_at:         row.val(24)
+		reasoning_effort:   row.val(25)
 	}
 }
 
@@ -330,6 +333,7 @@ pub:
 	preferred_provider string
 	preferred_model    string
 	permission_mode    string
+	reasoning_effort   string @[json: 'reasoning_effort'; omitempty]
 	confirm_bypass     bool
 	person_id          string             @[omitempty]
 	harness            string             @[omitempty]
@@ -361,6 +365,7 @@ pub:
 	status                         string @[omitempty]
 	provider                       string @[omitempty]
 	model                          string @[omitempty]
+	reasoning_effort               string @[omitempty]
 	error                          string @[omitempty]
 	input_tokens                   i64    @[omitempty]
 	output_tokens                  i64    @[omitempty]
@@ -1700,6 +1705,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate refinery candidate_sha columns: ${err}')
 		}
 	}
+	if current < 76 {
+		apply_reasoning_effort_migration(mut db) or {
+			db.close() or {}
+			return error('unable to migrate reasoning_effort columns: ${err}')
+		}
+	}
 	recover_interrupted_person_sessions(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted person sessions: ${err}')
@@ -2518,13 +2529,14 @@ fn (mut store Store) create_session_unlocked(input SessionInput) !Session {
 	} else {
 		'[]'
 	}
+	reasoning_effort := normalize_reasoning_effort(input.reasoning_effort)!
 	budget_json := if b := input.budget { json2.encode(b) } else { '{}' }
 	store.db.begin()!
-	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)',
+	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, permission_mode, person_id, harness, custom_command, cli_flags_json, system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json, session_kind, reasoning_effort, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)',
 		[id, input.title, input.directory, input.preferred_provider, input.preferred_model,
 			permission_mode, input.person_id, input.harness, input.custom_command, cli_flags_json,
 			input.system_prompt, permissions_json, skills_json, mcp_servers_json, budget_json,
-			session_kind]) or {
+			session_kind, reasoning_effort]) or {
 		store.db.rollback() or {}
 		return error('unable to write session')
 	}
@@ -2562,7 +2574,7 @@ fn (mut store Store) fork_session(source_id string) !Session {
 	defer {
 		store.mu.unlock()
 	}
-	source_rows := store.db.exec_param('SELECT title, directory, preferred_provider, preferred_model, session_kind FROM sessions WHERE id = ?',
+	source_rows := store.db.exec_param('SELECT title, directory, preferred_provider, preferred_model, session_kind, reasoning_effort FROM sessions WHERE id = ?',
 		source_id)!
 	if source_rows.len != 1 {
 		return error('session not found')
@@ -2585,9 +2597,9 @@ fn (mut store Store) fork_session(source_id string) !Session {
 	// A fork keeps the provider/model choice so it continues with what the
 	// operator sees, but never inherits the permission mode: elevated modes
 	// are re-chosen explicitly for the new session (default 'ask').
-	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, parent_session_id, parent_turn_index) VALUES (?, ?, ?, ?, ?, ?, ?)',
-		[id, title, source_directory, source_rows[0].val(2), source_rows[0].val(3), source_id,
-			parent_turn_index.str()]) or {
+	_ = store.db.exec_param_many('INSERT INTO sessions (id, title, directory, preferred_provider, preferred_model, reasoning_effort, parent_session_id, parent_turn_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+		[id, title, source_directory, source_rows[0].val(2), source_rows[0].val(3),
+			source_rows[0].val(5), source_id, parent_turn_index.str()]) or {
 		store.db.rollback() or {}
 		return error('unable to write forked session')
 	}
@@ -2956,6 +2968,8 @@ struct SessionPreferencesPatch {
 	set_permission     bool
 	permission_mode    string
 	confirm_bypass     bool
+	set_effort         bool
+	reasoning_effort   string
 }
 
 // record_bypass_audit_unlocked writes the durable audit entry for choosing
@@ -3006,9 +3020,14 @@ fn (mut store Store) update_session_preferences(id string, expected_version int,
 	provider := if patch.set_target { patch.preferred_provider } else { current.preferred_provider }
 	model := if patch.set_target { patch.preferred_model } else { current.preferred_model }
 	mode := if patch.set_permission { patch.permission_mode } else { current.permission_mode }
+	effort := if patch.set_effort {
+		normalize_reasoning_effort(patch.reasoning_effort)!
+	} else {
+		current.reasoning_effort
+	}
 	store.db.begin()!
-	updated := store.db.exec_param_many('UPDATE sessions SET preferred_provider = ?, preferred_model = ?, permission_mode = ?, prefs_version = prefs_version + 1 WHERE id = ? AND prefs_version = ?',
-		[provider, model, mode, id, expected_version.str()]) or {
+	updated := store.db.exec_param_many('UPDATE sessions SET preferred_provider = ?, preferred_model = ?, permission_mode = ?, reasoning_effort = ?, prefs_version = prefs_version + 1 WHERE id = ? AND prefs_version = ?',
+		[provider, model, mode, effort, id, expected_version.str()]) or {
 		store.db.rollback() or {}
 		return error('unable to update session preferences')
 	}
@@ -3023,9 +3042,10 @@ fn (mut store Store) update_session_preferences(id string, expected_version int,
 		'session.preferences_updated',
 		id,
 		json2.encode[EventData](EventData{
-			provider:        provider
-			model:           model
-			permission_mode: mode
+			provider:         provider
+			model:            model
+			permission_mode:  mode
+			reasoning_effort: effort
 		}),
 	]) or {
 		store.db.rollback() or {}
@@ -5181,6 +5201,7 @@ struct PersonConfigRecord {
 	department       string
 	title            string
 	org_id           string
+	reasoning_effort string
 	updated_at       string
 }
 
@@ -5272,7 +5293,8 @@ fn person_config_from_row(row sqlite.Row) PersonConfigRecord {
 		department:       row.val(12)
 		title:            row.val(13)
 		org_id:           row.val(14)
-		updated_at:       row.val(15)
+		reasoning_effort: row.val(15)
+		updated_at:       row.val(16)
 	}
 }
 
@@ -5308,18 +5330,18 @@ fn (mut store Store) upsert_person_config(workspace string, person Person) ! {
 	}
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	_ = store.db.exec_param_many('INSERT INTO person_configs (workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(workspace, person_id) DO UPDATE SET harness = excluded.harness, custom_command = excluded.custom_command, cli_flags_json = excluded.cli_flags_json, system_prompt = excluded.system_prompt, permission_mode = excluded.permission_mode, permissions_json = excluded.permissions_json, studio_bindings_json = excluded.studio_bindings_json, project_bindings_json = excluded.project_bindings_json, avatar_ext_json = excluded.avatar_ext_json, reports_to = excluded.reports_to, department = excluded.department, title = excluded.title, org_id = excluded.org_id, updated_at = CURRENT_TIMESTAMP',
+	_ = store.db.exec_param_many('INSERT INTO person_configs (workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, reasoning_effort, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(workspace, person_id) DO UPDATE SET harness = excluded.harness, custom_command = excluded.custom_command, cli_flags_json = excluded.cli_flags_json, system_prompt = excluded.system_prompt, permission_mode = excluded.permission_mode, permissions_json = excluded.permissions_json, studio_bindings_json = excluded.studio_bindings_json, project_bindings_json = excluded.project_bindings_json, avatar_ext_json = excluded.avatar_ext_json, reports_to = excluded.reports_to, department = excluded.department, title = excluded.title, org_id = excluded.org_id, reasoning_effort = excluded.reasoning_effort, updated_at = CURRENT_TIMESTAMP',
 		[ws, person.id, person.harness, person.custom_command, cli_flags_json, person.system_prompt,
 			person.permission_mode, permissions_json, studio_json, project_json, avatar_ext_json,
 			person.reports_to.trim_space(), person.department.trim_space(), person.title.trim_space(),
-			person.org_id.trim_space()])!
+			person.org_id.trim_space(), normalize_reasoning_effort(person.reasoning_effort) or { '' }])!
 }
 
 fn (mut store Store) get_person_config(workspace string, person_id string) ?PersonConfigRecord {
 	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	rows := store.db.exec_param_many('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, updated_at FROM person_configs WHERE workspace = ? AND person_id = ?',
+	rows := store.db.exec_param_many('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, reasoning_effort, updated_at FROM person_configs WHERE workspace = ? AND person_id = ?',
 		[ws, person_id]) or { return none }
 	if rows.len != 1 {
 		return none
@@ -5331,7 +5353,7 @@ fn (mut store Store) list_person_configs(workspace string) map[string]PersonConf
 	ws := canonical_workspace_root(workspace) or { workspace.trim_space() }
 	store.mu.lock()
 	defer { store.mu.unlock() }
-	rows := store.db.exec_param('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, updated_at FROM person_configs WHERE workspace = ?',
+	rows := store.db.exec_param('SELECT workspace, person_id, harness, custom_command, cli_flags_json, system_prompt, permission_mode, permissions_json, studio_bindings_json, project_bindings_json, avatar_ext_json, reports_to, department, title, org_id, reasoning_effort, updated_at FROM person_configs WHERE workspace = ?',
 		ws) or { return map[string]PersonConfigRecord{} }
 	mut out := map[string]PersonConfigRecord{}
 	for row in rows {

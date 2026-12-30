@@ -159,12 +159,10 @@ fn annotate_model_catalog_with_cost_schedule(provider string, models []ModelCata
 	for model in models {
 		if entry := lookup_cost_schedule_entry(schedule, provider, model.id) {
 			out << ModelCatalogEntry{
-				id:              model.id
-				name:            model.name
+				...model
 				input_per_mtok:  entry.input
 				output_per_mtok: entry.output
 				cost_unit:       schedule.unit
-				context_tokens:  model.context_tokens
 			}
 			continue
 		}

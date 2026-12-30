@@ -30,6 +30,7 @@ pub:
 	base_url          string
 	api_key           string
 	max_output_tokens int
+	reasoning_effort  string @[json: 'reasoning_effort'; omitempty]
 	// True when the key lives in the OS keychain: the JSON then carries this
 	// reference instead of the secret (see secret_store.v).
 	key_in_keychain bool
@@ -76,6 +77,7 @@ pub:
 	base_url          string
 	api_key_saved     bool
 	max_output_tokens int
+	reasoning_effort  string @[json: 'reasoning_effort'; omitempty]
 }
 
 struct ModelSettingsInput {
@@ -86,6 +88,7 @@ pub:
 	api_key           string
 	clear_api_key     bool
 	max_output_tokens ?int
+	reasoning_effort  ?string @[json: 'reasoning_effort'; omitempty]
 }
 
 // ModelCatalogInput lets a client discover models before saving a provider
@@ -193,6 +196,7 @@ fn (mut state ModelSettingsState) view() ModelSettingsView {
 			api_key_saved:     profile.api_key.len > 0 || profile.key_in_keychain
 				|| state.unavailable[provider]
 			max_output_tokens: max_output_tokens
+			reasoning_effort:  profile.reasoning_effort
 		}
 	}
 	mut configured_providers := []string{}
@@ -275,6 +279,11 @@ fn (mut state ModelSettingsState) update(input ModelSettingsInput) ! {
 	if !valid_max_output_tokens(max_output_tokens) {
 		return error('model settings are invalid')
 	}
+	reasoning_effort := if req_effort := input.reasoning_effort {
+		normalize_reasoning_effort(req_effort)!
+	} else {
+		previous.reasoning_effort
+	}
 	mut keep := false
 	mut key := ''
 	if local_no_key {
@@ -316,6 +325,7 @@ fn (mut state ModelSettingsState) update(input ModelSettingsInput) ! {
 		api_key:           key
 		key_in_keychain:   flag
 		max_output_tokens: max_output_tokens
+		reasoning_effort:  reasoning_effort
 	}
 	updated := PersistedModelSettings{
 		active_provider: provider
@@ -594,7 +604,20 @@ fn (app &App) provider_model_config_for_target(provider string, model string) !M
 		model:             selected_model
 		api_key:           configured.api_key
 		max_output_tokens: configured.max_output_tokens
+		reasoning_effort:  configured.reasoning_effort
 	}
+}
+
+fn (app &App) profile_reasoning_effort(provider string) string {
+	norm := normalize_cli_provider_target(provider)
+	if norm.len == 0 {
+		return ''
+	}
+	mut state := app.model_settings
+	state.mu.lock()
+	defer { state.mu.unlock() }
+	profile := state.settings.profiles[norm] or { return '' }
+	return normalize_reasoning_effort(profile.reasoning_effort) or { '' }
 }
 
 fn (app &App) provider_catalog_model_config(input ModelCatalogInput) !ModelConfig {
@@ -626,8 +649,9 @@ fn (app &App) resolve_provider_model_config(provider string, fallback_model stri
 			return error('model settings are invalid')
 		}
 		return ModelConfig{
-			provider: provider
-			model:    if cli_model.len > 0 { cli_model } else { 'default' }
+			provider:         provider
+			model:            if cli_model.len > 0 { cli_model } else { 'default' }
+			reasoning_effort: profile.reasoning_effort
 		}
 	}
 	if is_llama_v_provider(provider) {
@@ -650,6 +674,7 @@ fn (app &App) resolve_provider_model_config(provider string, fallback_model stri
 			} else {
 				0
 			}
+			reasoning_effort:  profile.reasoning_effort
 		}
 	}
 	if key_unavailable && key_override.len == 0 && !clear_saved_key {
@@ -710,6 +735,7 @@ fn (app &App) resolve_provider_model_config(provider string, fallback_model stri
 		model:             resolved_model
 		api_key:           api_key
 		max_output_tokens: effective_max_output_tokens(provider, profile.max_output_tokens)
+		reasoning_effort:  profile.reasoning_effort
 	}
 }
 

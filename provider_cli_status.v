@@ -40,6 +40,8 @@ pub:
 	usage_reporting         string
 	launchable              bool
 	launch_reason           string
+	default_models          []ModelCatalogEntry @[json: 'default_models'; omitempty]
+	supported_efforts       []string            @[json: 'supported_efforts'; omitempty]
 }
 
 struct ProviderCliStatusCommandResult {
@@ -131,6 +133,8 @@ fn provider_cli_status_with_auth(spec ProviderCliSpec, installed_path string, ve
 		usage_reporting:         spec.usage_reporting
 		launchable:              launch_reason.len == 0
 		launch_reason:           launch_reason
+		default_models:          cli_provider_default_model_catalog_entries(spec)
+		supported_efforts:       supported_efforts_for_provider(spec.id, '')
 	}
 }
 

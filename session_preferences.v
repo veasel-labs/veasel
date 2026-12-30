@@ -34,8 +34,10 @@ struct ResolvedTurnPreferences {
 	input             ChatMessageInput
 	target_source     string // 'turn', 'session' or 'default'
 	permission_source string // 'turn' or 'session'
+	effort_source     string // 'turn', 'session', 'profile' or 'default'
 	provider          string // resolved provider id, informational for 'default'
 	model             string
+	reasoning_effort  string
 }
 
 fn normalize_cli_provider_target(provider string) string {
@@ -159,12 +161,31 @@ fn (app &App) resolve_turn_preferences(session Session, input ChatMessageInput) 
 			return error('session_permission_unsupported:${err.msg()}')
 		}
 	}
+	turn_effort_raw := input.reasoning_effort.trim_space()
+	mut reasoning_effort := ''
+	mut effort_source := 'default'
+	if turn_effort_raw.len > 0 {
+		reasoning_effort = normalize_reasoning_effort(turn_effort_raw)!
+		effort_source = 'turn'
+	} else if session.reasoning_effort.trim_space().len > 0 {
+		reasoning_effort = normalize_reasoning_effort(session.reasoning_effort) or { '' }
+		if reasoning_effort.len > 0 {
+			effort_source = 'session'
+		}
+	} else {
+		profile_effort := app.profile_reasoning_effort(effective_provider)
+		if profile_effort.len > 0 {
+			reasoning_effort = profile_effort
+			effort_source = 'profile'
+		}
+	}
 	return ResolvedTurnPreferences{
 		input:             ChatMessageInput{
 			content:              input.content
 			provider:             if target_source == 'default' { '' } else { provider }
 			model:                if target_source == 'default' { '' } else { model }
 			permission_mode:      permission_mode
+			reasoning_effort:     reasoning_effort
 			collect_trace:        input.collect_trace
 			autonomous:           input.autonomous
 			execution_policy:     input.execution_policy
@@ -179,8 +200,10 @@ fn (app &App) resolve_turn_preferences(session Session, input ChatMessageInput) 
 		}
 		target_source:     target_source
 		permission_source: permission_source
+		effort_source:     effort_source
 		provider:          effective_provider
 		model:             model
+		reasoning_effort:  reasoning_effort
 	}
 }
 
@@ -223,6 +246,7 @@ fn (app &App) validate_session_create_preferences(input SessionInput) !SessionIn
 	if mode == 'bypass' && !input.confirm_bypass {
 		return error('permission_mode "bypass" requires confirm_bypass: true')
 	}
+	reasoning_effort := normalize_reasoning_effort(input.reasoning_effort)!
 	person_id := input.person_id.trim_space()
 	if person_id.len > 0 && !is_valid_person_slug(person_id) {
 		return error('person_id is invalid')
@@ -328,6 +352,7 @@ fn (app &App) validate_session_create_preferences(input SessionInput) !SessionIn
 		preferred_provider: provider
 		preferred_model:    model
 		permission_mode:    mode
+		reasoning_effort:   reasoning_effort
 		confirm_bypass:     input.confirm_bypass
 		person_id:          person_id
 		harness:            harness
@@ -444,7 +469,8 @@ fn (app &App) patch_session(mut ctx Context, id string) veb.Result {
 	has_title := 'title' in raw
 	has_target := 'preferred_provider' in raw || 'preferred_model' in raw
 	has_permission := 'permission_mode' in raw
-	if !has_title && !has_target && !has_permission {
+	has_effort := 'reasoning_effort' in raw
+	if !has_title && !has_target && !has_permission && !has_effort {
 		return json_request_error(mut ctx, 'Expected JSON with title or session preferences')
 	}
 	mut store := app.store
@@ -461,7 +487,7 @@ fn (app &App) patch_session(mut ctx Context, id string) veb.Result {
 			error: 'session not found'
 		})
 	}
-	if has_target || has_permission {
+	if has_target || has_permission || has_effort {
 		version_value := raw['expected_prefs_version'] or {
 			return json_request_error(mut ctx, 'expected_prefs_version is required to change session preferences')
 		}
@@ -509,6 +535,19 @@ fn (app &App) patch_session(mut ctx Context, id string) veb.Result {
 				set_permission:  true
 				permission_mode: mode
 				confirm_bypass:  confirm
+			}
+		}
+		if has_effort {
+			raw_effort := raw_pref_string(raw, 'reasoning_effort') or {
+				return json_request_error(mut ctx, err.msg())
+			}
+			effort := normalize_reasoning_effort(raw_effort) or {
+				return json_request_error(mut ctx, err.msg())
+			}
+			patch = SessionPreferencesPatch{
+				...patch
+				set_effort:       true
+				reasoning_effort: effort
 			}
 		}
 		effective_provider := if patch.set_target {

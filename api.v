@@ -5796,6 +5796,9 @@ fn drain_sse_events(mut stream sse.SSEConnection, store &Store, start_cursor int
 fn stream_events(mut ctx Context, store &Store, start_after int) {
 	mut stream := sse.start_connection(mut ctx.Context)
 	defer {
+		// Give fasthttp worker time to finish detach_conn() before closing the fd
+		// so epoll_ctl(DEL) never races with kernel fd reuse on immediate disconnect.
+		time.sleep(10 * time.millisecond)
 		stream.close()
 	}
 	mut sub := store.subscribe_events(EventFilter{})

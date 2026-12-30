@@ -32,6 +32,7 @@ execution_policy_test.v
 extension_host_test.v
 extension_manifest_test.v
 extension_protocol_test.v
+failure_taxonomy_test.v
 goal_capabilities_test.v
 goal_dispatch_test.v
 goal_repository_identity_test.v
@@ -84,6 +85,7 @@ plugins_mcp_url_test.v
 plugins_scoping_test.v
 private_file_test.v
 project_config_test.v
+project_memory_context_test.v
 projects_test.v
 provider_cache_test.v
 provider_cli_approvals_test.v

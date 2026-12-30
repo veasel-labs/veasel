@@ -60,7 +60,7 @@ const session_columns = "id, title, directory, created_at, preferred_provider, p
 // latest_schema_version is the highest migration open_store applies. Tests
 // compare against it instead of a literal so adding a migration never breaks
 // them; keep it equal to the last `if current < N` block below.
-const latest_schema_version = 74
+const latest_schema_version = 75
 
 // add_column_if_missing makes ADD COLUMN migrations re-runnable: a ledger row
 // that was removed (tests, manual repair) must not fail on a duplicate column.
@@ -1694,6 +1694,12 @@ fn open_store_at(path string) !&Store {
 			return error('unable to migrate session updated_at column: ${err}')
 		}
 	}
+	if current < 75 {
+		migrate_refinery_candidate_sha(mut db) or {
+			db.close() or {}
+			return error('unable to migrate refinery candidate_sha columns: ${err}')
+		}
+	}
 	recover_interrupted_person_sessions(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted person sessions: ${err}')
@@ -1713,6 +1719,10 @@ fn open_store_at(path string) !&Store {
 	recover_interrupted_teamwork_runs_on_open(mut db) or {
 		db.close() or {}
 		return error('unable to recover interrupted teamwork runs: ${err}')
+	}
+	reconcile_inflight_refinery_entries_on_open(mut db) or {
+		db.close() or {}
+		return error('unable to reconcile in-flight refinery merge entries: ${err}')
 	}
 	initialize_and_recover_goal_task_state(mut db) or {
 		db.close() or {}

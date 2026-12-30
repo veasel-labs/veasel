@@ -173,6 +173,8 @@ fn test_refinery_conflict_and_verify_failure_fail_closed_leaving_target_clean() 
 	}) or { panic(err) }
 	assert r2.processed
 	assert !r2.verified
+	assert r2.failure_class == 'merge_conflict'
+	assert !r2.retryable
 	assert r2.entry?.status == 'conflict'
 	assert r2.entry?.conflict_detail.contains('base.txt')
 	assert (run_workspace_git_command(repo, ['rev-parse', '--verify', 'refs/heads/main']) or {
@@ -189,9 +191,161 @@ fn test_refinery_conflict_and_verify_failure_fail_closed_leaving_target_clean() 
 	}) or { panic(err) }
 	assert r3.processed
 	assert !r3.verified
+	assert r3.failure_class == 'verification_failed'
+	assert !r3.retryable
 	assert r3.entry?.status == 'failed'
 	assert (run_workspace_git_command(repo, ['rev-parse', '--verify', 'refs/heads/main']) or {
 		panic(err)
 	}) == head_after_c1
 	assert os.read_file(os.join_path(repo, 'base.txt')) or { panic(err) } == 'worker c1 line\n'
+}
+
+fn test_refinery_reconcile_inflight_already_merged_and_not_merged() {
+	root := os.join_path(os.temp_dir(), 'veasel-refinery-reconcile-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	repo := init_refinery_git_repo(root)
+	landed_sha := create_worker_branch_commit(repo, 'worker/landed', 'landed.txt', 'landed ok\n',
+		'feat: landed commit')
+	pending_sha := create_worker_branch_commit(repo, 'worker/pending', 'pending.txt', 'pending ok\n',
+		'feat: pending commit')
+	vanished_sha := create_worker_branch_commit(repo, 'worker/vanished', 'vanished.txt',
+		'vanished\n', 'feat: vanished commit')
+
+	// Simulate commit already fast-forward merged onto main before crash.
+	_ = run_workspace_git_command(repo, ['merge', '--ff-only', landed_sha]) or { panic(err) }
+	main_head_before := run_workspace_git_command(repo, ['rev-parse', '--verify', 'refs/heads/main']) or {
+		panic(err)
+	}
+	assert main_head_before == landed_sha
+	// Simulate worker/vanished branch deleted without ever landing on main.
+	_ = run_workspace_git_command(repo, ['branch', '-D', 'worker/vanished']) or { panic(err) }
+
+	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
+	defer { store.close() or {} }
+	plugin_dir := os.join_path(root, 'plugins')
+	os.mkdir_all(plugin_dir) or { panic(err) }
+	mut app := new_app(store, plugin_dir)
+	defer { app.close() }
+
+	session := store.create_session(SessionInput{ title: 'Refinery Reconcile', directory: repo }) or {
+		panic(err)
+	}
+	snap, _ := store.create_teamwork_run(session.id, 'req-ref-rec', 'Reconcile test', true, 'ask',
+		'', '') or { panic(err) }
+	_ = store.record_teamwork_spec_review(snap.run.id, session.id, '', true, 'Spec OK') or {
+		panic(err)
+	}
+	_ = store.record_teamwork_quality_review(snap.run.id, session.id, '', true, 'Quality OK') or {
+		panic(err)
+	}
+
+	e_landed := store.enqueue_refinery_merge(snap.run.id, 'worker-1', 'worker/landed', '') or {
+		panic(err)
+	}
+	e_pending := store.enqueue_refinery_merge(snap.run.id, 'worker-2', 'worker/pending', '') or {
+		panic(err)
+	}
+	e_vanished := store.enqueue_refinery_merge(snap.run.id, 'worker-3', 'worker/vanished', '') or {
+		panic(err)
+	}
+
+	// Simulate crash leaving all three entries stuck in-flight with candidate_sha recorded.
+	store.record_refinery_candidate_sha(e_landed.id, landed_sha, 'main') or { panic(err) }
+	_ = store.update_refinery_entry_status(e_landed.id, session.id, snap.run.id, 'verifying', '') or {
+		panic(err)
+	}
+	store.record_refinery_candidate_sha(e_pending.id, pending_sha, 'main') or { panic(err) }
+	_ = store.update_refinery_entry_status(e_pending.id, session.id, snap.run.id, 'rebasing', '') or {
+		panic(err)
+	}
+	store.record_refinery_candidate_sha(e_vanished.id, vanished_sha, 'main') or { panic(err) }
+	_ = store.update_refinery_entry_status(e_vanished.id, session.id, snap.run.id, 'verifying',
+		'') or { panic(err) }
+
+	summary := store.reconcile_inflight_refinery_entries(repo, 'main') or { panic(err) }
+	assert summary.inspected == 3
+	assert summary.merged == 1
+	assert summary.requeued == 1
+	assert summary.failed == 1
+
+	queue := store.list_refinery_queue(snap.run.id) or { panic(err) }
+	assert queue.len == 3
+	assert queue[0].id == e_landed.id
+	assert queue[0].status == 'merged'
+	assert queue[0].conflict_detail.contains('already landed on main')
+
+	assert queue[1].id == e_pending.id
+	assert queue[1].status == 'queued'
+	assert queue[1].conflict_detail.contains('requeued for safe retry')
+
+	assert queue[2].id == e_vanished.id
+	assert queue[2].status == 'failed'
+	assert queue[2].conflict_detail.contains('[fatal]')
+
+	// Git state on main is completely untouched and clean after reconciliation.
+	assert (run_workspace_git_command(repo, ['rev-parse', '--verify', 'refs/heads/main']) or {
+		panic(err)
+	}) == main_head_before
+	assert (run_workspace_git_command_output(repo, ['status', '--porcelain'], 4096) or {
+		panic(err)
+	}).trim_space() == ''
+
+	// The requeued entry can now be processed cleanly without losing commits.
+	res := app.process_next_refinery_merge(session.id, snap.run.id, RefineryProcessInput{
+		target_branch: 'main'
+	}) or { panic(err) }
+	assert res.processed
+	assert res.verified
+	assert res.entry?.status == 'merged'
+	assert os.read_file(os.join_path(repo, 'landed.txt')) or { panic(err) } == 'landed ok\n'
+	assert os.read_file(os.join_path(repo, 'pending.txt')) or { panic(err) } == 'pending ok\n'
+}
+
+fn test_refinery_reconcile_on_store_reopen_and_argument_safety() {
+	root := os.join_path(os.temp_dir(), 'veasel-refinery-reopen-${uuid.new_v4().str()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+
+	repo := init_refinery_git_repo(root)
+	landed_sha := create_worker_branch_commit(repo, 'worker/restart', 'restart.txt', 'ok\n',
+		'feat: restart merge')
+	_ = run_workspace_git_command(repo, ['merge', '--ff-only', landed_sha]) or { panic(err) }
+
+	// Argument safety: non-hex or option-like candidate_sha values are rejected fail-closed.
+	for bad_sha in ['', '--help', 'HEAD', 'abc123; rm -rf /', 'zzzzzzzz'] {
+		assert !is_valid_git_commit_sha(bad_sha)
+		if _ := refinery_git_is_ancestor(repo, bad_sha, 'main') {
+			assert false, 'expected bad sha "${bad_sha}" to fail closed'
+		}
+	}
+
+	db_path := os.join_path(root, 'veasel.sqlite3')
+	mut team_id := ''
+	{
+		mut store := open_store(db_path) or { panic(err) }
+		session := store.create_session(SessionInput{ title: 'Restart Reconcile', directory: repo }) or {
+			panic(err)
+		}
+		snap, _ := store.create_teamwork_run(session.id, 'req-ref-reopen', 'Reopen test', true,
+			'ask', '', '') or { panic(err) }
+		team_id = snap.run.id
+		entry := store.enqueue_refinery_merge(team_id, 'worker-1', 'worker/restart', '') or {
+			panic(err)
+		}
+		store.record_refinery_candidate_sha(entry.id, landed_sha, 'main') or { panic(err) }
+		_ = store.update_refinery_entry_status(entry.id, session.id, team_id, 'verifying', '') or {
+			panic(err)
+		}
+		store.close() or { panic(err) }
+	}
+
+	// Reopening the SQLite store triggers startup reconciliation automatically.
+	mut reopened := open_store(db_path) or { panic(err) }
+	defer { reopened.close() or {} }
+	queue := reopened.list_refinery_queue(team_id) or { panic(err) }
+	assert queue.len == 1
+	assert queue[0].status == 'merged'
+	assert queue[0].conflict_detail.contains('already landed on main')
 }

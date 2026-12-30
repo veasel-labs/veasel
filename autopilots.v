@@ -2173,6 +2173,7 @@ fn (mut store Store) derive_autopilot_run_status_for_session_turn(session_id str
 		return 'succeeded'
 	}
 	mut turn_outcome_val := ''
+	mut turn_error_val := ''
 	mut latest_assistant_text := ''
 	{
 		store.mu.lock()
@@ -2189,6 +2190,11 @@ fn (mut store Store) derive_autopilot_run_status_for_session_turn(session_id str
 					}
 					if clean_op.len > 0 && ev_op.len > 0 && ev_op != clean_op {
 						continue
+					}
+					if v := decoded['error'] {
+						if v is string && turn_error_val.len == 0 {
+							turn_error_val = (v as string).trim_space()
+						}
 					}
 					if v := decoded['outcome'] {
 						if v is string {
@@ -2209,10 +2215,19 @@ fn (mut store Store) derive_autopilot_run_status_for_session_turn(session_id str
 		store.mu.unlock()
 	}
 	if turn_outcome_val == 'failed' || latest_assistant_text.trim_space() == 'The assistant turn failed.' {
+		if turn_error_val.len > 0 {
+			cls := classify_runtime_failure(turn_error_val)
+			if cls.class == .rate_limited {
+				return 'rate_limited'
+			}
+			if cls.class in [.auth_required, .permission_denied, .budget_exceeded] {
+				return 'needs_you'
+			}
+		}
 		return 'failed'
 	}
 	if turn_outcome_val in ['completed_with_denials', 'partial']
-		|| latest_assistant_text.to_lower().contains('operation cancelled by user') {
+		|| classify_runtime_failure(latest_assistant_text).class == .cancelled {
 		return 'needs_you'
 	}
 	return 'succeeded'

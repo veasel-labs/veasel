@@ -170,11 +170,14 @@ export async function fetchWittyVt({
         throw new Error(`Failed to download ${url}: HTTP ${res.status} ${res.statusText}`);
       }
       bytes = Buffer.from(await res.arrayBuffer());
-      archivePath = path.join(tmpDir, asset.archive);
-      fs.writeFileSync(archivePath, bytes);
     }
 
     const digest = verifySha256(bytes, asset.sha256, asset.archive);
+
+    if (!archivePath) {
+      archivePath = path.join(tmpDir, asset.archive);
+      fs.writeFileSync(archivePath, bytes, { mode: 0o600 });
+    }
 
     const extractDir = path.join(tmpDir, 'extracted');
     fs.mkdirSync(extractDir, { recursive: true });

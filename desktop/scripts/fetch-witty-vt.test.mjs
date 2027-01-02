@@ -142,7 +142,12 @@ describe('fetch-witty-vt', () => {
 
     expect(result.sha256).toBe(validHash);
     expect(result.destPath).toBe(path.join(outDir, 'libwitty-vt.so'));
-    expect(fs.lstatSync(result.destPath).isFile()).toBe(true);
-    expect(fs.readFileSync(result.destPath, 'utf8')).toBe('REAL-SO-BYTES');
+    const fd = fs.openSync(result.destPath, 'r');
+    try {
+      expect(fs.fstatSync(fd).isFile()).toBe(true);
+      expect(fs.readFileSync(fd, 'utf8')).toBe('REAL-SO-BYTES');
+    } finally {
+      fs.closeSync(fd);
+    }
   });
 });

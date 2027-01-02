@@ -279,14 +279,19 @@ fn test_enterprise_self_hosted_rbac_private_projects_fleets_and_cookies() {
 	proj_alice_dir := os.join_path(root, 'proj-alice')
 	proj_team_dir := os.join_path(root, 'proj-team')
 	os.mkdir_all(os.join_path(web_dir, 'assets'), mode: 0o700) or { panic(err) }
+	os.mkdir_all(os.join_path(web_dir, 'world'), mode: 0o700) or { panic(err) }
+	os.mkdir_all(os.join_path(web_dir, 'world-art'), mode: 0o700) or { panic(err) }
 	os.mkdir_all(proj_alice_dir, mode: 0o700) or { panic(err) }
 	os.mkdir_all(proj_team_dir, mode: 0o700) or { panic(err) }
 	os.write_file(os.join_path(web_dir, 'index.html'), '<html><body>Veasel Self-Hosted</body></html>') or {
 		panic(err)
 	}
+	os.write_file(os.join_path(web_dir, 'veasel-companion.png'), 'PNGDATA') or { panic(err) }
 	os.write_file(os.join_path(web_dir, 'assets', 'app.js'), 'console.log("veasel");') or {
 		panic(err)
 	}
+	os.write_file(os.join_path(web_dir, 'world', 'agent-plate.png'), 'WORLDTILE') or { panic(err) }
+	os.write_file(os.join_path(web_dir, 'world-art', 'village.webp'), 'WORLDART') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 
 	mut store := open_store(os.join_path(root, 'veasel.sqlite3')) or { panic(err) }
@@ -350,8 +355,24 @@ fn test_enterprise_self_hosted_rbac_private_projects_fleets_and_cookies() {
 	assert web_index.body.contains('Veasel Self-Hosted')
 	web_asset := ent_test_http(port, .get, '/assets/app.js', '', '')
 	assert web_asset.status_code == 200
+	web_companion := ent_test_http(port, .get, '/veasel-companion.png', '', '')
+	assert web_companion.status_code == 200
+	assert web_companion.body == 'PNGDATA'
+	web_world_tile := ent_test_http(port, .get, '/world/agent-plate.png', '', '')
+	assert web_world_tile.status_code == 200
+	assert web_world_tile.body == 'WORLDTILE'
+	web_world_art := ent_test_http(port, .get, '/world-art/village.webp', '', '')
+	assert web_world_art.status_code == 200
+	assert web_world_art.body == 'WORLDART'
+	web_world_spa := ent_test_http(port, .get, '/world', '', '')
+	assert web_world_spa.status_code == 200
+	assert web_world_spa.body.contains('Veasel Self-Hosted')
 	web_trav := ent_test_http(port, .get, '/assets/../../veasel.sqlite3', '', '')
 	assert web_trav.status_code != 200
+	web_world_trav := ent_test_http(port, .get, '/world/../../veasel.sqlite3', '', '')
+	assert web_world_trav.status_code != 200
+	web_art_trav := ent_test_http(port, .get, '/world-art/../../veasel.sqlite3', '', '')
+	assert web_art_trav.status_code != 200
 
 	// Host/Origin gate in self-hosted mode.
 	bad_origin := http.fetch(

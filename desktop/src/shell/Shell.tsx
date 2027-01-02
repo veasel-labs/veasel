@@ -71,6 +71,7 @@ import {
   type TrayNavigateDetail,
 } from './events';
 import { HOME_PATH } from './home';
+import { HubSwitcher } from './HubSwitcher';
 import { LimitsChip } from './LimitsChip';
 import { LiveRefreshControl } from './LiveRefreshControl';
 import { SelfHostedAuthGate } from './SelfHostedAuthGate';
@@ -568,6 +569,8 @@ function TopBar({
         {queryClient ? <TopBarSetupGuidePill onOpen={onOpenGuidedSetup} /> : null}
 
         {queryClient ? <LimitsChip /> : null}
+
+        {queryClient ? <HubSwitcher /> : null}
 
         <span
           className={styles.healthPill}

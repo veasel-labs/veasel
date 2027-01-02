@@ -23,6 +23,7 @@ pub type QuitAppFn = fn () bool
 pub struct DesktopIpcContext {
 pub mut:
 	supervisor                &BackendSupervisor   = unsafe { nil }
+	hubs                      &HubManager          = unsafe { nil }
 	harness                   &HarnessController   = unsafe { nil }
 	secrets                   &McpSecretStore      = unsafe { nil }
 	pty                       &PtyService          = unsafe { nil }
@@ -289,6 +290,76 @@ pub fn register_desktop_ipc(mut router ipc.Router, mut ctx DesktopIpcContext) {
 		}
 		ok := ctx.supervisor.restart()
 		return '{"ok":${ok}}'
+	})
+
+	router.register('desktop.hub.list', fn [mut ctx] (_ ipc.Message) !string {
+		if ctx.hubs == unsafe { nil } {
+			return '{"activeHubId":"local","activeHub":${redacted_local_hub_json()},"hubs":[${redacted_local_hub_json()}]}'
+		}
+		return ctx.hubs.list_json()
+	})
+
+	router.register('desktop.hub.upsert', fn [mut ctx] (msg ipc.Message) !string {
+		if ctx.hubs == unsafe { nil } {
+			return '{"ok":false,"error":"Hub manager is not ready."}'
+		}
+		m := decode_payload_map(msg.payload)
+		id, _ := json_str_field(m, 'id')
+		name, _ := json_str_field(m, 'name')
+		url, _ := json_str_field(m, 'url')
+		token, _ := json_str_field(m, 'token')
+		clear_token, _ := json_bool_field(m, 'clearToken')
+		res := ctx.hubs.upsert(id, name, url, token, clear_token)
+		if !res.ok {
+			return '{"ok":false,"error":${json2.encode(res.error)}}'
+		}
+		active := ctx.hubs.active_target()
+		if active.id == res.hub.id && ctx.supervisor != unsafe { nil } {
+			ctx.supervisor.switch_hub()
+		}
+		has_cli := load_cli_saved_token_for_url(res.hub.url, ctx.hubs.current_env(), ctx.hubs.home_dir) != ''
+		return '{"ok":true,"updated":${res.updated},"hub":${redacted_hub_profile_json(res.hub, has_cli)}}'
+	})
+
+	router.register('desktop.hub.remove', fn [mut ctx] (msg ipc.Message) !string {
+		if ctx.hubs == unsafe { nil } {
+			return '{"ok":false,"error":"Hub manager is not ready."}'
+		}
+		m := decode_payload_map(msg.payload)
+		id, has_id := json_str_field(m, 'id')
+		if !has_id || id.trim_space() == '' {
+			return '{"ok":false,"error":"Hub id is required."}'
+		}
+		prev_active := ctx.hubs.active_target().id
+		res := ctx.hubs.remove(id)
+		if !res.ok {
+			return '{"ok":false,"error":${json2.encode(res.error)},"activeHubId":${json2.encode(res.active_hub_id)}}'
+		}
+		if prev_active == id.trim_space() && ctx.supervisor != unsafe { nil } {
+			ctx.supervisor.switch_hub()
+		}
+		return '{"ok":true,"activeHubId":${json2.encode(res.active_hub_id)}}'
+	})
+
+	router.register('desktop.hub.select', fn [mut ctx] (msg ipc.Message) !string {
+		if ctx.hubs == unsafe { nil } {
+			return '{"ok":false,"error":"Hub manager is not ready."}'
+		}
+		m := decode_payload_map(msg.payload)
+		id, has_id := json_str_field(m, 'id')
+		if !has_id || id.trim_space() == '' {
+			return '{"ok":false,"error":"Hub id is required."}'
+		}
+		res := ctx.hubs.select(id)
+		if !res.ok {
+			return '{"ok":false,"error":${json2.encode(res.error)},"activeHubId":${json2.encode(res.active_hub_id)}}'
+		}
+		mut backend_json := 'null'
+		if ctx.supervisor != unsafe { nil } {
+			ctx.supervisor.switch_hub()
+			backend_json = ctx.supervisor.snapshot_json()
+		}
+		return '{"ok":true,"activeHubId":${json2.encode(res.active_hub_id)},"activeHub":${redacted_active_target_json(res.target)},"backend":${backend_json}}'
 	})
 
 	router.register('desktop.secrets.status', fn [mut ctx] (_ ipc.Message) !string {

@@ -31,6 +31,9 @@ pub:
 	version      string
 	attached     bool
 	harness_path string
+	hub_id       string = local_hub_id
+	hub_name     string = 'Local'
+	is_remote    bool
 }
 
 pub struct BackendSupervisorOptions {
@@ -47,6 +50,7 @@ pub:
 	resolve_secrets_fn       fn () map[string]string = unsafe { nil }
 	resolve_cleared_names_fn fn () []string          = unsafe { nil }
 	resolve_harness_fn       fn () HarnessResolution = unsafe { nil }
+	resolve_hub_fn           fn () ActiveHubTarget   = unsafe { nil }
 pub mut:
 	on_state_fn fn (string) = unsafe { nil }
 }
@@ -294,6 +298,61 @@ pub fn veasel_renderer_backend_url(state VeaselBackendState, public_proxy_url st
 	return ''
 }
 
+pub fn probe_remote_hub(base_url string, api_token string) (bool, string, string) {
+	mut health_req := http.Request{
+		method:        .get
+		url:           '${base_url}/v1/health'
+		read_timeout:  4000 * time.millisecond
+		write_timeout: 4000 * time.millisecond
+	}
+	if api_token != '' {
+		health_req.add_header(.authorization, 'Bearer ${api_token}')
+	}
+	health_resp := health_req.do() or {
+		return false, '', 'Could not reach remote hub at ${base_url}: ${err.msg()}'
+	}
+	if health_resp.status_code != 200 {
+		return false, '', 'Remote hub at ${base_url} returned HTTP ${health_resp.status_code} on /v1/health.'
+	}
+	root_any := json2.decode[json2.Any](health_resp.body) or {
+		return false, '', 'Remote hub at ${base_url} did not return valid JSON on /v1/health.'
+	}
+	record := root_any.as_map()
+	healthy := record['healthy'] or { json2.Any(false) }
+	if !(healthy is bool && healthy == true) {
+		return false, '', 'Remote hub at ${base_url} reported unhealthy status.'
+	}
+	mut version := ''
+	if ver_any := record['version'] {
+		if ver_any is string {
+			version = ver_any
+		}
+	}
+
+	mut cap_req := http.Request{
+		method:        .get
+		url:           '${base_url}/v1/capabilities'
+		read_timeout:  4000 * time.millisecond
+		write_timeout: 4000 * time.millisecond
+	}
+	if api_token != '' {
+		cap_req.add_header(.authorization, 'Bearer ${api_token}')
+	}
+	cap_resp := cap_req.do() or {
+		return false, version, 'Remote hub at ${base_url} failed authenticated check: ${err.msg()}'
+	}
+	if cap_resp.status_code == 401 || cap_resp.status_code == 403 {
+		if api_token == '' {
+			return false, version, 'Remote hub requires a bearer token. Add one in the Hub Switcher or run: veasel auth login --server ${base_url}'
+		}
+		return false, version, 'Remote hub rejected the bearer token (HTTP ${cap_resp.status_code}). Update the token in the Hub Switcher or run: veasel auth login --server ${base_url}'
+	}
+	if cap_resp.status_code < 200 || cap_resp.status_code >= 300 {
+		return false, version, 'Remote hub authenticated check returned HTTP ${cap_resp.status_code}.'
+	}
+	return true, version, ''
+}
+
 pub fn project_veasel_backend_state_json(state VeaselBackendState, harness ?HarnessResolution, public_proxy_url string) string {
 	effective_url := if state.url != '' { public_proxy_url } else { '' }
 	url_json := if effective_url != '' { json2.encode(effective_url) } else { 'null' }
@@ -301,7 +360,9 @@ pub fn project_veasel_backend_state_json(state VeaselBackendState, harness ?Harn
 	det_json := if state.problem != '' { json2.encode(state.problem) } else { 'null' }
 	har_json := if h := harness { h.to_json() } else { 'null' }
 	prob_json := if state.status == 'failed' { '"spawn-error"' } else { 'null' }
-	return '{"status":${json2.encode(state.status)},"url":${url_json},"version":${ver_json},"detail":${det_json},"restarts":0,"harness":${har_json},"binary":null,"rejected":[],"problem":${prob_json},"attached":${state.attached}}'
+	hub_id := if state.hub_id != '' { state.hub_id } else { local_hub_id }
+	hub_name := if state.hub_name != '' { state.hub_name } else { 'Local' }
+	return '{"status":${json2.encode(state.status)},"url":${url_json},"version":${ver_json},"detail":${det_json},"restarts":0,"harness":${har_json},"binary":null,"rejected":[],"problem":${prob_json},"attached":${state.attached},"hubId":${json2.encode(hub_id)},"hubName":${json2.encode(hub_name)},"isRemote":${state.is_remote}}'
 }
 
 @[heap]
@@ -394,7 +455,30 @@ fn (b &BackendSupervisor) resolved_data_dir() string {
 }
 
 pub fn (mut b BackendSupervisor) api_token() string {
+	if b.options.resolve_hub_fn != unsafe { nil } {
+		target := b.options.resolve_hub_fn()
+		if target.is_remote {
+			return target.token
+		}
+	}
 	return read_backend_api_token(b.current_env(), b.resolved_data_dir())
+}
+
+pub fn (mut b BackendSupervisor) active_hub_target() ActiveHubTarget {
+	if b.options.resolve_hub_fn != unsafe { nil } {
+		return b.options.resolve_hub_fn()
+	}
+	return ActiveHubTarget{
+		id:           local_hub_id
+		name:         'Local'
+		token_source: 'local'
+		is_remote:    false
+	}
+}
+
+pub fn (mut b BackendSupervisor) switch_hub() VeaselBackendState {
+	b.stop()
+	return b.start()
 }
 
 fn (mut b BackendSupervisor) set_state(next VeaselBackendState) {
@@ -452,7 +536,7 @@ pub fn (mut b BackendSupervisor) restart() bool {
 			}
 		}
 	}
-	if b.is_attached() {
+	if b.is_attached() && !b.snapshot().is_remote {
 		return false
 	}
 	b.stop()
@@ -471,9 +555,16 @@ fn (mut b BackendSupervisor) start_or_attach() VeaselBackendState {
 	if is_stopping {
 		return b.snapshot()
 	}
+	hub := b.active_hub_target()
+	if hub.is_remote {
+		return b.connect_remote_hub(hub, cur_harness)
+	}
 	b.set_state(VeaselBackendState{
 		status:       'starting'
 		harness_path: cur_harness
+		hub_id:       local_hub_id
+		hub_name:     'Local'
+		is_remote:    false
 	})
 	env_base := b.current_env()
 	url := if b.options.conventional_url != '' {
@@ -560,6 +651,63 @@ fn (mut b BackendSupervisor) start_or_attach() VeaselBackendState {
 		status:       'failed'
 		problem:      last_error
 		harness_path: cur_harness
+		hub_id:       local_hub_id
+		hub_name:     'Local'
+		is_remote:    false
+	})
+	return b.snapshot()
+}
+
+fn (mut b BackendSupervisor) connect_remote_hub(hub ActiveHubTarget, cur_harness string) VeaselBackendState {
+	b.set_state(VeaselBackendState{
+		status:       'starting'
+		harness_path: cur_harness
+		hub_id:       hub.id
+		hub_name:     hub.name
+		is_remote:    true
+	})
+	norm_url := validate_remote_hub_url(hub.url) or {
+		b.set_state(VeaselBackendState{
+			status:       'failed'
+			problem:      err.msg()
+			harness_path: cur_harness
+			hub_id:       hub.id
+			hub_name:     hub.name
+			is_remote:    true
+		})
+		return b.snapshot()
+	}
+	ok, version, problem := probe_remote_hub(norm_url, hub.token)
+	b.mu.lock()
+	stopping_now := b.stopping
+	b.mu.unlock()
+	if stopping_now {
+		return b.snapshot()
+	}
+	if !ok {
+		b.set_state(VeaselBackendState{
+			status:       'failed'
+			problem:      problem
+			version:      version
+			harness_path: cur_harness
+			hub_id:       hub.id
+			hub_name:     hub.name
+			is_remote:    true
+		})
+		return b.snapshot()
+	}
+	b.mu.lock()
+	b.attached = true
+	b.mu.unlock()
+	b.set_state(VeaselBackendState{
+		status:       'ready'
+		url:          norm_url
+		version:      version
+		attached:     true
+		harness_path: cur_harness
+		hub_id:       hub.id
+		hub_name:     hub.name
+		is_remote:    true
 	})
 	return b.snapshot()
 }
@@ -691,9 +839,15 @@ pub fn (mut b BackendSupervisor) stop() {
 	b.mu.lock()
 	b.stopping = true
 	is_att := b.attached
+	cur_hub_id := b.state.hub_id
+	cur_hub_name := b.state.hub_name
+	cur_is_remote := b.state.is_remote
 	b.mu.unlock()
 	b.set_state(VeaselBackendState{
-		status: 'stopped'
+		status:    'stopped'
+		hub_id:    cur_hub_id
+		hub_name:  cur_hub_name
+		is_remote: cur_is_remote
 	})
 	if !is_att {
 		b.kill_child()

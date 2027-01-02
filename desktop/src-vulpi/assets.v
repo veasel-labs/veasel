@@ -80,3 +80,92 @@ fn path_within_root(real_root string, candidate string) bool {
 	norm_cand := candidate.replace('\\', '/')
 	return norm_cand == norm_root || norm_cand.starts_with(norm_root + '/')
 }
+
+// parse_extract_web_dir_arg extracts `--extract-web-dir <dir>` or
+// `--extract-web-dir=<dir>` from CLI arguments.
+pub fn parse_extract_web_dir_arg(args []string) !(bool, string) {
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg == '--extract-web-dir' {
+			if i + 1 >= args.len || args[i + 1].trim_space() == '' {
+				return error('--extract-web-dir requires a destination directory')
+			}
+			return true, args[i + 1].trim_space()
+		}
+		if arg.starts_with('--extract-web-dir=') {
+			val := arg['--extract-web-dir='.len..].trim_space()
+			if val == '' {
+				return error('--extract-web-dir requires a non-empty destination directory')
+			}
+			return true, val
+		}
+		i++
+	}
+	return false, ''
+}
+
+// validate_extract_asset_path rejects path traversal, absolute paths,
+// Windows drive prefixes, backslashes, and NUL bytes.
+pub fn validate_extract_asset_path(rel_path string) !string {
+	if rel_path == '' || rel_path.contains('\0') || rel_path.contains('\\') {
+		return error('unsafe asset path: ${rel_path}')
+	}
+	if rel_path.starts_with('/') {
+		return error('asset path must be relative: ${rel_path}')
+	}
+	if rel_path.len >= 2 && rel_path[1] == `:` {
+		return error('asset path must not include drive prefix: ${rel_path}')
+	}
+	mut clean_segs := []string{}
+	for seg in rel_path.split('/') {
+		if seg == '' || seg == '.' || seg == '..' {
+			return error('unsafe asset path segment in: ${rel_path}')
+		}
+		clean_segs << seg
+	}
+	if clean_segs.len == 0 {
+		return error('empty asset path')
+	}
+	return clean_segs.join('/')
+}
+
+// extract_web_assets_to_dir safely writes all embedded/resolved SPA assets
+// into dest_dir after validating every relative path upfront.
+pub fn extract_web_assets_to_dir(assets map[string][]u8, dest_dir string) !int {
+	trimmed_dest := dest_dir.trim_space()
+	if trimmed_dest == '' || trimmed_dest.contains('\0') {
+		return error('invalid destination directory')
+	}
+	if assets.len == 0 || 'index.html' !in assets {
+		return error('web assets missing index.html')
+	}
+	mut validated := map[string]string{}
+	for key, _ in assets {
+		clean_rel := validate_extract_asset_path(key)!
+		validated[key] = clean_rel
+	}
+	os.mkdir_all(trimmed_dest)!
+	real_dest := os.real_path(trimmed_dest)
+	if !os.is_dir(real_dest) {
+		return error('destination is not a directory: ${trimmed_dest}')
+	}
+	mut count := 0
+	for key, data in assets {
+		clean_rel := validated[key]
+		native_rel := clean_rel.replace('/', os.path_separator)
+		target := os.join_path(real_dest, native_rel)
+		parent := os.dir(target)
+		os.mkdir_all(parent)!
+		real_parent := os.real_path(parent)
+		if !path_within_root(real_dest, real_parent) {
+			return error('asset parent escapes destination directory: ${clean_rel}')
+		}
+		if os.is_link(target) {
+			return error('refusing to overwrite symlink: ${clean_rel}')
+		}
+		os.write_file_array(target, data)!
+		count++
+	}
+	return count
+}

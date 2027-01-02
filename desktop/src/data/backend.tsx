@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ApiClient, ApiError } from '../lib/api';
 import { createQueryClient, resolveBackendUrl } from '../lib/query/client';
 import { qk } from '../lib/query/keys';
+import { notifyHubChanged } from '../shell/events';
 import type { BackendState } from '../types/desktop-bridge';
 
 interface BackendContextValue {
@@ -108,15 +109,24 @@ function BackendInner({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const { client, backend, backendUrl, refresh } = useSupervisedBackend();
 
-  // A restarted backend listens on a new port: every cached answer came from
-  // the previous process, and errors against the old port must not linger.
+  // A restarted backend or switched hub invalidates every cached answer from
+  // the previous process or server, so stale hub data never lingers.
   const previousUrl = useRef<string | null>(null);
+  const previousHubId = useRef<string | null>(null);
+  const currentHubId = backend?.hubId ?? null;
   useEffect(() => {
-    if (previousUrl.current !== null && backendUrl !== previousUrl.current) {
+    const urlChanged = previousUrl.current !== null && backendUrl !== previousUrl.current;
+    const hubChanged = previousHubId.current !== null && currentHubId !== previousHubId.current;
+    if (urlChanged || hubChanged) {
+      queryClient.removeQueries();
       void queryClient.invalidateQueries();
+      if (hubChanged && currentHubId) {
+        notifyHubChanged(currentHubId);
+      }
     }
     previousUrl.current = backendUrl;
-  }, [backendUrl, queryClient]);
+    previousHubId.current = currentHubId;
+  }, [backendUrl, currentHubId, queryClient]);
 
   const value = useMemo<BackendContextValue>(
     () => ({

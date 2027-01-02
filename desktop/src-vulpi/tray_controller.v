@@ -29,6 +29,8 @@ pub mut:
 	social_drafts         int
 	social_pending_review int
 	close_to_tray         bool = true
+	hub_name              string
+	is_remote             bool
 }
 
 pub fn tray_settings_path(user_data_dir string) string {
@@ -57,10 +59,19 @@ pub fn save_tray_settings(user_data_dir string, settings TraySettings) ! {
 }
 
 pub fn build_tray_tooltip(snap TrayLiveSnapshot) string {
+	app_label := if snap.is_remote && snap.hub_name != '' {
+		'Veasel Desktop (${snap.hub_name})'
+	} else {
+		'Veasel Desktop'
+	}
 	match snap.backend_status {
 		'ready' {
-			ver := if snap.backend_version != '' { ' (v${snap.backend_version})' } else { '' }
-			mut parts := ['Veasel Desktop${ver}']
+			ver := if !snap.is_remote && snap.backend_version != '' {
+				' (v${snap.backend_version})'
+			} else {
+				''
+			}
+			mut parts := ['${app_label}${ver}']
 			sess_word := if snap.sessions_count == 1 { 'session' } else { 'sessions' }
 			parts << '${snap.sessions_count} ${sess_word}'
 			if snap.attention_count > 0 {
@@ -72,10 +83,14 @@ pub fn build_tray_tooltip(snap TrayLiveSnapshot) string {
 			return parts.join(' - ')
 		}
 		'starting' {
-			return 'Veasel Desktop - Starting backend...'
+			return if snap.is_remote {
+				'${app_label} - Connecting...'
+			} else {
+				'${app_label} - Starting backend...'
+			}
 		}
 		else {
-			return 'Veasel Desktop - Backend offline'
+			return '${app_label} - Backend offline'
 		}
 	}
 }
@@ -84,19 +99,24 @@ pub fn build_tray_menu(snap TrayLiveSnapshot) []webview.TrayMenuItem {
 	mut items := []webview.TrayMenuItem{cap: 18}
 
 	// Read-only live status header
+	hub_suffix := if snap.is_remote && snap.hub_name != '' { ' - ${snap.hub_name}' } else { '' }
 	status_line := match snap.backend_status {
 		'ready' {
 			if snap.backend_version != '' {
-				'Veasel Online (v${snap.backend_version})'
+				'Veasel Online${hub_suffix} (v${snap.backend_version})'
 			} else {
-				'Veasel Online'
+				'Veasel Online${hub_suffix}'
 			}
 		}
 		'starting' {
-			'Veasel Starting backend...'
+			if snap.is_remote {
+				'Veasel Connecting${hub_suffix}...'
+			} else {
+				'Veasel Starting backend...'
+			}
 		}
 		else {
-			'Veasel Backend offline'
+			'Veasel Backend offline${hub_suffix}'
 		}
 	}
 	items << webview.TrayMenuItem{
@@ -380,13 +400,21 @@ pub fn (mut c TrayController) on_backend_state(state_json string) {
 	root := json2.decode[json2.Any](state_json) or { return }
 	m := root.as_map()
 	status, _ := json_str_field(m, 'status')
-	version, _ := json_str_field(m, 'version')
+	version, has_ver := json_str_field(m, 'version')
+	hub_name, has_hub := json_str_field(m, 'hubName')
+	is_remote, has_remote := json_bool_field(m, 'isRemote')
 	c.mu.lock()
 	if status != '' {
 		c.snap.backend_status = status
 	}
-	if version != '' {
+	if has_ver {
 		c.snap.backend_version = version
+	}
+	if has_hub {
+		c.snap.hub_name = hub_name
+	}
+	if has_remote {
+		c.snap.is_remote = is_remote
 	}
 	c.mu.unlock()
 	c.push_native_updates()

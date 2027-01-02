@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { HUB_CHANGED_EVENT } from '../shell/events';
 import { FocusStore } from './focus';
 import { createVeaselFocusBridge } from './veasel-bridge';
 
@@ -10,6 +11,14 @@ import { createVeaselFocusBridge } from './veasel-bridge';
  */
 export function useVeaselFocusStore(): FocusStore | null {
   const [store, setStore] = useState<FocusStore | null>(null);
+  const [hubEpoch, setHubEpoch] = useState(0);
+
+  useEffect(() => {
+    const onHubChanged = () => setHubEpoch((prev) => prev + 1);
+    window.addEventListener(HUB_CHANGED_EVENT, onHubChanged);
+    return () => window.removeEventListener(HUB_CHANGED_EVENT, onHubChanged);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void resolveVeaselBackendUrl().then((baseUrl) => {
@@ -19,7 +28,7 @@ export function useVeaselFocusStore(): FocusStore | null {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hubEpoch]);
   return store;
 }
 

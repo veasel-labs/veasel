@@ -700,7 +700,7 @@ fn auth_test_goal_round_trip(port int, token string) {
 			description:  'Verify the manifest'
 			verification: 'Review'
 		}]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{ max_attempts: 1, wall_seconds: 60, provider_turns: 1 }
 		delivery_mode:           'report'
 		tasks:                   [
@@ -832,7 +832,7 @@ fn auth_test_goal_round_trip(port int, token string) {
 			description:  'Verify projection'
 			verification: 'Review'
 		}]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{
 			max_attempts:   1
 			wall_seconds:   60

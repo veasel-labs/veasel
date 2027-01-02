@@ -56,7 +56,7 @@ fn test_goal_dispatch_preflight_returns_only_verified_canonical_roots() {
 			description:  'Use the pinned repository'
 			verification: 'Inspect the selected worktree'
 		}]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{ max_attempts: 1, wall_seconds: 60, provider_turns: 1 }
 		delivery_mode:           'report'
 		tasks:                   [goal_identity_fixture_task(fixture.commit)]
@@ -114,7 +114,7 @@ fn test_goal_preflight_diagnostics_do_not_echo_checkout_paths_or_remote_credenti
 			description:  'Use the pinned repository'
 			verification: 'Inspect the selected worktree'
 		}]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{ max_attempts: 1, wall_seconds: 60, provider_turns: 1 }
 		delivery_mode:           'report'
 		tasks:                   [goal_identity_fixture_task(fixture.commit)]
@@ -343,7 +343,7 @@ fn goal_preflight_test_admission() GoalAdmission {
 			description:  'Check the checkout'
 			verification: 'Read the scoped path'
 		}]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{ max_attempts: 1, wall_seconds: 60, provider_turns: 1 }
 		delivery_mode:           'report'
 		tasks:                   [GoalTask{

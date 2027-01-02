@@ -1078,13 +1078,16 @@ fn (mut e EnterpriseAuthState) is_static_web_request(method http.Method, raw_url
 		return false
 	}
 	path := request_path(raw_url)
-	if path == '/' || path == '/index.html' || path == '/favicon.ico' {
+	if path == '/' || path == '/index.html' || path == '/favicon.ico'
+		|| path == '/veasel-companion.png' {
 		return true
 	}
-	if path.starts_with('/assets/') {
+	if path.starts_with('/assets/') || path.starts_with('/world/')
+		|| path.starts_with('/world-art/') {
 		return true
 	}
-	if path in ['/focus', '/code', '/projects', '/mission-control', '/assistant'] {
+	if path in ['/focus', '/code', '/projects', '/mission-control', '/assistant', '/world', '/studios',
+		'/people', '/library', '/providers', '/settings'] {
 		return true
 	}
 	return false

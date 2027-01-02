@@ -265,6 +265,9 @@ fn (app &App) serve_web_dir_file(mut ctx Context, rel_path string) veb.Result {
 	ctx.res.header.set_custom('X-Content-Type-Options', 'nosniff') or {}
 	if clean_rel.starts_with('assets/') {
 		ctx.res.header.set_custom('Cache-Control', 'public, max-age=31536000, immutable') or {}
+	} else if clean_rel.starts_with('world/') || clean_rel.starts_with('world-art/')
+		|| clean_rel == 'veasel-companion.png' {
+		ctx.res.header.set_custom('Cache-Control', 'public, max-age=3600') or {}
 	} else {
 		ctx.res.header.set_custom('Cache-Control', 'no-cache') or {}
 	}
@@ -284,6 +287,11 @@ pub fn (app &App) web_index_html(mut ctx Context) veb.Result {
 @['/favicon.ico'; get]
 pub fn (app &App) web_favicon(mut ctx Context) veb.Result {
 	return app.serve_web_dir_file(mut ctx, 'favicon.ico')
+}
+
+@['/veasel-companion.png'; get]
+pub fn (app &App) web_companion_icon(mut ctx Context) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'veasel-companion.png')
 }
 
 @['/focus'; get]
@@ -311,9 +319,49 @@ pub fn (app &App) web_spa_assistant(mut ctx Context) veb.Result {
 	return app.serve_web_dir_file(mut ctx, 'index.html')
 }
 
+@['/world'; get]
+pub fn (app &App) web_spa_world(mut ctx Context) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'index.html')
+}
+
+@['/studios'; get]
+pub fn (app &App) web_spa_studios(mut ctx Context) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'index.html')
+}
+
+@['/people'; get]
+pub fn (app &App) web_spa_people(mut ctx Context) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'index.html')
+}
+
+@['/library'; get]
+pub fn (app &App) web_spa_library(mut ctx Context) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'index.html')
+}
+
+@['/providers'; get]
+pub fn (app &App) web_spa_providers(mut ctx Context) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'index.html')
+}
+
+@['/settings'; get]
+pub fn (app &App) web_spa_settings(mut ctx Context) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'index.html')
+}
+
 @['/assets/:path...'; get]
 pub fn (app &App) web_assets_file(mut ctx Context, path string) veb.Result {
 	return app.serve_web_dir_file(mut ctx, 'assets/' + path.trim_left('/'))
+}
+
+@['/world/:path...'; get]
+pub fn (app &App) web_world_file(mut ctx Context, path string) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'world/' + path.trim_left('/'))
+}
+
+@['/world-art/:path...'; get]
+pub fn (app &App) web_world_art_file(mut ctx Context, path string) veb.Result {
+	return app.serve_web_dir_file(mut ctx, 'world-art/' + path.trim_left('/'))
 }
 
 // --- Self-Hosted Browser Session Cookie Endpoints ---

@@ -1376,7 +1376,7 @@ fn test_assistant_manage_person_work_plugins_attention_and_dispatch() {
 				verification: 'v test assistant_test.v'
 			},
 		]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{
 			max_attempts:   3
 			wall_seconds:   600

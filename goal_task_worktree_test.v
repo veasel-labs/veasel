@@ -456,7 +456,7 @@ fn goal_task_worktree_test_admission(fixture GoalTaskWorktreeFixture) GoalAdmiss
 			description:  'Prepare a clean worktree at the admitted base'
 			verification: 'Check HEAD and worktree status'
 		}]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{ max_attempts: 1, wall_seconds: 60, provider_turns: 1 }
 		delivery_mode:           'report'
 		tasks:                   [GoalTask{

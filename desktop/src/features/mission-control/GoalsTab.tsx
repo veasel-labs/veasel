@@ -36,6 +36,10 @@ import {
 } from './missionControlApi';
 import styles from './missionControl.module.css';
 
+function defaultGoalDeadlineIso(): string {
+  return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 const SAMPLE_GOAL_TEMPLATE = JSON.stringify(
   {
     schema_version: 2,
@@ -43,7 +47,7 @@ const SAMPLE_GOAL_TEMPLATE = JSON.stringify(
     title: 'Verify repository release readiness',
     authorized_repositories: [{ owner: 'org', name: 'repo', path: '/path/to/repo' }],
     acceptance_criteria: [{ id: 'ac-1', description: 'All checks pass', verification: 'tests' }],
-    deadline: '2026-12-31T23:59:59Z',
+    deadline: defaultGoalDeadlineIso(),
     budget: { max_attempts: 3, wall_seconds: 1800, provider_turns: 20 },
     delivery_mode: 'pull_request',
     policy_ceiling: ['repository.read', 'repository.write'],

@@ -3,6 +3,7 @@ module main
 import json2
 import os
 import rand
+import time
 
 fn test_goal_admission_persists_and_replay_cannot_replace_manifest() {
 	root := os.join_path(os.temp_dir(), 'veasel-goals-${rand.ulid()}')
@@ -169,7 +170,7 @@ fn example_goal_admission() GoalAdmission {
 			description:  'Tests must pass'
 			verification: 'Independent review'
 		}]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{ max_attempts: 2, wall_seconds: 300, provider_turns: 4 }
 		delivery_mode:           'draft'
 		tasks:                   [GoalTask{
@@ -225,7 +226,7 @@ fn test_nongit_goal_admission_observation_and_acceptance() {
 				verification: 'creative review'
 			},
 		]
-		deadline:                '2027-01-01T00:00:00Z'
+		deadline:                time.utc().add_days(30).format_rfc3339()
 		budget:                  GoalBudget{
 			max_attempts:   2
 			wall_seconds:   300

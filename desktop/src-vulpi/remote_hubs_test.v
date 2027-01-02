@@ -5,6 +5,30 @@ import os
 import time
 import vulpi.ipc
 
+fn remote_hub_dispatch_cmd(mut router ipc.Router, cmd string, payload string) string {
+	return router.dispatch(ipc.Message{
+		command: cmd
+		payload: payload
+	}) or { panic('command ${cmd} failed: ${err.msg()}') }
+}
+
+fn remote_hub_http_exchange(authority string, req_str string) string {
+	mut conn := net.dial_tcp(authority) or { panic(err) }
+	defer { conn.close() or {} }
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string(req_str) or { panic(err) }
+	mut out := []u8{}
+	mut buf := []u8{len: 4096}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		out << buf[..n]
+	}
+	return out.bytestr()
+}
+
 fn test_parse_extract_web_dir_arg() {
 	ok1, d1 := parse_extract_web_dir_arg(['--extract-web-dir', '/tmp/out']) or { panic(err) }
 	assert ok1
@@ -340,12 +364,12 @@ fn test_remote_hub_supervisor_ipc_proxy_and_tray_without_spawning_local() {
 	register_desktop_ipc(mut router, mut ipc_ctx)
 
 	// Add remote hub via IPC; response must redact token.
-	up_res := dispatch_cmd(mut router, 'desktop.hub.upsert', '{"name":"Colibri Hub","url":"${remote_url}","token":"${remote_tok}"}')
+	up_res := remote_hub_dispatch_cmd(mut router, 'desktop.hub.upsert', '{"name":"Colibri Hub","url":"${remote_url}","token":"${remote_tok}"}')
 	assert up_res.contains('"ok":true')
 	assert !up_res.contains(remote_tok)
 
 	// Select remote hub via IPC; connects without spawning local binary.
-	sel_res := dispatch_cmd(mut router, 'desktop.hub.select', '{"id":"colibri-hub"}')
+	sel_res := remote_hub_dispatch_cmd(mut router, 'desktop.hub.select', '{"id":"colibri-hub"}')
 	assert sel_res.contains('"ok":true')
 	assert sel_res.contains('"status":"ready"')
 	assert sel_res.contains('"hubName":"Colibri Hub"')
@@ -354,7 +378,7 @@ fn test_remote_hub_supervisor_ipc_proxy_and_tray_without_spawning_local() {
 	assert !os.exists(sentinel)
 
 	// Proxy routes /v1/whoami to remote hub with remote token (never local token).
-	proxied := raw_http_exchange(proxy.authority, 'GET /v1/whoami HTTP/1.1\r\nHost: ${proxy.authority}\r\nCookie: __veasel_proxy=hub-cap-tok\r\nConnection: close\r\n\r\n')
+	proxied := remote_hub_http_exchange(proxy.authority, 'GET /v1/whoami HTTP/1.1\r\nHost: ${proxy.authority}\r\nCookie: __veasel_proxy=hub-cap-tok\r\nConnection: close\r\n\r\n')
 	assert proxied.starts_with('HTTP/1.1 200 OK')
 	assert proxied.contains('"remote":true')
 	assert proxied.contains('"authOk":true')
@@ -377,13 +401,13 @@ fn test_remote_hub_supervisor_ipc_proxy_and_tray_without_spawning_local() {
 	assert menu[0].label == 'Veasel Online - Colibri Hub (v2.0.0-remote)'
 
 	// Wrong token yields clear auth error instead of ready.
-	bad_up := dispatch_cmd(mut router, 'desktop.hub.upsert', '{"id":"colibri-hub","name":"Colibri Hub","url":"${remote_url}","token":"wrong-tok"}')
+	bad_up := remote_hub_dispatch_cmd(mut router, 'desktop.hub.upsert', '{"id":"colibri-hub","name":"Colibri Hub","url":"${remote_url}","token":"wrong-tok"}')
 	assert bad_up.contains('"ok":true')
 	assert sup.snapshot().status == 'failed'
 	assert sup.snapshot().problem.contains('401')
 
 	// Switch back to local clears remote state cleanly.
-	local_sel := dispatch_cmd(mut router, 'desktop.hub.select', '{"id":"local"}')
+	local_sel := remote_hub_dispatch_cmd(mut router, 'desktop.hub.select', '{"id":"local"}')
 	assert local_sel.contains('"activeHubId":"local"')
 	assert sup.snapshot().is_remote == false
 	time.sleep(10 * time.millisecond)

@@ -69,14 +69,47 @@ fn test_pty_vt_engine_mode_parsing_and_graceful_fallback() {
 	// Engine status diagnostics serialize cleanly to JSON.
 	status_missing := pty_vt_engine_status_with_env(.auto, 'none')
 	assert !status_missing.witty_available
+	assert !status_missing.witty_terminal_abi
+	assert status_missing.witty_version == ''
+	assert status_missing.witty_abi_version == ''
 	assert status_missing.active_engine == 'witty-vt-native'
 	status_decoded := (json2.decode[json2.Any](status_missing.to_json()) or { panic(err) }).as_map()
 	assert !(status_decoded['wittyAvailable'] or { json2.Any(true) }).bool()
+	assert !(status_decoded['wittyTerminalAbi'] or { json2.Any(true) }).bool()
+	assert (status_decoded['wittyVersion'] or { json2.Any('unexpected') }).str() == ''
+	assert (status_decoded['wittyAbiVersion'] or { json2.Any('unexpected') }).str() == ''
 	assert (status_decoded['activeEngine'] or { json2.Any('') }).str() == 'witty-vt-native'
 
 	status_native := pty_vt_engine_status_with_env(.native, '')
 	assert status_native.configured_mode == 'native'
 	assert status_native.active_engine == 'witty-vt-native'
+
+	// ABI version packing formats as major.minor.patch.
+	assert format_witty_abi_version(0) == ''
+	assert format_witty_abi_version(u32(1) << 16) == '1.0.0'
+	assert format_witty_abi_version((u32(1) << 16) | (u32(2) << 8) | u32(3)) == '1.2.3'
+
+	// Candidate discovery always probes executable-adjacent/bundled paths before system paths.
+	$if windows {
+		cands := witty_vt_candidates_for_exe_dir('C:\\Program Files\\Veasel')
+		adj_idx := cands.index(os.join_path('C:\\Program Files\\Veasel', 'libwitty-vt.dll'))
+		bundle_idx := cands.index(os.join_path('C:\\Program Files\\Veasel', 'resources', 'dist',
+			'lib', 'libwitty-vt.dll'))
+		sys_idx := cands.index('libwitty-vt.dll')
+		assert adj_idx >= 0 && bundle_idx > adj_idx && sys_idx > bundle_idx
+	} $else $if darwin {
+		cands := witty_vt_candidates_for_exe_dir('/Applications/Veasel.app/Contents/MacOS')
+		adj_idx := cands.index('/Applications/Veasel.app/Contents/MacOS/libwitty-vt.dylib')
+		bundle_idx := cands.index('/Applications/Veasel.app/Contents/MacOS/../Resources/dist/lib/libwitty-vt.dylib')
+		sys_idx := cands.index('/opt/homebrew/lib/libwitty-vt.dylib')
+		assert adj_idx >= 0 && bundle_idx > adj_idx && sys_idx > bundle_idx
+	} $else {
+		cands := witty_vt_candidates_for_exe_dir('/opt/veasel/bin')
+		adj_idx := cands.index('/opt/veasel/bin/libwitty-vt.so')
+		bundle_idx := cands.index('/opt/veasel/bin/../share/veasel-desktop/dist/lib/libwitty-vt.so')
+		sys_idx := cands.index('/usr/lib/libwitty-vt.so')
+		assert adj_idx >= 0 && bundle_idx > adj_idx && sys_idx > bundle_idx
+	}
 }
 
 fn test_pty_vt_witty_real_dso_c_abi_when_present() {
@@ -84,6 +117,25 @@ fn test_pty_vt_witty_real_dso_c_abi_when_present() {
 	if !info.available {
 		// Host does not have libwitty-vt installed (e.g. CI runner); fallback path is tested above.
 		return
+	}
+
+	assert info.sgr_tag_layout in ['ghostty-c-header', 'witty-compact']
+	status_live := pty_vt_engine_status_with_env(.auto, '')
+	assert status_live.witty_available
+	assert status_live.active_engine == 'witty-vt'
+	assert status_live.witty_version == info.witty_version
+	assert status_live.witty_abi_version == info.witty_abi_version
+	assert status_live.witty_terminal_abi == info.witty_terminal_abi
+	live_decoded := (json2.decode[json2.Any](status_live.to_json()) or { panic(err) }).as_map()
+	assert (live_decoded['wittyVersion'] or { json2.Any('') }).str() == info.witty_version
+	assert (live_decoded['wittyAbiVersion'] or { json2.Any('') }).str() == info.witty_abi_version
+	assert (live_decoded['wittyTerminalAbi'] or { json2.Any(false) }).bool() == info.witty_terminal_abi
+
+	// Witty C ABI v1.0.0 libraries expose introspection and full terminal/render/formatter APIs.
+	if info.witty_abi_version != '' {
+		assert info.witty_abi_version == '1.0.0'
+		assert info.witty_version != ''
+		assert info.witty_terminal_abi
 	}
 
 	mut emu := new_pty_vt_emulator_with_options(80, 24, unsafe { nil }, PtyVtOptions{

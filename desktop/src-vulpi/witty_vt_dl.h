@@ -75,10 +75,18 @@ typedef void (*veasel_witty_key_encoder_setopt_fn)(void *, int32_t, const void *
 typedef int32_t (*veasel_witty_key_encoder_encode_fn)(void *, void *, uint8_t *, uint32_t, void *);
 
 typedef bool (*veasel_witty_paste_is_safe_fn)(const char *, uint32_t);
+typedef uint32_t (*veasel_witty_vt_abi_version_fn)(void);
+typedef const char *(*veasel_witty_vt_version_string_fn)(void);
 
 typedef struct VeaselWittyLib {
 	void *handle;
 	int sgr_has_reset_ul_slot;
+	uint32_t abi_version;
+	char version_str[64];
+	int terminal_abi_available;
+
+	veasel_witty_vt_abi_version_fn vt_abi_version;
+	veasel_witty_vt_version_string_fn vt_version_string;
 
 	veasel_witty_sgr_new_fn sgr_new;
 	veasel_witty_sgr_free_fn sgr_free;
@@ -123,6 +131,14 @@ static void *veasel_witty_sym(void *handle, const char *name) {
 #else
 	return dlsym(handle, name);
 #endif
+}
+
+static void *veasel_witty_sym_fallback(void *handle, const char *primary, const char *fallback) {
+	void *sym = veasel_witty_sym(handle, primary);
+	if (sym || !fallback) {
+		return sym;
+	}
+	return veasel_witty_sym(handle, fallback);
 }
 
 static void veasel_witty_dl_close_raw(void *handle) {
@@ -181,36 +197,36 @@ static VeaselWittyLib *veasel_witty_dl_open(const char *path, char *err_buf, int
 	}
 	lib->handle = handle;
 
-	lib->sgr_new = (veasel_witty_sgr_new_fn)veasel_witty_sym(handle, "ghostty_sgr_new");
-	lib->sgr_free = (veasel_witty_sgr_free_fn)veasel_witty_sym(handle, "ghostty_sgr_free");
-	lib->sgr_reset = (veasel_witty_sgr_reset_fn)veasel_witty_sym(handle, "ghostty_sgr_reset");
-	lib->sgr_set_params = (veasel_witty_sgr_set_params_fn)veasel_witty_sym(handle, "ghostty_sgr_set_params");
-	lib->sgr_next = (veasel_witty_sgr_next_fn)veasel_witty_sym(handle, "ghostty_sgr_next");
+	lib->sgr_new = (veasel_witty_sgr_new_fn)veasel_witty_sym_fallback(handle, "witty_sgr_new", "ghostty_sgr_new");
+	lib->sgr_free = (veasel_witty_sgr_free_fn)veasel_witty_sym_fallback(handle, "witty_sgr_free", "ghostty_sgr_free");
+	lib->sgr_reset = (veasel_witty_sgr_reset_fn)veasel_witty_sym_fallback(handle, "witty_sgr_reset", "ghostty_sgr_reset");
+	lib->sgr_set_params = (veasel_witty_sgr_set_params_fn)veasel_witty_sym_fallback(handle, "witty_sgr_set_params", "ghostty_sgr_set_params");
+	lib->sgr_next = (veasel_witty_sgr_next_fn)veasel_witty_sym_fallback(handle, "witty_sgr_next", "ghostty_sgr_next");
 
-	lib->osc_new = (veasel_witty_osc_new_fn)veasel_witty_sym(handle, "ghostty_osc_new");
-	lib->osc_free = (veasel_witty_osc_free_fn)veasel_witty_sym(handle, "ghostty_osc_free");
-	lib->osc_reset = (veasel_witty_osc_reset_fn)veasel_witty_sym(handle, "ghostty_osc_reset");
-	lib->osc_next = (veasel_witty_osc_next_fn)veasel_witty_sym(handle, "ghostty_osc_next");
-	lib->osc_end = (veasel_witty_osc_end_fn)veasel_witty_sym(handle, "ghostty_osc_end");
-	lib->osc_command_type = (veasel_witty_osc_command_type_fn)veasel_witty_sym(handle, "ghostty_osc_command_type");
-	lib->osc_command_data = (veasel_witty_osc_command_data_fn)veasel_witty_sym(handle, "ghostty_osc_command_data");
+	lib->osc_new = (veasel_witty_osc_new_fn)veasel_witty_sym_fallback(handle, "witty_osc_new", "ghostty_osc_new");
+	lib->osc_free = (veasel_witty_osc_free_fn)veasel_witty_sym_fallback(handle, "witty_osc_free", "ghostty_osc_free");
+	lib->osc_reset = (veasel_witty_osc_reset_fn)veasel_witty_sym_fallback(handle, "witty_osc_reset", "ghostty_osc_reset");
+	lib->osc_next = (veasel_witty_osc_next_fn)veasel_witty_sym_fallback(handle, "witty_osc_next", "ghostty_osc_next");
+	lib->osc_end = (veasel_witty_osc_end_fn)veasel_witty_sym_fallback(handle, "witty_osc_end", "ghostty_osc_end");
+	lib->osc_command_type = (veasel_witty_osc_command_type_fn)veasel_witty_sym_fallback(handle, "witty_osc_command_type", "ghostty_osc_command_type");
+	lib->osc_command_data = (veasel_witty_osc_command_data_fn)veasel_witty_sym_fallback(handle, "witty_osc_command_data", "ghostty_osc_command_data");
 
-	lib->key_event_new = (veasel_witty_key_event_new_fn)veasel_witty_sym(handle, "ghostty_key_event_new");
-	lib->key_event_free = (veasel_witty_key_event_free_fn)veasel_witty_sym(handle, "ghostty_key_event_free");
-	lib->key_event_set_action = (veasel_witty_key_event_set_action_fn)veasel_witty_sym(handle, "ghostty_key_event_set_action");
-	lib->key_event_set_key = (veasel_witty_key_event_set_key_fn)veasel_witty_sym(handle, "ghostty_key_event_set_key");
-	lib->key_event_set_mods = (veasel_witty_key_event_set_mods_fn)veasel_witty_sym(handle, "ghostty_key_event_set_mods");
-	lib->key_event_set_consumed_mods = (veasel_witty_key_event_set_consumed_mods_fn)veasel_witty_sym(handle, "ghostty_key_event_set_consumed_mods");
-	lib->key_event_set_composing = (veasel_witty_key_event_set_composing_fn)veasel_witty_sym(handle, "ghostty_key_event_set_composing");
-	lib->key_event_set_utf8 = (veasel_witty_key_event_set_utf8_fn)veasel_witty_sym(handle, "ghostty_key_event_set_utf8");
-	lib->key_event_set_unshifted_cp = (veasel_witty_key_event_set_unshifted_cp_fn)veasel_witty_sym(handle, "ghostty_key_event_set_unshifted_codepoint");
+	lib->key_event_new = (veasel_witty_key_event_new_fn)veasel_witty_sym_fallback(handle, "witty_key_event_new", "ghostty_key_event_new");
+	lib->key_event_free = (veasel_witty_key_event_free_fn)veasel_witty_sym_fallback(handle, "witty_key_event_free", "ghostty_key_event_free");
+	lib->key_event_set_action = (veasel_witty_key_event_set_action_fn)veasel_witty_sym_fallback(handle, "witty_key_event_set_action", "ghostty_key_event_set_action");
+	lib->key_event_set_key = (veasel_witty_key_event_set_key_fn)veasel_witty_sym_fallback(handle, "witty_key_event_set_key", "ghostty_key_event_set_key");
+	lib->key_event_set_mods = (veasel_witty_key_event_set_mods_fn)veasel_witty_sym_fallback(handle, "witty_key_event_set_mods", "ghostty_key_event_set_mods");
+	lib->key_event_set_consumed_mods = (veasel_witty_key_event_set_consumed_mods_fn)veasel_witty_sym_fallback(handle, "witty_key_event_set_consumed_mods", "ghostty_key_event_set_consumed_mods");
+	lib->key_event_set_composing = (veasel_witty_key_event_set_composing_fn)veasel_witty_sym_fallback(handle, "witty_key_event_set_composing", "ghostty_key_event_set_composing");
+	lib->key_event_set_utf8 = (veasel_witty_key_event_set_utf8_fn)veasel_witty_sym_fallback(handle, "witty_key_event_set_utf8", "ghostty_key_event_set_utf8");
+	lib->key_event_set_unshifted_cp = (veasel_witty_key_event_set_unshifted_cp_fn)veasel_witty_sym_fallback(handle, "witty_key_event_set_unshifted_codepoint", "ghostty_key_event_set_unshifted_codepoint");
 
-	lib->key_encoder_new = (veasel_witty_key_encoder_new_fn)veasel_witty_sym(handle, "ghostty_key_encoder_new");
-	lib->key_encoder_free = (veasel_witty_key_encoder_free_fn)veasel_witty_sym(handle, "ghostty_key_encoder_free");
-	lib->key_encoder_setopt = (veasel_witty_key_encoder_setopt_fn)veasel_witty_sym(handle, "ghostty_key_encoder_setopt");
-	lib->key_encoder_encode = (veasel_witty_key_encoder_encode_fn)veasel_witty_sym(handle, "ghostty_key_encoder_encode");
+	lib->key_encoder_new = (veasel_witty_key_encoder_new_fn)veasel_witty_sym_fallback(handle, "witty_key_encoder_new", "ghostty_key_encoder_new");
+	lib->key_encoder_free = (veasel_witty_key_encoder_free_fn)veasel_witty_sym_fallback(handle, "witty_key_encoder_free", "ghostty_key_encoder_free");
+	lib->key_encoder_setopt = (veasel_witty_key_encoder_setopt_fn)veasel_witty_sym_fallback(handle, "witty_key_encoder_setopt", "ghostty_key_encoder_setopt");
+	lib->key_encoder_encode = (veasel_witty_key_encoder_encode_fn)veasel_witty_sym_fallback(handle, "witty_key_encoder_encode", "ghostty_key_encoder_encode");
 
-	lib->paste_is_safe = (veasel_witty_paste_is_safe_fn)veasel_witty_sym(handle, "ghostty_paste_is_safe");
+	lib->paste_is_safe = (veasel_witty_paste_is_safe_fn)veasel_witty_sym_fallback(handle, "witty_paste_is_safe", "ghostty_paste_is_safe");
 
 	if (!lib->sgr_new || !lib->sgr_free || !lib->sgr_reset || !lib->sgr_set_params || !lib->sgr_next ||
 	    !lib->osc_new || !lib->osc_free || !lib->osc_reset || !lib->osc_next || !lib->osc_end ||
@@ -259,6 +275,33 @@ static VeaselWittyLib *veasel_witty_dl_open(const char *path, char *err_buf, int
 		return NULL;
 	}
 
+	/*
+	 * Probe optional Witty C ABI v1.0.0 introspection and full terminal APIs.
+	 */
+	lib->vt_abi_version = (veasel_witty_vt_abi_version_fn)veasel_witty_sym_fallback(
+	    handle, "witty_vt_abi_version", "ghostty_vt_abi_version");
+	if (lib->vt_abi_version) {
+		lib->abi_version = lib->vt_abi_version();
+	}
+	lib->vt_version_string = (veasel_witty_vt_version_string_fn)veasel_witty_sym(
+	    handle, "witty_vt_version_string");
+	if (lib->vt_version_string) {
+		const char *ver = lib->vt_version_string();
+		if (ver) {
+			size_t n = strlen(ver);
+			if (n >= sizeof(lib->version_str)) {
+				n = sizeof(lib->version_str) - 1;
+			}
+			memcpy(lib->version_str, ver, n);
+			lib->version_str[n] = '\0';
+		}
+	}
+	if (veasel_witty_sym(handle, "witty_vt_terminal_new") &&
+	    veasel_witty_sym(handle, "witty_vt_render_state_new") &&
+	    veasel_witty_sym(handle, "witty_vt_formatter_new")) {
+		lib->terminal_abi_available = 1;
+	}
+
 	return lib;
 }
 
@@ -272,6 +315,18 @@ static void veasel_witty_dl_close(VeaselWittyLib *lib) {
 
 static int veasel_witty_dl_sgr_has_reset_ul_slot(const VeaselWittyLib *lib) {
 	return lib ? lib->sgr_has_reset_ul_slot : 0;
+}
+
+static uint32_t veasel_witty_dl_abi_version(const VeaselWittyLib *lib) {
+	return lib ? lib->abi_version : 0;
+}
+
+static const char *veasel_witty_dl_version_string(const VeaselWittyLib *lib) {
+	return lib ? lib->version_str : "";
+}
+
+static int veasel_witty_dl_terminal_abi_available(const VeaselWittyLib *lib) {
+	return lib ? lib->terminal_abi_available : 0;
 }
 
 static void *veasel_witty_sgr_new(const VeaselWittyLib *lib) {

@@ -46,23 +46,29 @@ pub:
 
 pub struct PtyVtEngineStatus {
 pub:
-	configured_mode string
-	active_engine   string
-	legacy_backend  string
-	witty_available bool
-	witty_lib_path  string
-	sgr_tag_layout  string
-	fallback_reason string
+	configured_mode    string
+	active_engine      string
+	legacy_backend     string
+	witty_available    bool
+	witty_lib_path     string
+	sgr_tag_layout     string
+	witty_version      string
+	witty_abi_version  string
+	witty_terminal_abi bool
+	fallback_reason    string
 }
 
 pub fn (s PtyVtEngineStatus) to_json() string {
-	mut fields := []string{cap: 7}
+	mut fields := []string{cap: 10}
 	fields << '"configuredMode":${json2.encode(s.configured_mode)}'
 	fields << '"activeEngine":${json2.encode(s.active_engine)}'
 	fields << '"legacyBackend":${json2.encode(s.legacy_backend)}'
 	fields << '"wittyAvailable":${s.witty_available}'
 	fields << '"wittyLibPath":${json2.encode(s.witty_lib_path)}'
 	fields << '"sgrTagLayout":${json2.encode(s.sgr_tag_layout)}'
+	fields << '"wittyVersion":${json2.encode(s.witty_version)}'
+	fields << '"wittyAbiVersion":${json2.encode(s.witty_abi_version)}'
+	fields << '"wittyTerminalAbi":${s.witty_terminal_abi}'
 	fields << '"fallbackReason":${json2.encode(s.fallback_reason)}'
 	return '{${fields.join(',')}}'
 }
@@ -85,12 +91,15 @@ pub fn pty_vt_engine_status_with_env(mode PtyVtEngineMode, explicit_lib_path str
 	info := witty_vt_runtime_info(explicit_lib_path)
 	if info.available {
 		return PtyVtEngineStatus{
-			configured_mode: mode.str()
-			active_engine:   'witty-vt'
-			legacy_backend:  native_name
-			witty_available: true
-			witty_lib_path:  info.library_path
-			sgr_tag_layout:  info.sgr_tag_layout
+			configured_mode:    mode.str()
+			active_engine:      'witty-vt'
+			legacy_backend:     native_name
+			witty_available:    true
+			witty_lib_path:     info.library_path
+			sgr_tag_layout:     info.sgr_tag_layout
+			witty_version:      info.witty_version
+			witty_abi_version:  info.witty_abi_version
+			witty_terminal_abi: info.witty_terminal_abi
 		}
 	}
 	return PtyVtEngineStatus{

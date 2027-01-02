@@ -168,6 +168,9 @@ export interface PtyEngineStatus {
   wittyAvailable: boolean;
   wittyLibPath: string;
   sgrTagLayout: string;
+  wittyVersion: string;
+  wittyAbiVersion: string;
+  wittyTerminalAbi: boolean;
   fallbackReason: string;
 }
 

@@ -1031,11 +1031,15 @@ jobs:
         working-directory: desktop
       - run: pnpm test
         working-directory: desktop
+      - name: Fetch verified Witty VT C ABI runtime (libwitty-vt)
+        working-directory: desktop
+        run: node scripts/fetch-witty-vt.mjs
       - name: Verify Vulpi host formatting and V unit tests
         working-directory: desktop
         run: |
           v -no-parallel fmt -verify src-vulpi/
           v -no-parallel -stats test src-vulpi/
+          VEASEL_WITTY_VT_LIB="${PWD}/resources/lib/libwitty-vt.so" v -no-parallel -stats test src-vulpi/pty_vt_witty_test.v
       - run: pnpm build:all
         working-directory: desktop
       - name: Verify embedded native desktop binary
@@ -1053,9 +1057,10 @@ jobs:
         run: |
           stage_probe="$(mktemp -d)"
           trap 'rm -rf "$stage_probe"' EXIT
-          mkdir -p "$stage_probe/target/release" "$stage_probe/resources/bin/bundled"
+          mkdir -p "$stage_probe/target/release" "$stage_probe/resources/bin/bundled" "$stage_probe/resources/lib"
           cp target/release/veasel-desktop "$stage_probe/target/release/veasel-desktop"
           cp target/release/veasel-desktop "$stage_probe/resources/bin/veasel"
+          cp resources/lib/libwitty-vt.so "$stage_probe/resources/lib/libwitty-vt.so"
           printf '{}\n' > "$stage_probe/resources/bin/bundled/catalog.json"
           for fmt in deb appimage dmg nsis; do
             arch=x86_64
@@ -1064,8 +1069,10 @@ jobs:
           done
           test -x "$stage_probe/target/package/deb-stage/usr/share/veasel-desktop/dist/bin/veasel"
           test -f "$stage_probe/target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/catalog.json"
+          test -f "$stage_probe/target/package/deb-stage/usr/share/veasel-desktop/dist/lib/libwitty-vt.so"
           test -x "$stage_probe/target/package/deb-stage/DEBIAN/postinst"
           test -x "$stage_probe/target/package/AppDir/usr/share/veasel-desktop/dist/bin/veasel"
+          test -f "$stage_probe/target/package/AppDir/usr/share/veasel-desktop/dist/lib/libwitty-vt.so"
       - name: Run Playwright renderer + bridge smoke
         working-directory: desktop
         run: |
@@ -1140,11 +1147,12 @@ jobs:
           pnpm --version
       - run: pnpm install --frozen-lockfile
         working-directory: desktop
-      - name: Stage the verified backend and build
+      - name: Stage the verified backend, Witty VT runtime, and build
         env:
           VEASEL_BACKEND_BIN: ${{ github.workspace }}/backend-bin/veasel
         run: |
           pnpm stage:backend
+          node scripts/fetch-witty-vt.mjs
           pnpm build
         working-directory: desktop
       - name: Package Linux AppImage and DEB with Vulpi bundler
@@ -1153,6 +1161,8 @@ jobs:
           test "$(target/package/deb-stage/usr/share/veasel-desktop/dist/bin/veasel --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
           test -f target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/catalog.json
           test -f target/package/deb-stage/usr/share/veasel-desktop/dist/bin/bundled/veasel-essentials/plugin.json
+          test -f target/package/deb-stage/usr/share/veasel-desktop/dist/lib/libwitty-vt.so
+          test -f target/package/AppDir/usr/share/veasel-desktop/dist/lib/libwitty-vt.so
           if ldd target/release/veasel-desktop | grep -qiE 'libghostty-vt|libwitty-vt'; then
             echo 'Linux desktop binary unexpectedly links a VT shared library at load time.' >&2
             ldd target/release/veasel-desktop >&2
@@ -1218,11 +1228,12 @@ jobs:
           pnpm --version
       - run: pnpm install --frozen-lockfile
         working-directory: desktop
-      - name: Stage the verified backend and build
+      - name: Stage the verified backend, Witty VT runtime, and build
         env:
           VEASEL_BACKEND_BIN: ${{ github.workspace }}/backend-bin/veasel
         run: |
           pnpm stage:backend
+          node scripts/fetch-witty-vt.mjs
           pnpm build
         working-directory: desktop
       - name: Package macOS DMG with Vulpi bundler (unsigned)
@@ -1233,6 +1244,7 @@ jobs:
           test "$("$app_dir/Contents/Resources/dist/bin/veasel" --version)" = "Veasel Code ${{ needs.release-plan.outputs.version }}"
           test -f "$app_dir/Contents/Resources/dist/bin/bundled/catalog.json"
           test -f "$app_dir/Contents/Resources/dist/bin/bundled/veasel-essentials/plugin.json"
+          test -f "$app_dir/Contents/Resources/dist/lib/libwitty-vt.dylib"
           if otool -L target/release/veasel-desktop | grep -qiE 'libghostty-vt|libwitty-vt'; then
             echo 'macOS desktop binary unexpectedly links a VT shared library at load time.' >&2
             otool -L target/release/veasel-desktop >&2
@@ -1331,11 +1343,12 @@ jobs:
           pnpm --version
       - run: pnpm install --frozen-lockfile
         working-directory: desktop
-      - name: Stage the verified backend and build
+      - name: Stage the verified backend, Witty VT runtime, and build
         env:
           VEASEL_BACKEND_BIN: ${{ github.workspace }}/backend-bin/veasel.exe
         run: |
           pnpm stage:backend
+          node scripts/fetch-witty-vt.mjs
           pnpm build
         working-directory: desktop
       - name: Package Windows NSIS with Vulpi bundler (unsigned)
@@ -1344,6 +1357,7 @@ jobs:
           pnpm package:vulpi -- --version "${{ needs.release-plan.outputs.version }}" --cc gcc
           if (-not (Test-Path -PathType Leaf target/package/nsis-stage/resources/dist/bin/bundled/catalog.json)) { throw "bundled catalog missing from Windows package" }
           if (-not (Test-Path -PathType Leaf target/package/nsis-stage/resources/dist/bin/bundled/veasel-essentials/plugin.json)) { throw "bundled veasel-essentials missing from Windows package" }
+          if (-not (Test-Path -PathType Leaf target/package/nsis-stage/resources/dist/lib/libwitty-vt.dll)) { throw "bundled libwitty-vt.dll missing from Windows package" }
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

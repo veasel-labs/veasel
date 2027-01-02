@@ -3,7 +3,7 @@
 - **Audit date:** 2026-12-26
 - **V compiler pin (`.v-version`):** `82155b311ccfafa5c04bed0358fdbef054e413e5` (`vlang/v` `master`, +4,344 commits ahead of `60dc7622`)
 - **Vulpi framework pin (CI):** `vulpi-apps/vulpi` @ `a9ada8e6e6a407fbd6c5531e3c98325e30108f2c` (`v0.25.0+` with first-party `plugins/terminal`, `plugins/deep_link`, `plugins/window_state`, `plugins/tray`, streaming binary IPC, HTTP/2 ALPN, and hardened WebView/bundler stack)
-- **Terminal VT engine:** Witty Native Terminal Engine (`witty-vt` via `libwitty-vt` runtime C ABI from `witty-terminal/witty` + built-in pure-V `witty-vt-native`; `Delta456/libghostty-v` and Zig builds fully retired)
+- **Terminal VT engine:** Witty Native Terminal Engine (`witty-vt` via bundled/runtime `libwitty-vt` from `witty-terminal/witty` `0.0.17`, C ABI `1.0.0`, fetched and SHA-256-verified by `desktop/scripts/fetch-witty-vt.mjs` + built-in pure-V `witty-vt-native` fallback; `Delta456/libghostty-v` and Zig builds fully retired)
 
 ---
 

@@ -6,4 +6,5 @@ target/
 src-vulpi/vulpi_assets_gen.v
 test-results/
 playwright-report/
+resources/lib/
 *.tsbuildinfo

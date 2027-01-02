@@ -2,12 +2,13 @@
 
 ## Overview
 
-Veasel Desktop's Vulpi host (`desktop/src-vulpi/`) runs exclusively on the **Witty Native Terminal Engine** (`witty-vt` when `libwitty-vt` is installed on the host, with the built-in pure-V `witty-vt-native` engine everywhere else). `Delta456/libghostty-v` and Zig toolchain build dependencies have been completely retired so Desktop builds are 100% pure V across Linux, macOS, and Windows.
+Veasel Desktop's Vulpi host (`desktop/src-vulpi/`) runs exclusively on the **Witty Native Terminal Engine** (`witty-vt` via the bundled or host `libwitty-vt` C ABI v1.0.0 library from Witty `0.0.17`, with the built-in pure-V `witty-vt-native` engine as a seamless fallback). `Delta456/libghostty-v` and Zig toolchain build dependencies have been completely retired so Desktop builds are 100% pure V across Linux, macOS, and Windows.
 
 ## Architecture
 
-- **`desktop/src-vulpi/pty_vt.v`**: Defines the `PtyVtEngine` interface, runtime mode selector (`VEASEL_TERMINAL_ENGINE`), `PtyVtEmulator`, `PtyVtEngineStatus`, and incremental dirty-row snapshot support (`snapshot_diff`).
-- **`desktop/src-vulpi/witty_vt_dl.h` and `desktop/src-vulpi/pty_vt_witty_dl.c.v`**: Cross-platform runtime loader (`dlopen(..., RTLD_NOW | RTLD_LOCAL)` on POSIX, `LoadLibraryA` on Windows) for `libwitty-vt` (`libwitty-vt.so`, `libwitty-vt.dylib`, `witty-vt.dll`) with zero link-time shared library dependency and automatic SGR ABI tag calibration.
+- **`desktop/src-vulpi/pty_vt.v`**: Defines the `PtyVtEngine` interface, runtime mode selector (`VEASEL_TERMINAL_ENGINE`), `PtyVtEmulator`, `PtyVtEngineStatus` (including `wittyVersion`, `wittyAbiVersion`, and `wittyTerminalAbi`), and incremental dirty-row snapshot support (`snapshot_diff`).
+- **`desktop/src-vulpi/witty_vt_dl.h` and `desktop/src-vulpi/pty_vt_witty_dl.c.v`**: Cross-platform runtime loader (`dlopen(..., RTLD_NOW | RTLD_LOCAL)` on POSIX, `LoadLibraryA` on Windows) for `libwitty-vt` (`libwitty-vt.so`, `libwitty-vt.dylib`, `libwitty-vt.dll`, `witty-vt.dll`) with zero link-time shared library dependency. Resolves canonical `witty_*` symbols first with automatic fallback to `ghostty_*` aliases, probes `witty_vt_abi_version()` / `witty_vt_version_string()` / full terminal C ABI availability, and calibrates the SGR ABI tag layout automatically.
+- **`desktop/scripts/fetch-witty-vt.mjs`**: SHA-256-verified fetcher that downloads the pinned Witty `0.0.17` release archive, extracts the real library binary (safely following symlinks), and stages it into `desktop/resources/lib/` for Desktop CI verification and packaging (`deb`, `AppImage`, `dmg`, `nsis`).
 - **`desktop/src-vulpi/pty_vt_witty.v`**: High-throughput pure-V VT engine (`WittyVtBackend`) combining optional `libwitty-vt` C ABI parsing (SGR including colon subparameters, OSC, Kitty/legacy key encoding, paste safety) with:
   - Contiguous value-typed flat cell grids (`WittyCell` with packed RGB/palette colors and style bitflags, zero heap string allocations per ASCII byte)
   - Fast ASCII ground-state batch writer
@@ -34,9 +35,17 @@ Optional library override:
 
 IPC surface:
 
-- `desktop.pty.engine_status`: Returns configured mode, active engine, legacy backend name, `libwitty-vt` availability, resolved library path, SGR ABI layout, and fallback reason.
+- `desktop.pty.engine_status`: Returns configured mode, active engine, legacy backend name, `libwitty-vt` availability, resolved library path, SGR ABI layout, `wittyVersion`, `wittyAbiVersion`, `wittyTerminalAbi`, and fallback reason.
 - `desktop.pty.snapshot`: Accepts optional `sinceSeq` to return dirty-row incremental diffs (`diffOnly: true`, `dirtyRows: number[]`).
 - `desktop.pty.create`: Accepts optional `engine` (`auto` | `witty` | `legacy`) per PTY session.
+
+## Library Discovery Order
+
+`witty_vt_default_candidates()` checks executable-adjacent and bundled paths before system library paths so packaged Desktop installers always prefer their bundled SHA-256-verified `libwitty-vt`:
+
+- Linux: `<exe_dir>/libwitty-vt.so`, `<exe_dir>/lib/libwitty-vt.so`, `<exe_dir>/../lib/libwitty-vt.so`, `<exe_dir>/../share/veasel-desktop/dist/lib/libwitty-vt.so`, `/usr/share/veasel-desktop/dist/lib/libwitty-vt.so`, then `libwitty-vt.so`, `libwitty-vt.so.0`, `/usr/lib/libwitty-vt.so`, `/usr/local/lib/libwitty-vt.so`.
+- macOS: `<exe_dir>/libwitty-vt.dylib`, `<exe_dir>/../Resources/dist/lib/libwitty-vt.dylib`, `<exe_dir>/../Resources/lib/libwitty-vt.dylib`, `<exe_dir>/../Frameworks/libwitty-vt.dylib`, `<exe_dir>/../lib/libwitty-vt.dylib`, then `libwitty-vt.dylib`, `libwitty-vt.0.dylib`, `/opt/homebrew/lib/libwitty-vt.dylib`, `/usr/local/lib/libwitty-vt.dylib`.
+- Windows: `<exe_dir>\libwitty-vt.dll`, `<exe_dir>\witty-vt.dll`, `<exe_dir>\resources\dist\lib\libwitty-vt.dll`, `<exe_dir>\resources\lib\libwitty-vt.dll`, `<exe_dir>\lib\libwitty-vt.dll`, then `libwitty-vt.dll`, `witty-vt.dll`.
 
 ## Head-to-Head Benchmark
 
@@ -63,5 +72,5 @@ Reproducible harness: [`benchmarks/terminal-engine/run.sh`](../../benchmarks/ter
 
 Notes on honesty:
 
-- These numbers compare `witty-vt` against Veasel Desktop's existing pure-V `fallback` backend (`pty_vt_notd_veasel_libghostty.v`). Builds compiled with `-d veasel_libghostty` continue to preserve static `libghostty-vt` as the legacy backend when `VEASEL_TERMINAL_ENGINE=legacy` or when `libwitty-vt` is not installed.
+- These historical benchmark numbers compare `witty-vt` against Veasel Desktop's former pure-V `fallback` backend before `libghostty-vt` was retired. Modern Desktop builds run purely on Witty (`witty-vt` via `libwitty-vt` C ABI v1.0.0 when loaded, or `witty-vt-native` otherwise) with zero link-time `libwitty-vt` dependency.
 - `witty-vt-native` is slightly faster than `witty-vt` on the pure SGR flood (`61.03` vs `48.34 MiB/s`) because `witty-vt` crosses the dynamic C ABI boundary on every SGR sequence to delegate full Ghostty/Witty SGR parsing to `libwitty-vt.so`.

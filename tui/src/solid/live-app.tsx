@@ -78,7 +78,6 @@ import { createCliApprovalPoller } from "../cli-approval-review"
 import { openAgentDialog, formatPluginScopeBadge } from "./component/agent-dialog"
 import { openCliProviderDialog } from "./component/cli-provider-dialog"
 import {
-  EXECUTION_POLICY_AGENTS,
   agentPolicyLabel,
   buildLiveAgentChoices,
   executionPolicyForAgent,

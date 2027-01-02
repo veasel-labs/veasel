@@ -31,7 +31,6 @@ function orderFor(format: ExportFormat): Active[] {
 
 export function DialogExportOptions(props: DialogExportOptionsProps) {
   const colors = useSolidTheme()
-  const dialog = useDialog()
   const [format, setFormat] = createSignal<ExportFormat>("markdown")
   const [thinking, setThinking] = createSignal(props.defaultThinking ?? true)
   const [tools, setTools] = createSignal(true)

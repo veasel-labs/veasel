@@ -2,7 +2,6 @@
 import {
   createContext,
   createSignal,
-  onCleanup,
   Show,
   useContext,
   type JSX,

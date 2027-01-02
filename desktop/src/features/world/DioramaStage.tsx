@@ -1437,9 +1437,9 @@ export function DioramaStage({
             <div className={styles.hotspotLayer} role="group" aria-label="Refinery Forge stations">
               {FORGE_STATIONS.map((station) => {
                 const selected = selection?.kind === 'forge-station' && selection.stationId === station.id;
-                let count = 0;
-                let unit = 'items';
-                let tone: 'working' | 'idle' = 'idle';
+                let count: number;
+                let unit: string;
+                let tone: 'working' | 'idle';
 
                 if (station.id === 'furnace') {
                   count = ciRuns.length;

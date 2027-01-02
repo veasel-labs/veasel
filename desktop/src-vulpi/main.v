@@ -150,7 +150,15 @@ fn emit_to_view_on_main(view_ptr &webview.WebView, closed_mu &sync.Mutex, closed
 
 fn print_help() {
 	println('veasel-desktop ${desktop_app_version}')
-	println('Usage: veasel-desktop [--version | --help | --headless-check]')
+	println('Usage: veasel-desktop [options]')
+	println('Options:')
+	println('  --version, -v            Print version and exit')
+	println('  --help, -h               Print this help and exit')
+	println('  --headless-check         Validate embedded assets and manifest')
+	println('  --extract-web-dir <dir>  Extract web UI assets into <dir> and exit')
+	println('  --remote <url>           Connect to a remote Veasel hub (https:// or loopback http://)')
+	println('  --remote-token <token>   Bearer token for --remote (or VEASEL_REMOTE_TOKEN)')
+	println('  --hub <id-or-name>       Select a saved hub profile on startup')
 }
 
 fn main() {
@@ -171,6 +179,23 @@ fn main() {
 		}
 		println('{"ok":true,"version":"${desktop_app_version}","assets":${assets.len},"windows":${manifest.windows.len}}')
 		return
+	}
+	do_extract, extract_dir := parse_extract_web_dir_arg(args) or {
+		eprintln('extract-web-dir error: ${err.msg()}')
+		exit(2)
+	}
+	if do_extract {
+		assets := resolve_dist_assets()
+		count := extract_web_assets_to_dir(assets, extract_dir) or {
+			eprintln('failed to extract web assets: ${err.msg()}')
+			exit(1)
+		}
+		println('Extracted ${count} web assets to ${extract_dir}')
+		return
+	}
+	launch_remote := parse_remote_launch_options(args, os.environ()) or {
+		eprintln('remote hub error: ${err.msg()}')
+		exit(2)
 	}
 
 	dirs := osinfo.standard_dirs()
@@ -241,6 +266,12 @@ fn main() {
 	}
 
 	home_dir := os.home_dir()
+	veasel_data_dir := canonical_veasel_data_dir(os.environ(), home_dir)
+	mut hub_mgr := new_hub_manager(desktop_hubs_path(veasel_data_dir), home_dir)
+	hub_mgr.apply_launch_options(launch_remote) or {
+		eprintln('remote hub error: ${err.msg()}')
+		exit(2)
+	}
 	mut secrets := new_mcp_secret_store(mcp_secret_index_path(user_data_dir), new_vulpi_secret_vault(desktop_credential_app_id))
 	mut h_store := new_harness_store(harness_store_path(user_data_dir))
 	mut harness_ctrl := new_harness_controller(mut h_store, home_dir, user_data_dir)
@@ -268,6 +299,9 @@ fn main() {
 		}
 		resolve_harness_fn:       fn [mut harness_ctrl] () HarnessResolution {
 			return harness_ctrl.resolve()
+		}
+		resolve_hub_fn:           fn [mut hub_mgr] () ActiveHubTarget {
+			return hub_mgr.active_target()
 		}
 	})
 
@@ -389,7 +423,14 @@ fn main() {
 
 	supervisor.options.on_state_fn = fn [mut proxy, mut supervisor, mut tray_ctrl, view_ptr, mut closed_mu, closed_ptr, smoke_status_file, dev_url] (state_json string) {
 		if proxy != unsafe { nil } {
-			proxy.set_backend_target(supervisor.direct_url())
+			target_url := supervisor.direct_url()
+			if target_url != '' {
+				tok := supervisor.api_token()
+				auth_hdr := if tok != '' { 'Bearer ${tok}' } else { '' }
+				proxy.set_backend_target_with_auth(target_url, auth_hdr, true)
+			} else {
+				proxy.set_backend_target_with_auth('', '', true)
+			}
 		}
 		tray_ctrl.on_backend_state(state_json)
 		if smoke_status_file != '' {
@@ -419,6 +460,7 @@ fn main() {
 	mut router := ipc.new_router()
 	mut ipc_ctx := &DesktopIpcContext{
 		supervisor:                supervisor
+		hubs:                      hub_mgr
 		harness:                   harness_ctrl
 		secrets:                   secrets
 		pty:                       pty_svc

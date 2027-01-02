@@ -49,7 +49,51 @@ export interface BackendState {
   problem: BackendProblem | null;
   /** True when the shared server was started by the TUI or another Veasel client. */
   attached?: boolean;
+  /** Active hub identifier ('local' or saved remote hub id). */
+  hubId?: string | null;
+  /** Human-readable name for the active hub. */
+  hubName?: string | null;
+  /** True when connected to a remote Veasel hub rather than local loopback. */
+  isRemote?: boolean;
 }
+
+export type HubTokenSource = 'local' | 'saved' | 'cli' | 'flag' | 'none';
+
+export interface HubProfile {
+  id: string;
+  name: string;
+  url: string;
+  isRemote: boolean;
+  hasToken: boolean;
+  hasSavedToken?: boolean;
+  hasCliAuthToken?: boolean;
+  tokenSource: HubTokenSource;
+  createdAt: string;
+}
+
+export interface HubListResponse {
+  activeHubId: string;
+  activeHub: HubProfile;
+  hubs: HubProfile[];
+}
+
+export interface HubUpsertInput {
+  id?: string;
+  name: string;
+  url: string;
+  token?: string;
+  clearToken?: boolean;
+}
+
+export type HubUpsertResult = { ok: true; updated: boolean; hub: HubProfile } | { ok: false; error: string };
+
+export type HubRemoveResult =
+  | { ok: true; activeHubId: string }
+  | { ok: false; error: string; activeHubId?: string };
+
+export type HubSelectResult =
+  | { ok: true; activeHubId: string; activeHub: HubProfile; backend: BackendState | null }
+  | { ok: false; error: string; activeHubId?: string };
 
 export interface HarnessRecentEntry {
   path: string;
@@ -223,6 +267,10 @@ export interface AtkBridge {
   focus?: import('./focus').FocusBridge;
   backendStatus: () => Promise<BackendState | null>;
   backendRestart: () => Promise<boolean>;
+  hubList?: () => Promise<HubListResponse>;
+  hubUpsert?: (input: HubUpsertInput) => Promise<HubUpsertResult>;
+  hubRemove?: (id: string) => Promise<HubRemoveResult>;
+  hubSelect?: (id: string) => Promise<HubSelectResult>;
   mcpSecretStatus: () => Promise<McpSecretStatus>;
   mcpSecretSet: (name: string, value: string) => Promise<McpSecretMutationResult>;
   mcpSecretRemove: (name: string) => Promise<McpSecretMutationResult>;

@@ -2,6 +2,7 @@ module main
 
 import crypto.rand
 import net
+import net.ssl
 import net.urllib
 import sync
 import time
@@ -21,13 +22,65 @@ pub:
 	authority   string
 	proxy_token string
 mut:
-	assets      map[string][]u8
-	auth_fn     ProxyAuthFn      = unsafe { nil }
-	listener    &net.TcpListener = unsafe { nil }
-	mu          &sync.Mutex      = sync.new_mutex()
-	backend_url string
-	closed      bool
-	conns       []&net.TcpConn
+	assets            map[string][]u8
+	auth_fn           ProxyAuthFn      = unsafe { nil }
+	listener          &net.TcpListener = unsafe { nil }
+	mu                &sync.Mutex      = sync.new_mutex()
+	backend_url       string
+	auth_override     string
+	use_auth_override bool
+	closed            bool
+	conns             []&net.TcpConn
+	tls_conns         []&ssl.SSLConn
+}
+
+struct ProxyUpstream {
+	is_tls bool
+mut:
+	tcp &net.TcpConn = unsafe { nil }
+	tls &ssl.SSLConn = unsafe { nil }
+}
+
+fn (mut u ProxyUpstream) set_read_timeout(d time.Duration) {
+	if u.is_tls {
+		u.tls.set_read_timeout(d)
+	} else {
+		u.tcp.set_read_timeout(d)
+	}
+}
+
+fn (mut u ProxyUpstream) read(mut buf []u8) !int {
+	if u.is_tls {
+		return u.tls.read(mut buf)
+	}
+	return u.tcp.read(mut buf)
+}
+
+fn (mut u ProxyUpstream) write(data []u8) !int {
+	if u.is_tls {
+		return u.tls.write(data)
+	}
+	return u.tcp.write(data)
+}
+
+fn (mut u ProxyUpstream) write_string(s string) !int {
+	if u.is_tls {
+		return u.tls.write_string(s)
+	}
+	return u.tcp.write_string(s)
+}
+
+fn (mut u ProxyUpstream) close() {
+	if u.is_tls {
+		if u.tls != unsafe { nil } {
+			u.tls.shutdown() or {}
+			u.tls.close() or {}
+		}
+	} else {
+		if u.tcp != unsafe { nil } {
+			u.tcp.close() or {}
+		}
+	}
 }
 
 pub struct ProxyServerOptions {
@@ -72,6 +125,16 @@ pub fn start_proxy_server(assets map[string][]u8, opts ProxyServerOptions) !&Pro
 pub fn (mut p ProxyServer) set_backend_target(next string) {
 	p.mu.lock()
 	p.backend_url = next.trim_space().trim_right('/')
+	p.auth_override = ''
+	p.use_auth_override = false
+	p.mu.unlock()
+}
+
+pub fn (mut p ProxyServer) set_backend_target_with_auth(next string, auth_header string, use_explicit_auth bool) {
+	p.mu.lock()
+	p.backend_url = next.trim_space().trim_right('/')
+	p.auth_override = auth_header
+	p.use_auth_override = use_explicit_auth
 	p.mu.unlock()
 }
 
@@ -79,6 +142,21 @@ pub fn (mut p ProxyServer) current_backend_target() string {
 	p.mu.lock()
 	defer { p.mu.unlock() }
 	return p.backend_url
+}
+
+fn (mut p ProxyServer) current_backend_target_and_auth() (string, string) {
+	p.mu.lock()
+	url := p.backend_url
+	use_override := p.use_auth_override
+	override_hdr := p.auth_override
+	p.mu.unlock()
+	if use_override {
+		return url, override_hdr
+	}
+	if p.auth_fn != unsafe { nil } {
+		return url, p.auth_fn()
+	}
+	return url, ''
 }
 
 pub fn (mut p ProxyServer) close() {
@@ -89,13 +167,18 @@ pub fn (mut p ProxyServer) close() {
 	}
 	p.closed = true
 	mut active := p.conns.clone()
+	mut active_tls := p.tls_conns.clone()
 	p.conns.clear()
+	p.tls_conns.clear()
 	p.mu.unlock()
 	if p.listener != unsafe { nil } {
 		p.listener.close() or {}
 	}
 	for mut c in active {
 		c.close() or {}
+	}
+	for mut tc in active_tls {
+		tc.close() or {}
 	}
 }
 
@@ -110,6 +193,20 @@ fn (mut p ProxyServer) track_conn(c &net.TcpConn) {
 fn (mut p ProxyServer) untrack_conn(c &net.TcpConn) {
 	p.mu.lock()
 	p.conns = p.conns.filter(it != c)
+	p.mu.unlock()
+}
+
+fn (mut p ProxyServer) track_tls_conn(c &ssl.SSLConn) {
+	p.mu.lock()
+	if !p.closed {
+		p.tls_conns << c
+	}
+	p.mu.unlock()
+}
+
+fn (mut p ProxyServer) untrack_tls_conn(c &ssl.SSLConn) {
+	p.mu.lock()
+	p.tls_conns = p.tls_conns.filter(it != c)
 	p.mu.unlock()
 }
 
@@ -551,7 +648,7 @@ fn (mut p ProxyServer) handle_api_proxy(mut conn net.TcpConn, req ParsedHttpRequ
 		return
 	}
 
-	backend_base := p.current_backend_target()
+	backend_base, auth_hdr := p.current_backend_target_and_auth()
 	if backend_base == '' {
 		write_json_error(mut conn, 503, 'Service Unavailable', 'backend not ready')
 		return
@@ -561,7 +658,22 @@ fn (mut p ProxyServer) handle_api_proxy(mut conn net.TcpConn, req ParsedHttpRequ
 		write_json_error(mut conn, 502, 'Bad Gateway', 'invalid backend URL')
 		return
 	}
+	scheme := parsed_backend.scheme.to_lower()
+	if scheme != 'http' && scheme != 'https' {
+		write_json_error(mut conn, 502, 'Bad Gateway', 'unsupported backend scheme')
+		return
+	}
+	is_tls := scheme == 'https'
 	upstream_host_port := parsed_backend.host
+	upstream_hostname := parsed_backend.hostname()
+	upstream_port_str := parsed_backend.port()
+	upstream_port := if upstream_port_str != '' {
+		upstream_port_str.int()
+	} else if is_tls {
+		443
+	} else {
+		80
+	}
 	base_prefix := parsed_backend.path.trim_right('/')
 	upstream_target := if base_prefix != '' && base_prefix != '/' {
 		'${base_prefix}${rewritten_target}'
@@ -578,14 +690,40 @@ fn (mut p ProxyServer) handle_api_proxy(mut conn net.TcpConn, req ParsedHttpRequ
 		return
 	}
 
-	mut upstream := net.dial_tcp(upstream_host_port) or {
-		write_json_error(mut conn, 502, 'Bad Gateway', 'backend proxy failed: ${err.msg()}')
-		return
+	mut upstream := ProxyUpstream{}
+	if is_tls {
+		mut ssl_conn := ssl.new_ssl_conn(validate: true) or {
+			write_json_error(mut conn, 502, 'Bad Gateway', 'TLS initialization failed: ${err.msg()}')
+			return
+		}
+		ssl_conn.dial(upstream_hostname, upstream_port) or {
+			ssl_conn.close() or {}
+			write_json_error(mut conn, 502, 'Bad Gateway', 'remote TLS proxy failed: ${err.msg()}')
+			return
+		}
+		p.track_tls_conn(ssl_conn)
+		upstream = ProxyUpstream{
+			is_tls: true
+			tls:    ssl_conn
+		}
+	} else {
+		mut tcp_conn := net.dial_tcp(upstream_host_port) or {
+			write_json_error(mut conn, 502, 'Bad Gateway', 'backend proxy failed: ${err.msg()}')
+			return
+		}
+		p.track_conn(tcp_conn)
+		upstream = ProxyUpstream{
+			is_tls: false
+			tcp:    tcp_conn
+		}
 	}
-	p.track_conn(upstream)
 	defer {
-		p.untrack_conn(upstream)
-		upstream.close() or {}
+		if upstream.is_tls {
+			p.untrack_tls_conn(upstream.tls)
+		} else {
+			p.untrack_conn(upstream.tcp)
+		}
+		upstream.close()
 	}
 	upstream.set_read_timeout(120 * time.second)
 
@@ -612,12 +750,11 @@ fn (mut p ProxyServer) handle_api_proxy(mut conn net.TcpConn, req ParsedHttpRequ
 	if req_body.len > 0 || req.method in ['POST', 'PUT', 'PATCH'] {
 		out_headers << 'Content-Length: ${req_body.len}'
 	}
-	out_headers << 'x-atk-desktop: 1'
-	if p.auth_fn != unsafe { nil } {
-		auth_hdr := p.auth_fn()
-		if auth_hdr != '' {
-			out_headers << 'Authorization: ${auth_hdr}'
-		}
+	if !is_tls && is_loopback_hostname(upstream_hostname) {
+		out_headers << 'x-atk-desktop: 1'
+	}
+	if auth_hdr != '' {
+		out_headers << 'Authorization: ${auth_hdr}'
 	}
 	out_headers << 'Connection: close'
 
@@ -737,7 +874,7 @@ fn parse_hex_size(raw string) !int {
 	return val
 }
 
-fn relay_upstream_response(mut upstream net.TcpConn, mut downstream net.TcpConn, req_method string) {
+fn relay_upstream_response(mut upstream ProxyUpstream, mut downstream net.TcpConn, req_method string) {
 	mut buf := []u8{}
 	mut tmp := []u8{len: 16384}
 	mut header_end := -1

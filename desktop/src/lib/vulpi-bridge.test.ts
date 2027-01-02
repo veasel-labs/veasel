@@ -63,6 +63,53 @@ describe('vulpi-bridge', () => {
       if (cmd === 'desktop.tray.status') return JSON.stringify({ enabled: true, active: true, closeToTray: true });
       if (cmd === 'desktop.tray.set_close_to_tray') return JSON.stringify({ ok: true, closeToTray: false });
       if (cmd === 'desktop.app.quit') return JSON.stringify({ ok: true });
+      if (cmd === 'desktop.hub.list') {
+        return JSON.stringify({
+          activeHubId: 'local',
+          activeHub: {
+            id: 'local',
+            name: 'Local',
+            url: '',
+            isRemote: false,
+            hasToken: false,
+            tokenSource: 'local',
+            createdAt: '',
+          },
+          hubs: [],
+        });
+      }
+      if (cmd === 'desktop.hub.upsert') {
+        return JSON.stringify({
+          ok: true,
+          updated: false,
+          hub: {
+            id: 'colibri',
+            name: 'Colibri',
+            url: 'https://colibri.tailnet.ts.net',
+            isRemote: true,
+            hasToken: true,
+            tokenSource: 'saved',
+            createdAt: '2027-01-01T00:00:00Z',
+          },
+        });
+      }
+      if (cmd === 'desktop.hub.select') {
+        return JSON.stringify({
+          ok: true,
+          activeHubId: 'colibri',
+          activeHub: {
+            id: 'colibri',
+            name: 'Colibri',
+            url: 'https://colibri.tailnet.ts.net',
+            isRemote: true,
+            hasToken: true,
+            tokenSource: 'saved',
+            createdAt: '2027-01-01T00:00:00Z',
+          },
+          backend: null,
+        });
+      }
+      if (cmd === 'desktop.hub.remove') return JSON.stringify({ ok: true, activeHubId: 'local' });
       return 'null';
     });
 
@@ -112,6 +159,12 @@ describe('vulpi-bridge', () => {
       closeToTray: false,
     });
     await expect(window.veaselDesktop!.quitApp!()).resolves.toBe(true);
+    await expect(window.atk!.hubList!()).resolves.toMatchObject({ activeHubId: 'local' });
+    await expect(
+      window.atk!.hubUpsert!({ name: 'Colibri', url: 'https://colibri.tailnet.ts.net' }),
+    ).resolves.toMatchObject({ ok: true, hub: { id: 'colibri' } });
+    await expect(window.atk!.hubSelect!('colibri')).resolves.toMatchObject({ ok: true, activeHubId: 'colibri' });
+    await expect(window.atk!.hubRemove!('colibri')).resolves.toEqual({ ok: true, activeHubId: 'local' });
 
     const trayRoutes: string[] = [];
     const onTrayNav = (ev: Event) => {

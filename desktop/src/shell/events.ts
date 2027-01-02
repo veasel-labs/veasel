@@ -45,6 +45,17 @@ export const TRAY_NAVIGATE_EVENT = 'veasel:tray-navigate';
 export const GLOBAL_RELOAD_EVENT = 'veasel:global-reload';
 export const OPEN_LIVE_ACTIVITY_EVENT = 'veasel:open-live-activity';
 export const TOGGLE_LIVE_ACTIVITY_EVENT = 'veasel:toggle-live-activity';
+export const HUB_CHANGED_EVENT = 'veasel:hub-changed';
+
+export interface HubChangedDetail {
+  hubId: string;
+}
+
+export function notifyHubChanged(hubId: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<HubChangedDetail>(HUB_CHANGED_EVENT, { detail: { hubId } }));
+  }
+}
 
 export function requestGlobalReload(): void {
   if (typeof window !== 'undefined') {

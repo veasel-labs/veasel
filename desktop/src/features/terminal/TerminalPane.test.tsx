@@ -102,6 +102,7 @@ describe('TerminalPane snapshot reconciliation and OSC metadata', () => {
     mocks.searchFindPrevious.mockClear();
     mocks.searchClearDecorations.mockClear();
     globalThis.ResizeObserver = class {
+      constructor(_callback?: ResizeObserverCallback) {}
       observe = vi.fn();
       disconnect = vi.fn();
       unobserve = vi.fn();

@@ -13,11 +13,12 @@
 ![Local by default][local-badge]
 ![OpenTUI][opentui-badge]
 
-**Veasel Code** is an open-source AI coding agent with a **V-native runtime**,
-a loopback HTTP API, and an OpenTUI terminal client. Your repo stays local;
-edits, shell, and MCP wait for review before they take effect.
+**Veasel Code** is an open-source AI coding agent workspace with a **V-native runtime**,
+a **Vulpi Desktop app**, an **OpenTUI terminal client**, and a loopback HTTP/SSE API.
+Your repo stays local; edits, shell, and MCP wait for review before they take effect.
 
 [veasel.dev](https://www.veasel.dev/) ·
+[llms.txt](https://www.veasel.dev/llms.txt) ·
 [Docs index](docs/README.md) ·
 [Implementation plan](docs/IMPLEMENTATION_PLAN.md) ·
 [Providers](docs/PROVIDERS.md) ·
@@ -30,7 +31,7 @@ edits, shell, and MCP wait for review before they take effect.
 <a href="docs/README.md">
   <img
     src="static/veasel-banner.svg"
-    alt="VEASEL / CODE — V-native coding agent, local by default, review before effect"
+    alt="VEASEL / CODE: V-native coding agent, local by default, review before effect"
     width="100%"
   >
 </a>
@@ -40,6 +41,7 @@ edits, shell, and MCP wait for review before they take effect.
 | Need | Go to |
 |------|-------|
 | Install a verified preview | [Downloads](https://www.veasel.dev/downloads) · [GitHub Releases](https://github.com/veasel-labs/veasel/releases) |
+| Agent-readable docs index | [veasel.dev/llms.txt](https://www.veasel.dev/llms.txt) (`llmstxt.org` v2.1) |
 | What ships today | [Current status](#current-status) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) |
 | Provider presets & setup | [docs/PROVIDERS.md](docs/PROVIDERS.md) |
 | Shell security model | [docs/SHELL_COMMANDS.md](docs/SHELL_COMMANDS.md) |
